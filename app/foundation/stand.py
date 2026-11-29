@@ -62,6 +62,8 @@ MAX_AUDIO_SECONDS = 15
 HEADLESS_OUTPUT_TAIL_S = 0.350
 MAX_AUDIO_WAV_BYTES = 6 * 1024 * 1024
 HEADLESS_AUDIO_NODES = frozenset({
+    "root_menu", "menu_ready", "personal_story_playing",
+    "personal_story_generating", "personal_story_validating",
     "personal_welcome_listen", "fixed_story_menu", "game_menu",
     "exhibition_menu_repeat_listen",
     "exhibition_name_capture", "exhibition_age_selection", "bear_dialogue", "support_intake",
@@ -947,7 +949,8 @@ class HardwareIntegrationStand:
         node = getattr(record, "current_node", None)
         return bool(getattr(self, "hardware_mode", None) == "physical"
                     and getattr(self.settings, "headless_turn_taking", False)
-                    and (node in {"bear_dialogue", "game_active"}
+                    and (node in {"bear_dialogue", "game_active", "root_menu", "menu_ready",
+                                  "game_menu", "fixed_story_menu", "personal_story_theme", "schedule_weather"}
                          or (node == "support_intake" and state is not None
                              and state.mode == node and state.safety_severity == "none")))
 
@@ -988,6 +991,7 @@ class HardwareIntegrationStand:
         runtime = getattr(self.application, "canonical_runtime", None)
         state = runtime.sessions.get(self.active_session_id) if runtime is not None else None
         catalogue = self.application._catalogue_voice_scope(self.active_session_id) is not None
+        from .scene_menus import SECTION_PCM_MODES
         return bool(
             session is not None
             and getattr(self, "_capture_hid_fault", None) is None
@@ -996,6 +1000,10 @@ class HardwareIntegrationStand:
                  or (not self._headless_output_owners
                      and time.monotonic() >= self._headless_output_resume_at))
             and bool(state and state.audio_open)
+            # A section cue is output, never an answer to its own invitation.
+            and not (state.active_audio_id in SECTION_PCM_MODES and state.playback_lease)
+            and not (state.mode in {"root_menu", "menu_ready"}
+                     and self.application._active_audio.get(self.active_session_id))
             and not getattr(state, "interaction_idle", False)
             # Canonical reserves this owned lease before private synthesis starts.
             # An obsolete application playback record cannot close a fresh listener.
@@ -1019,6 +1027,48 @@ class HardwareIntegrationStand:
                      and (self.application._active_audio.get(self.active_session_id)
                           or getattr(state, "audio_status", None) == "failed"))
         )
+
+    def _queued_press_guard(self, kind: str, payload: dict, sid: str | None = None):
+        """Bind a queued press to what was visible before asynchronous output."""
+        is_press = (kind == "button" or (kind == "simulator_action"
+                    and payload.get("action") == "button" and payload.get("press", "press") == "press"))
+        if not is_press:
+            return lambda: True  # Releases still clean the gesture admitted before navigation.
+        if sid is not None and not isinstance(sid, str):
+            return lambda: False
+        sid = sid or self.active_session_id
+        state = self.application.canonical_runtime.sessions.get(sid)
+        epoch = self.application._session_epochs.get(sid, 0)
+        def scene(current):
+            engine = getattr(current, "game_engine_state", None)
+            return (getattr(current, "mode", None), getattr(current, "_navigation_epoch", 0),
+                    getattr(current, "scene_menu_generation", None),
+                    getattr(current, "scene_menu_descriptor", None),
+                    getattr(engine, "run_id", None), getattr(engine, "round_generation", None))
+        import copy
+        admitted = copy.deepcopy(scene(state))
+        consumed = False
+        def current():
+            return consumed or (self.application.canonical_runtime.sessions.get(sid) is state
+                and self.application._session_epochs.get(sid, 0) == epoch and scene(state) == admitted)
+        def admit():
+            nonlocal consumed
+            if not current():
+                return False
+            consumed = True  # Canonical accepted this edge; its own transition may now change the scene.
+            return True
+        current.admit = admit
+        return current
+
+    def _preparing_story_cancel(self, kind: str, payload: dict, sid: str | None = None) -> bool:
+        if (payload.get('button_id') != 7 or (kind != 'button' and not (
+                kind == 'simulator_action' and payload.get('action') == 'button'
+                and payload.get('press', 'press') == 'press'))):
+            return False
+        if sid is not None and not isinstance(sid, str):
+            return False
+        state = self.application.canonical_runtime.sessions.get(sid or self.active_session_id)
+        return bool(state and state.mode in {'personal_story_generating', 'personal_story_validating'})
 
     def _audio_owner_guard(self, sid: str, *, physical: bool = False):
         record = self.application.sessions.get(sid)
@@ -1068,16 +1118,25 @@ class HardwareIntegrationStand:
         catalogue_scope = self.application._catalogue_voice_scope(sid)
         initiative_scope = owner_current.initiative_scope
         private_phase = (node in {"personal_welcome_listen","fixed_story_menu","game_menu","personal_story_theme","schedule_weather",
-                                  "exhibition_name_capture", "exhibition_age_selection"}
+                                  "exhibition_name_capture", "exhibition_age_selection", "root_menu", "menu_ready",
+                                  "personal_story_generating", "personal_story_validating"}
                          or bool(lease and lease.get("content_id") == "PERSONAL_WELCOME"))
         game_phase = node == "game_active"
         game_scope = self.application._game_voice_scope(sid) if game_phase else None
+        def story_scope(current):
+            mode = getattr(current, "mode", None)
+            phase = ("playing" if mode in {"fixed_story_playing", "story_speech_analysis", "personal_story_playing"}
+                     else "paused" if mode == "story_paused" else None)
+            return ((id(current), current.active_story_id, current.playback_lease, phase)
+                    if phase else None)
+        story_owner = story_scope(state)
 
         def phase_current():
             current = runtime.sessions.get(sid) if runtime is not None else None
             return (accepting and owner_current() and self._headless_audio_accepting()
                     and (not turn_taking or getattr(self, "_headless_output_epoch", 0) == output_epoch)
                     and (catalogue_scope is None or self.application._catalogue_voice_scope(sid) == catalogue_scope)
+                    and (story_owner is None or story_scope(current) == story_owner)
                     and (not private_phase or catalogue_scope is not None or (
                         getattr(record, "current_node", None) == node
                         and getattr(current, "state_version", None) == version
@@ -1409,7 +1468,9 @@ class HardwareIntegrationStand:
             return state.mode == "root_menu"
         if handle.response_id in {"GAME_PROMPT", "GAME_HINT"}:
             return state.mode == "game_active" and state.game_audio_stage == "prompt"
-        from .scene_menus import MENU_PCM_MODES, CATALOGUE_CLARIFY
+        from .scene_menus import MENU_PCM_MODES, SECTION_PCM_MODES, CATALOGUE_CLARIFY
+        if handle.response_id in SECTION_PCM_MODES:
+            return state.mode in SECTION_PCM_MODES[handle.response_id] and state.safety_severity == "none"
         if handle.response_id == CATALOGUE_CLARIFY:
             return (lease.get('_catalogue_choice_scope') is not None
                 and lease['_catalogue_choice_scope'] == self.application._catalogue_voice_scope(handle.session_id)
@@ -4553,37 +4614,49 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
                     'stage': stage, 'error': (result or {}).get('error'),
                     'reason': (result or {}).get('reason')})
 
+        async def run_control(item_kind, queued, binding, scene_current) -> None:
+            item_payload = dict(queued)
+            item_payload.pop('request_id', None)
+            try:
+                if not stand.hub.owner_binding_current(binding):
+                    await button_ack(queued, 'rejected', {'error': {'code': 'stale_input_owner'}})
+                    return
+                if not scene_current():
+                    await button_ack(queued, 'rejected', {'reason': 'stale_input_scene'})
+                    return
+                def input_current(binding=binding, scene_current=scene_current):
+                    return stand.hub.owner_binding_current(binding) and scene_current()
+                input_current.admit = lambda binding=binding, scene_current=scene_current: (
+                    stand.hub.owner_binding_current(binding)
+                    and getattr(scene_current, 'admit', scene_current)())
+                if item_kind == "simulator_action":
+                    result = await stand.remote_devices.action(item_payload, input_owner=button_owner,
+                        input_guard=input_current)
+                else:
+                    sid_arg = item_payload.pop("_session_id", None)
+                    gesture = item_payload.pop('gesture_id', None)
+                    result = await stand.inject(item_kind, item_payload, sid_arg,
+                        _button_input=(button_owner, gesture), _ingress_guard=input_current)
+                await button_ack(queued, 'rejected' if isinstance(result, dict) and result.get('error') else 'completed', result)
+                if isinstance(result, dict) and result.get("error"):
+                    error = result["error"]
+                    await websocket.send_json({"type": "error", "error": {
+                        "code": error.get("code", "internal_error"),
+                        "message": error.get("message", "stand input processing failed"),
+                    }})
+            except Exception:
+                pass
+
         async def run_control_queue() -> None:
             while not asyncio.current_task().cancelling():
-                item_kind, queued, binding = await control_queue.get()
-                item_payload = dict(queued)
-                item_payload.pop('request_id', None)
+                item = await control_queue.get()
                 try:
-                    if not stand.hub.owner_binding_current(binding):
-                        await button_ack(queued, 'rejected', {'error': {'code': 'stale_input_owner'}})
-                        continue
-                    if item_kind == "simulator_action":
-                        result = await stand.remote_devices.action(item_payload, input_owner=button_owner,
-                            input_guard=lambda: stand.hub.owner_binding_current(binding))
-                    else:
-                        sid_arg = item_payload.pop("_session_id", None)
-                        gesture = item_payload.pop('gesture_id', None)
-                        result = await stand.inject(item_kind, item_payload, sid_arg,
-                            _button_input=(button_owner, gesture),
-                            _ingress_guard=lambda: stand.hub.owner_binding_current(binding))
-                    await button_ack(queued, 'rejected' if isinstance(result, dict) and result.get('error') else 'completed', result)
-                    if isinstance(result, dict) and result.get("error"):
-                        error = result["error"]
-                        await websocket.send_json({"type": "error", "error": {
-                            "code": error.get("code", "internal_error"),
-                            "message": error.get("message", "stand input processing failed"),
-                        }})
-                except Exception:
-                    pass
+                    await run_control(*item)
                 finally:
                     control_queue.task_done()
 
         control_task = asyncio.create_task(run_control_queue(), name="mishka-ws-simulator-actions")
+        priority_control = None
         capture_owners = {}
         audio_upload_lock = asyncio.Lock()
 
@@ -4705,22 +4778,35 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
                         schedule_audio(browser_audio(tuple(0.0 for _ in range(320)), 16000, sid, True,
                                                      stand.hub.owner_binding(), stand._audio_owner_guard(sid)))
                     elif kind == "simulator_action":
+                        cancel_preparation = (stand._preparing_story_cancel(kind, message)
+                            and (priority_control is None or priority_control.done()))
                         if stand.remote_devices is None:
                             await websocket.send_json({"type": "error", "error": {"code": "validation_error", "message": "simulator is not enabled"}})
-                        elif control_queue.full():
+                        elif control_queue.full() and not cancel_preparation:
                             await websocket.send_json({"type": "error", "error": {"code": "simulator_backpressure", "message": "simulator input queue is full"}})
                         else:
-                            control_queue.put_nowait(("simulator_action", {k: v for k, v in message.items() if k != "type"}, stand.hub.owner_binding()))
+                            item = ("simulator_action", {k: v for k, v in message.items() if k != "type"}, stand.hub.owner_binding(), stand._queued_press_guard("simulator_action", message))
                             await button_ack(message, 'queued')
+                            if cancel_preparation:
+                                # The existing cancel must not wait behind the provider it cancels.
+                                priority_control = asyncio.create_task(run_control(*item), name="mishka-ws-story-cancel")
+                            else:
+                                control_queue.put_nowait(item)
                     elif kind in {"button", "button_released", "button_hold", "button_long_hold"}:
-                        if control_queue.full():
+                        cancel_preparation = (stand._preparing_story_cancel(kind, message, message.get('session_id'))
+                            and (priority_control is None or priority_control.done()))
+                        if control_queue.full() and not cancel_preparation:
                             await websocket.send_json({"type": "error", "error": {"code": "simulator_backpressure", "message": "simulator input queue is full"}})
                         else:
-                            control_queue.put_nowait((kind, {
+                            item = (kind, {
                                 **{k: v for k, v in message.items() if k not in {"type", "session_id"}},
                                 "_session_id": message.get("session_id"),
-                            }, stand.hub.owner_binding()))
+                            }, stand.hub.owner_binding(), stand._queued_press_guard(kind, message, message.get("session_id")))
                             await button_ack(message, 'queued')
+                            if cancel_preparation:
+                                priority_control = asyncio.create_task(run_control(*item), name="mishka-ws-story-cancel")
+                            else:
+                                control_queue.put_nowait(item)
                     elif kind in {"handset", "text"}:
                         result = await stand.inject(kind,{k:v for k,v in message.items() if k not in {"type","session_id"}},message.get("session_id"))
                         if isinstance(result, dict) and result.get("error"):
@@ -4749,7 +4835,10 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
             with anyio.CancelScope(shield=True):
                 try:
                     control_task.cancel()
-                    await asyncio.gather(control_task, return_exceptions=True)
+                    if priority_control is not None:
+                        priority_control.cancel()
+                    await asyncio.gather(control_task, *([priority_control] if priority_control is not None else []),
+                                         return_exceptions=True)
                     # A cancelled connection can abandon only its own admitted keys.
                     # Always cancel; a normal seven release could complete an exit.
                     for sid in tuple(runtime.sessions):

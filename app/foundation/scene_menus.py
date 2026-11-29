@@ -4,8 +4,30 @@ from .menu_content import build_menu_page
 
 MENU_PCM_MODES = {'MENU_FIXED_STORY': 'fixed_story_menu', 'MENU_GAME': 'game_menu', 'MENU_STORY_THEMES': 'personal_story_theme', 'MENU_DAY': 'schedule_weather'}
 SCENE_AUDIO = {mode: audio for audio, mode in MENU_PCM_MODES.items()}
+SECTION_PCM_MODES = {
+    'SECTION_ROOT': frozenset({'root_menu', 'menu_ready'}),
+    'SECTION_GAME': frozenset({'game_menu'}),
+    'SECTION_FIXED_STORY': frozenset({'fixed_story_menu'}),
+    'SECTION_STORY_THEMES': frozenset({'personal_story_theme'}),
+    'SECTION_DAY': frozenset({'schedule_weather'}),
+}
+SECTION_TEXTS = {
+    'SECTION_ROOT': 'Ты в главном меню. Скажи «что здесь можно», чтобы узнать варианты.',
+    'SECTION_GAME': 'Ты в меню игр. Скажи «какие игры», чтобы узнать варианты.',
+    'SECTION_FIXED_STORY': 'Ты в меню сказок. Скажи «какие сказки», чтобы узнать варианты.',
+    'SECTION_STORY_THEMES': 'Ты в меню новых историй. Скажи «какие истории», чтобы узнать варианты.',
+    'SECTION_DAY': 'Ты в разделе «Мой день». Скажи «что здесь можно», чтобы узнать варианты.',
+}
+SCENE_SECTION_AUDIO = {mode: audio for audio, modes in SECTION_PCM_MODES.items() for mode in modes}
 CATALOGUE_CLARIFY = 'CATALOGUE_CLARIFY'
 CATALOGUE_CLARIFY_TEXT = 'Выбери один вариант из меню. Скажи название или нажми кнопку.'
+
+
+def section_prompt(mode):
+    content_id = SCENE_SECTION_AUDIO.get(mode)
+    return ({'type': 'dialogue_prompt', 'content_id': content_id, 'text': SECTION_TEXTS[content_id]}
+            if content_id else None)
+
 
 class SceneMenuMixin:
     def _menu_page(self, state):
@@ -84,18 +106,19 @@ class SceneMenuMixin:
         state.expected_inputs = ['button_'+str(b) for b in page.buttons] + ['handset_down']
         if (state.mode in {'game_menu','fixed_story_menu'} and page.items) or state.scene_menu_phase == 'repeat_listen' or (state.mode in {'personal_story_theme','schedule_weather'}
                 and state.scene_menu_phase=='ready' and page.items): state.expected_inputs.append('speech')
-        if entering and state.mode == 'game_menu' and state.audio_open:
-            state.scene_menu_phase = 'invite'
-            effects.extend([{'type':'capture_open'}, {'type':'speak','phrase_id':'PHRASE_019'}])
         if (state.audio_open and getattr(self,'menu_voice_capable',False)
-                and state.scene_menu_phase != 'invite'
-                and (state.mode not in state.scene_menu_seen or reason in {'scene_menu_page','scene_menu_refresh'})
-                and (entering or changed or reason in {'voice_open_activity','typed_menu_after_handset','scene_menu_page','scene_menu_refresh','personal_story_failure_finished','panel_audio_enabled'})
-                and not any(e.get('type') == 'speak' for e in effects)):
-            state.scene_menu_seen.append(state.mode) if state.mode not in state.scene_menu_seen else None
-            state.scene_menu_phase = 'narrating'
-            effects.extend([{'type':'capture_open' if state.mode in {'game_menu','fixed_story_menu'} else 'capture_close'}, {'type':'narrate_scene_menu',
-                'content_id':SCENE_AUDIO[state.mode], 'scene':state.mode}])
+                and not any(e.get('type') in {'speak', 'play_asset', 'play_fixed_story', 'resume_fixed_story',
+                    'play_placeholder', 'story_audio_resume', 'speak_dynamic', 'support_question', 'support_response',
+                    'play_private_welcome', 'typed_info_request', 'play_personal_story', 'narrate_scene_menu',
+                    'game_prompt', 'dialogue_prompt'} for e in effects)
+                and (entering or changed or reason in {'voice_open_activity','typed_menu_after_handset','scene_menu_page','scene_menu_refresh','personal_story_failure_finished','panel_audio_enabled'})):
+            narrate = changed or reason in {'scene_menu_page', 'scene_menu_refresh'}
+            if narrate and state.mode not in state.scene_menu_seen:
+                state.scene_menu_seen.append(state.mode)
+            state.scene_menu_phase = 'narrating' if narrate else 'orienting'
+            effects.extend([{'type':'capture_open' if state.mode in {'game_menu','fixed_story_menu'} else 'capture_close'},
+                {'type':'narrate_scene_menu', 'content_id':SCENE_AUDIO[state.mode], 'scene':state.mode}
+                if narrate else section_prompt(state.mode)])
         return effects
 
     def _scene_menu_button(self,state,event):
@@ -109,7 +132,7 @@ class SceneMenuMixin:
         if button in state.scene_menu_held:
             return self._decision(state, [], 'scene_menu_release_required')
         state.scene_menu_held.append(button)
-        if state.scene_menu_phase in {'invite','narrating','repeat_prompt','repeat_listen'}:
+        if state.scene_menu_phase in {'orienting','invite','narrating','repeat_prompt','repeat_listen'}:
             page = self._menu_page(state)
             action = page.action_for(button)
             stable_back = (action == ('back', None) and state.scene_menu_descriptor.get('scene') == state.mode
@@ -141,6 +164,27 @@ class SceneMenuMixin:
 
     def _scene_menu_audio(self,state,event,response_id):
         if state.mode not in SCENE_AUDIO:return None
+        if response_id in SECTION_PCM_MODES:
+            if (state.mode not in SECTION_PCM_MODES[response_id] or state.scene_menu_phase != 'orienting'
+                    or state.active_audio_id != response_id or not state.playback_lease
+                    or event.payload.get('playback_lease') != state.playback_lease):
+                return self._decision(state, [], 'scene_menu_stale_audio')
+            state.state_version += 1
+            state.scene_menu_phase = 'ready'
+            state.audio_status = 'failed' if event.event_type == 'AudioFailed' else 'finished'
+            if event.event_type == 'AudioFailed':
+                state.scene_menu_answers[state.mode] = 'failed'
+            elif state.mode not in state.scene_menu_seen and self._menu_page(state).items:
+                # First discovery works without voice; later entries stay short.
+                state.scene_menu_seen.append(state.mode)
+                state.scene_menu_answers[state.mode] = 'discovered'
+                state.scene_menu_phase = 'narrating'
+                return self._decision(state, [{'type':'capture_close'},
+                    {'type':'narrate_scene_menu', 'content_id':SCENE_AUDIO[state.mode], 'scene':state.mode}],
+                    'scene_menu_discovery', clear_audio=True)
+            return self._decision(state, [{'type':'capture_open'}] if state.interaction_open else [],
+                'scene_menu_orientation_failed' if event.event_type == 'AudioFailed' else 'scene_menu_orientation_finished',
+                clear_audio=True)
         if response_id == CATALOGUE_CLARIFY:
             if (state.mode not in {'game_menu','fixed_story_menu'}
                     or state.active_audio_id != response_id or not state.playback_lease
@@ -159,6 +203,10 @@ class SceneMenuMixin:
             return self._decision(state,[],'scene_menu_stale_audio')
         state.state_version+=1
         if event.event_type=='AudioFailed':
+            if (state.scene_menu_phase == 'narrating' and state.scene_menu_answers.get(state.mode) == 'discovered'
+                    and state.mode in state.scene_menu_seen):
+                # Retry failed first discovery on reentry; intentional skips stay suppressed.
+                state.scene_menu_seen.remove(state.mode)
             state.scene_menu_phase='ready'
             state.scene_menu_answers[state.mode]='failed'
             state.audio_status='failed'
@@ -173,6 +221,8 @@ class SceneMenuMixin:
                 'game_menu_invitation_finished',clear_audio=True)
         if state.scene_menu_phase=='narrating':
             state.scene_menu_refresh_required=False
+            if state.scene_menu_answers.get(state.mode) == 'discovered':
+                state.scene_menu_answers[state.mode] = 'skipped'
         if state.scene_menu_phase=='narrating' and state.mode not in state.scene_menu_answers:
             state.scene_menu_phase='repeat_prompt'
             return self._decision(state,[{'type':'speak','phrase_id':'PHRASE_009'}],'scene_menu_repeat_question')
@@ -185,6 +235,42 @@ class SceneMenuMixin:
 
     def _scene_menu_answer(self,state,intent,text,verified,admitted_descriptor=None):
         if state.mode not in SCENE_AUDIO:return None
+        if verified and intent == 'menu_back':
+            return self._activity_back(state, 'scene_menu_back_by_voice')
+        if verified and intent == 'menu_repeat':
+            if state.mode not in state.scene_menu_seen:
+                state.scene_menu_seen.append(state.mode)
+            state.scene_menu_answers[state.mode] = 'yes'
+            state.scene_menu_phase = 'narrating'
+            state.state_version += 1
+            return self._decision(state, [{'type':'audio_stop'}, {'type':'capture_close'},
+                {'type':'narrate_scene_menu', 'content_id':SCENE_AUDIO[state.mode], 'scene':state.mode}],
+                'scene_menu_repeat_yes', clear_audio=True)
+        if verified and (intent == 'menu_next' or str(intent).startswith('menu_select_')):
+            page = self._menu_page(state)
+            if (state.scene_menu_descriptor != page.as_dict()
+                    or admitted_descriptor != state.scene_menu_descriptor):
+                return self._decision(state, [], 'scene_menu_choice_stale')
+            if intent == 'menu_next':
+                if page.page_count <= 1:
+                    return self._decision(state, [], 'scene_menu_no_next_page')
+                state.scene_menu_pages[state.mode] = (page.page + 1) % page.page_count
+                state.state_version += 1
+                return self._decision(state, [{'type':'audio_stop'}], 'scene_menu_page', clear_audio=True)
+            match = re.fullmatch(r'menu_select_([1-5])', str(intent))
+            action = page.action_for(int(match[1])) if match else None
+            if action and action[0] == 'select' and not state.scene_menu_refresh_required:
+                state.scene_menu_answers[state.mode] = 'skipped'
+                state.scene_menu_phase = 'ready'
+                if state.mode == 'game_menu':
+                    return self._start_game(state, action[1], self.monotonic_now())
+                if state.mode == 'fixed_story_menu':
+                    return self._start_fixed_story(state, action[1])
+                if state.mode == 'personal_story_theme' and getattr(self, 'personal_story_capable', False):
+                    return self._request_personal_story(state, action[1])
+                if state.mode == 'schedule_weather':
+                    state.state_version += 1
+                    return self._decision(state, [self._information_effect(state, action[1])], 'typed_info_requested')
         if state.mode in {'game_menu','fixed_story_menu'} and verified and not state.scene_menu_refresh_required:
             from .menu_content import catalogue_choice
             from .game_engine import IMMERSIVE_GAME_SPECS

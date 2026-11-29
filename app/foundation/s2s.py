@@ -586,6 +586,7 @@ class ConversationContext:
     # Application-owned verified catalogue snapshot, never extracted from model data.
     verified_story_ids: tuple[str, ...] = ()
     initiative: DialogueInitiative | None = field(default=None, repr=False)
+    authored_story_available: bool = False
 
 
 def dialogue_exit_requested(text):
@@ -598,6 +599,7 @@ def dialogue_exit_requested(text):
     return bool(re.fullmatch(
         r"(?:пока|до свидания|стоп|хватит(?: разговаривать| беседовать)?|"
         r"(?:давай )?(?:закончим|закончи)(?: разговор| беседу)?|"
+        r"назад|вернись назад|(?:я )?хочу выйти(?: из разговора)?|"
         r"(?:вернись|верни меня|вернемся|давай вернемся|хочу вернуться|я хочу вернуться) в (?:главное )?меню|"
         r"(?:хочу |я хочу )?в (?:главное )?меню)", value))
 
@@ -616,6 +618,7 @@ class DialogueResponseContract:
     speech_only: bool = False
     allow_return: bool = True
     initiatives: bool = False
+    authored_stories: bool = False
 
     @classmethod
     def from_context(cls, context):
@@ -625,7 +628,8 @@ class DialogueResponseContract:
         catalogue = context.node_id == "bear_dialogue"
         return cls(policy.max_words, policy.band == "1-3", catalogue,
                    tuple(key for key in context.verified_story_ids if key in STORY_TITLES) if catalogue else (),
-                   initiatives=catalogue and not getattr(context, "_game_id", None))
+                   initiatives=catalogue and not getattr(context, "_game_id", None),
+                   authored_stories=catalogue and getattr(context, "authored_story_available", False) is True)
 
     @property
     def text_pattern(self):
@@ -664,7 +668,8 @@ class DialogueResponseContract:
             return {"oneOf": branches[:1] + ([initiative_branch] if initiative_branch else [])}
         if self.catalogue:
             branches += [branch("offer_game", game_id=enum(spec.game_id for spec in IMMERSIVE_GAME_SPECS)),
-                         branch("open_catalog", catalog=enum(("games","stories"))),
+                         branch("open_catalog", catalog=enum(("games", "stories", "new_stories")
+                                if self.authored_stories else ("games", "stories"))),
                          branch("request_information", kind=enum(("date","weather","what_next","where_now","card_doctors")))]
             if self.story_ids:
                 branches.append(branch("play_story", story_id=enum(self.story_ids)))
@@ -1118,7 +1123,7 @@ class ResponseTagParser:
                     from .menu_content import STORY_TITLES
                     field, allowed = {
                         "offer_game": ("game_id", {spec.game_id for spec in IMMERSIVE_GAME_SPECS}),
-                        "open_catalog": ("catalog", {"games", "stories"}),
+                        "open_catalog": ("catalog", {"games", "stories", "new_stories"}),
                         "play_story": ("story_id", set(STORY_TITLES)),
                         "request_information": ("kind", {"date", "weather", "what_next", "where_now", 'card_doctors'}),
                     }[action]
@@ -4052,6 +4057,10 @@ class BoundedConversationEngine:
             if not return_allowed:
                 output_format = output_format.replace('or type=say_return with text/target only when the scenario requires it. ',
                     'with no return action. The application owns navigation; continue the current conversation without a goodbye or menu segue. ')
+        if response_contract.authored_stories:
+            output_format += (" The available new_stories catalogue opens the local new-story chooser. "
+                "Use open_catalog/new_stories for an explicit request to compose or choose a new story; "
+                "stories remains the verified recorded-story catalogue. Opening a chooser does not mean a story has played. ")
         if response_contract.initiatives:
             output_format += (" INITIATIVE_FORM: say_initiative has text/kind/target/phase/answer. "
                 "Kinds riddle,joke,wordplay execute inline, target equals kind; game/story target is an actual current catalogue ID or games/stories. "
@@ -4338,7 +4347,7 @@ class BoundedConversationEngine:
                         raise ValueError("game_offer_mixed_or_out_of_context")
                     if activity_rejected or any(action.value in {"offer_game", "open_catalog", "play_story", "request_information"} for action in actions):
                         raise ValueError("game_offer_mixed_actions")
-                    target = activity_target(item)
+                    target = activity_target(item, context)
                     if item.value in {"offer_game", "open_catalog", "play_story"} and target is None:
                         activity_rejected = True
                         return

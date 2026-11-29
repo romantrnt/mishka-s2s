@@ -43,6 +43,30 @@ def _choice_text(text):
     return value
 
 
+_SLOT_WORDS = {'один':1, 'первый':1, 'первую':1, 'два':2, 'второй':2, 'вторую':2,
+               'три':3, 'третий':3, 'третью':3, 'четыре':4, 'четвертый':4, 'четвертую':4,
+               'пять':5, 'пятый':5, 'пятую':5}
+_CHOICE_PREFIX = r'(?:(?:мишка|пожалуйста)[, ]+)*(?:(?:я )?(?:хочу|бы хотел[а]?|хотел[а]? бы|хотелось бы) )?(?:можно (?:мне )?)?(?:(?:послушать|послушаем|слушать|включи|включить|поставь|расскажи|запусти|выбери|выбрать|давай(?: сыграем| поиграем| послушаем)?|сыграем|поиграем|поиграть) )?(?:мне )?(?:сказку |историю )?'
+
+
+def catalogue_slot(text, descriptor):
+    """A full numeric choice names an actual item on the admitted page."""
+    if not isinstance(descriptor, Mapping) or any(mark in str(text or '') for mark in ('"', "'", '«', '»', '“', '”', '‘', '’', '`')):
+        return None
+    value = _choice_text(text)
+    slot = re.fullmatch(_CHOICE_PREFIX + r'(?:кнопк[ау]|вариант|номер)?\s*([1-5]|' + '|'.join(_SLOT_WORDS) + r')(?:,? пожалуйста)?', value)
+    if not slot:
+        return None
+    number = int(slot[1]) if slot[1].isdigit() else _SLOT_WORDS[slot[1]]
+    items = descriptor.get('items')
+    buttons = descriptor.get('buttons')
+    if (not isinstance(items, (list, tuple))
+            or (buttons is not None and (not isinstance(buttons, (list, tuple)) or number not in buttons))):
+        return None
+    return number if any(isinstance(item, Mapping) and type(item.get('slot')) is int
+                         and item['slot'] == number for item in items) else None
+
+
 def catalogue_items(scene, band, *, stories=None, game_specs=()):
     if scene == 'fixed_story_menu':
         return _story_items(stories, normalized_age_band(band))
@@ -56,14 +80,11 @@ def catalogue_choice(text, scene, band, *, stories=None, game_specs=(), descript
     value = _choice_text(text)
     if re.search(r'\b(?:не|нет|или|вместо|наверное|может|передумал|передумала)\b', value):
         return None
-    slots = {'один':1, 'первый':1, 'первую':1, 'два':2, 'второй':2, 'вторую':2,
-             'три':3, 'третий':3, 'третью':3, 'четыре':4, 'четвертый':4, 'четвертую':4,
-             'пять':5, 'пятый':5, 'пятую':5}
-    prefix = r'(?:(?:мишка|пожалуйста)[, ]+)*(?:(?:я )?(?:хочу|бы хотел[а]?|хотел[а]? бы|хотелось бы) )?(?:можно (?:мне )?)?(?:(?:послушать|послушаем|слушать|включи|включить|поставь|расскажи|запусти|давай(?: сыграем| поиграем| послушаем)?|сыграем|поиграем|поиграть) )?(?:мне )?(?:сказку |историю )?'
-    slot = re.fullmatch(prefix+r'(?:кнопк[ау]|вариант|номер)?\s*([1-5]|'+'|'.join(slots)+r')(?:,? пожалуйста)?', value)
-    if slot and descriptor:
-        number = int(slot[1]) if slot[1].isdigit() else slots[slot[1]]
-        return next((item['id'] for item in descriptor.get('items', ()) if item.get('slot') == number), None)
+    prefix = _CHOICE_PREFIX
+    number = catalogue_slot(text, descriptor)
+    if number is not None:
+        return next((item.get('id') for item in descriptor.get('items', ())
+                     if isinstance(item, Mapping) and type(item.get('slot')) is int and item['slot'] == number), None)
     matches = []
     choices = catalogue_items(scene, band, stories=stories, game_specs=game_specs)
     if scene == 'personal_story_theme' and descriptor:

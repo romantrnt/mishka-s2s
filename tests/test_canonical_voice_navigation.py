@@ -1,0 +1,365 @@
+"""Real application ingress for contextual voice navigation and private receipts."""
+import copy
+from types import SimpleNamespace
+
+import pytest
+
+from app.foundation.activity_requests import ActivityRequestGate, activity_request_matches
+from app.foundation.canonical_contract import CanonicalEvent, CanonicalRuntime, CanonicalState
+from app.foundation.s2s import ParsedOutput
+from test_contextual_game_flow import Harness, ApprovedActivityRequests
+from test_conversation_catalogue_gateway import quick_public_audio
+from story_catalogue_fixtures import tiny_stories
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text,mode', [('Игры', 'game_menu'), ('Сказки', 'fixed_story_menu'),
+    ('Новые истории', 'personal_story_theme'), ('Давай поболтаем', 'bear_dialogue'), ('Мой день', 'schedule_weather')])
+async def test_root_current_voice_opens_the_same_canonical_sections(tmp_path, text, mode):
+    h = Harness(mode='root_menu')
+    quick_public_audio(h)
+    h.app.canonical_runtime.stories = tiny_stories(tmp_path)
+    try:
+        result = await h.send('SpeechReceived', text=text)
+        assert h.state.mode == mode and result['reason'] == 'voice_open_activity'
+        assert not h.model.calls and h.state.handset == 'up'
+        assert h.state.active_audio_id == {
+            'game_menu': 'SECTION_GAME', 'fixed_story_menu': 'SECTION_FIXED_STORY',
+            'personal_story_theme': 'SECTION_STORY_THEMES', 'bear_dialogue': 'DIALOGUE_INTRO',
+            'schedule_weather': 'SECTION_DAY'}[mode]
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('terminal', ['AudioCompleted', 'AudioFailed'])
+async def test_root_full_repeat_and_section_completion_keep_one_current_listener(terminal):
+    h = Harness(mode='root_menu')
+    quick_public_audio(h)
+    try:
+        assert (await h.send('SpeechReceived', text='Что здесь можно?'))['reason'] == 'root_menu_repeated'
+        assert h.state.active_audio_id == 'PHRASE_008'
+        old = dict(h.app._active_audio[h.state.session_id])
+        await h.done()
+        assert h.state.mode == 'root_menu' and h.state.active_audio_id is None
+        assert (await h.send('SpeechReceived', text='Меню'))['reason'] == 'root_menu_announced'
+        current = dict(h.app._active_audio[h.state.session_id])
+        await h.send('AudioCompleted', {**old, 'response_id': old['content_id']})
+        assert h.app._active_audio[h.state.session_id] == current
+        await h.send(terminal, {**current, 'response_id': current['content_id']})
+        assert h.state.mode == 'root_menu' and h.state.active_audio_id is None
+        assert 'speech' in h.state.expected_inputs
+        if terminal == 'AudioFailed':
+            assert h.state.audio_status == 'failed'
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+async def test_recorded_story_receipt_requires_current_started_playback_and_stays_private(tmp_path):
+    h = Harness(mode='root_menu')
+    quick_public_audio(h)
+    h.app.canonical_runtime.stories = tiny_stories(tmp_path)
+    try:
+        await h.send('SpeechReceived', text='Сказки')
+        await h.send('SpeechReceived', text='Один')
+        assert h.state.mode == 'fixed_story_playing'
+        story = h.state.active_story_id
+        first = dict(h.app._active_audio[h.state.session_id])
+        await h.send('AudioStarted', {**first, 'response_id': story})
+        await h.done()
+        receipt = copy.deepcopy(h.state.dialogue_memory.last_story)
+        assert receipt['story_id'] == story and receipt['kind'] == 'recorded'
+        assert receipt['outcome'] == 'completed' and receipt['playback_started'] and receipt['playback_completed']
+        assert 'last_story' not in repr(h.state.snapshot())
+        # A terminal from the old story cannot rewrite the result or cancel a new one.
+        h.app.canonical_runtime._start_fixed_story(h.state, story)
+        owner = copy.deepcopy(h.state._story_memory_owner)
+        await h.send('AudioFailed', {**first, 'response_id': story})
+        assert h.state.dialogue_memory.last_story == receipt
+        assert h.state._story_memory_owner == owner
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_queued_story_is_not_recorded_as_heard(tmp_path):
+    h = Harness(mode='root_menu')
+    quick_public_audio(h)
+    h.app.canonical_runtime.stories = tiny_stories(tmp_path)
+    try:
+        await h.send('SpeechReceived', text='Сказки')
+        await h.send('SpeechReceived', text='Один')
+        await h.send('SpeechReceived', text='Останови сказку')
+        receipt = h.state.dialogue_memory.last_story
+        assert receipt['outcome'] == 'cancelled'
+        assert receipt['playback_started'] is False and receipt['playback_completed'] is False
+        await h.send('SpeechReceived', text='Позови взрослого')
+        assert h.state.mode == 'safety_stop' and h.state.dialogue_memory.last_story is None
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+async def test_observed_playback_before_pause_survives_the_announcement_lease(tmp_path):
+    h = Harness(mode='root_menu')
+    quick_public_audio(h)
+    h.app.canonical_runtime.stories = tiny_stories(tmp_path)
+    try:
+        await h.send('SpeechReceived', text='Сказки')
+        await h.send('SpeechReceived', text='Один')
+        story = h.state.active_story_id
+        lease = h.app._active_audio[h.state.session_id]
+        # The real browser/native lifecycle updates this marker directly;
+        # it need not send a separate canonical AudioStarted event.
+        assert h.app._mark_audio_effect_lifecycle(story, 'playing',
+            session_id=h.state.session_id, generation=lease['generation'],
+            playback_id=lease['playback_id'], playback_lease=lease['playback_lease'])
+        await h.send('SpeechReceived', text='Пауза')
+        assert h.state.mode == 'story_pause_announcement'
+        await h.done()
+        await h.send('SpeechReceived', text='Назад')
+        receipt = h.state.dialogue_memory.last_story
+        assert receipt['outcome'] == 'cancelled' and receipt['playback_started'] is True
+        assert receipt['playback_completed'] is False
+        assert 'current_lease_started' not in receipt
+    finally:
+        await h.close()
+
+
+def test_authored_pause_uses_the_same_confirmed_checkpoint_path():
+    runtime = CanonicalRuntime()
+    state = CanonicalState('authored', mode='personal_story_playing', handset='up',
+        active_story_id='PERSONAL_STORY', active_audio_id='PERSONAL_STORY', playback_lease='story')
+    runtime.sessions[state.session_id] = state
+    def send(kind, payload):
+        return runtime.handle(CanonicalEvent(kind, state.session_id,
+            state.last_sequence_by_source.get('test', 0) + 1, state.state_version, 'test', payload))
+    paused = send('VoiceIntentReady', {'intent': 'pause_story', 'safety_severity': 'none'})
+    assert state.mode == 'story_pause_announcement'
+    assert any(e['type'] == 'story_audio_pause' for e in paused['effects'])
+    send('StoryPositionUpdated', {'story_id': 'PERSONAL_STORY', 'offset_ms': 550})
+    send('AudioCompleted', {'response_id': 'PHRASE_062', 'playback_lease': state.playback_lease})
+    assert state.mode == 'story_paused'
+    send('VoiceIntentReady', {'intent': 'resume_story', 'safety_severity': 'none'})
+    assert state.mode == 'story_resume_announcement'
+    resumed = send('AudioCompleted', {'response_id': 'PHRASE_064', 'playback_lease': state.playback_lease})
+    assert state.mode == 'personal_story_playing'
+    assert any(e['type'] == 'play_personal_story' and e['checkpoint']['offset_ms'] == 550 for e in resumed['effects'])
+
+
+def test_navigation_epoch_is_private_changes_only_on_actual_scene_changes():
+    runtime = CanonicalRuntime()
+    state = CanonicalState('epoch', mode='root_menu', handset='up')
+    runtime._decision(state, [], 'ignored')
+    assert getattr(state, '_navigation_epoch', 0) == 0 and state.active_audio_id is None
+    state.mode = 'game_menu'
+    runtime._decision(state, [], 'entered')
+    epoch = state._navigation_epoch
+    runtime._decision(state, [], 'ignored')
+    assert state._navigation_epoch == epoch
+    state.mode = 'root_menu'
+    runtime._decision(state, [], 'back')
+    assert state._navigation_epoch == epoch + 1 and state.active_audio_id == 'SECTION_ROOT'
+    assert '_navigation_epoch' not in repr(state.snapshot())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('available,text,allowed', [(False, 'Хочу новую сказку', False),
+    (True, 'Мне нравятся новые истории', False), (True, 'Мама сказала: «Хочу новую сказку»', False),
+    (True, 'Хочу новую сказку', True)])
+async def test_authored_catalogue_requires_live_capability_and_current_request(available, text, allowed):
+    gate = ActivityRequestGate(ApprovedActivityRequests())
+    context = SimpleNamespace(authored_story_available=available)
+    action = ParsedOutput('action', 'open_catalog', {'catalog': 'new_stories'})
+    receipt = await gate.authorize(text, action, context)
+    assert (receipt is not None) is allowed
+    if receipt:
+        assert activity_request_matches(receipt, text, action, context)
+        context.authored_story_available = False
+        assert not activity_request_matches(receipt, text, action, context)
+
+
+@pytest.mark.asyncio
+async def test_real_validated_authored_catalogue_action_preserves_conversation_caller():
+    h = Harness('<say>Я слушаю тебя.</say>', '<action type="open_catalog" catalog="new_stories"/>')
+    quick_public_audio(h)
+    try:
+        await h.send('SpeechReceived', text='У меня есть кот')
+        caller = h.app.conversation_contexts[h.state.session_id]
+        history = list(caller.history)
+        result = await h.send('SpeechReceived', text='Хочу новую сказку')
+        assert len(h.model.calls) == 2 and result['reason'] == 'voice_open_activity'
+        assert h.state.mode == 'personal_story_theme' and h.state.activity_return_mode == 'bear_dialogue'
+        assert h.state.scene_menu_descriptor['items']
+        # Each accepted dialogue turn commits a copy; the caller to retain is
+        # the committed context that actually opened this nested activity.
+        caller = h.app._game_callers[h.state.session_id]['context']
+        assert caller.history[:len(history)] == history
+        await h.send('SpeechReceived', text='Назад')
+        assert h.state.mode == 'bear_dialogue' and h.state.active_audio_id == 'DIALOGUE_RETURN'
+        assert h.app.conversation_contexts[h.state.session_id] is caller
+        assert caller.history[:len(history)] == history
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+async def test_real_application_cannot_launch_authored_catalogue_without_audio_capability():
+    h = Harness('<action type="open_catalog" catalog="new_stories"/>')
+    quick_public_audio(h)
+    h.app.audio.private_pcm_supported = False
+    try:
+        await h.send('SpeechReceived', text='Хочу новую сказку')
+        assert h.state.mode == 'bear_dialogue' and not h.state.personal_story_selection
+        assert not h.app._personal_stories
+    finally:
+        await h.close()
+
+
+@pytest.mark.parametrize('intent,target,allowed', [
+    ('open_game_menu', 'game_menu', True), ('free_speech', 'game_menu', False),
+    ('open_bear_dialogue', 'bear_dialogue', True), ('open_fixed_story_menu', 'game_menu', False),
+])
+def test_graph_does_not_promote_an_ordinary_or_mismatched_root_intent(intent, target, allowed):
+    from app.scenarios.canonical_graph import _is_explicitly_allowed
+    assert _is_explicitly_allowed('root_menu', target, 'VoiceIntentReady', intent=intent) is allowed
+
+
+def test_root_return_does_not_queue_a_second_private_or_dynamic_audio_owner():
+    runtime = CanonicalRuntime()
+    state = CanonicalState('one-owner', mode='bear_dialogue', handset='up')
+    runtime._decision(state, [], 'first')
+    state.mode = 'root_menu'
+    effects = [{'type': 'speak_dynamic', 'text': 'Закончим.'}]
+    decision = runtime._decision(state, effects, 'back')
+    assert not any(e.get('content_id') == 'SECTION_ROOT' for e in decision['effects'])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('question', ['pain_or_discomfort', 'fear'])
+async def test_wellbeing_repeat_is_not_yes_or_a_request_for_emergency_help(question):
+    h = Harness(mode='root_menu')
+    quick_public_audio(h)
+    try:
+        await h.key(5)
+        assert h.state.mode == 'wellbeing_check'
+        if question == 'fear':
+            await h.send('SpeechReceived', text='Нет')
+        assert h.state.support_question_kind == question
+        result = await h.send('SpeechReceived', text='Повтори вопрос')
+        assert result['reason'] == 'wellbeing_repeat' and h.state.mode == 'wellbeing_check'
+        assert h.state.safety_severity == 'none'
+        assert any(e.get('type') == 'support_question' and e.get('question') == question for e in result['outputs'])
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text', ['Хочу спросить', 'Хочу рассказать'])
+async def test_root_voice_can_open_the_existing_fourth_button_mode(text):
+    h = Harness(mode='root_menu')
+    quick_public_audio(h)
+    try:
+        await h.send('SpeechReceived', text=text)
+        assert h.state.mode == 'support_intake' and h.state.safety_severity == 'none'
+        assert h.state.active_audio_id == 'DIALOGUE_INTRO'
+        assert not h.model.calls
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', ['personal_story_generating', 'personal_story_validating'])
+@pytest.mark.parametrize('caller', [None, 'bear_dialogue'])
+async def test_preparing_story_voice_cancels_without_needing_audio_or_a_button(mode, caller):
+    h = Harness(mode=mode)
+    quick_public_audio(h)
+    h.state.activity_return_mode = caller
+    try:
+        result = await h.send('SpeechReceived', text='Отмена')
+        assert h.state.mode == ('bear_dialogue' if caller else 'root_menu')
+        assert result['reason'] == 'personal_story_cancelled'
+        assert not h.model.calls
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+async def test_named_wellbeing_check_uses_the_existing_question_without_signalling_an_emergency():
+    h = Harness(mode='root_menu')
+    quick_public_audio(h)
+    try:
+        await h.send('SpeechReceived', text='Проверь моё самочувствие')
+        assert h.state.mode == 'wellbeing_check' and h.state.safety_severity == 'none'
+        assert h.state.support_question_kind == 'pain_or_discomfort'
+        assert 'button_1' in h.state.expected_inputs and not h.model.calls
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+async def test_current_authored_story_stop_crosses_the_real_application_graph():
+    h = Harness(mode='personal_story_playing')
+    quick_public_audio(h)
+    h.state.active_story_id = h.state.active_audio_id = 'PERSONAL_STORY'
+    h.state.playback_lease = 'authored-current'
+    try:
+        await h.send('SpeechReceived', text='Останови сказку')
+        assert h.state.mode == 'root_menu' and h.state.active_story_id is None
+        assert not h.model.calls
+    finally:
+        await h.close()
+
+
+def test_a_lone_story_experience_is_private_context_and_is_scrubbed():
+    runtime = CanonicalRuntime(optional_identity=True)
+    state = CanonicalState('story-only', mode='root_menu', handset='up')
+    state.dialogue_memory.last_story = {'story_id': 'fixed_aibolit_v1', 'outcome': 'completed'}
+    runtime.sessions[state.session_id] = state
+    result = runtime.handle(CanonicalEvent('ClientProfileCleared', state.session_id,
+        1, 0, 'max', {'reason_code': 'reset'}, 'clear-story-only'), identity_event_authorized=True)
+    assert result['reason'] != 'profile_already_clear'
+    assert state.dialogue_memory.last_story is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text', ['Не выбирай один', 'Мама сказала: «один»', 'Один или другой ответ'])
+async def test_nonanswer_speech_cannot_score_or_consume_a_quiz_attempt(text):
+    from app.foundation.game_engine import start, finish_prompt
+    h = Harness(mode='game_active')
+    h.state.active_game_id = 'quiz'
+    h.state.game_engine_state = finish_prompt(start('quiz', age_band=h.state.age_band,
+        seed=1, now=h.clock, sequence=0, selection_button=2, immersive=True), h.clock).state
+    h.state.game_audio_stage = 'playing'
+    h.state.expected_inputs = ['speech', 'handset_down']
+    try:
+        assert h.state.mode == 'game_active' and h.state.game_audio_stage == 'playing'
+        before = h.state.game_engine_state
+        result = await h.send('SpeechReceived', text=text)
+        assert result['reason'] == 'game_voice_ignored'
+        assert h.state.game_engine_state == before
+    finally:
+        await h.close()
+
+
+@pytest.mark.parametrize('text', ['2', 'Два', 'Ответ: два', 'Я выбираю второй вариант'])
+def test_explicit_quiz_number_keeps_button_meaning_when_option_labels_are_numbers(text):
+    from dataclasses import replace
+    from app.foundation.game_engine import start
+    engine = start('quiz', age_band='5-7', seed=1, now=1., sequence=0,
+                   selection_button=2, immersive=True)
+    challenge = replace(engine.deck[0], options=((1, '2'), (2, '4')), answer=1)
+    engine = replace(engine, deck=(challenge,))
+    assert CanonicalRuntime._match_game_voice_button(engine, text) == 2
+
+
+@pytest.mark.parametrize('text', ['Слон', 'Это слон', 'Мой ответ: слон'])
+def test_complete_quiz_option_label_remains_a_valid_spoken_answer(text):
+    from dataclasses import replace
+    from app.foundation.game_engine import start
+    engine = start('quiz', age_band='5-7', seed=1, now=1., sequence=0,
+                   selection_button=2, immersive=True)
+    challenge = replace(engine.deck[0], options=((1, 'Слон'), (2, 'Кот')), answer=1)
+    engine = replace(engine, deck=(challenge,))
+    assert CanonicalRuntime._match_game_voice_button(engine, text) == 1

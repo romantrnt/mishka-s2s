@@ -4,10 +4,10 @@ import asyncio
 from dataclasses import replace
 from .domain import PlaybackHandle
 from .private_welcome import valid_pcm
-from .scene_menus import MENU_PCM_MODES, CATALOGUE_CLARIFY, CATALOGUE_CLARIFY_TEXT
+from .scene_menus import MENU_PCM_MODES, SECTION_PCM_MODES, CATALOGUE_CLARIFY, CATALOGUE_CLARIFY_TEXT
 
 TYPED_AUDIO_IDS = frozenset({'TYPED_MENU','TYPED_DATE','TYPED_WEATHER','TYPED_WHAT_NEXT','TYPED_WHERE_NOW', 'TYPED_CARD_DOCTORS',
-    'DIALOGUE_INTRO', 'DIALOGUE_OFFER', 'DIALOGUE_RETURN', 'DIALOGUE_FINISH', 'NAME_BUTTON_HINT', 'NAME_CONFIRMATION', 'AGE_ACCEPTED', 'AGE_CLARIFY', 'STT_BUSY', 'ACTIVITY_UNAVAILABLE', 'INITIATIVE_OFFER', CATALOGUE_CLARIFY})
+    'DIALOGUE_INTRO', 'DIALOGUE_OFFER', 'DIALOGUE_RETURN', 'DIALOGUE_FINISH', 'NAME_BUTTON_HINT', 'NAME_CONFIRMATION', 'AGE_ACCEPTED', 'AGE_CLARIFY', 'STT_BUSY', 'ACTIVITY_UNAVAILABLE', 'INITIATIVE_OFFER', CATALOGUE_CLARIFY}) | frozenset(SECTION_PCM_MODES)
 PRIVATE_TYPED_AUDIO_IDS = frozenset({'TYPED_WHAT_NEXT','TYPED_WHERE_NOW', 'TYPED_CARD_DOCTORS'})
 MENU_AUDIO_IDS = frozenset(MENU_PCM_MODES)
 _PUBLIC_DIALOGUE_INTRO = 'Давай поговорим. Чтобы вернуться в меню, нажми семь.'
@@ -284,6 +284,7 @@ class OwnedSpeechMixin:
             render_tts, render_convert = tts, convert
             validation_text = text
             page = key = cache = None
+            section_current = None
             if effect.get('content_id') in MENU_AUDIO_IDS:
                 from .public_menu_audio import PublicMenuAudioCache, current_menu_page
                 page = current_menu_page(self, session_id, text)
@@ -306,6 +307,23 @@ class OwnedSpeechMixin:
                 if isinstance(candidate, PublicMenuAudioCache):
                     cache = candidate
                     key = cache.key(self, page, text)
+            elif effect.get('content_id') in SECTION_PCM_MODES:
+                from .public_menu_audio import PublicMenuAudioCache, current_section_cue, providers
+                section_current = lambda: current_section_cue(self, session_id, effect['content_id'],
+                    text, effect.get('playback_lease'))
+                if not section_current():
+                    return None
+                validation = await engine.response_validator.validate_trusted(text)
+                if not section_current():
+                    return None
+                render_tts, render_voice = providers(self)
+                render_convert = getattr(render_voice, 'convert_private', None)
+                if not callable(render_convert):
+                    return None
+                candidate = getattr(self, '_public_menu_audio_cache', None)
+                if isinstance(candidate, PublicMenuAudioCache):
+                    cache = candidate
+                    key = cache.section_key(self, effect['content_id'], text)
             elif effect.get('content_id') == CATALOGUE_CLARIFY:
                 state = self.canonical_runtime.sessions.get(session_id)
                 if (cancelled() or self._catalogue_voice_scope(session_id) is None
@@ -342,12 +360,15 @@ class OwnedSpeechMixin:
             if cancelled() or not valid_pcm(audio):return None
             audio = await render_convert(audio, cancelled)
             if cancelled() or not valid_pcm(audio):return None
+            if section_current is not None and not section_current():
+                return None
             if cache is not None:
                 # A cancellation-resistant provider cannot populate a menu
                 # after a timeout, remapping or revoked semantic owner.
                 if (asyncio.current_task().cancelling()
-                        or current_menu_page(self, session_id, text) != page
-                        or cache.key(self, page, text) != key):
+                        or (section_current is None and current_menu_page(self, session_id, text) != page)
+                        or (cache.section_key(self, effect['content_id'], text) if section_current is not None
+                            else cache.key(self, page, text)) != key):
                     return None
                 cache.put(key, audio)
             return audio

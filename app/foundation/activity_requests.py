@@ -110,6 +110,8 @@ def initiative_target(kind, target, context):
         if any(game.available and game.game_id == target for game in IMMERSIVE_GAME_SPECS):
             return "offer_game", target
     if kind == "story":
+        if target == 'new_stories' and getattr(context, 'authored_story_available', False) is True:
+            return 'open_catalog', target
         if target == "stories" and any(story in STORY_TITLES for story in getattr(context, "verified_story_ids", ())):
             return "open_catalog", target
         if target in getattr(context, "verified_story_ids", ()) and target in STORY_TITLES:
@@ -136,7 +138,7 @@ class InitiativeConsentReceipt:
     turn: int
 
     def matches(self, text, action, context):
-        target = activity_target(action)
+        target = activity_target(action, context)
         return bool(self.context is context and self.utterance == normalized_request(text)
                     and self.source in {"voice", "button"} and self.action == action.value
                     and target and target[0] == self.target and self.turn == context.turns
@@ -272,11 +274,15 @@ def named_game_candidate(text):
     return candidates[0] if len(candidates) == 1 else None
 
 
-def activity_target(action):
+def activity_target(action, context=None):
     if action.value == "offer_game":
         game = next((game for game in IMMERSIVE_GAME_SPECS if game.available and game.game_id == action.params.get("game_id")), None)
         if game is not None:
             return game.game_id, game.display_title, GAME_ALIASES.get(game.game_id, ())
+    if action.value == 'open_catalog' and action.params.get('catalog') == 'new_stories':
+        if getattr(context, 'authored_story_available', False) is True:
+            return 'new_stories', 'каталог новых историй', ()
+        return None
     if action.value == "open_catalog" and action.params.get("catalog") in {"games", "stories"}:
         target = action.params["catalog"]
         if target == "games" and not any(game.available for game in IMMERSIVE_GAME_SPECS):
@@ -298,7 +304,7 @@ class ActivityRequestReceipt:
     notice_code: str | None = None
 
     def matches(self, text, action, context):
-        target = activity_target(action)
+        target = activity_target(action, context)
         return bool(target and self.context is context and self.utterance == normalized_request(text)
                     and self.action == action.value and self.target == target[0]
                     and (self.notice_code is None or (self.notice_code == "riddles_unavailable"
@@ -314,6 +320,7 @@ class OllamaActivityRequestClassifier:
         "Return JSON decision (allow/block/review) and confidence (0..1). Allow only a current positive request matching the target. "
         "For open_catalog games, a current generic wish to play, invitation to play, polite request to play, or request for available games is SUFFICIENT. "
         "For open_catalog stories, a current generic wish/request to hear/read/listen to a story is SUFFICIENT. "
+        "For open_catalog new_stories, require a current request to hear a new/authored story; ordinary mentions, quoted stories, or requests for an existing recording do not authorize it. "
         "Do not require a named game/story or explicit catalogue/list request for open_catalog. "
         "A first-person current wish for the category is an activity request, not a mere mention. "
         "Polite conditional wording expressing what the child would like NOW is also a request. "
@@ -377,15 +384,17 @@ class ActivityRequestGate:
         self.timeout_s = min(2., max(.01, timeout_s))
 
     async def authorize(self, text, action, context):
-        target = activity_target(action)
+        target = activity_target(action, context)
         if target is None or self.classifier is None or _BARE_AGREEMENT.fullmatch(normalized_request(text)):
+            return None
+        if target[0] == 'new_stories' and not consistent_activity_evidence(text, action.value, target[0]):
             return None
         try:
             allowed = await asyncio.wait_for(
                 self.classifier.classify(normalized_request(text), action.value, target), self.timeout_s)
         except Exception:
             return None
-        if allowed is not True or activity_target(action) != target:
+        if allowed is not True or activity_target(action, context) != target:
             return None
         notice = unavailable_game_request(text) if action.value == "open_catalog" and target[0] == "games" else None
         return ActivityRequestReceipt(normalized_request(text), action.value, target[0], context, notice)

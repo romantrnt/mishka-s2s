@@ -2098,6 +2098,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
         game_confirmation_authorized = False
         catalogue_descriptor = None
         initiative_input_scope = None
+        information_followup = None
         weather_scope = _weather_scope
         if event.event_type == "SpeechReceived":
             if _speech_lifecycle_guard is not None and not _speech_lifecycle_guard():
@@ -2115,7 +2116,11 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                 initiative_input_scope = admitted_initiative_scope[2]
             admitted_offer = ((current.game_offer_id, current.game_offer_ready)
                               if current is not None and current.pending_game_offer else None)
-            parsed_intent = classify_intent(text)
+            admitted_mode = getattr(_speech_ingress_guard, "admitted_mode", current.mode if current is not None else None)
+            catalogue_descriptor = copy.deepcopy(getattr(_speech_ingress_guard, 'catalogue_descriptor',
+                current.scene_menu_descriptor if current is not None else None))
+            parsed_intent = classify_intent(text, mode=admitted_mode, descriptor=catalogue_descriptor)
+            admitted_information_followup = self._information_followup_kind(event.session_id, text)
             inline_initiative = getattr(self.conversation_contexts.get(event.session_id), "initiative", None)
             if (inline_initiative is not None and inline_initiative.kind in {"riddle", "joke", "wordplay"}
                     and inline_initiative.phase == "active"):
@@ -2131,8 +2136,6 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             revision = self._session_revisions.get(event.session_id, 0)
             admitted_game_scope = self._game_voice_scope(event.session_id)
             admitted_catalogue_scope = self._catalogue_voice_scope(event.session_id)
-            catalogue_descriptor = copy.deepcopy(getattr(_speech_ingress_guard, 'catalogue_descriptor',
-                current.scene_menu_descriptor if current is not None else None))
             game_check_owner = self._game_speech_check_owner(event.session_id)
             if game_check_owner is not None:
                 # Automatic hints cannot replace a child's admitted speech
@@ -2207,6 +2210,13 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             personal_welcome_answer_verified = (safety.verified and safety.severity == "none"
                 and not uncertain_stt and bool((transient_text or "").strip()))
             weather_scope = weather_request_scope(transient_text) if personal_welcome_answer_verified else None
+            if (personal_welcome_answer_verified and admitted_information_followup is not None
+                    and is_information_dialogue(current.mode, current.safety_severity)
+                    and not current.pending_game_offer and not current.pending_initiative
+                    and self._information_followup_kind(event.session_id, text) == admitted_information_followup):
+                information_followup = admitted_information_followup
+                if information_followup == "weather":
+                    weather_scope = self._current_information(event.session_id)["weather"].get("weather_scope")
             if (personal_welcome_answer_verified and reassurance and current.mode == "wellbeing_check"
                     and current.support_question_kind == wellbeing_question and current.safety_severity == "none"):
                 intent = "no"
@@ -2245,7 +2255,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                 return self._identity_result(event.session_id, "personal_story_checkpoint_pending")
         if (current is not None and current.mode == "personal_story_theme" and transient_text
                 and payload.get("safety_severity") == "none" and personal_welcome_answer_verified
-                and payload.get("intent") != "help_request"):
+                and payload.get("intent") != "help_request" and not str(payload.get("intent", "")).startswith("menu_")):
             from .menu_content import catalogue_choice
             payload["intent"] = catalogue_choice(transient_text, 'personal_story_theme', current.age_band,
                 descriptor=current.scene_menu_descriptor) or "unsupported_story_theme"
@@ -2301,7 +2311,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
            identity_context_present=self._has_private_identity_context(event.session_id),
            public_story_expiry=public_story,
            public_story_checkpoint_authorized=public_story_checkpoint_authorized,
-           game_timer_authorized=game_timer_authorized, interaction_idle_authorized=interaction_idle_authorized)
+           game_timer_authorized=game_timer_authorized, interaction_idle_authorized=interaction_idle_authorized,
+           **({"information_followup": information_followup} if information_followup is not None else {}))
         if decision["reason"] in {"welcome_started", "personal_welcome_started"}:
             self._choose_private_welcome(event.session_id)
         snapshot, effects = decision["state"], decision["effects"]
@@ -2426,6 +2437,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             event.session_id, event.event_type, previous_state,
             self.canonical_runtime.sessions.get(event.session_id),
             takes_ownership=takes_ownership, exhibition_reset=exhibition_reset,
+            event_payload=event.payload,
         )
         if (game_context is not None and previous_state is not None and next_owner is not None
                 and previous_state.mode in {"exhibition_name_capture", "exhibition_age_selection"}
@@ -3464,7 +3476,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                             if not ordinary_dialogue or exit_requested:
                                 fallback_reason = "dialogue_exit"
                         from .activity_requests import activity_target, activity_request_matches
-                        if any(activity_target(action) is None or not activity_request_matches(
+                        if any(activity_target(action, turn_context) is None or not activity_request_matches(
                                 getattr(turn, "activity_request", None), transient_text or "", action, turn_context)
                                for action in turn.actions if action.value in {"offer_game", "open_catalog", "play_story"}):
                             fallback_reason = "activity_request_unverified"
@@ -3706,7 +3718,6 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                         return stale_result()
                     audio = await self._render_typed_audio(event.session_id, info["text"], effect,
                                                           record.cancellation_token, audio_current)
-                    info = None  # Never put a private schedule/name in public effects or TTS cache.
                     if not audio_current():
                         return stale_result()
                     if audio is None:
@@ -3716,6 +3727,9 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                         if not audio_current():
                             return stale_result()
                     self._play_typed_audio(event.session_id, audio, effect, record.cancellation_token)
+                    self._remember_typed_information(event.session_id, tool_kind, transient_text, info,
+                        available=(tool_kind != "weather" or bool(info.get("source"))), weather_scope=request_scope)
+                    info = None  # Private values never enter public effects, history or model facts.
                     audio = None
                     _set_audio_effect_status(effect, asset_status="approved", queued=True,
                                              resolution="typed_information_audio_queued")
@@ -3730,6 +3744,10 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     ), dialogue_fallback_authorized=True)
                     if not still_current():
                         return stale_result()
+                    fallback_asset = self.voice_manifest.resolve("PHRASE_100" if tool_kind == "weather" else "PHRASE_101")
+                    self._remember_typed_information(event.session_id, tool_kind, transient_text,
+                        {"text": (fallback_asset or {}).get("transcript", "")}, available=False,
+                        weather_scope=weather_scope)
                     deferred_effects.extend(fallback.get("outputs") or [])
                     snapshot = state_owner.snapshot()
 
@@ -3995,6 +4013,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                 and not self._identity_scope_live(session_id, "personalize")):
             self._drop_dialogue_context(session_id)
         fresh = self._canonical_audio_context(session_id)
+        fresh.authored_story_available = bool(getattr(self.canonical_runtime, "personal_story_capable", False))
         if fresh.node_id == 'bear_dialogue':
             from .menu_content import catalogue_items
             import json
@@ -4002,6 +4021,10 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                                                stories=self.canonical_runtime.stories))
             fresh.verified_story_ids = tuple(story_id for story_id, _ in recordings)
             fresh.system_prompt += '\nAVAILABLE_FIXED_RECORDINGS_DATA=' + json.dumps(dict(recordings), ensure_ascii=False)
+            if fresh.authored_story_available:
+                authored = {item['id']: item['title'] for item in state.personal_story_selection
+                            if isinstance(item, dict) and isinstance(item.get('id'), str) and isinstance(item.get('title'), str)}
+                fresh.system_prompt += '\nAVAILABLE_AUTHORED_STORIES_DATA=' + json.dumps(authored, ensure_ascii=False)
         owner = (self._session_epochs.get(session_id, 0),
                  state.profile_ref if state is not None else None)
         if game_id:
@@ -4027,6 +4050,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             current.profile = fresh.profile
             current.system_prompt = fresh.system_prompt
             current.verified_story_ids = fresh.verified_story_ids
+            current.authored_story_available = fresh.authored_story_available
             current.allowed_topics = fresh.allowed_topics
             current.forbidden_topics = fresh.forbidden_topics
             if game_id == "word_game":
@@ -4053,7 +4077,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
         # canonical SpeechReceived event below.
         from .s2s import ConversationContext, ProfileContext
         state = self.canonical_runtime.sessions.get(session_id)
-        profile = self._canonical_profiles.get(session_id)
+        profile = (self._canonical_profiles.get(session_id)
+                   if state is not None and state.profile_status == "identified" else None)
         state_snapshot = state.snapshot() if state is not None else {"mode": "bear_dialogue", "handset": "up"}
         if self.optional_identity and state is not None and state.identity_request_id and not self._identity_scope_live(session_id, "personalize"):
             profile = None
@@ -4084,7 +4109,9 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     and state.dialogue_memory.status != "expired"
                     and (state.dialogue_memory.expires_at is None or self.now() < state.dialogue_memory.expires_at)):
                 state_snapshot["dialogue_memory"]["last_game"] = state.dialogue_memory.last_game
-        prompt = build_system_prompt(profile=private_profile or None, state=state_snapshot)
+                state_snapshot["dialogue_memory"]["last_story"] = getattr(state.dialogue_memory, "last_story", None)
+        prompt = build_system_prompt(profile=private_profile or None, state=state_snapshot,
+                                     approved_info=self._approved_information_facts(session_id))
         profile_context = ProfileContext.from_profile(private_profile or None)
         selected_age = trusted_canonical_age(state_snapshot)
         if selected_age is not None:
@@ -4103,7 +4130,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                           ("greetings", "clinic", "weather", "games", "stories", "feelings", "questions"))
         from .age_policy import POLICIES
         turn_limit = POLICIES.get(profile_context.age_band, POLICIES["3-5"]).dialogue_turn_limit
-        return ConversationContext(session_id, "canonical_product", node_id, allowed_topics, ("diagnosis", "medicine", "secret", "personal_data"), turn_limit, 120, 2, profile=profile_context, system_prompt=prompt)
+        return ConversationContext(session_id, "canonical_product", node_id, allowed_topics, ("diagnosis", "medicine", "secret", "personal_data"), turn_limit, 120, 2, profile=profile_context, system_prompt=prompt,
+                                   authored_story_available=bool(getattr(self.canonical_runtime, "personal_story_capable", False)))
 
     async def _canonical_stt_busy(self, session_id, sequence, *, ingress_guard=None, barge_in=False):
         # Capacity is a system result, never a fabricated transcript/classifier retry.
@@ -4208,6 +4236,9 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                 utterance_guard = _ingress_guard
                 pipeline._canonical_private_owner = (_ingress_guard
                     if state is not None and state.mode in {"personal_welcome_listen", "game_active", 'game_menu', 'fixed_story_menu',
+                                                           'root_menu', 'menu_ready', 'personal_story_theme', 'personal_story_playing',
+                                                           'personal_story_generating', 'personal_story_validating',
+                                                           'fixed_story_playing', 'story_speech_analysis', 'story_paused',
                                                            'exhibition_menu_repeat_listen', 'wellbeing_check',
                                                            'exhibition_name_capture', 'exhibition_age_selection', 'bear_dialogue'} else None)
         async def no_llm_turn(_text: str, _generation: int):
@@ -4308,12 +4339,37 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
         catalogue_scope = self._catalogue_voice_scope(session_id)
         conversation_scene = ((id(state), state.mode) if state is not None and state.mode in
                               {'bear_dialogue','support_intake','schedule_weather'} else None)
+        def root_scope(current):
+            mode = getattr(current, "mode", None)
+            return ((id(current), mode, getattr(current, "_navigation_epoch", 0))
+                    if mode in {"root_menu", "menu_ready"} else None)
+        def story_scope(current):
+            mode = getattr(current, "mode", None)
+            phase = ("playing" if mode in {"fixed_story_playing", "story_speech_analysis", "personal_story_playing"}
+                     else "paused" if mode == "story_paused" else None)
+            return ((id(current), current.active_story_id, current.playback_lease, phase,
+                     getattr(current, "_navigation_epoch", 0) if phase == "paused" else None)
+                    if phase else None)
+        def preparing_scope(current):
+            mode = getattr(current, "mode", None)
+            return ((id(current), mode, getattr(current, "_navigation_epoch", 0),
+                     getattr(self._personal_stories.get(session_id), "request_id", None))
+                    if mode in {"personal_story_generating", "personal_story_validating"} else None)
+        admitted_root, admitted_story = root_scope(state), story_scope(state)
+        admitted_preparing = preparing_scope(state)
+        def preparing_current():
+            current = preparing_scope(self.canonical_runtime.sessions.get(session_id))
+            return (current is not None and current[:3] == admitted_preparing[:3]
+                    and (admitted_preparing[3] is None or current[3] == admitted_preparing[3]))
         transport_guard = _ingress_guard
         initiative_scope = getattr(transport_guard, "initiative_scope", self._dialogue_initiative_scope(session_id))
         phase_guard = lambda: (transport_guard()
             and (conversation_scene is None or ((id(self.canonical_runtime.sessions.get(session_id)),
                 getattr(self.canonical_runtime.sessions.get(session_id), 'mode', None)) == conversation_scene))
             and (catalogue_scope is None or self._catalogue_voice_scope(session_id) == catalogue_scope)
+            and (admitted_root is None or root_scope(self.canonical_runtime.sessions.get(session_id)) == admitted_root)
+            and (admitted_story is None or story_scope(self.canonical_runtime.sessions.get(session_id)) == admitted_story)
+            and (admitted_preparing is None or preparing_current())
             and (not private_phase or (self.canonical_runtime.sessions.get(session_id) is state
                 and state.state_version == version))
             # A finished menu answer cannot become a new dialogue turn or
@@ -4331,6 +4387,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                 and self._game_speech_check_owner(session_id) == game_owner
                 and self._game_voice_scope(session_id) == game_scope)))
         phase_guard.lifecycle_current = getattr(transport_guard, "lifecycle_current", transport_guard)
+        phase_guard.admitted_mode = getattr(transport_guard, "admitted_mode", getattr(state, "mode", None))
         phase_guard.initiative_scope = initiative_scope
         if wellbeing_phase and state.safety_severity == 'none':
             phase_guard.wellbeing_question = wellbeing_question

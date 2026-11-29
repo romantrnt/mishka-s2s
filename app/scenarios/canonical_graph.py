@@ -57,7 +57,7 @@ MODEL_ACTION_POLICY: dict[str, Any] = {
     "return_to_scenario": {"targets": frozenset({"root_menu", "fixed_story_menu", "menu_ready"})},
     "offer_game": {"targets": frozenset(spec.game_id for spec in IMMERSIVE_GAME_SPECS),
                    "states": frozenset({"bear_dialogue"})},
-    "open_catalog": {"targets": frozenset({"games","stories"}), "states": frozenset({"bear_dialogue"})},
+    "open_catalog": {"targets": frozenset({"games","stories","new_stories"}), "states": frozenset({"bear_dialogue"})},
     "play_story": {"targets": frozenset({"fixed_aibolit_v1","fixed_squirrel_v1","fixed_lukomorye_v1","fixed_soft_paws_star_v1","fixed_neznayka_v1"}), "states": frozenset({"bear_dialogue"})},
     "request_information": {"targets": frozenset({"date","weather","what_next","where_now",'card_doctors'}), "states": frozenset({"bear_dialogue"})},
 }
@@ -102,11 +102,29 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
         return False
     if current == target:
         return True
+    if event_type == 'VoiceIntentReady' and safety_level == 'none':
+        root_targets = {
+            'open_game_menu': 'game_menu', 'open_fixed_story_menu': 'fixed_story_menu',
+            'open_personal_story_theme': 'personal_story_theme', 'open_bear_dialogue': 'bear_dialogue',
+            'open_support_intake': 'support_intake',
+            'open_wellbeing_check': 'wellbeing_check',
+            'open_schedule_weather': 'schedule_weather',
+        }
+        if current in {'root_menu', 'menu_ready'} and root_targets.get(intent) == target:
+            return True
+        if current == 'personal_story_playing':
+            if intent in {'pause', 'pause_story'} and target == 'story_pause_announcement':
+                return True
+            if intent in {'stop', 'stop_story', 'exit_story'} and target == 'root_menu':
+                return True
+        if (current in {'personal_story_generating', 'personal_story_validating'}
+                and intent in {'stop', 'stop_story', 'exit_story'} and target == 'root_menu'):
+            return True
     activity_modes = {"personal_story_theme", "personal_story_generating", "personal_story_validating", "personal_story_playing", "game_menu","game_active","fixed_story_menu","fixed_story_playing","story_speech_analysis",
                       "story_pause_announcement","story_paused","story_resume_announcement","fixed_story_choice_wave"}
     if target == 'bear_dialogue' and current in activity_modes:
         return event_type in {'ButtonPressed','ButtonReleased','ButtonLongHeld','VoiceIntentReady','DialogueFallback','AudioCompleted','AudioFailed'}
-    if current == 'bear_dialogue' and event_type == 'DialogueFallback' and target in {'game_menu','game_active','fixed_story_menu','fixed_story_playing'}:
+    if current == 'bear_dialogue' and event_type == 'DialogueFallback' and target in {'game_menu','game_active','fixed_story_menu','fixed_story_playing','personal_story_theme'}:
         return True
     if current in {'game_menu','fixed_story_menu'} and event_type == 'VoiceIntentReady':
         if safety_level == 'urgent' or intent == SAFETY_POLICY['help_intent']:

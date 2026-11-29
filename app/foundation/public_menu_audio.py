@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .menu_content import MenuPage, build_menu_page
 from .private_welcome import valid_pcm
-from .scene_menus import MENU_PCM_MODES
+from .scene_menus import MENU_PCM_MODES, SECTION_PCM_MODES, SECTION_TEXTS
 
 
 def providers(application):
@@ -67,6 +67,15 @@ def current_menu_page(application, session_id, text):
     return page
 
 
+def current_section_cue(application, session_id, content_id, text, playback_lease):
+    state = application.canonical_runtime.sessions.get(session_id)
+    return bool(state is not None and state.interaction_open
+        and state.mode in SECTION_PCM_MODES.get(content_id, ())
+        and state.active_audio_id == content_id and state.playback_lease
+        and playback_lease == state.playback_lease
+        and text == application.bounded_s2s.normalizer.normalize(SECTION_TEXTS[content_id]))
+
+
 class PublicMenuAudioCache:
     """Compact final PCM, with no stored child/session/playback identity."""
     def __init__(self, max_entries=32, max_bytes=64 * 1024 * 1024):
@@ -120,6 +129,15 @@ class PublicMenuAudioCache:
     def key(self, application, page, text):
         if not isinstance(page, MenuPage) or page.scene not in MENU_PCM_MODES.values():
             return None
+        return self._key(application, [text, page.as_dict()])
+
+    def section_key(self, application, content_id, text):
+        if (content_id not in SECTION_TEXTS
+                or text != application.bounded_s2s.normalizer.normalize(SECTION_TEXTS[content_id])):
+            return None
+        return self._key(application, [content_id, text])
+
+    def _key(self, application, descriptor):
         engine = application.bounded_s2s
         tts, voice = providers(application)
         identity = (tts, voice, engine.normalizer, engine.response_validator)
@@ -134,7 +152,7 @@ class PublicMenuAudioCache:
             self._source = identity, config
             self._provider_evidence = {id(provider): self._provider_evidence[id(provider)]
                                        for provider in (tts, voice)}
-        descriptor = json.dumps([text, page.as_dict()], sort_keys=True, ensure_ascii=False,
+        descriptor = json.dumps(descriptor, sort_keys=True, ensure_ascii=False,
                                 separators=(',', ':')).encode('utf-8')
         return self._generation, hashlib.sha256(descriptor).digest()
 

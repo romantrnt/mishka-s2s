@@ -1,6 +1,6 @@
 # MISHKA — Engineering Rules (Antigravity)
 
-- **Branch & Git safety**: Develop in `ag/mishka-*` branches. Publish reviewed work to `main` only with Roman's explicit authorization. Never force-push, rewrite history, or delete branches or existing tags. Never commit secrets, tokens, SSH keys, or real child data/audio.
+- **Branch & Git safety**: All further development uses the single branch `mishka-after-25-11`, as Roman requested on 2026-11-29. Reuse it for workers and later fixes; do not create additional feature branches. Publish to `main` only when Roman explicitly asks for that publication. Never force-push, rewrite history, or delete branches or existing tags. Never commit secrets, tokens, SSH keys, or real child data/audio.
 - **Runpod & Live Stand safety**: Never stop, recreate, or delete Runpod pod `fihihgl91rnwu4`. Do not deploy, restart the app, or run tests against the live stand while Roman is testing unless explicitly signaled.
 - **Max isolation**: Never modify external Max code or Max database. Treat Max profile JSON as an external contract.
 - **Voice & ASR stack**: The 2026-11-23 takeover preserves the working AG VoxCPM2 `555` primary with voice conversion OFF. The older Silero rule in recovery material is historical. Do not change the configured primary or add automatic Silero/RVC fallback. Preserve Whisper `large-v3-turbo`, `qwen3:14b` and mandatory input/output validation.
@@ -14,10 +14,16 @@
 - **Coordination**: One writer per overlapping file set. Independent QA/reviewer inspects actual diffs and edge-case scenarios, not author summaries.
 
 ## Canonical deployment
-- Current source checkout: `/home/khugardin/Documents/AG/Mishka-Voice-Parity`; develop in `ag/mishka-*`, integrate to `main` by ordinary push. Roman explicitly authorized the 2026-11-29 consolidation, cleanup, deployment and verification.
+- Current source checkout: `/home/khugardin/Documents/AG/Mishka-Voice-Parity`; development branch `mishka-after-25-11`. The completed consolidation was published to `main`; that does not authorize publishing later development there.
 - The only working server checkout is `/home/server/mishka` (WSL Ubuntu-24.04, user `server`). Launch with `./start.sh`; keep its `.venv`, models, data and private `.env` self-contained. Preserve one reversible external snapshot before switching; remove only proven obsolete project copies after acceptance. Never remove the sole copy of data or touch unrelated directories.
 - Root controls: 2 recorded stories, 3 local authored new stories, 4 tell-or-ask, 5 help. Keep recorded PHRASE_008, menu text, controls and timing aligned.
 - `start.sh` loads the same strict dotenv as the Python entrypoint before imports, respects explicit process overrides, checks single ownership/port, and never changes ALSA capture or gain.
 - Work against the connected old phone enclosure until Roman says otherwise. Do not assume a different board, firmware or pinout from historical profiles.
 - Local author-name library and synthetic integration profiles are allowed; visitor names/audio/UID/transcripts/secrets stay outside Git, logs and shared notes.
 - Operational INFO logs and the opt-in private session journal are separate. Keep `NO_VOICE_RECORDING=true` and journal disabled. Mandatory output safety/initiative validation must not be disabled as an optional quality check.
+
+## Current voice-navigation work
+- With the handset up, support contextual voice navigation, activity selection, pause/resume/exit alongside buttons. Ordinary conversation, quotes and negated requests must not become navigation commands.
+- Activities called from conversation return to that same conversation with bounded session memory and authorized available facts. Missing clinic, weather or schedule information stays missing.
+- Entry/return speech identifies the current section briefly; stale transition speech must not queue after a later navigation or hangup.
+- Pending decisions about button 7 and menu-number lighting are outside this task. Preserve their current behavior; do not treat historical implementations as permission to resolve those decisions.

@@ -54,21 +54,23 @@ async def test_ready_unknown_or_ambiguous_story_choice_gets_one_short_owned_clar
 
 
 @pytest.mark.asyncio
-async def test_ambiguous_choice_during_repeat_question_is_not_consent_to_repeat_whole_menu():
+async def test_ambiguous_choice_during_first_catalogue_is_not_consent_to_repeat_whole_menu():
     h = Harness(mode='root_menu')
     quick_public_audio(h)
     try:
         await h.key(2)
         await h.done()
-        await h.done()
-        assert h.state.scene_menu_phase == 'repeat_listen'
+        assert h.state.scene_menu_phase == 'narrating'
+        assert h.state.active_audio_id == 'MENU_FIXED_STORY'
         result = await h.send('SpeechReceived', text='Хочу Айболита или Телефон')
         assert result['reason'] == 'scene_menu_choice_clarification'
         assert h.state.active_audio_id == 'CATALOGUE_CLARIFY' and h.state.scene_menu_phase == 'ready'
         old = dict(h.app._active_audio[h.state.session_id])
         await h.key(7)
+        current = dict(h.app._active_audio[h.state.session_id])
         await h.send('AudioCompleted', {**old,'response_id':'CATALOGUE_CLARIFY'})
-        assert h.state.mode == 'root_menu' and h.state.active_audio_id is None
+        assert h.state.mode == 'root_menu' and h.state.active_audio_id == 'SECTION_ROOT'
+        assert h.app._active_audio[h.state.session_id] == current
     finally:
         await h.close()
 
@@ -90,20 +92,30 @@ async def test_complete_catalogue_decline_returns_to_saved_caller_without_clarif
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('answer,expected', [('Да, повтори пожалуйста', 'scene_menu_repeat_yes'),
-    ('Да, давай', 'scene_menu_repeat_yes'), ('Хочу ещё раз', 'scene_menu_repeat_yes'),
-    ('Нет, спасибо', 'scene_menu_repeat_no'), ('Нет, не надо', 'scene_menu_repeat_no'),
-    ('Нет, не нужно', 'scene_menu_repeat_no'), ('Нет, не повторяй', 'scene_menu_repeat_no'),
-    ('Да, нет, не надо, спасибо', 'scene_menu_repeat_no')])
-async def test_complete_repeat_answers_still_repeat_or_decline(answer, expected):
+@pytest.mark.parametrize('answer,repeat', [('Повтори меню', True),
+    ('Какие сказки?', True), ('Ещё раз', True), ('Повтори варианты, пожалуйста', True),
+    ('Да, давай', False), ('Нет, спасибо', False), ('Нет, не повторяй', False),
+    ('Мама сказала «повтори меню»', False)])
+async def test_ready_catalogue_repeats_only_for_a_current_explicit_request(answer, repeat):
     h = Harness(mode='root_menu')
     quick_public_audio(h)
     try:
         await h.key(2)
         await h.done()
         await h.done()
+        assert h.state.scene_menu_phase == 'ready' and h.state.active_audio_id is None
+        rendered = len(h.app.bounded_s2s.tts.texts)
         result = await h.send('SpeechReceived', text=answer)
-        assert result['reason'] == expected and not h.model.calls
+        assert not h.model.calls and h.state.mode == 'fixed_story_menu'
+        if repeat:
+            assert result['reason'] == 'scene_menu_repeat_yes'
+            assert h.state.active_audio_id == 'MENU_FIXED_STORY'
+            assert len(h.app.bounded_s2s.tts.texts) == rendered + 1
+        else:
+            assert h.state.active_audio_id in {None, 'CATALOGUE_CLARIFY'}
+            new_speech = h.app.bounded_s2s.tts.texts[rendered:]
+            assert len(new_speech) <= 1
+            assert not any(text == h.state.scene_menu_descriptor['spoken_text'] for text in new_speech)
     finally:
         await h.close()
 
@@ -503,13 +515,15 @@ async def test_vad_capture_and_semantic_owner_survive_only_catalogue_narration_b
         stand.application = h.app
         stand.active_session_id = h.state.session_id
         await h.key(2)
+        assert not stand._headless_audio_accepting()  # Section output cannot hear its own cue.
+        await h.done()  # SECTION -> full first catalogue; simulator can listen while it plays.
         assert stand._headless_audio_accepting()  # Actual source of simulator microphone.eligible.
         sid, capture = stand._headless_frame_owner()
         assert capture()
         h.app.s2s_audio.recognizer = MockSpeechRecognizer('Хочу Айболита', .99)
         h.seq += 1
         assert (await h.app.receive_audio_async(sid, SPEECH, h.seq, _ingress_guard=capture))['reason'] == 'collecting'
-        await h.done()  # MENU_FIXED_STORY -> repeat question, different revision/lease.
+        await h.done()  # MENU_FIXED_STORY -> ready, different revision/lease.
         assert capture() and stand._headless_audio_accepting()
         h.seq += 1
         result = await h.app.receive_audio_async(sid, SILENCE, h.seq, _ingress_guard=capture)

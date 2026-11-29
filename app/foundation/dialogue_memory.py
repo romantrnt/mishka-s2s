@@ -3,9 +3,124 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import re
+
+
+_INFORMATION_CAPABILITIES = {"date": None, "weather": None, "what_next": "schedule",
+                             "where_now": "schedule", "card_doctors": "personalize"}
+_PRIVATE_INFORMATION_LABELS = {"what_next": "следующем занятии", "where_now": "текущем занятии",
+                               "card_doctors": "врачах в карточке"}
 
 
 class DialogueMemoryMixin:
+    def _information_context(self, session_id):
+        current = self.conversation_contexts.get(session_id)
+        if current is not None and getattr(current, "_game_id", None) is None:
+            return current
+        caller = self._game_callers.get(session_id)
+        return caller["context"] if caller else None
+
+    def _information_owner(self, session_id):
+        state = self.canonical_runtime.sessions.get(session_id)
+        return (self._session_epochs.get(session_id, 0), getattr(state, "profile_ref", None),
+                getattr(state, "identity_request_id", None))
+
+    def _current_information(self, session_id):
+        context = self._information_context(session_id)
+        entries = getattr(context, "_approved_information", {})
+        owner, now = self._information_owner(session_id), self.monotonic_now()
+        state = self.canonical_runtime.sessions.get(session_id)
+        for kind, receipt in tuple(entries.items()):
+            capability = _INFORMATION_CAPABILITIES.get(kind)
+            if (kind not in _INFORMATION_CAPABILITIES or receipt["owner"] != owner
+                    or now >= receipt["expires_at"] or state is None or state.safety_severity != "none"
+                    or (capability and receipt["status"] == "available"
+                        and (state.profile_status != "identified" or not self._identity_scope_live(session_id, capability)))):
+                entries.pop(kind, None)
+        return entries
+
+    def _approved_information_facts(self, session_id):
+        state = self.canonical_runtime.sessions.get(session_id)
+        if state is None or not state.interaction_open or state.mode not in {"bear_dialogue", "support_intake"}:
+            return {}
+        return {kind: {key: value for key, value in receipt.items()
+                       if key in {"status", "text", "source", "question", "delivered", "private_values"}}
+                for kind, receipt in self._current_information(session_id).items()}
+
+    def _remember_typed_information(self, session_id, kind, question, info, *, available, weather_scope=None):
+        if kind not in _INFORMATION_CAPABILITIES:
+            return
+        state = self.canonical_runtime.sessions.get(session_id)
+        if state is None or not state.interaction_open or state.safety_severity != "none":
+            return
+        context = self._information_context(session_id)
+        if context is None:
+            context = self._bounded_dialogue_context(session_id)
+        entries = self._current_information(session_id)
+        text = info.get("text") if isinstance(info, dict) else None
+        source = info.get("source") if isinstance(info, dict) else None
+        receipt = {"owner": self._information_owner(session_id), "status": "available" if available else "unavailable",
+                   "expires_at": self.monotonic_now() + state.dialogue_memory.ttl_seconds,
+                   "delivered": False, "content_id": state.active_audio_id, "lease": state.playback_lease,
+                   "weather_scope": weather_scope}
+        if _INFORMATION_CAPABILITIES[kind]:
+            # Doctor/appointment values remain in the typed renderer, never in
+            # the general model's prompt or its conversational history.
+            receipt["private_values"] = "withheld"
+        else:
+            receipt["question"] = str(question or "")[:self.settings.max_input_chars]
+            if isinstance(text, str) and 0 < len(text) <= 1024:
+                receipt["text"] = text
+            elif available:
+                receipt["status"] = "unavailable"
+            if isinstance(source, str) and len(source) <= 120:
+                receipt["source"] = source
+        entries.pop(kind, None)
+        entries[kind] = receipt
+        context._approved_information = entries
+
+    def _finish_information_delivery(self, session_id, event_type, previous_state, state, payload):
+        context = self._information_context(session_id)
+        for kind, receipt in self._current_information(session_id).items():
+            lease = receipt.get("lease")
+            if not lease:
+                continue
+            if (event_type == "AudioCompleted" and previous_state is not None
+                    and previous_state.playback_lease == lease == payload.get("playback_lease")
+                    and previous_state.active_audio_id == receipt["content_id"]
+                    and payload.get("response_id", payload.get("content_id")) == receipt["content_id"]):
+                receipt["delivered"] = True
+                if kind in _PRIVATE_INFORMATION_LABELS:
+                    label = _PRIVATE_INFORMATION_LABELS[kind]
+                    pair = (f"[Событие приложения: вопрос о {label}]",
+                            f"[Событие приложения: ответ о {label} завершён; личные значения не переданы в разговор]")
+                else:
+                    pair = (receipt.get("question", ""), receipt.get("text", ""))
+                if all(pair):
+                    context.history = self.bounded_s2s._bound_history(context.history + [pair], protect_last=True)
+                    receipt["history_pair"] = pair
+                receipt.pop("lease", None)
+            elif state is None or state.playback_lease != lease:
+                # A superseding scene/reply can retain source facts, but it
+                # cannot turn an interrupted reply into a delivered one.
+                receipt.pop("lease", None)
+
+    def _information_followup_kind(self, session_id, text):
+        context = self._information_context(session_id)
+        entries = self._current_information(session_id)
+        if context is None or not entries or not context.history:
+            return None
+        kind, receipt = next(reversed(entries.items()))
+        if (not receipt["delivered"] or tuple(context.history[-1]) != receipt.get("history_pair")):
+            return None
+        value = " ".join(str(text or "").casefold().replace("ё", "е").split()).strip(" .!?…")
+        if any(mark in value for mark in ('"', "'", '«', '»', '“', '”', '‘', '’', '`')):
+            return None
+        repeated = re.fullmatch(r"(?:пожалуйста[, ]+)?(?:повтори(?:[, ]+пожалуйста)?(?: (?:ответ|это|еще раз))?|"
+                               r"что ты (?:сказал|ответил)|я не (?:услышал|расслышал)а?)", value)
+        private_name = kind == "card_doctors" and re.fullmatch(r"(?:а )?(?:как (?:его|ее|их) зовут|какие имена)", value)
+        return kind if repeated or private_name else None
+
     def _drop_dialogue_context(self, session_id: str) -> None:
         self.conversation_contexts.pop(session_id, None)
         suspended = getattr(self, "_suspended_dialogue_contexts", None)
@@ -53,9 +168,11 @@ class DialogueMemoryMixin:
         )
 
     def _transition_dialogue_memory(self, session_id, event_type, previous_state,
-                                    state, *, takes_ownership, exhibition_reset):
+                                    state, *, takes_ownership, exhibition_reset, event_payload=None):
         self.expire_dialogue_memory()
         caller = self._game_callers.get(session_id)
+        activity_modes = {"personal_story_theme", "personal_story_generating", "personal_story_validating",
+                          "personal_story_playing", "schedule_weather", "awaiting_handset"}
         owner = (self._session_epochs.get(session_id, 0),
                  getattr(state, "profile_ref", None), getattr(state, "identity_request_id", None))
         if ((takes_ownership and (exhibition_reset or event_type in {"HandsetPlaced", "AnonymousStart", "SessionCancel", "SessionReset",
@@ -71,13 +188,16 @@ class DialogueMemoryMixin:
                     "suspended_at": self.monotonic_now()}
         elif (takes_ownership and caller and previous_state is not None
                 and state.mode not in {"game_menu", "game_active", "fixed_story_menu", "fixed_story_playing",
-                    "story_speech_analysis", "story_pause_announcement", "story_paused", "story_resume_announcement", "fixed_story_choice_wave"}):
+                    "story_speech_analysis", "story_pause_announcement", "story_paused", "story_resume_announcement", "fixed_story_choice_wave"}
+                and not (state.mode in activity_modes and state.activity_return_mode == "bear_dialogue")):
             self._game_callers.pop(session_id, None)
             if state.mode == "bear_dialogue" and (previous_state.game_return_mode == "bear_dialogue"
                     or previous_state.activity_return_mode == "bear_dialogue"):
                 context = caller["context"]
                 context.started_at += max(0., self.monotonic_now() - caller["suspended_at"])
                 self.conversation_contexts[session_id] = context
+        if takes_ownership:
+            self._finish_information_delivery(session_id, event_type, previous_state, state, event_payload or {})
         current = self.conversation_contexts.get(session_id)
         if current is None or not takes_ownership:
             return

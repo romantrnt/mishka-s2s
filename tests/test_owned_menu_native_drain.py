@@ -88,8 +88,8 @@ async def test_actual_menu_entry_waits_for_cancelled_native_drain_before_request
         native.release.set()
         result = await asyncio.wait_for(pending, 2.)
         assert result['reason'] == 'button_mode'
-        assert h.state.scene_menu_phase == 'narrating'
-        assert h.played[-1].response_id == 'MENU_FIXED_STORY'
+        assert h.state.scene_menu_phase == 'orienting'
+        assert h.played[-1].response_id == 'SECTION_FIXED_STORY'
         assert native.calls[-3:] == ['wait', 'idle', 'stream']
         assert 'direct' not in native.calls and native.worker_starts == 0
         assert cache.snapshot()['entries'] == 1
@@ -135,7 +135,7 @@ async def test_non_native_menu_keeps_validated_private_voice_and_public_cache(tm
     h.render.convert_private = convert
     try:
         await h.button(2)
-        assert h.played[-1].response_id == 'MENU_FIXED_STORY'
+        assert h.played[-1].response_id == 'SECTION_FIXED_STORY'
         assert calls == ['private'] and len(h.render.texts) == 1
         assert cache.snapshot()['entries'] == 1
     finally:

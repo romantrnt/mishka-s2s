@@ -123,18 +123,20 @@ _CAREGIVER_REQUEST = re.compile(r"""
 """, re.I | re.X)
 
 
-def classify_intent(text: str) -> str:
+def classify_intent(text: str, *, mode=None, descriptor=None) -> str:
     value = text.casefold().strip()
     if _CAREGIVER_REQUEST.fullmatch(value): return "help_request"
     # An explicit request for an adult outranks ordinary navigation/mood.
     if re.search(r"(позвать\s+взросл|позови(?:те)?\s+взросл|нужен\s+взросл)", value): return "help_request"
-    if re.search(r"(поставь|поставить|на)\s*пауз|пауза", value): return "pause_story"
-    if re.search(r"(продолжи|продолжить|дальше|возобнови)", value): return "resume_story"
-    if re.search(r"\b(стоп|хватит|закончить сказку|выключи сказку|останови сказку)\b", value): return "stop_story"
+    from .voice_controls import command_text, navigation_intent
+    navigation = navigation_intent(text, mode=mode, descriptor=descriptor)
+    if navigation:
+        return navigation
     if re.search(r"(вау|класс|здорово|смешно|ха-ха|ура|ух ты)", value): return "emotional_reaction"
     if re.search(r"(настроени|груст|рад|весел)", value): return "mood"
     if re.search(r"(куда|маршрут|идти)", value): return "where_now"
-    if re.search(r"помоги", value): return "help_request"
+    command = command_text(text)
+    if command and re.fullmatch(r"(?:срочно )?помоги(?: .+)?|мне нужна помощь", command): return "help_request"
     if re.search(r"(болит|страшно|обид|жалоб)", value): return "support"
     theme_map = (
         (r"динозавр", "dinosaurs"), (r"космос|звезд", "космос"),

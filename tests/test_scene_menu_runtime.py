@@ -7,6 +7,7 @@ from app.foundation.canonical_contract import CanonicalState
 from app.foundation.domain import Event
 from app.foundation.input_safety import InputSafetyDecision
 from app.foundation.s2s import AudioChunk
+from app.foundation.scene_menus import SECTION_TEXTS
 
 class Render:
     def __init__(self):self.texts=[];self.block=None;self.entered=asyncio.Event()
@@ -30,28 +31,33 @@ class Harness:
         return await self.app.receive_async(Event(kind,self.sid,self.seq,1.,'test',payload or {},str(self.seq)),text)
     async def button(self,b):return await self.send('ButtonPressed',{'button_id':b})
     async def release(self,b):return await self.send('ButtonReleased',{'button_id':b})
+    async def narrate(self):return await self.send('SpeechReceived',text='Повтори меню')
     async def complete(self,failed=False):
         lease=self.app._active_audio[self.sid]
         return await self.send('AudioFailed' if failed else 'AudioCompleted',dict(response_id=lease['content_id'],**{k:lease[k] for k in ('token','generation','playback_id','playback_lease')}))
     async def close(self):await self.app.shutdown_identity()
 
 @pytest.mark.asyncio
-async def test_actual_menu_owned_narration_repeat_answer_and_reentry():
+async def test_actual_menu_short_orientation_explicit_narration_and_reentry():
     h=Harness()
     try:
         await h.button(2)
-        assert h.state.mode=='fixed_story_menu' and h.state.scene_menu_phase=='narrating'
-        assert h.played[-1].response_id=='MENU_FIXED_STORY'
-        assert h.render.texts==[h.state.scene_menu_descriptor['spoken_text']]
+        assert h.state.mode=='fixed_story_menu' and h.state.scene_menu_phase=='orienting'
+        assert h.played[-1].response_id=='SECTION_FIXED_STORY'
+        assert h.render.texts==[SECTION_TEXTS['SECTION_FIXED_STORY']]
         assert 'PHRASE_054' not in str(h.app.last_canonical_effects)
-        await h.complete();assert h.state.scene_menu_phase=='repeat_prompt'
-        await h.complete();assert h.state.scene_menu_phase=='repeat_listen'
-        await h.send('SpeechReceived',text='Нет')
-        assert h.state.scene_menu_answers['fixed_story_menu']=='no'
+        await h.release(2)
+        await h.complete();assert h.state.active_audio_id=='MENU_FIXED_STORY'
+        await h.complete();assert h.state.scene_menu_phase=='ready'
+        await h.narrate()
+        assert h.played[-1].response_id=='MENU_FIXED_STORY'
+        assert h.render.texts[-1]==h.state.scene_menu_descriptor['spoken_text']
+        await h.complete()
         assert h.state.scene_menu_phase=='ready'
-        count=len(h.render.texts)
+        count=h.render.texts.count(h.state.scene_menu_descriptor['spoken_text'])
         await h.button(7);await h.release(7);await h.button(2)
-        assert len(h.render.texts)==count
+        assert h.render.texts[-1]==SECTION_TEXTS['SECTION_FIXED_STORY']
+        assert h.render.texts.count(h.state.scene_menu_descriptor['spoken_text'])==count
     finally:await h.close()
 
 @pytest.mark.asyncio
@@ -116,11 +122,11 @@ async def test_repeat_yes_reads_once_and_does_not_ask_again():
     h=Harness()
     try:
         await h.button(1)
-        await h.complete()  # Recorded invitation precedes menu narration.
-        await h.complete();await h.complete()
-        await h.send('SpeechReceived',text='Да')
+        await h.complete()
+        await h.complete()
+        await h.narrate()
         assert h.state.scene_menu_answers['game_menu']=='yes'
-        assert len(h.render.texts)==2
+        assert h.render.texts.count(h.state.scene_menu_descriptor['spoken_text'])==2
         await h.complete()
         assert h.state.scene_menu_phase=='ready' and h.state.active_audio_id is None
     finally:await h.close()
@@ -132,7 +138,7 @@ async def test_onhook_menu_is_silent_until_lift():
         await h.release(2)
         assert not h.played and h.state.scene_menu_seen==[]
         await h.send('HandsetLifted')
-        assert h.played and h.state.scene_menu_phase=='narrating'
+        assert h.played and h.state.scene_menu_phase=='orienting'
     finally:await h.close()
 
 
@@ -142,7 +148,7 @@ async def test_menu_entry_button_repeat_does_not_skip_or_select():
     try:
         await h.button(2)
         await h.button(2)
-        assert h.state.scene_menu_phase=='narrating'
+        assert h.state.scene_menu_phase=='orienting'
         selected=h.state.scene_menu_descriptor['items'][1]['id']
         await h.release(2);await h.button(2)
         assert h.state.mode=='fixed_story_playing' and h.state.active_story_id==selected
@@ -194,6 +200,8 @@ async def test_catalogue_exception_cannot_bypass_output_safety(mutation):
         else:
             await h.button(2)
             await h.release(2)
+            h.render.texts.clear();h.played.clear()
+            await h.narrate()
             assert h.state.scene_menu_phase=='ready'
             assert h.state.scene_menu_answers['fixed_story_menu']=='failed'
         assert h.render.texts==[] and h.played==[]

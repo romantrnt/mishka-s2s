@@ -28,14 +28,13 @@ class Route:
     def release(self,b):return self.send('ButtonReleased',{'button_id':b})
     def menu(self):
         first=self.press(1);self.release(1)
-        assert first['state']['scene_menu_phase']=='invite'
-        assert first['state']['active_audio_id']=='PHRASE_019'
-        self.done()  # invitation then exact spoken descriptor
+        assert first['state']['scene_menu_phase']=='orienting'
+        assert first['state']['active_audio_id']=='SECTION_GAME'
+        self.done()
         assert self.state.active_audio_id=='MENU_GAME'
-        self.done()  # repeat question
-        self.done()  # repeat listen
-        self.send('VoiceIntentReady',{'intent':'no','safety_severity':'none'},'нет')
+        self.done()
         assert self.state.scene_menu_phase=='ready'
+        assert self.state.active_audio_id is None
     def start(self,slot):
         result=self.press(slot)
         assert result['state']['active_audio_id']=='PHRASE_020'

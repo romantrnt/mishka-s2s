@@ -84,7 +84,8 @@ async def test_split_legacy_closed_goodbye_has_no_tts_or_pcm_before_late_action_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('text', ['Пока.', 'Стоп.', 'Вернись в меню.', 'Закончим разговор.',
-                                 'Мишка, верни меня в главное меню, пожалуйста.', 'Хочу вернуться в меню.'])
+                                 'Мишка, верни меня в главное меню, пожалуйста.', 'Хочу вернуться в меню.',
+                                 'Назад', 'Вернись назад', 'Хочу выйти из разговора'])
 async def test_explicit_current_exit_works_without_model_authority(text):
     h = Harness('<say>Модель не должна решать выход.</say>')
     try:

@@ -9,7 +9,9 @@ cd ~/mishka
 ./start.sh
 ```
 
-The checkout must match GitHub `main` with no tracked local changes. Keep the
+The checkout must match its published GitHub working branch with no tracked
+local changes. Current development uses only `mishka-after-25-11`; publishing
+new work to `main` requires Roman's separate instruction. Keep the
 private `.env` (mode 600), `.venv`, models, runtime data and local integration
 files in this checkout. Do not launch an old sibling release or use its
 `PYTHONPATH`, recordings, model manifest or credentials.
@@ -118,7 +120,9 @@ that copy before deleting older releases. Never stop RunPod or remove remote
 branches as part of application cleanup. Preserve unrelated directories and
 sole data copies.
 
-Update the canonical checkout with `git merge --ff-only origin/main`, restore
+Fetch `origin`, switch the clean canonical checkout to `mishka-after-25-11`
+(track `origin/mishka-after-25-11` on first use), and update it with
+`git merge --ff-only origin/mishka-after-25-11`. Restore
 its local profile, then launch **that checkout** with `./start.sh`. Recheck
 source hashes, readiness, connected devices and meaningful scenarios. After
 acceptance, remove proven obsolete sibling app copies and temporary test

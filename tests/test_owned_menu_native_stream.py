@@ -109,6 +109,16 @@ def setup(h=None):
     return h, native, cache, sink
 
 
+async def request_menu(h, scene='personal_story_theme'):
+    # Full narration is an explicit request against an already published page.
+    h.state.mode = h.state.scene_menu_active = scene
+    h.state.scene_menu_phase = 'ready'
+    h.state.scene_menu_descriptor = h.app.canonical_runtime._menu_page(h.state).as_dict()
+    if hasattr(h, 'send'):
+        return await h.send('SpeechReceived', text='Повтори меню')
+    return await h.stand.inject('text', {'text': 'Повтори меню'}, 'stand')
+
+
 async def close(h, native, sink, pending=None):
     native.release.set()
     native.idle.set()
@@ -123,9 +133,9 @@ async def close(h, native, sink, pending=None):
 
 
 @pytest.mark.asyncio
-async def test_actual_root_three_first_pcm_precedes_native_eof_and_eof_alone_caches():
+async def test_explicit_menu_first_pcm_precedes_native_eof_and_eof_alone_caches():
     h, native, cache, sink = setup()
-    pending = asyncio.create_task(h.button(3))
+    pending = asyncio.create_task(request_menu(h))
     try:
         await asyncio.wait_for(native.entered.wait(), 1.)
         await asyncio.wait_for(sink.first.wait(), .2)
@@ -135,15 +145,14 @@ async def test_actual_root_three_first_pcm_precedes_native_eof_and_eof_alone_cac
         assert sink.frames[0][1].samples == (.1, .2)
         assert not h.played and cache.snapshot()['entries'] == 0
         assert len(h.app._owned_text_jobs) == 1
-        assert (await asyncio.wait_for(pending, 1.))['reason'] == 'button_mode'
+        assert (await asyncio.wait_for(pending, 1.))['reason'] == 'scene_menu_repeat_yes'
         native.release.set()
         await asyncio.wait_for(sink.finished.wait(), 1.)
         assert native.closed_stream.is_set() and not sink.errors
         assert len(sink.frames) == 2 and cache.snapshot()['entries'] == 1
         assert len(h.app._owned_text_jobs) == 0
         await h.complete()
-        await h.complete()
-        await h.send('SpeechReceived', text='Да')
+        await h.send('SpeechReceived', text='Повтори меню')
         assert h.played[-1].response_id == 'MENU_STORY_THEMES'
         assert len([call for call in native.calls if isinstance(call, tuple)]) == 1
         assert len(sink.tasks) == 1 and cache.snapshot()['hits'] == 1
@@ -162,7 +171,7 @@ async def test_all_public_titles_and_full_page_validated_before_native_idle_or_p
         return await validation(text, **kwargs)
     h.app.bounded_s2s.response_validator.validate_trusted = validate
     try:
-        await h.button(2)
+        await request_menu(h, 'fixed_story_menu')
         await asyncio.wait_for(sink.first.wait(), 1.)
         from app.foundation.public_menu_audio import menu_validation_text, current_menu_page
         text = h.state.scene_menu_descriptor['spoken_text']
@@ -189,7 +198,7 @@ async def test_blocked_full_page_validation_never_requests_native_or_pcm():
         return await original(text, **kwargs)
     h.app.bounded_s2s.response_validator.validate_trusted = validate
     try:
-        await h.button(3)
+        await request_menu(h)
         assert h.state.scene_menu_phase == 'ready'
         assert h.state.scene_menu_answers['personal_story_theme'] == 'failed'
         assert not native.calls and not sink.tasks and not h.played
@@ -203,7 +212,7 @@ async def test_blocked_full_page_validation_never_requests_native_or_pcm():
 async def test_native_idle_precedes_request_and_provider_replacement_revokes_wait(change):
     h, native, cache, sink = setup()
     native.idle.clear()
-    pending = asyncio.create_task(h.button(3))
+    pending = asyncio.create_task(request_menu(h))
     try:
         async def waiting():
             while 'wait' not in native.calls:
@@ -228,17 +237,20 @@ async def test_native_idle_precedes_request_and_provider_replacement_revokes_wai
 @pytest.mark.parametrize('boundary', ['back', 'timeout', 'partial_failure'])
 async def test_partial_stream_never_replays_or_caches_after_failure_or_cancel(boundary):
     h, native, cache, sink = setup()
+    back = None
     if boundary == 'timeout':
         h.app.audio.owned_render_timeout_s = .05
     try:
-        await h.button(3)
+        await request_menu(h)
         await asyncio.wait_for(sink.first.wait(), 1.)
+        page = h.app.canonical_runtime._menu_page(h.state)
+        menu_key = cache.key(h.app, page, page.spoken_text)
         if boundary == 'back':
             native.resist = True
-            await h.button(7)
-            assert h.state.mode == 'root_menu'
+            back = asyncio.create_task(h.button(7))
             await asyncio.wait_for(native.cancel_seen.wait(), 1.)
-            assert len(h.app._owned_text_jobs) == 1
+            assert h.state.mode == 'root_menu' and not back.done()
+            assert 1 <= len(h.app._owned_text_jobs) <= 2
         elif boundary == 'timeout':
             native.resist = True
             await asyncio.wait_for(native.cancel_seen.wait(), 1.)
@@ -247,17 +259,24 @@ async def test_partial_stream_never_replays_or_caches_after_failure_or_cancel(bo
         else:
             native.failure = True
         native.release.set()
+        if back is not None:
+            await asyncio.wait_for(back, 1.)
         await asyncio.wait_for(sink.finished.wait(), 1.)
         if h.app._owned_text_jobs:
             await asyncio.wait_for(asyncio.gather(*tuple(h.app._owned_text_jobs), return_exceptions=True), 1.)
         assert native.closed_stream.is_set()
-        assert len(sink.frames) == 1 and not h.played
-        assert cache.snapshot()['entries'] == 0 and not h.app._owned_text_jobs
+        assert len(sink.frames) == 1
+        assert not any(handle.response_id == 'MENU_STORY_THEMES' for handle in h.played)
+        assert menu_key not in cache._entries and not h.app._owned_text_jobs
+        if boundary == 'back':
+            assert h.played[-1].response_id == 'SECTION_ROOT'
+        else:
+            assert not h.played and cache.snapshot()['entries'] == 0
         if boundary != 'back':
             assert h.state.scene_menu_phase == 'ready'
             assert h.state.scene_menu_answers['personal_story_theme'] == 'failed'
     finally:
-        await close(h, native, sink)
+        await close(h, native, sink, back)
 
 
 @pytest.mark.asyncio
@@ -268,7 +287,7 @@ async def test_native_frame_count_and_playback_backpressure_do_not_consume_gener
     h.app.audio.owned_render_timeout_s = .05
     sink.pause = asyncio.Event()
     try:
-        await h.button(3)
+        await request_menu(h)
         await asyncio.wait_for(sink.first.wait(), 1.)
         await asyncio.sleep(.12)  # Longer than generation budget; only playback is blocked.
         assert not native.closed_stream.is_set() and len(h.app._owned_text_jobs) == 1
@@ -294,7 +313,7 @@ async def test_unsupported_stream_retains_existing_buffered_conversion_path(unsu
         h.app.bounded_s2s.tts = h.render
     native.release.set()
     try:
-        await h.button(3)
+        await request_menu(h)
         assert h.played[-1].response_id == 'MENU_STORY_THEMES'
         assert not sink.tasks and not sink.frames
         assert cache.snapshot()['entries'] == 1
@@ -309,7 +328,7 @@ async def test_port_closing_before_first_pull_still_closes_native_producer():
     captured = []
     h.app.audio.play_pcm_stream_owned = lambda handle, stream: captured.append(stream)
     try:
-        await h.button(3)
+        await request_menu(h)
         assert len(captured) == 1 and not sink.frames
         await captured[0].aclose()  # Real ports may reject a disconnected binding before iterating.
         await asyncio.wait_for(native.closed_stream.wait(), 1.)
@@ -330,7 +349,7 @@ async def test_overall_lifetime_bounds_backpressure_without_releasing_resistant_
     h.app.settings = replace(h.app.settings, playback_timeout_s=.05)
     sink.pause = asyncio.Event()
     try:
-        await h.button(3)
+        await request_menu(h)
         await asyncio.wait_for(sink.first.wait(), 1.)
         await asyncio.wait_for(native.closed_stream.wait(), 1.)
         sink.pause.set()
@@ -346,7 +365,7 @@ async def test_two_cancel_resistant_jobs_keep_admission_closed_until_actual_fini
     h, native, cache, sink = setup()
     native.resist = True
     try:
-        await h.button(3)
+        await request_menu(h)
         await asyncio.wait_for(sink.first.wait(), 1.)
         # Exercise the application admission cap directly, not simultaneous device owners.
         effect = {'content_id': 'MENU_STORY_THEMES', 'playback_lease': h.state.playback_lease}
@@ -378,7 +397,7 @@ async def test_fresh_actual_max_profile_revokes_stream_before_late_native_pcm(tm
         await h.ready()
         await h.control('start')
         await h.control('enable_audio', {**h.scope(), 'state_version': h.state.state_version})
-        await h.key(3)
+        await request_menu(h)
         await asyncio.wait_for(sink.first.wait(), 1.)
         old_state = h.state
         h.client.value = doctor_card(['SYNTHETIC NEW SPECIALIST'])

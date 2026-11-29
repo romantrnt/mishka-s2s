@@ -1,0 +1,103 @@
+"""Explicit child commands scoped to the scene that heard the utterance."""
+from __future__ import annotations
+
+import re
+
+
+ROOT_MODES = frozenset({'root_menu', 'menu_ready'})
+MENU_MODES = frozenset({'game_menu', 'fixed_story_menu', 'personal_story_theme', 'schedule_weather'})
+STORY_PLAYING_MODES = frozenset({'fixed_story_playing', 'personal_story_playing', 'story_speech_analysis'})
+STORY_MODES = STORY_PLAYING_MODES | {'story_paused', 'story_pause_announcement', 'story_resume_announcement',
+                                    'personal_story_generating', 'personal_story_validating'}
+
+
+def command_text(text):
+    """Quoted or reported speech never grants a navigation command."""
+    value = ' '.join(str(text or '').casefold().replace('ё', 'е').split())
+    if any(mark in value for mark in ('"', "'", '«', '»', '“', '”', '‘', '’', '`')):
+        return None
+    value = re.sub(r'^(?:(?:мишка|здоровяк|пожалуйста)[,!:]?\s+)+', '', value)
+    return re.sub(r'(?:,?\s+пожалуйста)?[.!?…]*$', '', value).strip(' ,.!?…')
+
+
+def game_exit_requested(text):
+    value = command_text(text)
+    return value is not None and bool(re.fullmatch(
+        r'(?:(?:я )?(?:не хочу|не буду)(?: больше)? (?:играть|игру)|'
+        r'стоп(?: игра| играть)?|хватит(?: играть)?|закончим(?: игру| играть)?|'
+        r'закончить игру|останови игру|выйди из игры|выйти(?: из игры)?|'
+        r'давай (?:закончим|в меню)|вернись в меню|надоело играть|'
+        r'назад|вернись назад|(?:я )?хочу выйти(?: из игры)?|'
+        r'(?:верни меня |вернись |давай вернемся )?в (?:главное )?меню)', value))
+
+
+def navigation_intent(text, *, mode=None, descriptor=None):
+    """Return an intent only; canonical ownership and safety still authorize it."""
+    value = command_text(text)
+    if not value:
+        return None
+    if mode == 'game_active' and game_exit_requested(text):
+        return 'stop_game'
+    if mode in STORY_MODES or mode is None:
+        if mode in STORY_PLAYING_MODES or mode is None:
+            if re.fullmatch(r'(?:пауза|(?:поставь|поставить)(?: сказку| историю)?(?: на)? паузу|'
+                            r'можно паузу|на паузу|приостанови(?: сказку| историю)?)', value):
+                return 'pause_story'
+        if mode == 'story_paused' or mode is None:
+            if re.fullmatch(r'(?:(?:помоги )?(?:продолжи|продолжить|возобнови)(?: сказку| историю)?|'
+                            r'дальше|давай дальше|продолжай(?: сказку| историю)?)', value):
+                return 'resume_story'
+        if re.fullmatch(r'(?:стоп|остановись|хватит(?: слушать)?|(?:выключи|останови)(?: сказку| историю)?|(?:закончить|закончи)(?: сказку| историю)|'
+                        r'(?:я )?не хочу(?: больше)? (?:слушать(?: сказку| историю)?|сказку|историю)|отмена)', value):
+            return 'stop_story'
+        if (mode in STORY_MODES and re.fullmatch(
+                r'(?:назад|вернись назад|(?:я )?хочу выйти|(?:вернись |верни меня )?в (?:главное )?меню)', value)):
+            return 'stop_story'
+    if mode in MENU_MODES:
+        if mode == 'game_menu' and game_exit_requested(text):
+            return 'menu_back'
+        if re.fullmatch(r'(?:назад|отмена|вернись назад|выйти|выйди|(?:я )?хочу выйти|'
+                        r'(?:вернись |верни меня )?в (?:главное )?меню)', value):
+            return 'menu_back'
+        if re.fullmatch(r'(?:повтори(?: меню| варианты| еще раз)?|еще раз|'
+                        r'какие (?:варианты|игры|сказки|истории)|что (?:здесь )?можно(?: выбрать)?)', value):
+            return 'menu_repeat'
+        if (isinstance(descriptor, dict) and descriptor.get('scene') == mode
+                and type(descriptor.get('page_count')) is int and descriptor['page_count'] > 1
+                and isinstance(descriptor.get('buttons'), (list, tuple)) and 6 in descriptor['buttons']
+                and re.fullmatch(r'(?:дальше|следующая страница|следующие варианты|'
+                                 r'покажи (?:еще|следующую страницу|следующие варианты))', value)):
+            return 'menu_next'
+        from .menu_content import catalogue_slot
+        slot = (catalogue_slot(text, descriptor)
+                if isinstance(descriptor, dict) and descriptor.get('scene') == mode else None)
+        if slot is not None:
+            return f'menu_select_{slot}'
+    if mode in ROOT_MODES:
+        if re.fullmatch(r'(?:повтори(?: меню| варианты)?|какие варианты|что (?:здесь )?можно(?: выбрать)?)', value):
+            return 'menu_repeat'
+        choices = (
+            ('open_game_menu', r'(?:игры|меню игр|играть|поиграем|давай (?:играть|поиграем)|(?:я )?хочу (?:играть|поиграть)|(?:открой|включи|покажи|запусти)(?: мне)? (?:игры|меню игр))'),
+            ('open_personal_story_theme', r'(?:(?:новые|авторские) (?:сказки|истории)|новая (?:сказка|история)|(?:я )?хочу (?:новую|авторскую) (?:сказку|историю)|(?:расскажи|сочини|придумай)(?: мне)? новую (?:сказку|историю)|(?:открой|включи|покажи)(?: мне)? (?:новые|авторские) (?:сказки|истории))'),
+            ('open_fixed_story_menu', r'(?:сказки|меню сказок|записанные сказки|(?:я )?хочу (?:(?:послушать|слушать) )?(?:записанную )?сказку|(?:открой|включи|покажи)(?: мне)? (?:сказки|записанные сказки)|(?:послушаем|включи|расскажи)(?: мне)? сказку)'),
+            ('open_bear_dialogue', r'(?:(?:поговорим|поболтаем|давай (?:поговорим|поболтаем)|(?:я )?хочу (?:поговорить|поболтать))(?: с тобой| с мишкой)?|поговори со мной|(?:открой|включи) (?:разговор|болталку))'),
+            ('open_support_intake', r'(?:(?:я )?хочу (?:спросить|рассказать)|можно (?:спросить|рассказать)|расскажи или спроси)'),
+            ('open_wellbeing_check', r'(?:проверь(?: мое)? самочувствие|проверка самочувствия|поговорим о самочувствии)'),
+            ('open_schedule_weather', r'(?:мой день|расписание|(?:открой|покажи)(?: мне)? (?:мой день|расписание))'),
+            ('help_request', r'(?:помоги(?: мне)?|помощь|мне нужна помощь)'),
+        )
+        for intent, pattern in choices:
+            if re.fullmatch(pattern, value):
+                return intent
+        if re.fullmatch(r'(?:меню|(?:вернись |верни меня |открой |покажи )?(?:главное )?меню|в (?:главное )?меню)', value):
+            return 'return_to_menu'
+    if mode == 'wellbeing_check' and re.fullmatch(
+            r'(?:повтори(?: вопрос| еще раз)?|еще раз|что ты спросил|не расслышал[а]?|не услышал[а]?)', value):
+        return 'wellbeing_repeat'
+    # Conversation's existing full-utterance exit authority stays the authority;
+    # ordinary activity mentions still go through validated offers, not here.
+    if mode in {'bear_dialogue', 'support_intake'}:
+        from .s2s import dialogue_exit_requested
+        if dialogue_exit_requested(text):
+            return 'return_to_menu'
+    return None
