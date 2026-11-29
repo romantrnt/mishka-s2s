@@ -9,6 +9,10 @@ The procedural model is an interpretation of their proportions, not measured CAD
 
 ## Use
 
+The controls below apply to the simulator profile. With physical hardware the
+phone view observes the connected device; it does not impersonate its keys,
+RFID or browser microphone. The toolbar identifies this mode explicitly.
+
 - Lift or replace the receiver by clicking it, using the main action, or pressing
   Space outside a form or focused button. Canonical confirmation moves the receiver.
 - Press keys on the paw or use 1–7. Pointer and keyboard use one gesture adapter.

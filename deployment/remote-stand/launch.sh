@@ -13,7 +13,7 @@ export TORCH_HOME="$WORKSPACE/cache/torch"
 export OLLAMA_MODELS="$WORKSPACE/models/ollama"
 export OLLAMA_HOST=127.0.0.1:11434
 export MISHKA_VOICE_CONVERSION=off
-# Never enable optional trained voices in this baseline environment.
+# Explicit remote simulator profile; the garage uses the root start.sh/private profile.
 cd "$ROOT"
 exec "$VENV/bin/python" -u scripts/run_remote_stand.py \
   --profile local_gpu --host 0.0.0.0 --port 8000 \

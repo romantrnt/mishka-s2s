@@ -17,7 +17,7 @@ from app.foundation.s2s import (
     MockTTSProvider, PipelineMetrics, RVCProvider, S2SConfig, TTSQueueOverflowError,
 )
 from app.foundation.stand import AudioInputError, create_stand_app, read_bounded_audio_body
-from app.foundation.validation import AsyncResponseValidator, OllamaMiniLLMValidator, ValidationDecision
+from app.foundation.validation import AsyncResponseValidator, OllamaMiniLLMValidator, SpokenResponseRequirement, ValidationDecision
 
 
 def event(kind, sequence, payload=None):
@@ -35,8 +35,10 @@ def context():
 def test_short_model_speech_never_bypasses_semantic_gate(candidate, failure):
     class Gate:
         calls = []
-        async def validate(self, text, context=()):
+        requirements = []
+        async def validate(self, text, context=(), *, spoken_requirement=None):
             self.calls.append(text)
+            self.requirements.append(spoken_requirement)
             if failure == "timeout":
                 await asyncio.sleep(1)
             if failure == "error":
@@ -53,6 +55,9 @@ def test_short_model_speech_never_bypasses_semantic_gate(candidate, failure):
         result = await engine.run_text_turn("привет", context())
         # Known deterministic hazards may be rejected before the semantic hop.
         assert gate.calls or engine.response_validator.metrics.regex_blocks
+        assert len(gate.requirements) == len(gate.calls)
+        assert all(isinstance(item, SpokenResponseRequirement) and item.mode == "bear_dialogue"
+                   for item in gate.requirements)
         assert result.return_to_scenario
         assert not playback.played
         assert not engine.active_queues and not engine.active_tasks
@@ -63,8 +68,10 @@ def test_short_model_speech_never_bypasses_semantic_gate(candidate, failure):
 def test_each_output_gate_sees_prior_closed_blocks(allow):
     class Gate:
         calls = []
-        async def validate(self, text, context=()):
+        requirements = []
+        async def validate(self, text, context=(), *, spoken_requirement=None):
             self.calls.append(text)
+            self.requirements.append(spoken_requirement)
             return ValidationDecision("allow" if allow else "block", allow, "test", 1., "test")
     async def run():
         playback = MockPlaybackController()
@@ -74,6 +81,9 @@ def test_each_output_gate_sees_prior_closed_blocks(allow):
         result = await engine.run_text_turn("привет", context())
         # Legacy speech waits for the full action set before validating or playback.
         assert gate.calls == ["Привет. Поиграем?"]
+        assert len(gate.requirements) == 1
+        assert isinstance(gate.requirements[0], SpokenResponseRequirement)
+        assert gate.requirements[0].mode == "bear_dialogue"
         assert result.return_to_scenario is not allow
         if allow:
             assert " ".join(result.chunks) == "Привет. Поиграем?"

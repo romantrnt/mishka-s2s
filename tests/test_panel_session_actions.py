@@ -153,16 +153,27 @@ async def test_optional_guest_skip_is_scoped_and_late_old_audio_cannot_advance_i
         old = dict(h.app._active_audio["stand"])
         payload = {"action": "skip_interview", **h.scope(), "state_version": h.state.state_version}
         await h.done()
-        current = dict(h.app._active_audio["stand"])
+        assert h.state.mode == ("exhibition_age_selection" if age_step else "exhibition_name_question")
+        current_audio = h.app._active_audio.get("stand")
+        current = dict(current_audio) if current_audio is not None else None
+        if age_step:
+            assert current is None and h.state.active_audio_id is None
+        current_version = h.state.state_version
         assert (await h.simulator.action(payload))["reason"] == "stale_state_version"
-        assert h.app._active_audio["stand"] == current
+        assert h.app._active_audio.get("stand") == current
+        assert h.state.state_version == current_version
+        assert h.state.mode == ("exhibition_age_selection" if age_step else "exhibition_name_question")
         assert "skip_interview" in h.stand.panel_snapshot()["simulator"]["session"]["session_actions"]
         nonce = h.app._engagement_owners["stand"]["nonce"]
         assert (await h.control("skip_interview"))["reason"] == "exhibition_interview_skipped"
         assert h.state.mode == "exhibition_menu_tutorial_prompt" and h.state.age_years is None
         assert h.app._engagement_owners["stand"]["nonce"] != nonce
+        tutorial_version = h.state.state_version
+        tutorial_audio = dict(h.app._active_audio["stand"])
         await h.done(old)
         assert h.state.mode == "exhibition_menu_tutorial_prompt"
+        assert h.state.state_version == tutorial_version
+        assert h.app._active_audio["stand"] == tutorial_audio
         assert "skip_interview" not in h.stand.panel_snapshot()["simulator"]["session"]["session_actions"]
     finally:
         await h.close()

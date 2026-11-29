@@ -1,8 +1,9 @@
 # Experimental trained voice adapters
 
-These adapters are optional research routes. The application baseline remains
-outside this module; select it by default. This module does not edit baseline
-configuration or install/download models. A successful CPU protocol test is not
+The current garage primary is the pinned `vox555` route with RVC off. Other
+trained routes are optional and must be explicitly configured; they are not
+automatic fallbacks. This module does not edit the operator configuration or
+install/download models. A successful CPU protocol test is not
 proof of trained-model inference, voice quality, GPU fit, browser playback or
 end-to-end latency.
 
@@ -160,7 +161,7 @@ the chosen worker timeout; its cancellation also kills the worker.
 | Route | Artifacts/source | API and output |
 | --- | --- | --- |
 | `qwen765` | Full `exports/step-0000765/`; Qwen source `022e286b98fbec7e1e916cb940cdf532cd9f488e` | `Qwen3TTSModel.from_pretrained(..., device_map="cuda:0", dtype=torch.bfloat16, attn_implementation="sdpa", local_files_only=True)`; `generate_custom_voice(text=..., language="Russian", speaker="mishka", max_new_tokens=300, do_sample=False)`; 24 kHz |
-| `voxcpm765` | VoxCPM2 base revision `7936080b41163874f38610f46f438e2c0757f9fd`, adapter `step_0000765`; source `300e4260b509066151d623dc9c0aa922cf82232b` | `VoxCPM.from_pretrained(..., load_denoiser=False, local_files_only=True, optimize=False, device="cuda:0", lora_weights_path=...)`; complete LoRA load required; 48 kHz |
+| `voxcpm765` | VoxCPM2 base revision `7936080b41163874f38610f46f438e2c0757f9fd`, adapter `step_0000765`; source `300e4260b509066151d623dc9c0aa922cf82232b` | `VoxCPM.from_pretrained(..., load_denoiser=False, local_files_only=True, optimize=True, device="cuda", lora_weights_path=...)`; complete LoRA load required; 48 kHz |
 | `vox555` | Same shared base/source, independently preserved `step_0000555` adapter | Same API, fixed train reference and generation settings; 48 kHz |
 
 Both Vox routes call the exact saved comparison's

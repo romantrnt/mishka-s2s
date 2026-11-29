@@ -47,3 +47,6 @@ vendor/rvc/
 /PREFLIGHT_RECEIPT.json
 /physical.pid
 /physical-start.log
+
+# Local Max client bundle/state are private integration inputs.
+/vendor/max-client/

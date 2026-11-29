@@ -1,6 +1,7 @@
 # RVC runtime
 
-Mishka uses one reviewed RVC v2 release:
+The current garage voice is Vox555 with RVC OFF. The explicitly selected optional
+RVC v2 route uses:
 
 - `models/rvc/mishka-rvc.pth`
 - `models/rvc/mishka-rvc.index`
@@ -10,10 +11,11 @@ project's main `.venv` and the runtime assets under `vendor/rvc/rvc/models`.
 There is no nested RVC environment or training checkout in the service tree.
 
 RVC is an optional voice-quality stage. Startup, worker failure, conversion
-timeout, or an unreadable model returns the original Silero PCM and logs a
+timeout, or an unreadable model returns the unchanged upstream PCM and logs a
 warning/event. The user-facing call remains available in passthrough mode.
 
-Canonical configuration is in `.env.example`:
+Optional route configuration is documented in `.env.example`; these paths do not
+enable it while `MISHKA_VOICE_CONVERSION=off`:
 
 ```text
 RVC_PROJECT_ROOT=vendor/rvc
