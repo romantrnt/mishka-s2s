@@ -81,6 +81,30 @@ async def test_panel_audio_control_cannot_bypass_handset_down(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('identity', [False, True])
+async def test_silent_entry_hold_stays_available_after_end_without_enabling_talk(tmp_path, identity):
+    h = PanelStand(tmp_path, identity=identity)
+    try:
+        await h.control('start')
+        await h.control('end')
+        if identity:
+            await h.ready()
+        panel = h.stand.panel_snapshot()
+        assert panel['session']['enabled_buttons'] == [6]
+        assert next(button for button in panel['simulator']['devices']['buttons'] if button['id'] == 6)['enabled']
+        await h.edge(6)
+        await h.harness.advance(5.5)
+        await h.app.flush_silent_hold_timers()
+        await h.edge(6, 'release')
+        assert h.state.mode == 'menu_ready' and h.state.silent_mode and not h.state.audio_open
+        assert not h.app._active_audio
+        assert h.state.profile_status == ('identified' if identity else 'anonymous')
+        assert h.stand.panel_snapshot()['session']['enabled_buttons'] == [1, 5, 7]
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('slot', [1, 3])
 async def test_silent_light_game_early_exit_release_resumes_without_waiting_for_audio(tmp_path, slot):
     h = PanelStand(tmp_path)

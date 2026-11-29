@@ -3287,6 +3287,12 @@ class HardwareIntegrationStand:
         if session is None:
             return list(range(1, 8))
         mode = str(session.current_node or "idle")
+        state = self.application.canonical_runtime.sessions.get(session.session_id)
+        if (state is not None and state.mode == mode and not state.interaction_open and state.handset == "down"
+                and (mode in {"idle", "profile_ready"}
+                     or (mode == "session_closed" and state.substate == "soft_end"))):
+            # Before entry, six means hold-to-start silently, not conversation.
+            return [6]
         if mode in {"exhibition_name_question", "exhibition_name_capture", "exhibition_age_prompt",
                     "exhibition_age_hint", "exhibition_age_selection", "exhibition_age_complete",
                     "exhibition_onboarding_complete"}:
