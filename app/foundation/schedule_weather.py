@@ -2,9 +2,15 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+from functools import lru_cache
 import json
+import hashlib
 import math
+import os
+from pathlib import Path
 import re
+import tempfile
+import threading
 import time
 from urllib.parse import urlencode, urlsplit
 import httpx
@@ -19,10 +25,79 @@ class ScheduleWeatherSchemaError(ScheduleWeatherProviderError):
     """A provider returned data outside the accepted report contract."""
 
 
+def _city_name(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = " ".join(value.split())
+    return value if (0 < len(value) <= 80
+        and re.fullmatch(r"[^\W\d_]+(?:[\s\-‐‑–][^\W\d_]+){0,7}", value)) else None
+
+
+@lru_cache(maxsize=1)
+def _city_morphology():
+    import pymorphy3
+    return pymorphy3.MorphAnalyzer()
+
+
+def _city_key(value: Any) -> str | None:
+    city = _city_name(value)
+    if city is None:
+        return None
+    words = re.sub(r"[\-‐‑–]", " ", city.casefold().replace("ё", "е")).split()
+    try:
+        morphology = _city_morphology()
+    except ImportError:
+        return " ".join(words)
+    normalized = []
+    for word in words:
+        parses = morphology.parse(word)
+        geographic = {item.normal_form for item in parses if "Geox" in item.tag}
+        if len(geographic) > 1:
+            return None  # An ambiguous place form grants no location authority.
+        adjectives = {item.normal_form for item in parses if "ADJF" in item.tag}
+        normalized.append(next(iter(geographic)) if geographic else
+                          next(iter(adjectives)) if len(adjectives) == 1 else word)
+    return " ".join(normalized)
+
+
+def weather_city_matches(requested: str, actual: Any) -> bool:
+    """Aliases apply only after the configured provider identifies its locality."""
+    expected, question = _city_key(actual), _city_key(requested)
+    if expected is None or question is None:
+        return False
+    aliases = {expected}
+    if expected == "санкт петербург":
+        aliases.update(("петербург", "питер", "спб"))
+    return question in aliases
+
+
+def weather_city_candidate(value: str, *, explicit_city: bool = False) -> bool:
+    """Exclude ordinary objects/determiners, without requiring a known city list."""
+    words = re.sub(r"[\-‐‑–]", " ", value.casefold().replace("ё", "е")).split()
+    try:
+        morphology = _city_morphology()
+    except ImportError:
+        return explicit_city
+    ordinary_nouns = []
+    for word in words:
+        known = [item for item in morphology.parse(word) if item.is_known]
+        if any("Geox" in item.tag for item in known):
+            ordinary_nouns.append(False)
+            continue
+        if any(item.tag.POS == "NPRO" or "Apro" in item.tag for item in known):
+            return False
+        ordinary_nouns.append(bool(known) and all(item.tag.POS == "NOUN" for item in known))
+    return bool(words) and (explicit_city or not all(ordinary_nouns))
+
+
 class YandexWeatherProvider:
     """Current observations from the configured Yandex Weather REST endpoint."""
 
     _endpoint = "https://api.weather.yandex.ru/v2/forecast"
+    _city_request_lock = threading.Lock()
+    _city_last_request = float('-inf')
+    CITY_TTL_S = 24 * 60 * 60
+    CITY_RETRY_S = 5 * 60
     _conditions = {
         "clear": "ясно",
         "partly-cloudy": "переменная облачность",
@@ -46,13 +121,97 @@ class YandexWeatherProvider:
     }
 
     def __init__(self, api_key: str | None, latitude: float | None, longitude: float | None,
-                 timeout_s: float = 2.0, *, endpoint: str | None = None):
+                 timeout_s: float = 2.0, *, endpoint: str | None = None,
+                 city_cache_path: str | Path | None = None):
         self.api_key = api_key.strip() if isinstance(api_key, str) else None
         self.latitude = latitude
         self.longitude = longitude
         self.timeout_s = timeout_s
         self._http_slots = asyncio.Semaphore(2)
         self.endpoint = (endpoint or self._endpoint).rstrip("?")
+        self._city_lock = asyncio.Lock()
+        self._city_cache: dict[str, Any] = {}
+        self._city_cache_path = Path(city_cache_path) if city_cache_path is not None else (
+            Path(__file__).resolve().parents[2] / 'runtime/cache/weather-city.json')
+
+    async def configured_city(self) -> str | None:
+        """Resolve only this configured point, lazily; weather never depends on it."""
+        endpoint = os.getenv('MISHKA_WEATHER_GEOCODER_URL', 'https://nominatim.openstreetmap.org/reverse')
+        parsed = urlsplit(endpoint)
+        if (parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password
+                or parsed.query or parsed.fragment or self.latitude is None or self.longitude is None):
+            return None
+        point = (self.latitude, self.longitude)
+        if (any(type(v) not in (int, float) or not math.isfinite(v) for v in point)
+                or not -90 <= point[0] <= 90 or not -180 <= point[1] <= 180):
+            return None
+        key = hashlib.sha256(json.dumps((endpoint, *point)).encode()).hexdigest()
+        async with self._city_lock:
+            now = time.time()
+            if not self._city_cache:
+                try:
+                    if self._city_cache_path.stat().st_size <= 8192:
+                        saved = json.loads(self._city_cache_path.read_text())
+                        if isinstance(saved, dict) and len(saved) <= 8:
+                            self._city_cache = saved
+                except (OSError, ValueError):
+                    pass
+            cached = self._city_cache.get(key)
+            if (isinstance(cached, dict) and type(cached.get('until')) in (int, float)
+                    and now < cached['until'] <= now + self.CITY_TTL_S):
+                return _city_name(cached.get('city'))
+            # One shared budget for all configured providers in this application.
+            with self._city_request_lock:
+                monotonic = time.monotonic()
+                if monotonic - YandexWeatherProvider._city_last_request < 1.:
+                    return None
+                YandexWeatherProvider._city_last_request = monotonic
+            city = None
+            try:
+                async with asyncio.timeout(min(2., self.timeout_s)):
+                    async with httpx.AsyncClient(timeout=min(2., self.timeout_s), follow_redirects=False) as client:
+                        async with client.stream('GET', endpoint, params={
+                            'lat': point[0], 'lon': point[1], 'format': 'jsonv2', 'zoom': 10,
+                            'addressdetails': 1, 'accept-language': 'ru', 'layer': 'address'},
+                            headers={'User-Agent': 'MISHKA/0.1 (https://github.com/romantrnt/mishka-s2s)',
+                                     'Accept': 'application/json', 'Accept-Encoding': 'identity'}) as response:
+                            response.raise_for_status()
+                            body = bytearray()
+                            async for chunk in response.aiter_raw():
+                                if len(body) + len(chunk) > 64 * 1024:
+                                    raise ValueError('weather_city_response_too_large')
+                                body.extend(chunk)
+                data = json.loads(body)
+                address = data.get('address') if isinstance(data, dict) else None
+                if isinstance(address, dict):
+                    city = next((name for field in ('city', 'town', 'village')
+                                 if (name := _city_name(address.get(field))) is not None), None)
+                if city is None and isinstance(data, dict) and data.get('addresstype') in {'city', 'town', 'village'}:
+                    city = _city_name(data.get('name'))
+            except Exception:
+                # No provider output, addresses, coordinates or credentials in diagnostics.
+                pass
+            self._city_cache = {k: v for k, v in self._city_cache.items()
+                                if isinstance(v, dict) and type(v.get('until')) in (int, float)
+                                and now < v['until'] <= now + self.CITY_TTL_S}
+            self._city_cache[key] = {'city': city, 'until': now + (self.CITY_TTL_S if city else self.CITY_RETRY_S)}
+            self._city_cache = dict(list(self._city_cache.items())[-8:])
+            temporary = None
+            try:
+                self._city_cache_path.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile('w', dir=self._city_cache_path.parent, delete=False) as output:
+                    temporary = Path(output.name)
+                    json.dump(self._city_cache, output, ensure_ascii=False)
+                temporary.replace(self._city_cache_path)
+            except OSError:
+                pass
+            finally:
+                if temporary is not None:
+                    try:
+                        temporary.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            return city
 
     @classmethod
     def from_settings(cls, settings) -> "YandexWeatherProvider":
@@ -139,13 +298,19 @@ class YandexWeatherProvider:
         # now/now_dt describe the API server clock, not the age of the measurement.
         if not -cls.MAX_FUTURE_SKEW_S <= time.time() - observed <= cls.MAX_OBSERVATION_AGE_S:
             raise ScheduleWeatherProviderError("yandex_weather_observation_not_current")
-        return {
+        result = {
             "summary": f"{cls._conditions[condition]}, {temperature:+g} °C",
             "temperature_c": temperature,
             "condition": condition,
             "source": "yandex_weather",
             "observed_at": datetime.fromtimestamp(observed, timezone.utc).isoformat(),
         }
+        geography = payload.get("geo_object")
+        locality = geography.get("locality") if isinstance(geography, dict) else None
+        city = _city_name(locality.get("name")) if isinstance(locality, dict) else None
+        if city is not None:
+            result["city"] = city
+        return result
 
 
 def validate_schedule(value: Any) -> list[dict[str, Any]]:
@@ -220,6 +385,24 @@ class ProductionScheduleWeatherService:
         except Exception as exc:
             raise ScheduleWeatherProviderError("weather_provider_network_failure") from exc
         return validate_weather(value, allow_demo=allow_demo)
+
+    async def weather_for_city(self, requested: str, profile: Any, schedule_ref: str,
+                               *, allow_demo: bool = False) -> dict[str, Any] | None:
+        provider = self.weather_provider
+        def point():
+            return (getattr(provider, 'latitude', None), getattr(provider, 'longitude', None),
+                    getattr(provider, 'endpoint', None))
+        admitted = point()
+        weather = await self.weather(profile, schedule_ref, allow_demo=allow_demo)
+        if provider is not self.weather_provider or point() != admitted:
+            return None
+        city = weather.get('city')
+        resolver = getattr(provider, 'configured_city', None)
+        if city is None and callable(resolver):
+            city = await resolver()
+        if provider is not self.weather_provider or point() != admitted:
+            return None
+        return weather if weather_city_matches(requested, city) else None
 
     async def build(self, profile: Any, schedule_ref: str) -> dict[str, Any]:
         schedule = await self.schedule(profile, schedule_ref)

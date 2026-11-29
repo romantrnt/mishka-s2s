@@ -136,13 +136,13 @@ async def test_urgent_safety_precedes_exit_command():
 
 @pytest.mark.asyncio
 async def test_deferred_legacy_say_blocks_preserve_sentence_boundaries():
-    h = Harness('<say>Привет, друг.</say><say>Давай поговорим.</say>')
+    h = Harness('<say>У кота мягкая шерсть.</say><say>Он любит играть.</say>')
     try:
         render = quick_public_audio(h)
         await h.send('SpeechReceived', text=USER)
         assert h.state.mode == 'bear_dialogue'
-        assert render.texts == ['Привет, друг.', 'Давай поговорим.']
-        assert h.app.conversation_contexts[h.state.session_id].history == [(USER, 'Привет, друг. Давай поговорим.')]
+        assert render.texts == ['У кота мягкая шерсть.', 'Он любит играть.']
+        assert h.app.conversation_contexts[h.state.session_id].history == [(USER, 'У кота мягкая шерсть. Он любит играть.')]
     finally:
         await h.close()
 

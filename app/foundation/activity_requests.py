@@ -185,7 +185,8 @@ def current_request_evidence(text, action):
     masked = _QUOTED.sub(lambda match: " " * len(match.group()), text)
     heads = list(_own_request_heads(masked))
     if not heads:
-        bare = text.casefold().replace("ё", "е").strip(" .!?…")
+        from .voice_controls import command_text
+        bare = command_text(text)
         if action == "offer_game" and not _QUOTED.search(text) and any(
                 bare == alias.casefold().replace("ё", "е") for game in IMMERSIVE_GAME_SPECS
                 for alias in (game.display_title, *GAME_ALIASES.get(game.game_id, ()))):
@@ -274,6 +275,19 @@ def named_game_candidate(text):
     return candidates[0] if len(candidates) == 1 else None
 
 
+def catalogue_request_candidate(text, context=None):
+    """A clear category request is a candidate for the existing semantic gate."""
+    if not current_request_evidence(text, 'open_catalog'):
+        return None
+    from .voice_controls import navigation_intent
+    intent = navigation_intent(text, mode='root_menu')
+    target = {'open_game_menu': 'games', 'open_fixed_story_menu': 'stories',
+              'open_personal_story_theme': 'new_stories'}.get(intent)
+    if target == 'new_stories' and getattr(context, 'authored_story_available', False) is not True:
+        return None
+    return target
+
+
 def activity_target(action, context=None):
     if action.value == "offer_game":
         game = next((game for game in IMMERSIVE_GAME_SPECS if game.available and game.game_id == action.params.get("game_id")), None)
@@ -325,7 +339,7 @@ class OllamaActivityRequestClassifier:
         "A first-person current wish for the category is an activity request, not a mere mention. "
         "Polite conditional wording expressing what the child would like NOW is also a request. "
         "Only offer_game requires a specific matching named game; a generic wish to play cannot authorize a guessed quiz. "
-        "An isolated exact public game title/alias is a request for the matching offer_game confirmation, not permission to launch; "
+        "An isolated exact public game title/alias is a current request for that matching game; an allowed named request launches it without another confirmation. "
         "bare yes/no or a title embedded in an opinion/report is not such a request. "
         "Only play_story requires a specific matching public recording; never guess a recording from a generic story request. "
         "Questions ABOUT a game's meaning, pure descriptions, quoted/reported requests, past wishes, counterfactual scenarios, "
@@ -402,3 +416,10 @@ class ActivityRequestGate:
 
 def activity_request_matches(receipt, text, action, context):
     return isinstance(receipt, (ActivityRequestReceipt, InitiativeConsentReceipt)) and receipt.matches(text, action, context)
+
+
+def direct_game_request_matches(receipt, text, action, context):
+    """Only the current semantically approved named request may skip an offer."""
+    return bool(isinstance(receipt, ActivityRequestReceipt) and action.value == 'offer_game'
+                and activity_request_matches(receipt, text, action, context)
+                and named_game_candidate(text) == action.params.get('game_id'))

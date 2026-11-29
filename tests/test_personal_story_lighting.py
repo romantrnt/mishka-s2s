@@ -7,6 +7,7 @@ from app.foundation.domain import Event
 from app.foundation.stand import UARTLEDController
 from app.foundation.api import build_application
 from app.foundation.config import Settings
+from app.foundation.s2s import InputNormalizer
 from test_personal_story_service import engine
 
 
@@ -15,6 +16,7 @@ from test_personal_story_service import engine
 async def test_actual_personal_wave_frames_pause_resume_exit_and_new_owner_cleanup(terminal):
     app,*_=build_application(settings=Settings(profile='mock',runtime_mode='exhibition'),background_scheduler=False)
     app.bounded_s2s=engine();app._owned_menu_voice_capable=lambda:False
+    app.bounded_s2s.normalizer=InputNormalizer()
     sid='personal-wave';clock=[100.];sequence=0
     app.monotonic_now=lambda:clock[0]
     app.led=led=UARTLEDController(None,monotonic_now=app.monotonic_now,background_scheduler=False)

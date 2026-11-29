@@ -6,7 +6,7 @@ import time
 import pytest
 
 from app.foundation.activity_requests import (ActivityRequestGate, ActivityRequestReceipt,
-    OllamaActivityRequestClassifier, activity_request_matches)
+    OllamaActivityRequestClassifier, activity_request_matches, catalogue_request_candidate)
 from app.foundation.s2s import (BoundedConversationEngine, ConversationContext, MockTTSProvider,
     MockPlaybackController, ProfileContext, ResponseTagParser, TurnResult)
 from app.foundation.validation import OllamaMiniLLMValidator
@@ -79,7 +79,8 @@ async def test_positive_request_receipt_uses_current_utterance_and_exact_target(
     assert text not in repr(result.activity_request)
     assert not activity_request_matches(result.activity_request, text, result.actions[0], object())
     assert not tts.texts and not e.playback.played
-    assert len(requests) == 1 and len(model.calls) == (0 if 'type="offer_game"' in action else 1) and context.turns == 0
+    fast_request = 'type="offer_game"' in action or catalogue_request_candidate(text, context) is not None
+    assert len(requests) == 1 and len(model.calls) == (0 if fast_request else 1) and context.turns == 0
     data = json.loads(requests[0]["messages"][1]["content"])
     assert data["utterance"] == text and data["target"] == result.activity_request.target
     assert set(data) == {"utterance", "current_request_evidence", "proposed_action", "target", "public_title", "public_aliases"}
@@ -153,7 +154,7 @@ async def test_missing_classifier_is_fail_closed_without_network_or_default_appr
 @pytest.mark.parametrize("text,action,pre_admission", [
     ("Хочу игру в слова", '<action type="offer_game" game_id="quiz"/>', True),
     ("Не хочу сказки, хочу квиз", '<action type="open_catalog" catalog="stories"/>', True),
-    ("Хочу поиграть", '<action type="offer_game" game_id="quiz"/>', False),
+    ("Хочу поиграть", '<action type="offer_game" game_id="quiz"/>', True),
     ("Мама читала «Айболит»", '<action type="play_story" story_id="fixed_aibolit_v1"/>', False),
 ])
 async def test_semantically_wrong_target_never_gets_a_receipt(text, action, pre_admission):
@@ -173,12 +174,12 @@ async def test_timeout_is_bounded_and_cancellation_propagates_before_tts():
         async def classify(self, *args):
             entered.set()
             await asyncio.Event().wait()
-    e, context, model, tts = engine('<action type="open_catalog" catalog="games"/>', '<say>Я тебя слушаю.</say>')
+    e, context, model, tts = engine('<say>Я тебя слушаю.</say>')
     e.activity_request_gate = ActivityRequestGate(Slow(), timeout_s=.02)
     started = time.monotonic()
     result = await e.run_text_turn("Поиграем?", context)
     assert time.monotonic() - started < 1.
-    assert not result.actions and result.chunks == ("Я тебя слушаю.",) and len(model.calls) == 2
+    assert not result.actions and result.chunks == ("Я тебя слушаю.",) and len(model.calls) == 1
     assert len(e.metrics.completed_voice_turns) == 1
     trace = e.metrics.completed_voice_turns[0]
     assert trace["stage_durations_ms"]["activity_request"] >= 15
@@ -228,15 +229,14 @@ async def test_application_rejects_missing_or_old_turn_receipt(old_receipt):
 
 
 @pytest.mark.asyncio
-async def test_authorized_semantics_preserve_real_nested_consent_and_return():
+async def test_authorized_current_named_request_launches_and_preserves_real_nested_return():
     h = Harness('<action type="offer_game" game_id="quiz"/>')
     quick_public_audio(h)
     h.app.bounded_s2s.activity_request_gate, requests = classified()
     try:
-        assert (await h.send("SpeechReceived", text="Давай сыграем в квиз"))["reason"] == "game_offered"
-        assert len(requests) == 1 and h.state.active_game_id is None
-        await h.done()
-        assert (await h.key(1))[0]["reason"] == "game_started"
+        assert (await h.send("SpeechReceived", text="Давай сыграем в квиз"))["reason"] == "game_started"
+        assert len(requests) == 1 and h.state.active_game_id == 'quiz'
+        assert h.state.pending_game_offer is None
         assert h.state.game_return_mode == "bear_dialogue"
         await h.key(7, duration=6.)
         assert h.state.mode == "bear_dialogue" and not h.app._game_callers
@@ -409,24 +409,23 @@ async def test_current_positive_clause_and_quoted_titles_still_require_semantics
 
 
 @pytest.mark.asyncio
-async def test_repeated_bare_game_name_offers_but_only_current_heard_yes_launches():
+async def test_repeated_current_bare_game_name_launches_once_per_requested_visit():
     action = '<action type="offer_game" game_id="quiz"/>'
     h = Harness(action, action)
     quick_public_audio(h)
     h.app.bounded_s2s.activity_request_gate, requests = classified()
     try:
-        assert (await h.send("SpeechReceived", text="Квиз"))["reason"] == "game_offered"
-        first = h.state.game_offer_id
+        assert (await h.send("SpeechReceived", text="Квиз"))["reason"] == "game_started"
+        first = h.state.game_engine_state.run_id
         await h.send("SpeechReceived", text="Да")
-        assert h.state.mode == "bear_dialogue" and h.state.active_game_id is None
-        await h.done()
-        assert (await h.send("SpeechReceived", text="Квиз"))["reason"] == "game_offered"
-        assert h.state.game_offer_id != first and not h.state.game_offer_ready
+        assert h.state.mode == "game_active" and h.state.game_engine_state.run_id == first
+        await h.send("SpeechReceived", text="Не хочу играть")
+        assert h.state.mode == 'bear_dialogue'
+        assert (await h.send("SpeechReceived", text="Квиз"))["reason"] == "game_started"
+        second = h.state.game_engine_state.run_id
+        assert second != first and h.state.pending_game_offer is None
         await h.send("SpeechReceived", text="Да")
-        assert h.state.mode == "bear_dialogue" and h.state.active_game_id is None
-        await h.done()
-        assert (await h.send("SpeechReceived", text="Да"))["reason"] == "game_started"
-        assert h.state.mode == "game_active" and h.state.active_game_id == "quiz"
+        assert h.state.mode == "game_active" and h.state.game_engine_state.run_id == second
         assert len(requests) == 2 and len(h.model.calls) == 0
     finally:
         await h.close()

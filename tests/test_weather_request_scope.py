@@ -24,6 +24,9 @@ def current_weather():
         }})
 
     provider._fetch = fetch
+    async def unknown_city():
+        return None
+    provider.configured_city = unknown_city  # Never reverse-geocode synthetic fixture coordinates.
     return ProductionScheduleWeatherService(provider), calls
 
 
@@ -180,7 +183,6 @@ async def weather_app(route, service, *, band='4-5'):
     if route == 'day':
         await h.key(7)
         await h.done()
-        await h.done()
         await h.send('SpeechReceived', text='Нет')
         assert h.state.mode == 'schedule_weather' and h.state.scene_menu_phase == 'ready'
     render.texts.clear()
@@ -221,35 +223,40 @@ async def test_actual_current_day_button_has_scope_from_accepted_descriptor(curr
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('route', ['bear', 'day'])
-@pytest.mark.parametrize('text,fragment', [
-    ('Какая погода в Синтетикограде?', 'вопрос о погоде'),
-    ('Для какого города у тебя погода?', 'Название города'),
-    ('Какая погода завтра?', 'вопрос о погоде'),
-    ('Какая погода вчера?', 'вопрос о погоде'),
-    ('Какая погода на выходных?', 'вопрос о погоде'),
-    ('Какая погода через пять часов?', 'вопрос о погоде'),
-    ('Какая погода через 5 часов?', 'вопрос о погоде'),
-    ('Какая будет погода?', 'вопрос о погоде'),
-    ('Какой прогноз погоды на сегодня?', 'вопрос о погоде'),
-    ('Какая погода для Москвы?', 'вопрос о погоде'),
-    ('Какая погода для «Москвы»?', 'вопрос о погоде'),
-    ('Какая погода для нашего города?', 'вопрос о погоде'),
+@pytest.mark.parametrize('text,fragment,provider_calls', [
+    ('Какая погода в Синтетикограде?', 'в этом месте', 1),
+    ('Для какого города у тебя погода?', 'Название города', 0),
+    ('Какая погода завтра?', 'вопрос о погоде', 0),
+    ('Какая погода вчера?', 'вопрос о погоде', 0),
+    ('Какая погода на выходных?', 'вопрос о погоде', 0),
+    ('Какая погода через пять часов?', 'вопрос о погоде', 0),
+    ('Какая погода через 5 часов?', 'вопрос о погоде', 0),
+    ('Какая будет погода?', 'вопрос о погоде', 0),
+    ('Какой прогноз погоды на сегодня?', 'вопрос о погоде', 0),
+    ('Какая погода для Москвы?', 'в этом месте', 1),
+    ('Какая погода для «Москвы»?', 'вопрос о погоде', 0),
+    ('Какая погода для нашего города?', 'вопрос о погоде', 0),
 ])
-async def test_actual_routes_keep_unsupported_scope_and_private_utterance_local(current_weather, route, text, fragment):
+async def test_actual_routes_keep_unsupported_scope_and_private_utterance_local(current_weather, route, text, fragment, provider_calls):
     service, calls = current_weather
     h, render = await weather_app(route, service)
     try:
         result = await h.send('SpeechReceived', text=text)
-        assert h.state.active_audio_id == 'TYPED_WEATHER' and not calls and not h.model.calls
+        assert h.state.active_audio_id == 'TYPED_WEATHER' and len(calls) == provider_calls and not h.model.calls
         assert len(render.texts) == 1 and fragment in render.texts[0]
         assert '+3' not in render.texts[0]
         public = json.dumps((result, h.app.audio.commands, h.app.last_canonical_event), ensure_ascii=False)
         assert text not in public and 'Синтетикоград' not in public
         assert 'weather_scope' not in public and 'requested_place' not in public
-        assert not h.app.conversation_contexts
+        context = h.app.conversation_contexts[h.state.session_id]
+        receipt = context._approved_information['weather']
+        assert receipt['status'] == 'unavailable' and 'source' not in receipt
+        assert receipt['text'] == render.texts[0] and receipt['delivered'] is False
+        assert not any('+3' in str(pair) for pair in context.history)
         await h.done()
         assert h.state.mode == ('bear_dialogue' if route == 'bear' else 'schedule_weather')
         assert h.state.active_audio_id is None
+        assert receipt['delivered'] is True and context.history[-1] == (text, render.texts[0])
     finally:
         await h.close()
 
@@ -564,9 +571,10 @@ async def test_observation_alias_qualifiers_never_become_current_facts(current_w
         assert canonical_services.day_information_intent(text) == 'weather'
         assert canonical_services.weather_request_scope(text) == 'unresolved_request'
         await h.send('SpeechReceived', text=text)
-        assert not calls and not h.model.calls
+        assert len(calls) == (1 if 'в Москве' in text else 0) and not h.model.calls
         assert h.state.active_audio_id == 'TYPED_WEATHER'
-        assert render.texts == ['На этот вопрос о погоде ответить не могу.']
+        assert render.texts == [('Погоду в этом месте проверить не могу.' if 'в Москве' in text
+                                else 'На этот вопрос о погоде ответить не могу.')]
     finally:
         await h.close()
 

@@ -454,9 +454,16 @@ class ExhibitionLightingEngine:
         normalized_elements = frozenset(_element_id(int(element_id)) for element_id in (elements or LIGHTING_ELEMENT_IDS))
         normalized_base = frozenset(_element_id(int(element_id)) for element_id in (base_elements or ()))
         if self.effect == "breathing" and self.started_at_monotonic is not None:
+            changed = (normalized_elements != self._breathing_elements
+                       or normalized_base != self._breathing_base_elements)
+            if changed:
+                # Revoke queued old-channel frames without restarting the breathing cycle.
+                self._start_generation("breathing", self.started_at_monotonic)
             self._breathing_elements = normalized_elements
             self._breathing_base_elements = normalized_base
             self.breathing_phase = str(phase or "breathing")
+            if changed:
+                self.advance(now, force=True)
             self._schedule(self.generation)
             return self.snapshot()
         generation = self._start_generation("breathing", now)

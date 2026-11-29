@@ -23,7 +23,7 @@ import time
 import uuid
 import wave
 from .activity_requests import (ActivityRequestGate, ActivityRequestReceipt,
-                                OllamaActivityRequestClassifier, activity_target, named_game_candidate,
+                                OllamaActivityRequestClassifier, activity_target, named_game_candidate, catalogue_request_candidate,
                                 unavailable_game_request, unsupported_game_offer, riddles_unavailable,
                                 DialogueInitiative, InitiativeConsentReceipt, consume_initiative, initiative_target,
                                 inline_request, initiative_declined, initiative_continuation_requested, initiative_agreed)
@@ -4077,6 +4077,11 @@ class BoundedConversationEngine:
             if not return_allowed:
                 output_format = output_format.replace('or type=say_return with text/target only when the scenario requires it. ',
                     'with no return action. The application owns navigation; continue the current conversation without a goodbye or menu segue. ')
+        if response_contract.catalogue:
+            output_format += (" A current generic wish to play uses open_catalog/games and opens the chooser immediately. "
+                "A current explicit named game request uses offer_game with that exact ID; the application starts the requested game immediately after validation. "
+                "Do not promise a later launch or ask the child to confirm that request again. "
+                "Unsolicited proactive game suggestions still require INITIATIVE_FORM and consent. ")
         if response_contract.authored_stories:
             output_format += (" The available new_stories catalogue opens the local new-story chooser. "
                 "Use open_catalog/new_stories for an explicit request to compose or choose a new story; "
@@ -4391,10 +4396,13 @@ class BoundedConversationEngine:
                     actions.append(item)
             unavailable = unavailable_game_request(text) if activities_allowed and context.node_id == "bear_dialogue" else None
             candidate = named_game_candidate(text) if activities_allowed and context.node_id == "bear_dialogue" else None
+            catalogue = catalogue_request_candidate(text, context) if activities_allowed and context.node_id == 'bear_dialogue' else None
             if unavailable and not inline_kind:
                 await handle(ParsedOutput("action", "open_catalog", {"catalog": "games"}))
             elif candidate is not None:
                 await handle(ParsedOutput("action", "offer_game", {"game_id": candidate}))
+            elif catalogue is not None:
+                await handle(ParsedOutput('action', 'open_catalog', {'catalog': catalogue}))
             else:
                 consume_provider = (_DialogueJSONBridge(provider, response_contract, self.consumer.max_chars,
                                     token_received, self.metrics.event) if structured else provider)

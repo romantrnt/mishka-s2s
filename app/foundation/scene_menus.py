@@ -12,11 +12,11 @@ SECTION_PCM_MODES = {
     'SECTION_DAY': frozenset({'schedule_weather'}),
 }
 SECTION_TEXTS = {
-    'SECTION_ROOT': 'Ты в главном меню. Скажи «что здесь можно», чтобы узнать варианты.',
-    'SECTION_GAME': 'Ты в меню игр. Скажи «какие игры», чтобы узнать варианты.',
-    'SECTION_FIXED_STORY': 'Ты в меню сказок. Скажи «какие сказки», чтобы узнать варианты.',
-    'SECTION_STORY_THEMES': 'Ты в меню новых историй. Скажи «какие истории», чтобы узнать варианты.',
-    'SECTION_DAY': 'Ты в разделе «Мой день». Скажи «что здесь можно», чтобы узнать варианты.',
+    'SECTION_ROOT': 'Ты в главном меню.',
+    'SECTION_GAME': 'Ты в меню игр.',
+    'SECTION_FIXED_STORY': 'Ты в меню сказок.',
+    'SECTION_STORY_THEMES': 'Ты в меню новых историй.',
+    'SECTION_DAY': 'Ты в меню «Мой день».',
 }
 SCENE_SECTION_AUDIO = {mode: audio for audio, modes in SECTION_PCM_MODES.items() for mode in modes}
 CATALOGUE_CLARIFY = 'CATALOGUE_CLARIFY'
@@ -174,14 +174,6 @@ class SceneMenuMixin:
             state.audio_status = 'failed' if event.event_type == 'AudioFailed' else 'finished'
             if event.event_type == 'AudioFailed':
                 state.scene_menu_answers[state.mode] = 'failed'
-            elif state.mode not in state.scene_menu_seen and self._menu_page(state).items:
-                # First discovery works without voice; later entries stay short.
-                state.scene_menu_seen.append(state.mode)
-                state.scene_menu_answers[state.mode] = 'discovered'
-                state.scene_menu_phase = 'narrating'
-                return self._decision(state, [{'type':'capture_close'},
-                    {'type':'narrate_scene_menu', 'content_id':SCENE_AUDIO[state.mode], 'scene':state.mode}],
-                    'scene_menu_discovery', clear_audio=True)
             return self._decision(state, [{'type':'capture_open'}] if state.interaction_open else [],
                 'scene_menu_orientation_failed' if event.event_type == 'AudioFailed' else 'scene_menu_orientation_finished',
                 clear_audio=True)
@@ -203,10 +195,6 @@ class SceneMenuMixin:
             return self._decision(state,[],'scene_menu_stale_audio')
         state.state_version+=1
         if event.event_type=='AudioFailed':
-            if (state.scene_menu_phase == 'narrating' and state.scene_menu_answers.get(state.mode) == 'discovered'
-                    and state.mode in state.scene_menu_seen):
-                # Retry failed first discovery on reentry; intentional skips stay suppressed.
-                state.scene_menu_seen.remove(state.mode)
             state.scene_menu_phase='ready'
             state.scene_menu_answers[state.mode]='failed'
             state.audio_status='failed'
@@ -221,8 +209,6 @@ class SceneMenuMixin:
                 'game_menu_invitation_finished',clear_audio=True)
         if state.scene_menu_phase=='narrating':
             state.scene_menu_refresh_required=False
-            if state.scene_menu_answers.get(state.mode) == 'discovered':
-                state.scene_menu_answers[state.mode] = 'skipped'
         if state.scene_menu_phase=='narrating' and state.mode not in state.scene_menu_answers:
             state.scene_menu_phase='repeat_prompt'
             return self._decision(state,[{'type':'speak','phrase_id':'PHRASE_009'}],'scene_menu_repeat_question')

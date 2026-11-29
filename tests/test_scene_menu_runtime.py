@@ -47,8 +47,9 @@ async def test_actual_menu_short_orientation_explicit_narration_and_reentry():
         assert h.render.texts==[SECTION_TEXTS['SECTION_FIXED_STORY']]
         assert 'PHRASE_054' not in str(h.app.last_canonical_effects)
         await h.release(2)
-        await h.complete();assert h.state.active_audio_id=='MENU_FIXED_STORY'
-        await h.complete();assert h.state.scene_menu_phase=='ready'
+        await h.complete()
+        assert h.state.scene_menu_phase=='ready' and h.state.active_audio_id is None
+        assert h.render.texts==[SECTION_TEXTS['SECTION_FIXED_STORY']]
         await h.narrate()
         assert h.played[-1].response_id=='MENU_FIXED_STORY'
         assert h.render.texts[-1]==h.state.scene_menu_descriptor['spoken_text']
@@ -123,10 +124,10 @@ async def test_repeat_yes_reads_once_and_does_not_ask_again():
     try:
         await h.button(1)
         await h.complete()
-        await h.complete()
+        assert h.state.scene_menu_phase=='ready' and h.state.active_audio_id is None
         await h.narrate()
         assert h.state.scene_menu_answers['game_menu']=='yes'
-        assert h.render.texts.count(h.state.scene_menu_descriptor['spoken_text'])==2
+        assert h.render.texts.count(h.state.scene_menu_descriptor['spoken_text'])==1
         await h.complete()
         assert h.state.scene_menu_phase=='ready' and h.state.active_audio_id is None
     finally:await h.close()

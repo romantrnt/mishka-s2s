@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Any, Mapping
 
 from .canonical_contract import PERSONA_FORBIDDEN, VoiceManifest
-from .schedule_weather import ScheduleWeatherProviderError, validate_report
+from .schedule_weather import ScheduleWeatherProviderError, validate_report, weather_city_matches, weather_city_candidate
 from .lighting import (
     BUTTON_DIGIT_ELEMENTS, BUTTON_FILL_ELEMENTS, BUTTON_OUTPUT_ELEMENTS,
     COMPENSATION_ELEMENTS, PICTOGRAM_ELEMENTS, LIGHTING_ELEMENT_IDS,
@@ -296,6 +296,33 @@ def weather_request_scope(text: str | None) -> str | None:
     return 'configured_point' if re.fullmatch(pattern, value) else 'unresolved_request'
 
 
+def _named_weather_city(text: str | None) -> str | None:
+    """Remove one explicit place only when the remaining current request is valid."""
+    if (not isinstance(text, str) or len(text) > 512
+            or any(mark in text for mark in ('"', "'", '«', '»', '“', '”', '‘', '’', '`'))
+            or weather_request_scope(text) != 'unresolved_request'):
+        return None
+    value = ' '.join(text.casefold().split()).strip(' .!?…')
+    candidates = set()
+    temporal = {'сейчас', 'сегодня', 'завтра', 'вчера', 'послезавтра', 'позавчера',
+                'утром', 'вечером', 'ночью', 'будет', 'была', 'был', 'неделе', 'неделю',
+                'какая', 'какую', 'какой', 'какое', 'как', 'что', 'сколько', 'погода', 'погоду'}
+    for place in re.finditer(r'\b(?:в|во|для)\s+(?P<city_marker>(?:городе|города)\s+)?', value):
+        tail = value[place.end():]
+        end = 0
+        for word in list(re.finditer(r'[^\W\d_]+(?:[\-‐‑–][^\W\d_]+)*', tail))[:4]:
+            if (word.start() == 0 or tail[end:word.start()].isspace()) and word.group() not in temporal:
+                end = word.end()
+                city = tail[:end]
+                remaining = (value[:place.start()] + tail[end:]).strip(' ,.!?…')
+                if (len(city) <= 80 and weather_request_scope(remaining) == 'configured_point'
+                        and weather_city_candidate(city, explicit_city=bool(place['city_marker']))):
+                    candidates.add(city)
+            else:
+                break
+    return next(iter(candidates)) if len(candidates) == 1 else None
+
+
 def lint_persona(text: str) -> tuple[bool, str | None]:
     if not isinstance(text, str) or not text.strip(): return False, "empty"
     if PERSONA_FORBIDDEN.search(text): return False, "technical_or_patronizing_word"
@@ -400,7 +427,7 @@ class TypedInfoRenderer:
         return text + ' ' + clothes + rain
 
     async def render(self, kind: str, *, allow_demo: bool = False,
-                     weather_scope: str | None = None) -> dict[str, Any]:
+                     weather_scope: str | None = None, weather_query: str | None = None) -> dict[str, Any]:
         if kind == "menu":
             return {"kind": "menu", "text": "Один — дата. Два — погода. Три — планы. Четыре — куда идти. Семь — назад."}
         if kind == "date":
@@ -421,6 +448,23 @@ class TypedInfoRenderer:
         if kind not in {"weather", "what_next", "where_now"}:
             raise ValueError("unknown typed information kind")
         if kind == 'weather' and weather_scope != 'configured_point':
+            requested_city = (_named_weather_city(weather_query)
+                              if weather_scope in ('unresolved_request', 'requested_place') else None)
+            if requested_city is not None:
+                if self.service is None or not callable(getattr(self.service, 'weather', None)):
+                    raise ScheduleWeatherProviderError('typed_information_unavailable')
+                named_weather = getattr(self.service, 'weather_for_city', None)
+                if callable(named_weather):
+                    weather = await named_weather(requested_city, dict(self.profile or {}), self.schedule_ref or '',
+                                                  allow_demo=allow_demo)
+                else:
+                    weather = await self.service.weather(dict(self.profile or {}), self.schedule_ref or '', allow_demo=allow_demo)
+                    if not weather_city_matches(requested_city, weather.get('city')):
+                        weather = None
+                if weather is not None:
+                    return {'kind': kind, 'text': self._weather_text(weather), 'source': weather['source'],
+                            'weather_scope': 'configured_point'}
+                return {'kind': kind, 'text': 'Погоду в этом месте проверить не могу.'}
             limitations = {
                 'requested_place': 'Погоду в этом месте проверить не могу.',
                 'source_place_question': 'Название города мне не передали. Точно назвать его не могу.',

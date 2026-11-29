@@ -1007,6 +1007,7 @@ class HardwareIntegrationStand:
                  or (not self._headless_output_owners
                      and time.monotonic() >= self._headless_output_resume_at))
             and bool(state and state.audio_open)
+            and not (state.active_audio_id == "NAME_ANSWER" and state.playback_lease)
             # A section cue is output, never an answer to its own invitation.
             and not (state.active_audio_id in SECTION_PCM_MODES and state.playback_lease)
             and not (state.mode in {"root_menu", "menu_ready"}
@@ -1436,6 +1437,13 @@ class HardwareIntegrationStand:
         if handle.response_id == "NAME_CONFIRMATION":
             return (state.mode == "exhibition_name_capture" and bool(state.pending_name)
                     and not state.name_confirmation_ready and state.safety_severity == "none")
+        if handle.response_id == "NAME_ANSWER":
+            from .name_understanding import NAME_ANSWER_MODES
+            binding = identity_binding or (None, None)
+            return (state.mode in NAME_ANSWER_MODES and state.safety_severity == "none"
+                    and (state.profile_ref, state.identity_request_id) == binding
+                    and (not any(binding) or not self.application.optional_identity
+                         or self.application._identity_scope_live(handle.session_id, "personalize")))
         if handle.response_id == "AGE_ACCEPTED":
             return (state.mode == "exhibition_age_complete" and state.reported_age is not None
                     and state.safety_severity == "none")

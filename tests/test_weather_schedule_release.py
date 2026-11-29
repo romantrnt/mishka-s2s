@@ -114,15 +114,34 @@ async def test_weather_and_dated_schedule_remain_independent_when_either_unavail
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("question", ["Для какого города у тебя погода?", "Какая погода в Синтетикограде?"])
-async def test_actual_day_city_queries_never_fetch_or_invent_location(monkeypatch, question):
+async def test_actual_day_city_queries_never_fetch_or_invent_location(monkeypatch, tmp_path, question):
     calls = []
-    weather_http(monkeypatch, lambda request: calls.append(request) or httpx.Response(200, json=weather_payload()))
-    h, render = await weather_app("day", service())
+    def handle(request):
+        calls.append(request)
+        assert request.method == "GET" and not request.content
+        assert request.url.params['lat'] == '1.25' and request.url.params['lon'] == '-2.5'
+        if request.url.host == 'api.weather.yandex.ru':
+            assert set(request.url.params) == {'lat', 'lon', 'lang', 'limit', 'hours'}
+            return httpx.Response(200, json=weather_payload())
+        assert request.url.host == 'nominatim.openstreetmap.org' and request.url.path == '/reverse'
+        assert dict(request.url.params) == {'lat': '1.25', 'lon': '-2.5', 'format': 'jsonv2',
+            'zoom': '10', 'addressdetails': '1', 'accept-language': 'ru', 'layer': 'address'}
+        assert 'X-Yandex-Weather-Key' not in request.headers
+        return httpx.Response(200, json={'address': {'city': 'Санкт-Петербург'}})
+    weather_http(monkeypatch, handle)
+    monkeypatch.setattr(YandexWeatherProvider, '_city_last_request', float('-inf'))
+    monkeypatch.delenv('MISHKA_WEATHER_GEOCODER_URL', raising=False)
+    configured = ProductionScheduleWeatherService(YandexWeatherProvider('synthetic-release-key', 1.25, -2.5,
+        city_cache_path=tmp_path / 'city.json'))
+    h, render = await weather_app("day", configured)
     try:
         await h.send("SpeechReceived", text=question)
-        assert not calls and not h.model.calls and h.state.active_audio_id == "TYPED_WEATHER"
+        assert not h.model.calls and h.state.active_audio_id == "TYPED_WEATHER"
         spoken = render.texts[-1]
-        assert ("Название города мне не передали" in spoken if "какого города" in question else "ответить не могу" in spoken)
+        if 'какого города' in question:
+            assert not calls and 'Название города мне не передали' in spoken
+        else:
+            assert len(calls) == 2 and 'Погоду в этом месте проверить не могу' in spoken
         assert "°C" not in spoken and "Синтетикоград" not in spoken
     finally:
         await h.close()

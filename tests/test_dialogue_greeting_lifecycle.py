@@ -99,11 +99,13 @@ async def test_repeat_marker_never_authorizes_a_greeting_for_a_content_question(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("structured", [False, True])
 async def test_content_greeting_repair_preserves_the_actual_requested_activity_and_its_gate(structured):
+    from app.foundation.activity_requests import catalogue_request_candidate
     action = json.dumps({"type": "open_catalog", "catalog": "games"}) if structured else '<action type="open_catalog" catalog="games"/>'
     e, context, model, tts = engine(wire(GREETING, structured), action, structured=structured)
     e.activity_request_gate, requests = classified()
-    text = "Мишка, хочу поиграть"
+    text = "Мишка, давай попробуем какую-нибудь игру"
     try:
+        assert catalogue_request_candidate(text, context) is None
         result = await e.run_text_turn(text, context)
         assert not result.fallback_reason and not result.chunks and not tts.texts
         assert len(result.actions) == 1 and result.actions[0].value == "open_catalog"

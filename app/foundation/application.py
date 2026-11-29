@@ -751,6 +751,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
         element/state/transition contract and the same frame is visible in
         the physical stand and the WebPanel.
         """
+        if current is not None and not current():
+            return None
         runtime = self.canonical_runtime
         state = runtime.sessions.get(session_id) if runtime is not None else None
         support = bool(state and state.mode == "support_intake"
@@ -770,6 +772,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             return None
         if self.optional_identity and state.identity_request_id and not self._identity_scope_live(session_id):
             await self.expire_identity_leases()
+            return None
+        if current is not None and not current():
             return None
         phase = str(phase or "listening")
         if support:
@@ -824,39 +828,20 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
 
     async def dialogue_lifecycle(self, session_id: str, phase: str, **details: Any) -> None:
         """Callback used by bounded S2S when its backend phase changes."""
-        state = self.canonical_runtime.sessions.get(session_id) if self.canonical_runtime else None
         owner = self._support_lighting_owners.get(session_id)
-        if owner is not None and state and state.mode == "bear_dialogue":
-            # A cancelled support provider may drain after the child starts a
-            # fresh conversation. Its receipt must not suppress the new task.
-            if phase == "output":
-                queue = self.bounded_s2s.active_queues.get(session_id)
-                active_task = self.bounded_s2s.active_tasks.get(session_id)
-                token = details.get("token")
-                if (active_task is None or active_task is owner[0] or queue is None
-                        or token != queue.token or self.bounded_s2s.cancel.cancelled(session_id, token)):
-                    return
-            elif asyncio.current_task() is owner[0]:
-                return
-            await self._set_dialogue_lighting_phase(session_id, phase)
+        task = owner[0] if owner is not None else self.bounded_s2s.active_tasks.get(session_id)
+        current = owner[1] if owner is not None else None
+        if task is None or (current is not None and not current()):
             return
-        if owner is not None or (state and state.mode == "support_intake"):
-            if (owner is None or not owner[1]() or state is None
-                    or not is_information_dialogue(state.mode, state.safety_severity)
-                    or state.dialogue_information_kind is not None):
+        if phase == "output":
+            queue = self.bounded_s2s.active_queues.get(session_id)
+            token = details.get("token")
+            if (self.bounded_s2s.active_tasks.get(session_id) is not task or queue is None
+                    or token != queue.token or self.bounded_s2s.cancel.cancelled(session_id, token)):
                 return
-            task, current = owner
-            if phase == "output":
-                queue = self.bounded_s2s.active_queues.get(session_id)
-                token = details.get("token")
-                if (self.bounded_s2s.active_tasks.get(session_id) is not task or queue is None
-                        or token != queue.token or self.bounded_s2s.cancel.cancelled(session_id, token)):
-                    return
-            elif asyncio.current_task() is not task:
-                return
-            await self._set_dialogue_lighting_phase(session_id, phase, current=current)
+        elif asyncio.current_task() is not task:
             return
-        await self._set_dialogue_lighting_phase(session_id, phase)
+        await self._set_dialogue_lighting_phase(session_id, phase, current=current)
 
     def record_audio_diagnostic(self, kind: str, **fields: Any) -> dict[str, Any]:
         item = {"kind": str(kind), "at_monotonic": self.monotonic_now(), **fields}
@@ -1876,6 +1861,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                                        _stt_busy_authorized: bool = False,
                                        _initiative_offer=None, _initiative_execution=None,
                                        _weather_scope: str | None = None, _weather_origin_current=None,
+                                       _weather_query: str | None = None,
                                        _story_checkpoint_guard=None,
                                        session_action_authorized: bool = False, _action_guard=None) -> dict[str, Any]:
         if event.event_type == "InteractionIdleExpired" and not interaction_idle_authorized:
@@ -1897,7 +1883,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     await self._receive_canonical_event(self._identity_event(event.session_id,
                         'ClientProfileCleared', {'request_id':state.identity_request_id,
                             'reason_code':'source_context_changed'}), identity_event_authorized=True)
-            if _weather_scope is not None and (not dialogue_fallback_authorized
+            if (_weather_scope is not None or _weather_query is not None) and (not dialogue_fallback_authorized
                     or event.event_type != 'DialogueFallback' or _weather_origin_current is None
                     or not _weather_origin_current()):
                 return self._identity_result(event.session_id, 'stale_session_generation')
@@ -1918,6 +1904,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                 _stt_busy_authorized=_stt_busy_authorized,
                 _initiative_offer=_initiative_offer, _initiative_execution=_initiative_execution,
                 _weather_scope=_weather_scope,
+                _weather_query=_weather_query,
                 _story_checkpoint_guard=_story_checkpoint_guard,
                 _safety_guidance=safety_guidance,
                 session_action_authorized=session_action_authorized, _action_guard=_action_guard,
@@ -1958,6 +1945,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                                              _stt_busy_authorized: bool = False,
                                              _initiative_offer=None, _initiative_execution=None,
                                              _weather_scope: str | None = None,
+                                             _weather_query: str | None = None,
                                              _story_checkpoint_guard=None,
                                              _safety_guidance: dict,
                                              session_action_authorized: bool = False, _action_guard=None) -> dict[str, Any]:
@@ -2255,7 +2243,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                 return self._identity_result(event.session_id, "personal_story_checkpoint_pending")
         if (current is not None and current.mode == "personal_story_theme" and transient_text
                 and payload.get("safety_severity") == "none" and personal_welcome_answer_verified
-                and payload.get("intent") != "help_request" and not str(payload.get("intent", "")).startswith("menu_")):
+                and payload.get("intent") != "help_request"
+                and not str(payload.get("intent", "")).startswith(("menu_", "open_"))):
             from .menu_content import catalogue_choice
             payload["intent"] = catalogue_choice(transient_text, 'personal_story_theme', current.age_band,
                 descriptor=current.scene_menu_descriptor) or "unsupported_story_theme"
@@ -3041,6 +3030,13 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     if not candidate or state_owner.mode != "exhibition_name_capture":
                         return stale_result()
                     prompt_text = f"Я верно услышал: {candidate}? Скажи да или нажми один, поправь меня или пропусти — семь."
+                elif effect["content_id"] == "NAME_ANSWER":
+                    name_allowed = (not self.optional_identity or self._identity_scope_live(event.session_id, "personalize"))
+                    known_name = (state_owner.display_name if (
+                        state_owner.profile_status == "identified" and name_allowed
+                        or state_owner.profile_status != "identified" and state_owner.onboarding_name_collected) else None)
+                    prompt_text = (f"Тебя зовут {known_name}." if known_name
+                                   else "Я пока не знаю твоего имени.")
                 elif effect["content_id"] == "AGE_ACCEPTED":
                     from .canonical_contract import exhibition_age_words
                     if state_owner.reported_age is None or state_owner.mode != "exhibition_age_complete":
@@ -3418,7 +3414,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                             if not still_current() or self._identity_shutdown:
                                 return stale_result()
                         lighting_owner = None
-                        if state_owner.mode == "support_intake" and is_information_dialogue(state_owner.mode, state_owner.safety_severity):
+                        if (state_owner.mode in {"bear_dialogue", "support_intake"}
+                                or effect.get("game_id") == "word_game"):
                             lighting_owner = (asyncio.current_task(), still_current)
                             self._support_lighting_owners[event.session_id] = lighting_owner
                         try:
@@ -3520,6 +3517,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                                             'action':action, 'target':target, 'notice_code':notice_code}, 'catalogue-request'),
                                         dialogue_fallback_authorized=True,
                                         _weather_scope=weather_scope if action == 'request_information' and target == 'weather' else None,
+                                        _weather_query=transient_text if action == 'request_information' and target == 'weather' else None,
                                         _weather_origin_current=still_current)
                                     return {**followup, 'outputs':[effect, *(followup.get('outputs') or [])]}
                         if (fallback_reason is None and snapshot.get("mode") == "bear_dialogue" and len(offers) == 1
@@ -3532,9 +3530,13 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                                     dialogue_fallback_authorized=True,
                                     _initiative_execution=("game", offers[0].params["game_id"]))
                                 return {**followup, "outputs": [effect, *(followup.get("outputs") or [])]}
+                            from .activity_requests import direct_game_request_matches
+                            direct = direct_game_request_matches(getattr(turn, "activity_request", None),
+                                transient_text or "", offers[0], turn_context)
                             followup = await self._receive_canonical_event(self._internal_followup(
                                 event, "DialogueFallback",
-                                "bounded_game_offer", {"reason": "game_offer", "game_id": offers[0].params["game_id"]},
+                                "bounded_game_offer", {"reason": "direct_game_request" if direct else "game_offer",
+                                    "game_id": offers[0].params["game_id"]},
                                 "game-offer"),
                                 dialogue_fallback_authorized=True)
                             return {**followup, "outputs": [effect, *(followup.get("outputs") or [])]}
@@ -3711,7 +3713,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                             return stale_result()
                     info = await TypedInfoRenderer(self.schedule_weather, profile, schedule_ref).render(
                         tool_kind, allow_demo=getattr(self.settings, "profile", "") == "mock",
-                        weather_scope=request_scope)
+                        weather_scope=request_scope, weather_query=_weather_query or transient_text)
                     def audio_current():
                         return bool(still_current() and state_owner.interaction_open
                             and (state_owner.mode == "schedule_weather" or (is_information_dialogue(
@@ -3733,7 +3735,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                             return stale_result()
                     self._play_typed_audio(event.session_id, audio, effect, record.cancellation_token)
                     self._remember_typed_information(event.session_id, tool_kind, transient_text, info,
-                        available=(tool_kind != "weather" or bool(info.get("source"))), weather_scope=request_scope)
+                        available=(tool_kind != "weather" or bool(info.get("source"))),
+                        weather_scope=info.get("weather_scope", request_scope))
                     info = None  # Private values never enter public effects, history or model facts.
                     audio = None
                     _set_audio_effect_status(effect, asset_status="approved", queued=True,

@@ -199,12 +199,12 @@ def test_dialogue_breathing_processing_and_late_callback_obey_scene_owner():
             h.clock += 1.
             h.led.advance_effects(h.clock)
             h.assert_lit(DIALOGUE_ANCHORS)
-            await h.app.dialogue_lifecycle(h.sid, "processing")
+            await h.app._set_dialogue_lighting_phase(h.sid, "processing", current=lambda: True)
             h.assert_lit({14} | DIALOGUE_ANCHORS)
             h.clock += .6
             h.led.advance_effects(h.clock)
             h.assert_lit({13} | DIALOGUE_ANCHORS)
-            await h.app.dialogue_lifecycle(h.sid, "output")
+            await h.app._set_dialogue_lighting_phase(h.sid, "output", current=lambda: True)
             h.assert_lit(FILLS | DIALOGUE_ANCHORS)
             await h.press(7); await h.release(7)
             h.assert_lit(ROOT_MENU)

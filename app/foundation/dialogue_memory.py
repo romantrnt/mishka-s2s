@@ -17,6 +17,9 @@ class DialogueMemoryMixin:
         current = self.conversation_contexts.get(session_id)
         if current is not None and getattr(current, "_game_id", None) is None:
             return current
+        state = self.canonical_runtime.sessions.get(session_id)
+        if state is not None and state.mode == "support_intake":
+            return None
         caller = self._game_callers.get(session_id)
         return caller["context"] if caller else None
 
@@ -189,8 +192,9 @@ class DialogueMemoryMixin:
                     and payload.get("response_id", payload.get("content_id")) == previous_state.active_audio_id):
                 state.dialogue_memory.greeting_exchanged = True
         caller = self._game_callers.get(session_id)
+        restored_caller = False
         activity_modes = {"personal_story_theme", "personal_story_generating", "personal_story_validating",
-                          "personal_story_playing", "schedule_weather", "awaiting_handset"}
+                          "personal_story_playing", "schedule_weather", "support_intake", "awaiting_handset"}
         owner = (self._session_epochs.get(session_id, 0),
                  getattr(state, "profile_ref", None), getattr(state, "identity_request_id", None))
         if ((takes_ownership and (exhibition_reset or event_type in {"HandsetPlaced", "AnonymousStart", "SessionCancel", "SessionReset",
@@ -214,6 +218,7 @@ class DialogueMemoryMixin:
                 context = caller["context"]
                 context.started_at += max(0., self.monotonic_now() - caller["suspended_at"])
                 self.conversation_contexts[session_id] = context
+                restored_caller = True
         if takes_ownership:
             self._finish_information_delivery(session_id, event_type, previous_state, state, event_payload or {})
         current = self.conversation_contexts.get(session_id)
@@ -249,7 +254,7 @@ class DialogueMemoryMixin:
                 else self.monotonic_now() + state.dialogue_memory.ttl_seconds)
             self.conversation_contexts[session_id] = current
             self._schedule_dialogue_expiry(session_id, current)
-        elif (previous_state is not None and previous_state.mode in {"bear_dialogue", "support_intake"}
+        elif (not restored_caller and previous_state is not None and previous_state.mode in {"bear_dialogue", "support_intake"}
               and state.mode != previous_state.mode):
             self._drop_dialogue_context(session_id)
         elif getattr(current, "_ram_expires_at", None) is not None and event_type in {"HandsetLifted", "ButtonPressed", "VoiceIntentReady"}:

@@ -116,7 +116,8 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
             'open_wellbeing_check': 'wellbeing_check',
             'open_schedule_weather': 'schedule_weather',
         }
-        if current in {'root_menu', 'menu_ready'} and root_targets.get(intent) == target:
+        if current in {'root_menu', 'menu_ready', 'game_menu', 'fixed_story_menu',
+                       'personal_story_theme', 'schedule_weather'} and root_targets.get(intent) == target:
             return True
         if current == 'personal_story_playing':
             if intent in {'pause', 'pause_story'} and target == 'story_pause_announcement':
@@ -128,6 +129,9 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
             return True
     activity_modes = {"personal_story_theme", "personal_story_generating", "personal_story_validating", "personal_story_playing", "game_menu","game_active","fixed_story_menu","fixed_story_playing","story_speech_analysis",
                       "story_pause_announcement","story_paused","story_resume_announcement","fixed_story_choice_wave"}
+    if (safety_level == 'none' and current in {'schedule_weather', 'support_intake'}
+            and target == 'bear_dialogue' and event_type in {'ButtonPressed', 'VoiceIntentReady', 'DialogueFallback'}):
+        return True
     if target == 'bear_dialogue' and current in activity_modes:
         return event_type in {'ButtonPressed','ButtonReleased','ButtonLongHeld','VoiceIntentReady','DialogueFallback','AudioCompleted','AudioFailed'}
     if current == 'bear_dialogue' and event_type == 'DialogueFallback' and target in {'game_menu','game_active','fixed_story_menu','fixed_story_playing','personal_story_theme'}:
