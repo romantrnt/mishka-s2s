@@ -148,7 +148,9 @@ async def test_clinical_hangup_during_prompt_starts_silent_demo(sequence_game):
 async def test_late_demo_step_does_not_overwrite_new_owner(sequence_game,action):
     app,clock,send,choose,frame,tick,terminal=sequence_game
     await choose();old=app._game_timer_scopes['sequence']
-    if action=='help':await send('SpeechReceived',text='Позови взрослого')
+    if action=='help':
+        await send('HandsetLifted')
+        await send('SpeechReceived',text='Позови взрослого')
     elif action=='exit':
         await send('ButtonPressed',7)
         for _ in range(7):await tick()

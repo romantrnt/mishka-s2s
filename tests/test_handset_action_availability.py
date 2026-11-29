@@ -1,7 +1,7 @@
 """The normal panel and hardware ingress share handset-dependent controls."""
 import pytest
 
-from app.foundation.lighting import BUTTON_WAVE_ELEMENTS
+from app.foundation.lighting import BUTTON_WAVE_ELEMENTS, BUTTON_FILL_ELEMENTS
 from test_panel_session_actions import PanelStand
 
 
@@ -76,5 +76,49 @@ async def test_panel_audio_control_cannot_bypass_handset_down(tmp_path):
         result = await h.control('enable_audio', {**h.scope(), 'state_version': h.state.state_version})
         assert result['reason'] == 'panel_audio_unavailable'
         assert not h.state.audio_open and h.state.silent_mode and not h.app._active_audio
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('slot', [1, 3])
+async def test_silent_light_game_early_exit_release_resumes_without_waiting_for_audio(tmp_path, slot):
+    h = PanelStand(tmp_path)
+    try:
+        await h.control('start')
+        await h.key(1)
+        await h.key(slot)
+        run_id = h.state.game_engine_state.run_id
+        await h.stand.inject('button', {'button_id': 7, 'state': 'pressed'})
+        await h.harness.advance(1.2)
+        await h.app.flush_game_timers()
+        released = await h.stand.inject('button_released', {'button_id': 7, 'state': 'released'})
+        assert released['reason'] == 'game_exit_aborted'
+        assert h.state.game_engine_state.phase == ('demonstrate' if slot == 3 else 'playing')
+        assert h.state.game_audio_stage == 'playing' and not h.app._active_audio
+        if slot == 3:
+            assert {int(element) for element, value in h.app.led.output.snapshot().items() if value} == {
+                BUTTON_FILL_ELEMENTS[h.state.game_engine_state.pattern[0]]}
+            from app.foundation.game_engine import next_deadline
+            for _ in range(20):
+                if h.state.game_engine_state.phase != 'demonstrate':
+                    break
+                await h.harness.advance(next_deadline(h.state.game_engine_state) - h.app.monotonic_now())
+                await h.app.flush_game_timers()
+            assert h.state.game_engine_state.phase == 'playing'
+            played = await h.key(h.state.game_engine_state.pattern[0])
+            assert played['reason'] in {'game_sequence_partial', 'game_progress'}
+        else:
+            played = await h.key(2)
+            assert any(e.get('animation') == 'ripple' for e in played['outputs'])
+        assert h.state.game_engine_state.run_id == run_id
+        await h.stand.inject('button', {'button_id': 7, 'state': 'pressed'})
+        await h.harness.advance(5.5)
+        await h.app.flush_game_timers()
+        assert h.state.game_engine_state.seven_exit_phase == 'ready'
+        assert h.state.active_audio_id is None and not h.app._active_audio
+        await h.stand.inject('button_released', {'button_id': 7, 'state': 'released'})
+        assert h.state.mode == 'game_menu'
+        assert h.state.scene_menu_descriptor['buttons'] == [1, 3, 7]
     finally:
         await h.close()

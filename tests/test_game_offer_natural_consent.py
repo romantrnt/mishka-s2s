@@ -119,3 +119,39 @@ async def test_explicit_named_request_skips_a_model_offer_and_never_needs_second
         assert len(requests) == 1 and not m.calls and not tts.texts
     finally:
         await e.cancel_session(c.session_id)
+
+
+@pytest.mark.asyncio
+async def test_actual_unmarked_noun_offer_is_repaired_then_agreement_starts_its_typed_game():
+    import json
+    h = await conversation()
+    try:
+        model(h, json.dumps({'type':'say', 'text':'Предлагаю игру с огоньками: повтори мои огоньки, как в зеркале.'}, ensure_ascii=False),
+            proposal('game', 'repeat_pattern', 'Хочешь сыграть в Повтори огоньки?'))
+        await h.send('SpeechReceived', text='Какую игру с огоньками ты можешь предложить?')
+        assert h.state.active_audio_id == 'INITIATIVE_OFFER'
+        assert h.state.pending_initiative.target == 'repeat_pattern' and not h.state.pending_initiative.ready
+        assert not any('как в зеркале' in text for text in h.render.texts)
+        await h.terminal()
+        await h.send('SpeechReceived', text='Давай')
+        assert h.state.active_game_id == 'repeat_pattern' and h.state.game_return_mode == 'bear_dialogue'
+        assert len(h.model.calls) == 2 and h.state.pending_initiative is None
+    finally:
+        await h.close()
+
+
+@pytest.mark.parametrize('text', ['Предлагаю тебе игру Живой свет.', 'Предлагаю викторину Вопросы Мишки.',
+    'Я могу предложить тебе игру Живой свет.', 'Мы можем сыграть в Живой свет.',
+    'Будем играть в слова.', 'Запускаю игру Повтори огоньки.', 'Открываю Живой свет.'])
+def test_noun_offers_and_clear_launch_promises_are_not_plain_conversation(text):
+    from app.foundation.activity_requests import unbound_game_offer
+    assert unbound_game_offer(text)
+
+
+@pytest.mark.parametrize('text', ['Не предлагаю тебе игру.', 'Я предлагаю не играть.',
+    'Мама сказала: предлагаю игру с огоньками.', '"Предлагаю игру с огоньками" — так сказал герой.',
+    'Какую игру ты предлагаешь?', 'Что значит "будем играть в слова"?',
+    'Открываю рот, чтобы сказать слово.', 'Я включаю в историю эти слова.'])
+def test_noun_offer_negation_report_and_ascii_quotes_do_not_create_a_proposal(text):
+    from app.foundation.activity_requests import unbound_game_offer
+    assert not unbound_game_offer(text)

@@ -1912,20 +1912,22 @@ class CanonicalRuntime(SceneMenuMixin):
                           or (engine.seven_exit_down_at is not None and now >= engine.seven_exit_down_at + 0.6))
             if not recognized:
                 return self._decision(state, [], 'game_exit_aborted')
-            state.game_engine_state = replace(pause_game(outcome.state), phase='awaiting_prompt')
+            state.game_engine_state = replace(pause_game(outcome.state),
+                phase='instruction' if engine.game_id == 'repeat_pattern' else 'awaiting_prompt')
             state.state_version += 1
             effects = [{'type':'audio_stop'}, {'type':'capture_close'}, self._game_lighting(state.game_engine_state)]
-            if state.interaction_open:
+            if state.audio_open:
                 prompt = self._game_prompt(state)
                 prompt.update(prompt='Продолжаем игру. ' + prompt['prompt'], phrase_id=None, exit_hint=None)
                 effects.append(prompt)
             else:
                 state.game_engine_state = finish_prompt(state.game_engine_state, now).state
                 state.game_audio_stage = 'playing'
+                effects[-1] = self._game_lighting(state.game_engine_state)
             return self._decision(state, effects, 'game_exit_aborted', clear_audio=True)
         if outcome.state.seven_exit_phase != 'idle':
             return self._decision(state, [], 'game_exit_gesture_held')
-        if (immersive and not state.interaction_open and outcome.speech_text
+        if (immersive and not state.audio_open and outcome.speech_text
                 and outcome.state.phase == "awaiting_prompt"):
             outcome = replace(outcome, state=finish_prompt(outcome.state, now).state)
             state.game_engine_state = outcome.state
@@ -1971,23 +1973,23 @@ class CanonicalRuntime(SceneMenuMixin):
                 })
             elif engine.game_id != 'free_lights':
                 effects.append(self._game_lighting(outcome.state))
-            if outcome.speech_text and state.interaction_open:
+            if outcome.speech_text and state.audio_open:
                 effects = [{"type":"audio_stop"}, {"type":"capture_close"},
                            *(effects if (success_wave or engine.game_id == 'free_lights') else [self._game_lighting(outcome.state)]),
                            self._game_prompt(state, outcome.speech_text, outcome.feedback_id)]
-            elif outcome.feedback_id and state.interaction_open:
+            elif outcome.feedback_id and state.audio_open:
                 effects.append({"type":"speak", "phrase_id":outcome.feedback_id})
             return self._decision(state, effects, "game_" + outcome.status)
         effects = [self._game_lighting(outcome.state)]
         if (engine.game_id == "repeat_pattern" and event.event_type == "ButtonPressed"
                 and outcome.status in {"sequence_partial", "sequence_retry", "progress", "completed"}):
             effects.insert(0, {"type": "audio_stop"})
-        if outcome.feedback_id and not outcome.completed and state.interaction_open:
+        if outcome.feedback_id and not outcome.completed and state.audio_open:
             effects.append({"type": "speak", "phrase_id": outcome.feedback_id})
         if outcome.completed:
             state.mode = "root_menu"
             effects.append({"type": "lighting_preset", "preset": "ROOT_MENU"})
-            if state.interaction_open:
+            if state.audio_open:
                 effects.append({"type": "speak", "phrase_id": "PHRASE_028"})
         return self._decision(state, effects, "game_" + outcome.status)
 
@@ -2716,9 +2718,9 @@ class CanonicalRuntime(SceneMenuMixin):
                     or event.payload.get("deadline") != next_deadline(engine)):
                 return self._decision(state, [], "game_timer_stale")
             outcome = timer_step(engine, monotonic_now)
-            if (not state.interaction_open and outcome.speech_text and outcome.state.phase == "awaiting_prompt"):
+            if (not state.audio_open and outcome.speech_text and outcome.state.phase == "awaiting_prompt"):
                 outcome = replace(outcome, state=finish_prompt(outcome.state, monotonic_now).state)
-            if (outcome.feedback_id == "PHRASE_041" and state.interaction_open and not state.active_audio_id):
+            if (outcome.feedback_id == "PHRASE_041" and state.audio_open and not state.active_audio_id):
                 outcome = replace(outcome, state=replace(outcome.state, phase="instruction", demonstration_deadline=None))
             state.game_engine_state = outcome.state
             state.state_version += 1
@@ -2727,19 +2729,19 @@ class CanonicalRuntime(SceneMenuMixin):
                 if outcome.status == 'exit_progress' and outcome.state.seven_exit_step == 1:
                     state.game_audio_stage = 'idle'
                     effects = [{'type':'audio_stop'}, {'type':'capture_close'}] + effects
-                if outcome.status == 'exit_ready' and state.interaction_open:
+                if outcome.status == 'exit_ready' and state.audio_open:
                     effects.append({'type':'speak','phrase_id':'PHRASE_036'})
                 return self._decision(state, effects, 'game_' + outcome.status)
             effects = [{"type": "game_wait", "reason": outcome.status,
                         "hints_emitted": outcome.state.hints_emitted}]
-            if getattr(engine, 'immersive', False) and outcome.speech_text and state.interaction_open:
+            if getattr(engine, 'immersive', False) and outcome.speech_text and state.audio_open:
                 return self._decision(state, [{'type':'audio_stop'}, {'type':'capture_close'},
                     self._game_prompt(state, outcome.speech_text, outcome.feedback_id)], 'game_' + outcome.status)
             if outcome.status in {"sequence_demonstration", "sequence_input"}:
                 effects.append(self._game_lighting(outcome.state))
             # Do not replace an instruction still playing or fabricate audio
             # on the silent clinical on-hook visual path.
-            if outcome.feedback_id and state.interaction_open and not state.active_audio_id:
+            if outcome.feedback_id and state.audio_open and not state.active_audio_id:
                 effects.append({"type": "speak", "phrase_id": outcome.feedback_id})
             return self._decision(state, effects, "game_" + outcome.status)
         if event.event_type == "TimeoutFired":
