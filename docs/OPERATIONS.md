@@ -64,6 +64,17 @@ or assume the current board has different firmware/pinout. Set the actual
 lighting/HID paths in the local profile. RFID and sound devices require their
 own attachment; a connected Arduino does not establish audio/RFID readiness.
 
+For a repeatable WSL launch, set `MISHKA_USB_IDS` to a comma-separated list of
+the enclosure's actual VID:PID identifiers. `start.sh` uses `usbipd.exe state`
+and attaches each uniquely matched, connected, already shared device to the
+current `WSL_DISTRO_NAME`; already attached devices are skipped. The owner/port
+guards run first. The Windows executable must be available through WSL interop
+(garage: usbipd-win 5.3.0). Missing, ambiguous, unshared devices or failed commands
+stop startup with a bounded error. Provision sharing once in Windows if needed;
+the launcher never binds, detaches or modifies other USB devices. Outside WSL,
+or with an empty list, this step does nothing. Recheck the actual IDs when the
+enclosure changes; do not copy an unrelated hardware profile.
+
 `LIGHTING_DIGIT_MODE=fill_color` is an explicit hardware profile choice. Its
 emblems 4/17 follow fills 3/1 on the wire; legacy and compensation channels 5/16
 retain their contracts. Web lighting does not prove firmware/color behavior.

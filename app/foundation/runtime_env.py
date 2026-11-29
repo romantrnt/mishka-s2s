@@ -1,7 +1,10 @@
 """Strict runtime configuration shared by the shell and direct Python entrypoints."""
+import json
 import os
 import re
+import shutil
 import stat
+import subprocess
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -92,3 +95,60 @@ def resolve_port() -> int:
             "set MISHKA_ALLOW_NONCANONICAL_PORT=1 only for an explicit local/test run"
         )
     return port
+
+
+def attach_wsl_usb() -> None:
+    """Attach only explicitly required, already-shared USB devices to this WSL."""
+    declared = os.getenv("MISHKA_USB_IDS", "").strip()
+    distro = os.getenv("WSL_DISTRO_NAME", "")
+    if not declared or not distro:
+        return
+    ids = [value.strip().lower() for value in declared.split(",")]
+    if (any(not re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{4}", value) for value in ids)
+            or len(ids) != len(set(ids))):
+        raise RuntimeError("MISHKA_USB_IDS requires unique comma-separated VID:PID values")
+    executable = shutil.which("usbipd.exe")
+    if executable is None:
+        raise RuntimeError("USB auto-attach unavailable: usbipd.exe not found")
+
+    def run(*arguments):
+        try:
+            return subprocess.run([executable, *arguments], capture_output=True, check=True,
+                text=True, encoding="utf-8", errors="replace", timeout=15).stdout
+        except (OSError, subprocess.SubprocessError):
+            # usbipd diagnostics can contain device serials and private host paths.
+            raise RuntimeError("USB auto-attach command failed or timed out") from None
+
+    try:
+        state = json.loads(run("state"))
+    except (ValueError, TypeError):
+        raise RuntimeError("USB auto-attach received invalid device state") from None
+    devices = state.get("Devices") if isinstance(state, dict) else None
+    if not isinstance(devices, list):
+        raise RuntimeError("USB auto-attach received invalid device state")
+    plan = []
+    for hardware_id in ids:
+        matches = []
+        for device in devices:
+            if not isinstance(device, dict):
+                continue
+            instance = device.get("InstanceId")
+            identity = re.match(r"USB\\VID_([0-9A-F]{4})&PID_([0-9A-F]{4})(?:\\|&|$)",
+                                instance, re.IGNORECASE) if isinstance(instance, str) else None
+            bus = device.get("BusId")
+            if (identity and ":".join(identity.groups()).lower() == hardware_id
+                    and isinstance(bus, str) and re.fullmatch(r"[0-9]+-[0-9]+", bus)):
+                matches.append(device)
+        if len(matches) != 1:
+            reason = "missing" if not matches else "ambiguous"
+            raise RuntimeError(f"Required USB device {hardware_id} is {reason}")
+        device = matches[0]
+        if device.get("ClientIPAddress"):
+            continue
+        if not device.get("PersistedGuid"):
+            raise RuntimeError(f"Required USB device {hardware_id} is not shared")
+        plan.append(device["BusId"])
+    # Validate every required device before changing any attachment. Actual
+    # Linux device readiness remains the application's normal hardware check.
+    for bus in plan:
+        run("attach", "--wsl", distro, "--busid", bus)

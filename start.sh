@@ -18,7 +18,7 @@ import sys
 
 root = Path(sys.argv[1])
 sys.path.insert(0, str(root))
-from app.foundation.runtime_env import _load_runtime_env, resolve_port
+from app.foundation.runtime_env import _load_runtime_env, attach_wsl_usb, resolve_port
 
 os.environ.setdefault("MISHKA_ENV_FILE", str(root / ".env"))
 _load_runtime_env()
@@ -48,6 +48,10 @@ try:
         probe.bind((host, port))
 except OSError:
     raise SystemExit("Stand already running or configured port unavailable; nothing started.")
+try:
+    attach_wsl_usb()
+except RuntimeError as exc:
+    raise SystemExit(str(exc)) from None
 os.set_inheritable(fd, True)
 (root / "physical.pid").write_text(str(os.getpid()) + "\n")
 python = str(root / ".venv/bin/python")
