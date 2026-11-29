@@ -3484,6 +3484,11 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                                                 else "bounded_dialogue_fallback")
                         effect["fallback_reason"] = fallback_reason
                         effect["chunks"] = list(turn.chunks)
+                        if ordinary_dialogue and fallback_reason is None and turn.chunks:
+                            # A committed exchange is not proof that the child heard its playback.
+                            state_owner.dialogue_memory.greeting_exchanged = bool(
+                                state_owner.dialogue_memory.greeting_exchanged
+                                or getattr(turn_context, "greeting_exchanged", False))
                         offers = [item for item in turn.actions if item.value == "offer_game"]
                         requests = [item for item in turn.actions if item.value in {'open_catalog','play_story','request_information'}]
                         if fallback_reason is None and snapshot.get('mode') == 'bear_dialogue' and len(requests) == 1 and not turn.chunks:
@@ -4013,6 +4018,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                 and not self._identity_scope_live(session_id, "personalize")):
             self._drop_dialogue_context(session_id)
         fresh = self._canonical_audio_context(session_id)
+        fresh.greeting_exchanged = bool(state is not None and
+            getattr(state.dialogue_memory, "greeting_exchanged", False))
         fresh.authored_story_available = bool(getattr(self.canonical_runtime, "personal_story_capable", False))
         if fresh.node_id == 'bear_dialogue':
             from .menu_content import catalogue_items
@@ -4051,6 +4058,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             current.system_prompt = fresh.system_prompt
             current.verified_story_ids = fresh.verified_story_ids
             current.authored_story_available = fresh.authored_story_available
+            current.greeting_exchanged = fresh.greeting_exchanged
             current.allowed_topics = fresh.allowed_topics
             current.forbidden_topics = fresh.forbidden_topics
             if game_id == "word_game":

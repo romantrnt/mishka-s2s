@@ -227,6 +227,7 @@ class DialogueMemory:
     story_checkpoint: dict[str, Any] | None = None
     last_game: dict[str, Any] | None = field(default=None, repr=False)
     last_story: dict[str, Any] | None = field(default=None, repr=False)
+    greeting_exchanged: bool = field(default=False, repr=False)
 
     def suspend(self, now: float) -> None:
         self.status, self.last_valid_interaction_at = "suspended", now
@@ -243,6 +244,7 @@ class DialogueMemory:
         self.status, self.bounded_turns, self.story_checkpoint = "expired", [], None
         self.last_game = None
         self.last_story = None
+        self.greeting_exchanged = False
         self.last_valid_interaction_at = self.expires_at = None
 
 
@@ -1381,7 +1383,7 @@ class CanonicalRuntime(SceneMenuMixin):
         return bool(state.profile_ref or state.display_name or state.onboarding_name_collected or state.pending_name or state.reported_age
                     or state.history_tail or state.dialogue_memory.bounded_turns
                     or state.dialogue_memory.story_checkpoint or state.dialogue_memory.last_game
-                    or state.dialogue_memory.last_story or state.active_story_id
+                    or state.dialogue_memory.last_story or state.dialogue_memory.greeting_exchanged or state.active_story_id
                     or state.active_game_id or state.pending_game_offer or state.activity_notice_target or state.pending_initiative or state.game_progress)
 
     def _start_exhibition_welcome(self, state, monotonic_now, *, reason, preserve_lighting=False):

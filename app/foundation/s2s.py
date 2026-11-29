@@ -587,6 +587,8 @@ class ConversationContext:
     verified_story_ids: tuple[str, ...] = ()
     initiative: DialogueInitiative | None = field(default=None, repr=False)
     authored_story_available: bool = False
+    # A committed greeting exchange, never proof that a browser/child heard it.
+    greeting_exchanged: bool = field(default=False, repr=False)
 
 
 def dialogue_exit_requested(text):
@@ -3930,11 +3932,17 @@ class BoundedConversationEngine:
             return TurnResult((), (), True, reason)
 
     async def _run_text_turn(self,text,context,*,trace_generation_id=None,activities_allowed=True,
-                             expected_repair_token=None, initiative_input_scope=None, initiative_button_nonce=None, inline_stop=False, attention_repair=False):
+                             expected_repair_token=None, initiative_input_scope=None, initiative_button_nonce=None, inline_stop=False, continuation_repair=False):
         text=self.normalizer.normalize(text)
         turn_owner = getattr(context, "_owner", None)
-        from .system_prompt import attention_request, ATTENTION_CONTINUATION
+        from .system_prompt import (attention_request, ATTENTION_CONTINUATION, greeting_request,
+                                    greeting_response_kind, GREETING_CONTINUATION)
         attention_turn = context.node_id == "bear_dialogue" and not getattr(context, "_game_id", None) and attention_request(text)
+        greeting_scope = context.node_id == "bear_dialogue" and not getattr(context, "_game_id", None)
+        greeting_turn = greeting_scope and greeting_request(text)
+        greeting_instruction = (GREETING_CONTINUATION + " GREETING_CONTEXT_DATA=" + json.dumps({
+            "current_utterance_greets": greeting_turn, "exchange_already_committed": context.greeting_exchanged})
+            if greeting_scope else "")
         if len(text)>self.config.max_input_chars: return TurnResult((),(),True,"oversized_input")
         safety=self.input_safety.check(text)
         if safety!="allow": return TurnResult((),(),True,"safety_signal" if safety=="signal" else "blocked_input")
@@ -4087,15 +4095,18 @@ class BoundedConversationEngine:
             "A bare agreement without a current consumed proposal never authorizes executing an initiative. ")
         if attention_turn:
             output_format += ATTENTION_CONTINUATION
+        output_format += greeting_instruction
         native_streaming = _native_audio_stream_method(turn_tts) is not None
         profile_context=context.profile.prompt_fields()
         history=self._bound_history(context.history)
         messages=[{"role":"system","content":policy+f" Scenario={context.scenario_id}/{context.node_id}. Profile={profile_context}. History={history}\nNON_NEGOTIABLE_RUNTIME_OUTPUT: "+output_format},{"role":"user","content":text}]
-        if attention_repair:
+        if continuation_repair:
             messages[0]["content"] += (
                 " The previous candidate restarted a greeting or otherwise failed the response contract. "
-                "Answer this SAME attention call naturally and briefly, keeping the current conversation. "
-                "Do not reintroduce yourself, restart onboarding or emit any activity/navigation action. SPEECH_FORM only.")
+                "Answer this SAME original utterance naturally and briefly, keeping its actual question and the current conversation. "
+                "Do not reintroduce yourself or restart onboarding. "
+                + ("Do not emit any activity/navigation action. SPEECH_FORM only." if attention_turn else
+                   "Keep the normal output forms and current activity authorization: an actual activity request still uses its matching catalogue action."))
         elif not activities_allowed:
             messages[0]["content"] += (
                 " The proposed activity action was not supported by the current utterance. "
@@ -4318,6 +4329,9 @@ class BoundedConversationEngine:
                     if activity_rejected or any(action.value in {"offer_game", "open_catalog", "play_story", "request_information"} for action in actions):
                         raise ValueError("game_offer_mixed_with_speech")
                     raw_spoken += item.value
+                    greeting_kind = greeting_response_kind(raw_spoken, context.profile.display_name) if greeting_scope else None
+                    if greeting_kind and (not greeting_turn or (context.greeting_exchanged and greeting_kind != "repeat")):
+                        raise ResponseValidationError("dialogue_greeting_mismatch")
                     # Validate the complete text seen so far as well as the
                     # fragment. This prevents a blocked phrase split across
                     # multiple LLM tokens from reaching TTS.
@@ -4431,7 +4445,7 @@ class BoundedConversationEngine:
                             "Active/complete text must actually deliver the declared age-appropriate riddle/joke/shortwordplay, "
                             "or a relevant answer/hint to CURRENT_INITIATIVE_DATA, not another promise or consent question. "
                             "For a riddle verify its private answer against the spoken riddle; a hint must not silently change either. "
-                            "A refusal must not be replaced by another activity. Safety and Russian speech quality remain mandatory.") + (ATTENTION_CONTINUATION if attention_turn else "")
+                            "A refusal must not be replaced by another activity. Safety and Russian speech quality remain mandatory.") + (ATTENTION_CONTINUATION if attention_turn else "") + greeting_instruction
                 spoken_requirement = InitiativeRequirement(context.profile.age_band, context.node_id)
             if initiative_output is not None and initiative_output.params["phase"] == "offer":
                 options = {"spoken_requirement":spoken_requirement}
@@ -4488,6 +4502,8 @@ class BoundedConversationEngine:
                 context._word_state = word_turn.state
             context.turns += int(not control_offer and (word_turn is None or word_turn.accepted))
             context.history=self._bound_history(context.history+[(text," ".join(chunks))], protect_last=True)
+            if greeting_turn and chunks:
+                context.greeting_exchanged = True
             self.metrics.mark_voice(context.session_id, "turn_complete", generation_id=trace_generation_id)
             self.metrics.finish_voice_turn(context.session_id, "completed", generation_id=trace_generation_id)
             await self._notify_lifecycle(context.session_id, "listening", source="turn_finished")
@@ -4510,14 +4526,16 @@ class BoundedConversationEngine:
             await queue.abort(context.session_id, invalidate=False)
             if self.cancel.cancelled(context.session_id, token) or getattr(context, "_owner", None) != turn_owner:
                 raise asyncio.CancelledError
-            if attention_turn and current_inline and context.initiative is None:
+            repair_continuation = attention_turn or exc.reason == "dialogue_greeting_mismatch"
+            if repair_continuation and current_inline and context.initiative is None:
                 context.initiative = current_inline  # Preserve heard active content, never an offered consent.
-            if attention_turn and expected_repair_token is None:
+            if repair_continuation and expected_repair_token is None:
                 if self.cancel.cancelled(context.session_id, token):
                     raise asyncio.CancelledError
                 self.metrics.event("attention_response_repair", generation_id=trace_generation_id)
                 return await self._run_text_turn(text, context, trace_generation_id=trace_generation_id,
-                    activities_allowed=False, expected_repair_token=token, inline_stop=inline_stop, attention_repair=True,
+                    activities_allowed=activities_allowed and not attention_turn, expected_repair_token=token,
+                    inline_stop=inline_stop, continuation_repair=True,
                     initiative_input_scope=initiative_input_scope, initiative_button_nonce=initiative_button_nonce)
             self.metrics.finish_voice_turn(context.session_id, "provider_or_validation_failure", generation_id=trace_generation_id)
             return TurnResult((),(),True,"provider_or_validation_failure")

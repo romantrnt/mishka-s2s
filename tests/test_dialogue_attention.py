@@ -174,17 +174,21 @@ async def test_actual_stand_reconnect_keeps_attention_history_and_session_owner(
                 return await post('/stand/simulator/action',{'action':name,'instance_id':stand._panel_instance_id,
                     'epoch':stand.remote_devices.epoch,'context_generation':app._profile_context_generations.get(sid,0)})
             await action('end');assert sid not in app.conversation_contexts
+            assert not app.canonical_runtime.sessions[sid].dialogue_memory.greeting_exchanged
             await action('start')
             if app.canonical_runtime.sessions[sid].mode=='voice_welcome':
                 clock[0]+=6;await app.flush_welcome_timers()
+                assert not app.canonical_runtime.sessions[sid].dialogue_memory.greeting_exchanged
                 if sid in app._active_audio:await terminal()
+                assert app.canonical_runtime.sessions[sid].dialogue_memory.greeting_exchanged
             await post('/stand/button',{'button_id':6,'gesture_id':'fresh-attention-entry'})
             await post('/stand/button-released',{'button_id':6,'gesture_id':'fresh-attention-entry'})
             assert app.canonical_runtime.sessions[sid].mode=='bear_dialogue';await terminal()
-            model.answers.append(f'<say>{BAD}</say>')
+            repeated_greeting='Привет ещё раз! Я слушаю.'
+            model.answers.extend([f'<say>{BAD}</say>',f'<say>{repeated_greeting}</say>'])
             await post('/stand/text',{'text':'Привет, Мишка!'})
-            assert voice.texts[-1]==BAD and 'ATTENTION_CONTINUATION' not in model.calls[-1][0]['content']
-            assert app.conversation_contexts[sid].history==[('Привет, Мишка!',BAD)]
+            assert voice.texts[-1]==repeated_greeting and 'ATTENTION_CONTINUATION' not in model.calls[-1][0]['content']
+            assert app.conversation_contexts[sid].history==[('Привет, Мишка!',repeated_greeting)]
         finally:await stand.aclose()
 
 

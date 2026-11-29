@@ -905,6 +905,13 @@ class HardwareIntegrationStand:
         self.application,self.scenarios,self.metrics,self.publisher=build_application(
             content_root,self.settings,audio_output=self.audio_output,
             led_controller=UARTLEDController(self.adapter, self.lighting_output, legacy_sink=self._record_legacy_led, stage_hook=self._publish_lighting_wave_stage, effect_hook=self._publish_lighting_effect_frame, monotonic_now=self.monotonic_now, background_scheduler=self.background_scheduler),display_controller=UARTDisplayController(self.adapter),playback_override=self.playback,monotonic_now=self.monotonic_now,background_scheduler=self.background_scheduler)
+        from .public_menu_audio import (
+            enable_public_menu_audio_cache, public_section_audio_readiness, warm_public_section_audio,
+        )
+        enable_public_menu_audio_cache(self.application)
+        manager = self.application.runtime_manager
+        manager.public_menu_warmup = lambda: warm_public_section_audio(self.application)
+        manager.public_menu_status = lambda: public_section_audio_readiness(self.application)
         self.application.audio_update_hook=self._publish_audio_completion
         self.application.state_update_hook=self._publish_canonical_state_update
         self.application.technical_state_observer=self.operator.observe

@@ -170,6 +170,24 @@ class DialogueMemoryMixin:
     def _transition_dialogue_memory(self, session_id, event_type, previous_state,
                                     state, *, takes_ownership, exhibition_reset, event_payload=None):
         self.expire_dialogue_memory()
+        if takes_ownership and state is not None:
+            greeting_reset = (exhibition_reset or event_type in {"AnonymousStart", "SessionCancel", "SessionReset",
+                "HardwareDisconnected", "ClientProfileCleared", "IdentityAuthorizationExpired"}
+                or (event_type == "HandsetPlaced" and not state.interaction_open)
+                or (previous_state is not None and (previous_state.profile_ref, previous_state.identity_request_id)
+                    != (state.profile_ref, state.identity_request_id)))
+            payload = event_payload or {}
+            if greeting_reset:
+                state.dialogue_memory.greeting_exchanged = False
+                current = self.conversation_contexts.get(session_id)
+                if current is not None:
+                    current.greeting_exchanged = False
+            elif (event_type == "AudioCompleted" and previous_state is not None
+                    and previous_state.active_audio_id in {"PHRASE_001", "PERSONAL_WELCOME"}
+                    and previous_state.playback_lease
+                    and payload.get("playback_lease") == previous_state.playback_lease
+                    and payload.get("response_id", payload.get("content_id")) == previous_state.active_audio_id):
+                state.dialogue_memory.greeting_exchanged = True
         caller = self._game_callers.get(session_id)
         activity_modes = {"personal_story_theme", "personal_story_generating", "personal_story_validating",
                           "personal_story_playing", "schedule_weather", "awaiting_handset"}

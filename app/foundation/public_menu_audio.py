@@ -89,6 +89,7 @@ class PublicMenuAudioCache:
         self._generation = 0
         self._provider_evidence = {}
         self._expected = ()
+        self._expected_sections = ()
         self._expected_contract = None
         self.bytes = self.hits = self.misses = 0
 
@@ -201,6 +202,14 @@ class PublicMenuAudioCache:
         return {'ok': bool(self._expected) and missing == 0,
                 'pages': len(self._expected), 'missing': missing, **self.snapshot()}
 
+    def section_readiness(self, application):
+        expected = tuple((content_id, application.bounded_s2s.normalizer.normalize(text))
+                         for content_id, text in SECTION_TEXTS.items())
+        missing = sum(self.section_key(application, content_id, text) not in self._entries
+                      for content_id, text in expected)
+        return {'ok': self._expected_sections == expected and missing == 0,
+                'sections': len(expected), 'missing': missing, **self.snapshot()}
+
 
 def enable_public_menu_audio_cache(application, *, max_entries=32, max_bytes=64 * 1024 * 1024):
     cache = PublicMenuAudioCache(max_entries, max_bytes)
@@ -211,6 +220,66 @@ def enable_public_menu_audio_cache(application, *, max_entries=32, max_bytes=64 
 def public_menu_audio_readiness(application):
     cache = getattr(application, '_public_menu_audio_cache', None)
     return cache.readiness(application) if isinstance(cache, PublicMenuAudioCache) else {'ok': False, 'pages': 0, 'missing': 0}
+
+
+def public_section_audio_readiness(application):
+    cache = getattr(application, '_public_menu_audio_cache', None)
+    return (cache.section_readiness(application) if isinstance(cache, PublicMenuAudioCache)
+            else {'ok': False, 'sections': len(SECTION_TEXTS), 'missing': len(SECTION_TEXTS)})
+
+
+async def warm_public_section_audio(application, *, progress=None):
+    """Prepare only five exact public cues, without sessions or playback authority."""
+    cache = getattr(application, '_public_menu_audio_cache', None)
+    if not isinstance(cache, PublicMenuAudioCache):
+        return {**public_section_audio_readiness(application), 'rendered': 0, 'hits': 0, 'failed': 0}
+    from .name_audio import synthesize_private_text
+    engine = application.bounded_s2s
+    cache._expected_sections = tuple((content_id, engine.normalizer.normalize(text))
+                                    for content_id, text in SECTION_TEXTS.items())
+    task = asyncio.current_task()
+    cancelled = lambda: bool(task and task.cancelling())
+    rendered = hits = failed = 0
+    for index, (content_id, text) in enumerate(cache._expected_sections):
+        try:
+            if not text or len(text) > engine.config.max_response_chars:
+                raise ValueError('public_section_text_bound')
+            decision = await engine.response_validator.validate_trusted(text)
+            if not decision.allowed:
+                raise ValueError('public_section_validation')
+            tts, voice = providers(application)
+            key = cache.section_key(application, content_id, text)
+            if key is None:
+                raise ValueError('public_section_contract')
+            audio = cache.get(key, 0, None)
+            if audio is not None:
+                hits += 1
+            else:
+                async with asyncio.timeout(engine.config.max_turn_seconds):
+                    audio = await synthesize_private_text(tts, text, 0, cancelled)
+                    if cancelled():
+                        raise asyncio.CancelledError
+                    if not valid_pcm(audio):
+                        raise ValueError('public_section_tts_failed')
+                    audio = await voice.convert_private(audio, cancelled)
+                if cancelled():
+                    raise asyncio.CancelledError
+                if (not valid_pcm(audio) or cache.section_key(application, content_id, text) != key
+                        or not cache.put(key, audio)):
+                    raise ValueError('public_section_voice_failed')
+                rendered += 1
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            failed += 1
+        finally:
+            audio = None
+        if progress is not None:
+            update = progress({'completed': index + 1, 'total': len(cache._expected_sections),
+                               'rendered': rendered, 'hits': hits, 'failed': failed, 'content_id': content_id})
+            if inspect.isawaitable(update):
+                await update
+    return {**public_section_audio_readiness(application), 'rendered': rendered, 'hits': hits, 'failed': failed}
 
 
 def _public_contract(application):
