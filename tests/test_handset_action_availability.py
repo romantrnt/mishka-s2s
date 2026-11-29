@@ -105,6 +105,22 @@ async def test_silent_entry_hold_stays_available_after_end_without_enabling_talk
 
 
 @pytest.mark.asyncio
+async def test_next_panel_visit_can_enter_conversation_again_with_one_button_press(tmp_path):
+    h = PanelStand(tmp_path)
+    try:
+        for _ in range(2):
+            await h.control('start')
+            await h.simulator.action({'action': 'handset', 'state': 'up'})
+            entered = await h.key(6)
+            assert entered['reason'] == 'bear_dialogue_started'
+            assert h.state.mode == 'bear_dialogue'
+            await h.control('end')
+            await h.simulator.action({'action': 'handset', 'state': 'down'})
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('slot', [1, 3])
 async def test_silent_light_game_early_exit_release_resumes_without_waiting_for_audio(tmp_path, slot):
     h = PanelStand(tmp_path)
@@ -130,8 +146,10 @@ async def test_silent_light_game_early_exit_release_resumes_without_waiting_for_
                 await h.harness.advance(next_deadline(h.state.game_engine_state) - h.app.monotonic_now())
                 await h.app.flush_game_timers()
             assert h.state.game_engine_state.phase == 'playing'
-            played = await h.key(h.state.game_engine_state.pattern[0])
-            assert played['reason'] in {'game_sequence_partial', 'game_progress'}
+            target = h.state.game_engine_state.pattern[0]
+            played = await h.key(target)
+            assert played['reason'] in ({'game_exit_pending'} if target == 7 else {'game_sequence_partial', 'game_progress'})
+            assert h.state.game_engine_state.answer_index == 1
         else:
             played = await h.key(2)
             assert any(e.get('animation') == 'ripple' for e in played['outputs'])

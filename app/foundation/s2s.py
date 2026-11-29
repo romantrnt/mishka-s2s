@@ -624,6 +624,7 @@ class DialogueResponseContract:
     allow_return: bool = True
     initiatives: bool = False
     authored_stories: bool = False
+    game_offer_only: bool = False
 
     @classmethod
     def from_context(cls, context):
@@ -642,6 +643,8 @@ class DialogueResponseContract:
         def sentence(limit):
             return rf"{word}(?:[,;:]? {word}){{0,{limit - 1}}}[.!?]"
         single = sentence(self.max_words)
+        if self.game_offer_only:
+            return rf"^{word}(?:[,;:]? {word}){{0,{self.max_words - 1}}}\?$"
         if self.young:
             return rf"^{single}$"
         # Each possible first-sentence length leaves only the remaining words.
@@ -658,6 +661,10 @@ class DialogueResponseContract:
             return {"type":"object", "properties":properties,
                     "required":list(properties), "additionalProperties":False}
         text = {"type":"string", "pattern":self.text_pattern}
+        if self.game_offer_only and self.initiatives and self.catalogue and not self.speech_only:
+            targets = [spec.game_id for spec in IMMERSIVE_GAME_SPECS if spec.available]
+            return {"oneOf": [branch("say_initiative", text=text, kind=enum(("game",)),
+                target=enum((*targets, "games") if targets else ()), phase=enum(("offer",)), answer=enum(("",)))]}
         branches = [branch("say", text=text),
                     branch("say_led", text=dict(text), pattern=enum(("calm","attention","off")))]
         initiative_branch = branch("say_initiative", text=dict(text),
@@ -3932,7 +3939,8 @@ class BoundedConversationEngine:
             return TurnResult((), (), True, reason)
 
     async def _run_text_turn(self,text,context,*,trace_generation_id=None,activities_allowed=True,
-                             expected_repair_token=None, initiative_input_scope=None, initiative_button_nonce=None, inline_stop=False, continuation_repair=False):
+                             expected_repair_token=None, initiative_input_scope=None, initiative_button_nonce=None, inline_stop=False, continuation_repair=False,
+                             game_offer_repair=False):
         text=self.normalizer.normalize(text)
         turn_owner = getattr(context, "_owner", None)
         from .system_prompt import (attention_request, ATTENTION_CONTINUATION, greeting_request,
@@ -4045,6 +4053,8 @@ class BoundedConversationEngine:
         if not activities_allowed:
             response_contract = DialogueResponseContract(response_contract.max_words, response_contract.young,
                                                          False, response_contract.story_ids, speech_only=True, allow_return=False)
+        if game_offer_repair and structured and activities_allowed and response_contract.initiatives:
+            response_contract = replace(response_contract, game_offer_only=True)
         topic_instruction = ("Open developer dialogue: accept any topic unless it violates the safety rules. "
                              if "__all__" in context.allowed_topics else
                              "Allowed topics: "+", ".join(context.allowed_topics)+". ")
@@ -4129,6 +4139,12 @@ class BoundedConversationEngine:
                 "Do not offer or open games/stories/catalogues, and do not restart an interview. "
                 "Do not end this conversation or announce a goodbye or menu transition. "
                 "If the request is unclear, ask one short relevant clarification. SPEECH_FORM only.")
+        if response_contract.game_offer_only:
+            messages[0]["content"] += (
+                " GAME_OFFER_REPAIR: this retry permits ONLY say_initiative, kind=game, phase=offer, empty answer. "
+                "Choose an appropriate currently available target from the supplied schema and ask one short question about that exact game, "
+                "or choose games to offer the actual chooser. Do not use plain say, promise a launch, or emit a second confirmation. "
+                "The application owns playback, consent and the later launch. Independent safety and proposal validation remain mandatory.")
         llm_started=time.perf_counter(); llm_completed=False
         # Canonical runtime owns intent routing; no demo quick-reply
         # table is allowed to bypass the bounded provider contract.
@@ -4556,6 +4572,7 @@ class BoundedConversationEngine:
                 return await self._run_text_turn(text, context, trace_generation_id=trace_generation_id,
                     activities_allowed=activities_allowed and not attention_turn, expected_repair_token=token,
                     inline_stop=inline_stop, continuation_repair=True,
+                    game_offer_repair=exc.reason == "dialogue_unbound_game_offer",
                     initiative_input_scope=initiative_input_scope, initiative_button_nonce=initiative_button_nonce)
             self.metrics.finish_voice_turn(context.session_id, "provider_or_validation_failure", generation_id=trace_generation_id)
             return TurnResult((),(),True,"provider_or_validation_failure")

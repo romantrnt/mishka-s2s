@@ -1369,6 +1369,7 @@ class CanonicalRuntime(SceneMenuMixin):
         state.scene_menu_seen.clear(); state.scene_menu_answers.clear(); state.scene_menu_pages.clear()
         state.scene_menu_active=None; state.scene_menu_phase="idle"; state.scene_menu_refresh_required=False; state.scene_menu_held.clear()
         state.scene_menu_descriptor={}
+        state.menu_pressed_buttons.clear()
         state.history_tail.clear()
         state.dialogue_memory.clear()
         state.pending_tool = None

@@ -98,7 +98,8 @@ async def test_bad_json_never_reaches_semantics_actions_or_pcm(monkeypatch, cont
 async def test_complete_object_without_clean_stop_is_not_a_response(monkeypatch, terminal):
     requests = wire(monkeypatch, '{"type":"offer_game","game_id":"quiz"}', terminal=terminal)
     e = engine()
-    result = await e.run_text_turn("Хочу играть", context())
+    # A current generic play request uses the validated fast path, not this provider.
+    result = await e.run_text_turn("Мне нравятся огоньки", context())
     assert result.fallback_reason and not result.actions and not e.playback.played
     assert len(requests) == 1  # A format/terminal error is never repaired/retried.
     assert not any(item["event"] == "json_validated" for item in e.metrics.events)

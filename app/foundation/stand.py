@@ -90,6 +90,7 @@ _VALIDATION_REASONS = frozenset({
     "regex_allow", "trusted_application_text", "mini_llm_allow", "mini_llm_block",
     "mini_llm_review", "mini_llm_suspicious", "mini_llm_uncertain_length",
     "mini_llm_timeout", "validation_exception",
+    "dialogue_unbound_game_offer", "dialogue_greeting_mismatch",
 })
 _VALIDATION_ERRORS = frozenset({
     "TimeoutError", "ValueError", "TypeError", "JSONDecodeError", "KeyError",

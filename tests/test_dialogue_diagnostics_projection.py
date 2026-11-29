@@ -15,6 +15,8 @@ from app.foundation.validation import AsyncResponseValidator, MockMiniLLMValidat
 
 @pytest.mark.parametrize("reason,expected", [
     ("mini_llm_timeout", "mini_llm_timeout"),
+    ("dialogue_unbound_game_offer", "dialogue_unbound_game_offer"),
+    ("dialogue_greeting_mismatch", "dialogue_greeting_mismatch"),
     ("mini_llm_block", "mini_llm_block"),
     ("mini_llm_error:JSONDecodeError", "mini_llm_error:JSONDecodeError"),
     ("unclosed <say> tag", "unclosed_say_tag"),
