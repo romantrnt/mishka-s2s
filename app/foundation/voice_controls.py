@@ -16,8 +16,12 @@ def command_text(text):
     value = ' '.join(str(text or '').casefold().replace('ё', 'е').split())
     if any(mark in value for mark in ('"', "'", '«', '»', '“', '”', '‘', '’', '`')):
         return None
-    value = re.sub(r'^(?:(?:мишка|здоровяк|пожалуйста)[,!:]?\s+)+', '', value)
+    value = re.sub(r'^(?:(?:мишка|здоровяк|пожалуйста)(?:[,!:.?…]+\s*|\s+))+', '', value)
     return re.sub(r'(?:,?\s+пожалуйста)?[.!?…]*$', '', value).strip(' ,.!?…')
+
+
+def bare_attention_requested(text):
+    return bool(re.fullmatch(r'\s*(?:мишка|здоровяк)[\s,.!?:…]*', str(text or ''), re.I))
 
 
 def explicit_root_requested(text):
@@ -43,6 +47,8 @@ def menu_help_requested(text):
     value = command_text(text)
     if not value:
         return False
+    if value == 'подскажи':
+        return True
     value = re.sub(r'^(?:подскажи|скажи|расскажи)(?: мне)?[, ]+', '', value)
     return bool(re.fullmatch(
         r'(?:повтори(?: меню| варианты| еще раз)?|повторить меню|еще раз|'

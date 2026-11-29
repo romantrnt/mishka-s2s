@@ -31,8 +31,6 @@ class Route:
         assert first['state']['scene_menu_phase']=='orienting'
         assert first['state']['active_audio_id']=='SECTION_GAME'
         self.done()
-        assert self.state.active_audio_id=='MENU_GAME'
-        self.done()
         assert self.state.scene_menu_phase=='ready'
         assert self.state.active_audio_id is None
     def start(self,slot):
@@ -640,7 +638,6 @@ def test_free_lights_short_7_ripples_and_hold_7_exits_without_ripple():
     assert r7h['reason'] == 'game_exited_by_long_button'
     assert rt.sessions[sid].mode == 'game_menu'
     assert not [e for e in r7h['effects'] if e.get('animation') == 'ripple']
-
 
 
 

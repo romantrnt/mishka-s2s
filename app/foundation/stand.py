@@ -3142,17 +3142,37 @@ class HardwareIntegrationStand:
         values = np.asarray(samples, dtype=np.float32)
         if not np.isfinite(values).all() or np.any(values < -1.0) or np.any(values > 1.0):
             raise AudioInputError("decode_error", "audio samples must be finite and within -1..1")
+        def attention_owner():
+            runtime = getattr(getattr(self, 'application', None), 'canonical_runtime', None)
+            state = runtime.sessions.get(sid) if runtime is not None else None
+            return ((id(state), state.mode, state.state_version, getattr(state, '_navigation_epoch', 0),
+                     state.scene_menu_generation, state.profile_ref, state.identity_request_id, state.playback_lease)
+                    if state is not None else None)
+        admitted_attention_owner = attention_owner()
         if sample_rate!=16000:
             samples=await self._offload_audio(resample, tuple(float(value) for value in values), sample_rate, 16000)
             sample_rate=16000
         result=None
         turn_completed=False
+        attention_result = None
         for offset in range(0,len(samples),512):
+            if attention_result is not None and attention_owner() != admitted_attention_owner:
+                return {"reason": "stale_session_generation", "outputs": []}
             chunk=samples[offset:offset+512]; raw=struct.pack("<"+"f"*len(chunk),*chunk)
             result=await self.inject("audio_pcm",{"encoding":"f32le","sample_rate":sample_rate,"channels":1,
                                      "data_b64":base64.b64encode(raw).decode()},sid,wait_for_audio=wait_for_turn, _ingress_guard=_ingress_guard)
             if not _ingress_guard():
                 return {"reason": "stale_session_generation", "outputs": []}
+            if (isinstance(result, dict) and result.get('reason') == 'voice_attention_ignored'
+                    and result.get('audio_status') == 'speech_end' and not result.get('pending')):
+                if admitted_attention_owner is None or attention_owner() != admitted_attention_owner:
+                    return {"reason": "stale_session_generation", "outputs": []}
+                attention_result = result
+                continue
+            if attention_result is not None and (not isinstance(result, dict) or result.get('pending')
+                    or result.get('reason') not in {'collecting', 'too_short'}):
+                turn_completed = True
+                break
             # A completed turn changes the scenario node. Stop feeding the
             # remainder of the same upload so it cannot be mistaken for a new
             # turn or overwrite the useful result with a stale tail frame.
@@ -3163,18 +3183,32 @@ class HardwareIntegrationStand:
         if flush_silence and not turn_completed:
             silence=tuple(0.0 for _ in range(320))
             for _ in range(14):
+                if attention_result is not None and attention_owner() != admitted_attention_owner:
+                    return {"reason": "stale_session_generation", "outputs": []}
                 raw=struct.pack("<"+"f"*len(silence),*silence)
                 result=await self.inject("audio_pcm",{"encoding":"f32le","sample_rate":16000,"channels":1,
                                          "data_b64":base64.b64encode(raw).decode()},sid,wait_for_audio=wait_for_turn, _ingress_guard=_ingress_guard)
                 if not _ingress_guard():
                     return {"reason": "stale_session_generation", "outputs": []}
+                if (isinstance(result, dict) and result.get('reason') == 'voice_attention_ignored'
+                        and result.get('audio_status') == 'speech_end' and not result.get('pending')):
+                    if admitted_attention_owner is None or attention_owner() != admitted_attention_owner:
+                        return {"reason": "stale_session_generation", "outputs": []}
+                    attention_result = result
+                    continue
+                if attention_result is not None and (not isinstance(result, dict) or result.get('pending')
+                        or result.get('reason') not in {'collecting', 'too_short'}):
+                    turn_completed = True
+                    break
                 if isinstance(result,dict) and (result.get("audio_status") == "speech_end"
                         or result.get("reason") in {"bounded_s2s_audio","quick_reply_audio","s2s_return", "audio_retry"}):
                     turn_completed=True
                     break
         if wait_for_turn and isinstance(result, dict) and result.get("reason") == "audio_retry":
             await self._publish_audio_completion(sid, result)
-        return result
+        if attention_result is not None and not turn_completed and attention_owner() != admitted_attention_owner:
+            return {"reason": "stale_session_generation", "outputs": []}
+        return attention_result if attention_result is not None and not turn_completed else result
 
     def _collect_events(self):
         remote = getattr(self, "remote_devices", None)

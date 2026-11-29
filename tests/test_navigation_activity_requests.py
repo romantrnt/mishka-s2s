@@ -25,6 +25,37 @@ async def test_current_root_story_requests_open_the_actual_recorded_chooser(text
         await h.close()
 
 
+@pytest.mark.parametrize('text', ['Мишка. Сказки.', 'Мишка... Сказки.',
+    'Мишка… Сказки.', 'Мишка?! Сказки.', 'Мишка.Сказки.', 'Мишка! Сказки.'])
+def test_asr_sentence_punctuation_after_address_preserves_the_whole_short_command(text):
+    assert classify_intent(text, mode='game_menu') == 'open_fixed_story_menu'
+
+
+@pytest.mark.parametrize('text', ['Мишка. Не открывай меню сказок.',
+    'Мишка. Мама сказала: сказки.', 'Мишка. «Сказки».'])
+@pytest.mark.parametrize('mode', ['root_menu', 'game_menu', 'fixed_story_menu'])
+def test_punctuated_address_never_removes_negation_report_or_quotation(text, mode):
+    result = classify_intent(text, mode=mode)
+    assert not result.startswith('open_') and result != 'menu_repeat'
+
+
+@pytest.mark.asyncio
+async def test_child_pcm_punctuated_short_story_command_opens_the_actual_chooser():
+    h = flow()
+    h.state.mode = 'root_menu'
+    try:
+        await h.key(1)
+        await h.done()
+        h.app.s2s_audio.recognizer = MockSpeechRecognizer('Мишка. Сказки.', .793)
+        h.seq += 1
+        result = await h.app.receive_audio_async(h.state.session_id, SPEECH + SILENCE, h.seq)
+        assert result['reason'] == 'voice_open_activity'
+        assert h.state.mode == 'fixed_story_menu' and h.state.active_audio_id == 'SECTION_FIXED_STORY'
+        assert h.voice.texts[-1] == SECTION_TEXTS['SECTION_FIXED_STORY'] and not h.model.calls
+    finally:
+        await h.close()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('text', ['Что тут есть?', 'Во что тут можно поиграть?',
                                   'Какие тут сказки?', 'Подскажи что можно выбрать'])

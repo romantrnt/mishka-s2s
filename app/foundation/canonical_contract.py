@@ -4131,6 +4131,13 @@ class CanonicalRuntime(SceneMenuMixin):
                 ], "concern_support", clear_audio=True)
             if state.mode == "wellbeing_check" and intent == "no":
                 return self._support_no(state)
+            if (state.mode in {'root_menu', 'menu_ready', 'game_menu', 'fixed_story_menu',
+                               'personal_story_theme', 'schedule_weather'}
+                    and state.interaction_open and state.safety_severity == 'none'
+                    and severity == 'none' and personal_welcome_answer_verified):
+                from .voice_controls import bare_attention_requested
+                if bare_attention_requested(transient_text):
+                    return self._session_action_noop(state, 'voice_attention_ignored')
             if (state.mode in NAME_ANSWER_MODES and state.interaction_open and state.safety_severity == "none"
                     and severity == "none" and personal_welcome_answer_verified and name_question(transient_text)):
                 state.pending_game_offer = state.game_offer_id = None

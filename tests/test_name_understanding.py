@@ -10,7 +10,8 @@ from test_onboarding_voice_slots import speech
 
 @pytest.mark.parametrize("text", ["Мишка как меня зовут", "Мишка, как меня зовут?", "Как меня зовут",
     "Меня как зовут", "Здоровяк ты помнишь моё имя", "Ты знаешь как меня зовут?", "Напомни мне моё имя",
-    "Привет Мишка как меня зовут", "Пожалуйста скажи как меня зовут"])
+    "Привет Мишка как меня зовут", "Пожалуйста скажи как меня зовут",
+    "Мишка. Как меня зовут?", "Здоровяк…Как меня зовут?", "Мишка!?.. . Как меня зовут?"])
 def test_name_question_is_not_an_introduction_with_or_without_asr_punctuation(text):
     from app.foundation.canonical_contract import normalize_exhibition_name
     assert name_question(text)
@@ -18,7 +19,8 @@ def test_name_question_is_not_an_introduction_with_or_without_asr_punctuation(te
 
 
 @pytest.mark.parametrize("text", ["Меня Мишкой зовут", "Меня зовут Мишка", "Я Мишка", "Мишка",
-    "Мама сказала «как меня зовут»", "Мишка расскажи как зовут кота", "Не говори как меня зовут"])
+    "Мама сказала «как меня зовут»", "Мишка расскажи как зовут кота", "Не говори как меня зовут",
+    "Мама сказала: Мишка. Как меня зовут?", "«Мишка. Как меня зовут?»", "Мишка. Не говори как меня зовут"])
 def test_declaration_quoted_report_or_other_question_does_not_request_the_current_name(text):
     assert not name_question(text)
 
@@ -54,12 +56,13 @@ def test_bare_assistant_name_is_ambiguous_but_never_blacklisted_as_a_possible_ch
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("route", ["typed", "recognized_pcm"])
-async def test_name_question_during_actual_name_capture_cannot_write_a_name_or_skip_onboarding(route):
+@pytest.mark.parametrize("route,text", [("typed", "Мишка как меня зовут"),
+                                      ("recognized_pcm", "Мишка. Как меня зовут?")])
+async def test_name_question_during_actual_name_capture_cannot_write_a_name_or_skip_onboarding(route, text):
     h = ChildHarness()
     try:
         await h.name(); await h.complete()
-        await speech(h, route, "Мишка как меня зовут")
+        await speech(h, route, text)
         assert h.state.mode == "exhibition_name_capture" and h.state.active_audio_id == "NAME_ANSWER"
         assert h.state.display_name is None and h.state.pending_name is None
         assert not h.state.onboarding_name_collected and not h.state.dialogue_memory.bounded_turns
