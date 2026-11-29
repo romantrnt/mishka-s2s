@@ -5,7 +5,7 @@ const vm = require("vm");
 
 const source = fs.readFileSync(process.argv[2], "utf8");
 const start = source.indexOf("function handleAudioStop(");
-const end = source.indexOf("function speakCommands(", start);
+const end = source.indexOf("function interactionGuide(", start);
 assert(start >= 0 && end > start, "browser audio functions missing");
 
 const posts = [];
@@ -48,6 +48,7 @@ const context = vm.createContext({
   $: () => ({textContent: ""}),
   post: async (path, payload) => { posts.push({path, payload}); return {}; },
   showError: error => { throw error; },
+  interactionActive: () => true, suppressPhoneAudio: false, lastResultCount: 0,
   liveSessionId: "sid",
 });
 vm.runInContext(source.slice(start, end), context);
@@ -236,6 +237,83 @@ async function run() {
     }
   }
   assert.strictEqual(uncachedFetches, 4, 'nonpublic positive-offset commands always fetch independently');
+
+  for (const stage of ['fetch', 'decode']) {
+    let release;
+    const gate = new Promise(resolve => {release = resolve;});
+    context.activeStoryPlayback = null;
+    context.activeSources.clear();
+    context.audioContext = stage === 'fetch' ? null : audioContext;
+    context.current.session.node = 'fixed_story_playing';
+    context.fetch = async () => {
+      if (stage === 'fetch') await gate;
+      return {ok: true, arrayBuffer: async () => new ArrayBuffer(4)};
+    };
+    audioContext.decodeAudioData = async () => {
+      if (stage === 'decode') await gate;
+      return {duration: 100};
+    };
+    const early = command('early-' + stage, 'fixed_aibolit_v1', 0);
+    Object.assign(early.payload, {content_kind: 'story', asset_path: 'approved.wav'});
+    const generation = ++context.storySpeechGeneration;
+    const loading = context.playStoryAsset(early, generation);
+    await new Promise(resolve => setImmediate(resolve));
+    const checkpointCount = ofPath('/stand/audio/checkpoint').length, sourceCount = sources.length;
+    context.current.session.node = 'story_pause_announcement';
+    context.pauseStoryAsset();context.pauseStoryAsset();
+    assert.strictEqual(ofPath('/stand/audio/checkpoint').length, checkpointCount + 1,
+      'a proven owned request paused before start posts one checkpoint during ' + stage);
+    assert.strictEqual(ofPath('/stand/audio/checkpoint').at(-1).payload.offset_ms, 0);
+    assert.strictEqual(ofPath('/stand/audio/checkpoint').at(-1).payload.playback_id, early.payload.playback_id);
+    context.storySpeechGeneration++;
+    release();await loading;
+    assert.strictEqual(sources.length, sourceCount, 'late preparation cannot start the paused old request');
+    context.current.session.node = 'fixed_story_playing';context.audioContext = audioContext;
+    const resumed = command('early-resumed-' + stage, 'fixed_aibolit_v1', 0);
+    Object.assign(resumed.payload, {content_kind: 'story', asset_path: 'approved.wav'});
+    await context.playStoryAsset(resumed, ++context.storySpeechGeneration);
+    assert.deepStrictEqual(sources.at(-1).started, [0, 0], 'a new owned resume starts at the confirmed zero position');
+  }
+
+  let releaseStopped;
+  context.fetch = async () => {
+    await new Promise(resolve => {releaseStopped = resolve;});
+    return {ok: true, arrayBuffer: async () => new ArrayBuffer(4)};
+  };
+  const stoppedPending = command('stopped-pending', 'fixed_aibolit_v1', 0);
+  Object.assign(stoppedPending.payload, {content_kind: 'story', asset_path: 'approved.wav'});
+  const stoppedSources = sources.length, stoppedPosts = ofPath('/stand/audio/checkpoint').length;
+  const stoppedLoading = context.playStoryAsset(stoppedPending, ++context.storySpeechGeneration);
+  context.handleAudioStop({generation: 100});
+  context.pauseStoryAsset();
+  context.checkpointPublicStoryTransfer({...stoppedPending.payload, story_id: stoppedPending.payload.response_id,
+    token: stoppedPending.payload.token + 1, target_generation: 4});
+  assert.strictEqual(ofPath('/stand/audio/checkpoint').length, stoppedPosts,
+    'a stopped pending request cannot answer a pause or foreign checkpoint request');
+  releaseStopped();await stoppedLoading;
+  assert.strictEqual(sources.length, stoppedSources, 'late fetch after stop cannot start the revoked request');
+
+  context.fetch = async () => {throw new Error('synthetic fetch failed');};
+  context.activeStoryPlayback = null;
+  const failedPending = command('failed-pending', 'fixed_aibolit_v1', 0);
+  Object.assign(failedPending.payload, {content_kind: 'story', asset_path: 'approved.wav'});
+  await assert.rejects(context.playStoryAsset(failedPending, ++context.storySpeechGeneration), /synthetic fetch failed/);
+  assert.strictEqual(context.activeStoryPlayback, null, 'failed preparation releases its matching pending owner');
+  context.pauseStoryAsset();
+  assert.strictEqual(ofPath('/stand/audio/checkpoint').length, stoppedPosts,
+    'a failed request cannot invent a zero-position checkpoint');
+
+  const coalesced = command('coalesced', 'fixed_aibolit_v1', 0);
+  Object.assign(coalesced, {type: 'audio_play', sequence: 400});
+  Object.assign(coalesced.payload, {content_kind: 'story', asset_path: 'approved.wav'});
+  context.current = {session: {node: 'story_paused'}, canonical_state: {active_story_id: 'fixed_aibolit_v1'},
+    commands: [coalesced, {type: 'audio_pause', sequence: 401}], results: []};
+  const coalescedPosts = ofPath('/stand/audio/checkpoint').length, coalescedSources = sources.length;
+  context.speakCommands(context.current);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.strictEqual(ofPath('/stand/audio/checkpoint').length, coalescedPosts,
+    'a first snapshot already paused cannot prove what a previous page played or invent a zero checkpoint');
+  assert.strictEqual(sources.length, coalescedSources, 'a first paused snapshot cannot start its historical play command');
 
   let wireBody = null;
   const transport = vm.createContext({

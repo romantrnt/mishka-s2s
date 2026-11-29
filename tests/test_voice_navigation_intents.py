@@ -32,7 +32,7 @@ def test_reported_and_negated_story_words_are_not_commands(text, wrong, mode):
     ('Новые сказки', 'open_personal_story_theme'), ('Расскажи мне новую сказку', 'open_personal_story_theme'),
     ('Давай поболтаем', 'open_bear_dialogue'), ('Хочу поговорить', 'open_bear_dialogue'),
     ('Покажи мой день', 'open_schedule_weather'), ('Расписание', 'open_schedule_weather'),
-    ('Помоги мне', 'help_request'), ('Главное меню', 'return_to_menu'),
+    ('Помоги мне', 'help_request'), ('Главное меню', 'open_root_menu'),
     ('Что здесь можно?', 'menu_repeat'), ('Повтори меню', 'menu_repeat'),
     ('Новые истории', 'open_personal_story_theme'), ('Поговори со мной', 'open_bear_dialogue'),
     ('Хочу поговорить с тобой', 'open_bear_dialogue'), ('Меню сказок', 'open_fixed_story_menu'),
@@ -165,3 +165,14 @@ def test_invalid_entry_does_not_crash_an_otherwise_valid_numeric_page():
     descriptor = page()
     descriptor['items'].insert(0, None)
     assert catalogue_choice('Один', 'fixed_story_menu', '3-5', descriptor=descriptor) == 'item_1'
+
+
+@pytest.mark.parametrize('mode', ['root_menu', 'game_menu', 'fixed_story_menu', 'personal_story_theme', 'schedule_weather'])
+def test_infinitive_menu_repeat_is_an_explicit_current_command(mode):
+    assert classify_intent('Повторить меню', mode=mode) == 'menu_repeat'
+
+
+@pytest.mark.parametrize('mode', ['game_active', 'fixed_story_playing', 'personal_story_playing', 'game_menu', 'bear_dialogue'])
+@pytest.mark.parametrize('text', ['Не открывай главное меню', 'Герой сказал: открой главное меню', '«В главное меню»'])
+def test_explicit_main_menu_never_comes_from_quoted_or_negated_content(mode, text):
+    assert navigation_intent(text, mode=mode) is None

@@ -91,7 +91,12 @@ async def test_explicit_current_exit_works_without_model_authority(text):
     try:
         result = await h.send('SpeechReceived', text=text)
         assert h.state.mode == 'root_menu' and not h.model.calls
-        assert any(x.get('fallback_reason') == 'dialogue_exit' for x in result['outputs'])
+        from app.foundation.voice_controls import explicit_root_requested
+        if explicit_root_requested(text):
+            assert result['reason'] == 'voice_main_menu'
+            assert sum(x.get('content_id') == 'SECTION_ROOT' for x in result['outputs']) == 1
+        else:
+            assert any(x.get('fallback_reason') == 'dialogue_exit' for x in result['outputs'])
     finally:
         await h.close()
 

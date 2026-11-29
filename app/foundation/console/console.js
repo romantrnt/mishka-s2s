@@ -1432,8 +1432,8 @@ function discardStoppedStoryCheckpoint() {
 
 function freezeStoryCheckpoint() {
   const playback = activeStoryPlayback;
-  if (!playback || !audioContext || (!playback.paused && playback.generation !== storySpeechGeneration)) return;
-  const offset = playback.paused ? playback.offset :
+  if (!playback || (!playback.pending && !audioContext) || (!playback.paused && playback.generation !== storySpeechGeneration)) return;
+  const offset = playback.paused || playback.pending ? playback.offset :
     Math.min(playback.buffer.duration, playback.offset + Math.max(0, audioContext.currentTime - playback.startedAt));
   discardStoppedStoryCheckpoint();
   // This receipt can only answer an exact server checkpoint request; it owns no audio.
@@ -1537,27 +1537,41 @@ async function playGenericAsset(command, generation) {
 }
 
 async function playStoryAsset(command, generation) {
+  if (generation !== storySpeechGeneration || current?.session.node !== 'fixed_story_playing') return;
   discardStoppedStoryCheckpoint();
   const storyId = command.payload.response_id, assetPath = command.payload.asset_path;
   const offsetMs = Number(command.payload.offset_ms || 0);
   // Only server-owned fixed public assets can retain one decoded buffer, never playback authority.
   const publicAsset = command.payload.content_kind === 'story' && /^fixed_[a-z0-9_]+$/.test(storyId)
     && typeof assetPath === 'string' && assetPath.length > 0;
+  const identity = audioIdentity(command);
+  const pending = publicAsset && Number.isSafeInteger(offsetMs) && offsetMs >= 0
+    && ['session_id', 'playback_id', 'playback_lease'].every(key => typeof identity[key] === 'string' && identity[key])
+    && Number.isSafeInteger(identity.generation) && Number.isSafeInteger(identity.token)
+    ? {pending: true, offset: offsetMs / 1000, paused: false, generation, identity} : null;
+  // Before start, only this exact owned request proves its canonical start position.
+  if (pending) activeStoryPlayback = pending;
   const cached = publicAsset && offsetMs > 0 && publicStoryBuffer?.storyId === storyId
     && publicStoryBuffer.assetPath === assetPath ? publicStoryBuffer.buffer : null;
   if (!cached) publicStoryBuffer = null;
   let buffer = cached, context;
-  if (buffer) {
-    context = await unlockAudio();
-  } else {
-    const response = await fetch(apiPath('/stand/audio/story/' + encodeURIComponent(storyId)));
-    if (!response.ok) throw new Error('story audio HTTP ' + response.status);
-    const data = await response.arrayBuffer();
-    context = await unlockAudio();
-    if (generation !== storySpeechGeneration || current?.session.node !== 'fixed_story_playing') return;
-    buffer = await context.decodeAudioData(data);
+  try {
+    if (buffer) {
+      context = await unlockAudio();
+    } else {
+      const response = await fetch(apiPath('/stand/audio/story/' + encodeURIComponent(storyId)));
+      if (!response.ok) throw new Error('story audio HTTP ' + response.status);
+      const data = await response.arrayBuffer();
+      context = await unlockAudio();
+      if (generation !== storySpeechGeneration || current?.session.node !== 'fixed_story_playing') return;
+      buffer = await context.decodeAudioData(data);
+    }
+  } catch (error) {
+    if (pending && activeStoryPlayback === pending) activeStoryPlayback = null;
+    throw error;
   }
-  if (generation !== storySpeechGeneration || current?.session.node !== 'fixed_story_playing') return;
+  if (generation !== storySpeechGeneration || current?.session.node !== 'fixed_story_playing'
+      || (pending && (activeStoryPlayback !== pending || pending.paused))) return;
   if (publicAsset) publicStoryBuffer = {storyId, assetPath, buffer};
   const source = context.createBufferSource();
   source.buffer = buffer;
@@ -1598,11 +1612,13 @@ function pauseStoryAsset() {
     return;
   }
   const playback = activeStoryPlayback;
-  if (!playback || playback.paused || !audioContext || playback.generation !== storySpeechGeneration) return;
-  playback.offset = Math.min(playback.buffer.duration, playback.offset + Math.max(0, audioContext.currentTime - playback.startedAt));
+  if (!playback || playback.paused || (!playback.pending && !audioContext) || playback.generation !== storySpeechGeneration) return;
+  if (!playback.pending) playback.offset = Math.min(playback.buffer.duration, playback.offset + Math.max(0, audioContext.currentTime - playback.startedAt));
   playback.paused = true;
-  try { playback.source.stop(); } catch (_) {}
-  activeSources.delete(playback.source);
+  if (playback.source) {
+    try { playback.source.stop(); } catch (_) {}
+    activeSources.delete(playback.source);
+  }
   post('/stand/audio/checkpoint', {
     ...playback.identity, story_id: playback.identity.response_id,
     offset_ms: Math.round(playback.offset * 1000),

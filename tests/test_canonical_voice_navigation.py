@@ -363,3 +363,61 @@ def test_complete_quiz_option_label_remains_a_valid_spoken_answer(text):
     challenge = replace(engine.deck[0], options=((1, 'Слон'), (2, 'Кот')), answer=1)
     engine = replace(engine, deck=(challenge,))
     assert CanonicalRuntime._match_game_voice_button(engine, text) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('nested', ['menu', 'recorded', 'authored'])
+@pytest.mark.parametrize('command,target', [
+    pytest.param('В главное меню', 'root_menu', id='explicit-main'),
+    pytest.param('Открой главное меню', 'root_menu', id='open-main'),
+    pytest.param('Назад', 'bear_dialogue', id='generic-back'),
+    pytest.param('Вернёмся назад', 'bear_dialogue', id='natural-back'),
+])
+async def test_explicit_main_menu_does_not_mean_the_nested_conversation_caller(nested, command, target):
+    from test_activity_conversation_context import flow
+    action = ('<action type="play_story" story_id="fixed_aibolit_v1"/>' if nested == 'recorded' else
+              '<action type="open_catalog" catalog="new_stories"/>' if nested == 'authored' else
+              '<action type="open_catalog" catalog="games"/>' if nested == 'game' else
+              '<action type="open_catalog" catalog="stories"/>')
+    h = flow('<say>У кота мягкая шерсть.</say>', action)
+    try:
+        await h.send('SpeechReceived', text='Я люблю кота')
+        history = list(h.app.conversation_contexts[h.state.session_id].history)
+        request = {'recorded': 'Хочу послушать Айболита', 'authored': 'Хочу новую сказку',
+                   'game': 'Хочу поиграть', 'menu': 'Хочу послушать сказки'}[nested]
+        await h.send('SpeechReceived', text=request)
+        if nested == 'authored':
+            await h.send('SpeechReceived', text='Один')
+            assert h.state.mode == 'personal_story_playing'
+        caller = h.app._game_callers[h.state.session_id]['context']
+        await h.send('SpeechReceived', text=command)
+        assert h.state.mode == target
+        assert h.state.active_story_id is None and h.state.active_game_id is None
+        assert h.state.active_audio_id == ('SECTION_ROOT' if target == 'root_menu' else 'DIALOGUE_RETURN')
+        if target == 'bear_dialogue':
+            assert h.app.conversation_contexts[h.state.session_id] is caller
+            assert caller.history[:len(history)] == history
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('command,target', [
+    ('В главное меню', 'root_menu'), ('Открой главное меню', 'root_menu'),
+    ('Назад', 'bear_dialogue'), ('Вернёмся назад', 'bear_dialogue'),
+])
+async def test_explicit_main_menu_and_contextual_back_keep_distinct_game_returns(command, target):
+    from test_stage1_nested_game_integrity import NestedGame
+    h = NestedGame()
+    try:
+        caller, history, _, _ = await h.launch('free_lights')
+        await h.terminal()
+        assert h.state.game_audio_stage == 'playing'
+        await h.send('SpeechReceived', text=command)
+        assert h.state.mode == target and h.state.game_engine_state is None
+        assert h.state.active_audio_id == ('SECTION_ROOT' if target == 'root_menu' else 'DIALOGUE_RETURN')
+        assert h.sid not in h.app._game_timer_scopes
+        if target == 'bear_dialogue':
+            assert h.app.conversation_contexts[h.sid] is caller and caller.history == history
+    finally:
+        await h.close()

@@ -103,6 +103,12 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
     if current == target:
         return True
     if event_type == 'VoiceIntentReady' and safety_level == 'none':
+        if (intent == 'open_root_menu' and target == 'root_menu' and current in {
+                'game_menu', 'game_active', 'fixed_story_menu', 'fixed_story_playing', 'story_speech_analysis',
+                'personal_story_theme', 'personal_story_generating', 'personal_story_validating', 'personal_story_playing',
+                'story_paused', 'story_pause_announcement', 'story_resume_announcement',
+                'schedule_weather', 'bear_dialogue', 'support_intake'}):
+            return True
         root_targets = {
             'open_game_menu': 'game_menu', 'open_fixed_story_menu': 'fixed_story_menu',
             'open_personal_story_theme': 'personal_story_theme', 'open_bear_dialogue': 'bear_dialogue',

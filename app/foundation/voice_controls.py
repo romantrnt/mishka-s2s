@@ -20,6 +20,14 @@ def command_text(text):
     return re.sub(r'(?:,?\s+пожалуйста)?[.!?…]*$', '', value).strip(' ,.!?…')
 
 
+def explicit_root_requested(text):
+    value = command_text(text)
+    return value is not None and bool(re.fullmatch(
+        r'(?:главное меню|в главное меню|(?:открой|покажи) главное меню|'
+        r'(?:вернись|верни меня|вернемся|давай вернемся|хочу вернуться|я хочу вернуться) в главное меню|'
+        r'(?:я )?хочу в главное меню)', value))
+
+
 def game_exit_requested(text):
     value = command_text(text)
     return value is not None and bool(re.fullmatch(
@@ -27,7 +35,7 @@ def game_exit_requested(text):
         r'стоп(?: игра| играть)?|хватит(?: играть)?|закончим(?: игру| играть)?|'
         r'закончить игру|останови игру|выйди из игры|выйти(?: из игры)?|'
         r'давай (?:закончим|в меню)|вернись в меню|надоело играть|'
-        r'назад|вернись назад|(?:я )?хочу выйти(?: из игры)?|'
+        r'назад|вернись назад|вернемся назад|(?:я )?хочу выйти(?: из игры)?|'
         r'(?:верни меня |вернись |давай вернемся )?в (?:главное )?меню)', value))
 
 
@@ -36,6 +44,9 @@ def navigation_intent(text, *, mode=None, descriptor=None):
     value = command_text(text)
     if not value:
         return None
+    if (mode in ROOT_MODES | MENU_MODES | STORY_MODES | {'game_active', 'bear_dialogue', 'support_intake'}
+            and explicit_root_requested(text)):
+        return 'open_root_menu'
     if mode == 'game_active' and game_exit_requested(text):
         return 'stop_game'
     if mode in STORY_MODES or mode is None:
@@ -51,15 +62,15 @@ def navigation_intent(text, *, mode=None, descriptor=None):
                         r'(?:я )?не хочу(?: больше)? (?:слушать(?: сказку| историю)?|сказку|историю)|отмена)', value):
             return 'stop_story'
         if (mode in STORY_MODES and re.fullmatch(
-                r'(?:назад|вернись назад|(?:я )?хочу выйти|(?:вернись |верни меня )?в (?:главное )?меню)', value)):
+                r'(?:назад|вернись назад|вернемся назад|(?:я )?хочу выйти|(?:вернись |верни меня )?в (?:главное )?меню)', value)):
             return 'stop_story'
     if mode in MENU_MODES:
         if mode == 'game_menu' and game_exit_requested(text):
             return 'menu_back'
-        if re.fullmatch(r'(?:назад|отмена|вернись назад|выйти|выйди|(?:я )?хочу выйти|'
+        if re.fullmatch(r'(?:назад|отмена|вернись назад|вернемся назад|выйти|выйди|(?:я )?хочу выйти|'
                         r'(?:вернись |верни меня )?в (?:главное )?меню)', value):
             return 'menu_back'
-        if re.fullmatch(r'(?:повтори(?: меню| варианты| еще раз)?|еще раз|'
+        if re.fullmatch(r'(?:повтори(?: меню| варианты| еще раз)?|повторить меню|еще раз|'
                         r'какие (?:варианты|игры|сказки|истории)|что (?:здесь )?можно(?: выбрать)?)', value):
             return 'menu_repeat'
         if (isinstance(descriptor, dict) and descriptor.get('scene') == mode
@@ -74,7 +85,7 @@ def navigation_intent(text, *, mode=None, descriptor=None):
         if slot is not None:
             return f'menu_select_{slot}'
     if mode in ROOT_MODES:
-        if re.fullmatch(r'(?:повтори(?: меню| варианты)?|какие варианты|что (?:здесь )?можно(?: выбрать)?)', value):
+        if re.fullmatch(r'(?:повтори(?: меню| варианты)?|повторить меню|какие варианты|что (?:здесь )?можно(?: выбрать)?)', value):
             return 'menu_repeat'
         choices = (
             ('open_game_menu', r'(?:игры|меню игр|играть|поиграем|давай (?:играть|поиграем)|(?:я )?хочу (?:играть|поиграть)|(?:открой|включи|покажи|запусти)(?: мне)? (?:игры|меню игр))'),

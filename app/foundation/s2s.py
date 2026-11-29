@@ -591,6 +591,9 @@ class ConversationContext:
 
 def dialogue_exit_requested(text):
     """Only a complete current command grants ordinary dialogue navigation."""
+    from .voice_controls import explicit_root_requested
+    if explicit_root_requested(text):
+        return True
     value = " ".join(str(text or "").casefold().replace("ё", "е").split())
     if any(mark in value for mark in ('"', "'", '«', '»', '“', '”', '‘', '’', '`')):
         return False
@@ -599,7 +602,7 @@ def dialogue_exit_requested(text):
     return bool(re.fullmatch(
         r"(?:пока|до свидания|стоп|хватит(?: разговаривать| беседовать)?|"
         r"(?:давай )?(?:закончим|закончи)(?: разговор| беседу)?|"
-        r"назад|вернись назад|(?:я )?хочу выйти(?: из разговора)?|"
+        r"назад|вернись назад|вернемся назад|(?:я )?хочу выйти(?: из разговора)?|"
         r"(?:вернись|верни меня|вернемся|давай вернемся|хочу вернуться|я хочу вернуться) в (?:главное )?меню|"
         r"(?:хочу |я хочу )?в (?:главное )?меню)", value))
 

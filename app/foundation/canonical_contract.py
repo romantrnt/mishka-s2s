@@ -4080,6 +4080,23 @@ class CanonicalRuntime(SceneMenuMixin):
                 return self._personal_welcome_menu(state, "exhibition_onboarding_declined")
             if not state.interaction_open:
                 return self._decision(state, [{"type": "visual", "view": "lift_handset"}], "voice_requires_handset")
+            if intent == 'open_root_menu' and personal_welcome_answer_verified and severity == 'none':
+                from .voice_controls import explicit_root_requested
+                if explicit_root_requested(transient_text):
+                    if getattr(state, '_navigation_mode', None) is None:
+                        state._navigation_mode = state.mode
+                    state.activity_return_mode = state.game_return_mode = None
+                    story_owner = getattr(state, '_story_memory_owner', None)
+                    if story_owner is not None:
+                        story_owner['caller'] = 'root_menu'
+                    if state.mode == 'game_active':
+                        return self._game_exit(state, 'game_exited_by_voice')
+                    if state.mode in {'root_menu', 'menu_ready'}:
+                        from .scene_menus import section_prompt
+                        state.state_version += 1
+                        return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_close'},
+                            section_prompt(state.mode)], 'root_menu_announced', clear_audio=True)
+                    return self._activity_back(state, 'voice_main_menu')
             if (state.mode in {'personal_story_generating', 'personal_story_validating'}
                     and intent in {'stop', 'stop_story', 'exit_story'} and personal_welcome_answer_verified):
                 return self._activity_back(state, 'personal_story_cancelled')
