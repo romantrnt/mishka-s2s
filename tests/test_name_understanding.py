@@ -95,6 +95,46 @@ async def test_ambiguous_declared_name_stays_private_until_owned_confirmation_an
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["Да, верно.", "Да,верно", "Да верно"])
+async def test_actual_pcm_comma_confirmation_commits_guest_name_and_answers_the_next_name_question(answer):
+    h = ChildHarness()
+    try:
+        await h.name(); await h.complete()
+        await speech(h, "recognized_pcm", "Меня Мишкой зовут")
+        assert h.state.pending_name == "Мишка" and h.state.active_audio_id == "NAME_CONFIRMATION"
+        await h.complete()
+        assert h.state.name_confirmation_ready
+        result = await speech(h, "recognized_pcm", answer)
+        assert result["reason"] == "exhibition_age_question_started"
+        assert h.state.display_name == "Мишка" and h.state.pending_name is None
+        assert h.state.onboarding_name_collected and h.state.profile_ref is None and not h.state.identity_capabilities
+        await h.complete()
+        await speech(h, "recognized_pcm", "Мишка. Как меня зовут?")
+        assert h.state.active_audio_id == "NAME_ANSWER" and h.render.texts[-1] == "Тебя зовут Мишка."
+        assert h.state.profile_ref is None and not h.state.identity_capabilities
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["да,но нет", "да нет", "«Да, верно»", "«Верно»"])
+async def test_negated_or_quoted_confirmation_cannot_commit_the_pending_name(answer):
+    h = ChildHarness()
+    try:
+        await h.name(); await h.complete()
+        await speech(h, "recognized_pcm", "Меня Мишкой зовут"); await h.complete()
+        await speech(h, "recognized_pcm", answer)
+        assert h.state.display_name is None and not h.state.onboarding_name_collected
+        assert not h.state.dialogue_memory.bounded_turns
+        if answer.startswith("«"):
+            assert h.state.mode == "exhibition_name_capture" and h.state.pending_name == "Мишка"
+            assert h.state.name_confirmation_ready
+            assert {"speech", "button_1", "button_5", "button_7"} <= set(h.state.expected_inputs)
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
 async def test_actual_silent_hold_six_then_lift_answers_unknown_name_without_collecting_one():
     h = ChildHarness()
     try:

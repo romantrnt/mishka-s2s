@@ -4360,7 +4360,9 @@ class CanonicalRuntime(SceneMenuMixin):
                     if not state.name_confirmation_ready:
                         return self._decision(state, [], "exhibition_name_confirmation_waiting")
                     answer = " ".join((transient_text or "").casefold().split()).strip(" .!?…")
-                    if re.fullmatch(r"(?:да(?: верно)?|верно|правильно|вс[её] правильно|ага|угу)", answer):
+                    if any(mark in answer for mark in ('"', "'", '«', '»', '“', '”', '‘', '’', '`')):
+                        return self._decision(state, [], "exhibition_name_confirmation_unrecognized")
+                    if re.fullmatch(r"(?:да(?:[\s,]+верно)?|верно|правильно|вс[её] правильно|ага|угу)", answer):
                         return self._commit_exhibition_name(state, state.pending_name, now)
                     if answer in {"нет", "неа"}:
                         state.pending_name = None
