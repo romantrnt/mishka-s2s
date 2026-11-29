@@ -92,4 +92,3 @@ def resolve_port() -> int:
             "set MISHKA_ALLOW_NONCANONICAL_PORT=1 only for an explicit local/test run"
         )
     return port
-
