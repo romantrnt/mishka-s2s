@@ -23,6 +23,13 @@ instance before models or devices open. Run in a terminal that remains open,
 or use the Windows scheduled task `MISHKA-Stand` that holds the WSL invocation;
 do not rely on an SSH session's detached child surviving session teardown.
 
+The garage profile sets `TORCHINDUCTOR_COMPILE_THREADS=1` before Python starts.
+This bounds PyTorch's compilation workers while preserving Vox `optimize=True`
+and the selected model. The default CPU-sized compilation pool remained alive
+after cold warmup and consumed the configured RAM reserve on this host. Keep
+the RAM/VRAM admission thresholds; benchmark headroom before increasing compiler
+parallelism. Cold compilation can take longer than a cached restart.
+
 The garage uses port 18024 with `MISHKA_ALLOW_NONCANONICAL_PORT=1` explicitly
 set. The public template defaults to port 8000. Browser entry:
 `http://localhost:18024/console`; diagnostics: `/console/operator`.
