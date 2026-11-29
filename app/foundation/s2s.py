@@ -3940,8 +3940,17 @@ class BoundedConversationEngine:
         attention_turn = context.node_id == "bear_dialogue" and not getattr(context, "_game_id", None) and attention_request(text)
         greeting_scope = context.node_id == "bear_dialogue" and not getattr(context, "_game_id", None)
         greeting_turn = greeting_scope and greeting_request(text)
+        if not greeting_turn:
+            greeting_policy = "reply_to_content. В текущей реплике нет приветствия. Ответь по её смыслу без приветствия."
+        elif context.greeting_exchanged:
+            greeting_policy = ("repeat_greeting. Это повторное приветствие в том же визите. Тепло откликнись без нового знакомства: "
+                "можно естественно ответить без слова «привет» или явно поздороваться «Привет ещё раз». "
+                "Не начинай с обычного первого «Привет» без указания повторного приветствия.")
+        else:
+            greeting_policy = "first_greeting. Это первое явное приветствие в текущем визите; короткое ответное приветствие разрешено."
         greeting_instruction = (GREETING_CONTINUATION + " GREETING_CONTEXT_DATA=" + json.dumps({
             "current_utterance_greets": greeting_turn, "exchange_already_committed": context.greeting_exchanged})
+            + " CURRENT_GREETING_POLICY=" + greeting_policy
             if greeting_scope else "")
         if len(text)>self.config.max_input_chars: return TurnResult((),(),True,"oversized_input")
         safety=self.input_safety.check(text)

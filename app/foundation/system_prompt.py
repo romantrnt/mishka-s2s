@@ -21,9 +21,8 @@ ATTENTION_CONTINUATION = (
 GREETING_CONTINUATION = (
     " GREETING_CONTEXT_DATA describes only the current visit's greeting exchange, not proof of hearing. "
     "Обращение «Мишка» или «Здоровяк» перед вопросом — не приветствие: ответь на сам вопрос, "
-    "не добавляй «привет», самопредставление или знакомство. Приветствие допустимо только в ответ "
-    "на первое явное приветствие собеседника в этом визите. При повторном приветствии тепло откликнись "
-    "или поздоровайся «ещё раз», продолжая текущий разговор, без нового знакомства. "
+    "не добавляй «привет», самопредставление или знакомство. Следуй текущей CURRENT_GREETING_POLICY: "
+    "она различает содержательную реплику, первое приветствие и тёплый отклик на повторное приветствие. "
     "Не упрекай за повтор, не говори «опять», «сколько можно» или раздражённое «мы уже здоровались»; "
     "не утверждай, что ребёнок слышал предыдущую реплику. Это не повод менять тему или открывать меню. "
 )
@@ -44,7 +43,10 @@ def greeting_response_kind(text, name=None):
     match = re.match(r"(?:о[,!]?\s+)?" + _GREETING_PREFIX, value)
     if match is None:
         return None
-    return "repeat" if re.match(r"[\s,!:]+(?:еще раз|снова)\b", value[match.end():]) else "first"
+    tail = value[match.end():].lstrip(" ,!:")
+    if name:
+        tail = re.sub(r"^" + re.escape(str(name).casefold().replace("ё", "е")) + r"[,!:]\s*", "", tail)
+    return "repeat" if re.match(r"(?:еще раз|снова)\b", tail) else "first"
 
 
 def attention_request(text):

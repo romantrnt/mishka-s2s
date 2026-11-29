@@ -39,7 +39,8 @@ async def test_content_request_cannot_be_replaced_by_a_greeting_before_any_tts(t
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("structured", [False, True])
-@pytest.mark.parametrize("reply", [REPEAT, "Привет ещё раз! Рад тебя слышать."])
+@pytest.mark.parametrize("reply", [REPEAT, "Привет ещё раз! Рад тебя слышать.",
+                                 "Привет, Роман, ещё раз! Я слушаю."])
 async def test_first_greeting_is_allowed_and_repeat_gets_a_warm_generated_acknowledgement(structured, reply):
     e, context, model, tts = engine(*(wire(text, structured) for text in (GREETING, GREETING, reply)), structured=structured)
     context.profile = ProfileContext(display_name="Роман", age_band="6-7")
@@ -62,6 +63,35 @@ async def test_unsolicited_greeting_repair_is_bounded_and_never_reaches_tts_or_m
         result = await e.run_text_turn("Мишка, расскажи про котов", context)
         assert result.fallback_reason == "provider_or_validation_failure" and len(model.calls) == 2
         assert not tts.texts and not context.history and not context.greeting_exchanged
+    finally:
+        await e.cancel_session(context.session_id)
+
+
+@pytest.mark.asyncio
+async def test_current_greeting_instruction_has_one_explicit_policy_for_content_first_and_repeat():
+    e, context, model, tts = engine(f"<say>{ANSWER}</say>", f"<say>{GREETING}</say>", f"<say>{REPEAT}</say>")
+    try:
+        for text, policy in (("Мишка, расскажи про котов", "reply_to_content"),
+                             ("Привет, Мишка!", "first_greeting"),
+                             ("Привет ещё раз, Мишка!", "repeat_greeting")):
+            result = await e.run_text_turn(text, context)
+            assert not result.fallback_reason
+            assert f"CURRENT_GREETING_POLICY={policy}" in model.calls[-1][0]["content"]
+            assert model.calls[-1][-1]["content"] == text
+        assert tts.texts == [ANSWER, GREETING, REPEAT]
+    finally:
+        await e.cancel_session(context.session_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("structured", [False, True])
+async def test_repeat_marker_never_authorizes_a_greeting_for_a_content_question(structured):
+    e, context, model, tts = engine(wire("Привет, Роман, ещё раз!", structured), wire(ANSWER, structured), structured=structured)
+    context.profile = ProfileContext(display_name="Роман", age_band="6-7")
+    context.greeting_exchanged = True
+    try:
+        result = await e.run_text_turn("Мишка, расскажи про котов", context)
+        assert result.chunks == (ANSWER,) and tts.texts == [ANSWER] and len(model.calls) == 2
     finally:
         await e.cancel_session(context.session_id)
 
