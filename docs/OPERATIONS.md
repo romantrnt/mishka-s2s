@@ -29,6 +29,11 @@ and the selected model. The default CPU-sized compilation pool remained alive
 after cold warmup and consumed the configured RAM reserve on this host. Keep
 the RAM/VRAM admission thresholds; benchmark headroom before increasing compiler
 parallelism. Cold compilation can take longer than a cached restart.
+The garage allows 300 seconds for the voice manifest's `startup_timeout_s` and
+360 seconds for `MISHKA_WARMUP_E2E_STAGE_TIMEOUT_S`, including the following
+inference. The former 180-second stage expired during serial cold compilation.
+These are startup budgets; normal inference deadlines and safety checks stay
+unchanged. Readiness remains unavailable until the real warmup completes.
 
 The garage uses port 18024 with `MISHKA_ALLOW_NONCANONICAL_PORT=1` explicitly
 set. The public template defaults to port 8000. Browser entry:
