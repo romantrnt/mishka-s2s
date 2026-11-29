@@ -1,4 +1,4 @@
-"""Panel DOWN follows real voice/owned-media paths, with mocked providers only."""
+"""Panel voice/media requires the lifted handset; providers remain mocked."""
 import json
 import pytest
 
@@ -12,15 +12,15 @@ from test_panel_session_actions import PanelStand
 async def dialogue(h):
     await h.control("start")
     await h.menu()
-    await h.control("enable_audio", {**h.scope(), "state_version": h.state.state_version})
+    await h.simulator.action({"action": "handset", "state": "up"})
     await h.key(6)
     while "stand" in h.app._active_audio:
         await h.done()
-    assert h.state.mode == "bear_dialogue" and h.state.handset == "down"
+    assert h.state.mode == "bear_dialogue" and h.state.handset == "up"
 
 
 @pytest.mark.asyncio
-async def test_actual_browser_pcm_vad_stt_semantic_dialogue_works_at_down_without_physical_mic(tmp_path):
+async def test_actual_browser_pcm_vad_stt_semantic_dialogue_works_after_handset_lift(tmp_path):
     h = PanelStand(tmp_path)
     recognizer = DelayedRecognizer("Как дела?")
     recognizer.release.set()
@@ -30,7 +30,7 @@ async def test_actual_browser_pcm_vad_stt_semantic_dialogue_works_at_down_withou
     try:
         await dialogue(h)
         assert h.stand._interaction_audio_accepting()
-        assert not h.stand._headless_audio_accepting()
+        assert h.app.sessions.get("stand").handset_up
         assert h.stand.panel_snapshot()["simulator"]["microphone"]["eligible"]
         checked = []
         original = h.app.safety_classifier.classify
@@ -44,22 +44,22 @@ async def test_actual_browser_pcm_vad_stt_semantic_dialogue_works_at_down_withou
         prompt = model.calls[0][0]["content"]
         context = json.loads(next(line.removeprefix("RUNTIME_CONTEXT_DATA=")
                                   for line in prompt.splitlines() if line.startswith("RUNTIME_CONTEXT_DATA=")))
-        assert context["handset"] == "down" and context["interaction_active"] is True
+        assert context["handset"] == "up" and context["interaction_active"] is True
         assert context["interaction_route"] == "panel"
-        assert h.state.handset == "down" and not h.app.sessions.get("stand").handset_up
+        assert h.state.handset == "up" and h.app.sessions.get("stand").handset_up
     finally:
         await h.close()
 
 
 @pytest.mark.asyncio
-async def test_word_game_natural_finish_restores_one_caller_at_down(tmp_path):
+async def test_word_game_natural_finish_restores_one_caller_after_handset_lift(tmp_path):
     h = PanelStand(tmp_path)
     h.app.bounded_s2s.llm = Model('<action type="offer_game" game_id="word_game"/>',
         *("<say>Лиса, теперь твоя очередь.</say>" for _ in range(4)),
         "<say>Спасибо, мы закончили играть.</say>")
     try:
         await dialogue(h)
-        await h.stand.inject("text", {"text": "Давай играть в слова"})
+        await h.stand.inject("text", {"text": "Расскажи, как живёт лиса"})
         assert h.state.pending_game_offer == "word_game"
         await h.done()
         await h.key(1)
@@ -73,7 +73,7 @@ async def test_word_game_natural_finish_restores_one_caller_at_down(tmp_path):
                 break
         assert h.state.mode == "bear_dialogue" and not h.app._game_callers
         assert h.app.conversation_contexts["stand"] is caller
-        assert h.state.handset == "down" and h.state.interaction_route == "panel"
+        assert h.state.handset == "up" and h.state.interaction_route == "panel"
         await h.key(7)
         assert h.state.mode == "root_menu"
     finally:
@@ -81,18 +81,18 @@ async def test_word_game_natural_finish_restores_one_caller_at_down(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_fixed_story_menu_selection_and_back_use_current_owned_media_at_down(tmp_path):
+async def test_fixed_story_menu_selection_and_back_use_current_owned_media_after_lift(tmp_path):
     h = PanelStand(tmp_path)
     try:
         await h.control("start")
         await h.menu()
-        await h.control("enable_audio", {**h.scope(), "state_version": h.state.state_version})
+        await h.simulator.action({"action": "handset", "state": "up"})
         await h.key(2)
         old = dict(h.app._active_audio["stand"])
         selected = h.state.scene_menu_descriptor["items"][0]
         await h.key(selected["slot"])
         assert h.state.mode == "fixed_story_playing" and h.state.active_story_id == selected["id"]
-        assert h.state.handset == "down"
+        assert h.state.handset == "up"
         await h.key(7)
         current = dict(h.app._active_audio["stand"])
         await h.done(old)
@@ -128,6 +128,7 @@ async def test_start_and_skip_are_real_activity_but_rejected_replays_do_not_exte
         await h.control("start")
         assert h.app._engagement_owners["stand"] is owner and owner["nonce"] == nonce
         await h.menu()
+        await h.simulator.action({"action": "handset", "state": "up"})
         await h.key(6)
         while "stand" in h.app._active_audio:
             await h.done()
@@ -153,7 +154,7 @@ async def test_playing_public_story_is_busy_and_pause_has_its_own_120_wait(tmp_p
     try:
         await h.control("start")
         await h.menu()
-        await h.control("enable_audio", {**h.scope(), "state_version": h.state.state_version})
+        await h.simulator.action({"action": "handset", "state": "up"})
         await h.key(2)
         await h.key(h.state.scene_menu_descriptor["items"][0]["slot"])
         assert h.state.mode == "fixed_story_playing"
@@ -168,7 +169,7 @@ async def test_playing_public_story_is_busy_and_pause_has_its_own_120_wait(tmp_p
         deadline = h.app._engagement_owners["stand"]["deadline"]
         h.harness.clock.advance(deadline - h.app.monotonic_now())
         assert (await h.app.expire_engagement_sessions())[0]["reason"] == "interaction_idle"
-        assert h.state.mode == "root_menu" and h.state.handset == "down"
+        assert h.state.mode == "root_menu" and h.state.handset == "up"
     finally:
         await h.close()
 
@@ -187,5 +188,28 @@ async def test_max_absolute_authorization_still_expires_during_panel_down(tmp_pa
         assert result[0]["reason"] == "identity_expired"
         assert not h.state.interaction_open and not h.app._canonical_profiles
         assert not h.app._active_audio and h.state.handset == "down"
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+async def test_panel_down_pcm_never_reaches_recognizer_and_old_owner_cannot_cross_lift(tmp_path):
+    h = PanelStand(tmp_path)
+    recognizer = DelayedRecognizer("Открой сказки")
+    recognizer.release.set()
+    h.app.s2s_audio.recognizer = recognizer
+    try:
+        await h.control("start")
+        guard = h.stand._audio_owner_guard("stand")
+        assert not h.stand._interaction_audio_accepting()
+        assert not h.stand.panel_snapshot()["simulator"]["microphone"]["eligible"]
+        result = await h.stand.inject_pcm(SPEECH + SILENCE, 16000, flush_silence=False)
+        assert result["reason"] == "audio_not_listening"
+        assert recognizer.calls == 0 and not h.app._active_audio
+        await h.simulator.action({"action": "handset", "state": "up"})
+        assert not guard()
+        stale = await h.stand.inject_pcm(SPEECH + SILENCE, 16000, flush_silence=False, _ingress_guard=guard)
+        assert stale["reason"] == "stale_session_generation"
+        assert recognizer.calls == 0 and h.state.mode == "menu_ready"
     finally:
         await h.close()

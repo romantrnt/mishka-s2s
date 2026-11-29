@@ -2,7 +2,7 @@
 import re
 from dataclasses import replace
 import pytest
-from app.foundation.word_game import ANIMALS, FOOD, WORDS, WordState, noun, play, spelling
+from app.foundation.word_game import WORDS, WordState, noun, play, spelling
 from app.foundation.word_game_hints import example_for, hint_for, local_hint_request
 
 @pytest.mark.parametrize('text',['Помоги.','Помоги мне, пожалуйста!','Мишка, подскажи','Дай подсказку','Не знаю слово'])
@@ -29,13 +29,26 @@ def test_help_escalates_without_playing_any_word_or_consuming_final_turn(band):
     if band in {'1-3','3-5','4-5'}:
         assert 'букв' not in first.text and not re.search(r'на [А-ЯЁ]\b',first.text)
 
-@pytest.mark.parametrize('band',['3-5','4-5'])
-def test_middle_animals_example_has_no_hidden_letter_rule(band):
+@pytest.mark.parametrize('band',['1-3','3-5','4-5'])
+def test_general_words_example_has_no_hidden_letter_rule(band):
     state=WordState(('кот',),'ъ')
     example=example_for(state,band)
-    assert example and spelling(example) in {spelling(w) for w in ANIMALS}
+    assert example and spelling(example) in {spelling(w) for w in WORDS}
     assert example[0]!='ъ'
     assert 'букв' not in hint_for(state,band)[0]
+
+@pytest.mark.parametrize('band',['1-3','3-5','4-5'])
+def test_own_words_and_examples_cross_categories_without_changing_child_rule(band):
+    state = WordState()
+    replies = []
+    for child in ('зонтик', 'платье', 'музыка'):
+        example = example_for(state, band)
+        turn = play(child, state, band)
+        assert turn.accepted and turn.state.used[-1] == spelling(example)
+        replies.append(turn.state.used[-1])
+        state = turn.state
+    assert replies == ['акула', 'абрикос', 'автобус']
+
 
 def test_repeated_wrong_word_gives_valid_required_letter_example_and_valid_move_resets():
     state=WordState(('кот','тигр'),'р')
@@ -60,7 +73,7 @@ def test_repeat_first_gives_required_letter_then_example_without_consuming_move(
 def test_first_chain_category_uses_child_friendly_copy_without_restricting_nouns():
     for reason in (None,'repeat'):
         text,_=hint_for(WordState(),'6-7',reason=reason)
-        assert 'существительн' not in text and 'предмета, животного или растения' in text
+        assert 'существительн' not in text and 'знакомое слово' in text
         assert 'Например' not in text
     assert play('музыка',WordState(),'6-7').accepted
 

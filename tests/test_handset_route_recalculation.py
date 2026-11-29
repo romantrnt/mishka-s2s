@@ -32,7 +32,7 @@ async def test_panel_game_lift_preserves_progress_hold7_returns_and_place_ends_c
         assert lifted["reason"] == "panel_handset_lifted"
         assert h.state.mode == "game_active" and h.state.active_game_id == "free_lights"
         assert h.state.handset == "up" and h.state.interaction_route == "panel"
-        assert h.state.state_version == version_before_lift
+        assert h.state.state_version == version_before_lift + 1
         if press_history is not None:
             assert list(h.state.game_engine_state.selected_buttons) == press_history
         if identity:
@@ -77,12 +77,14 @@ async def test_panel_story_playing_paused_and_dialogue_survive_handset_lift(tmp_
         await h.control("start")
         await h.menu()
 
-        # Selecting a story while handset is down enters awaiting_handset; lifting handset starts story
+        # A disabled voice action cannot queue a surprise start after lifting.
+        assert (await h.key(2))["reason"] == "handset_action_unavailable"
+        assert h.state.mode == "menu_ready" and h.state.pending_mode is None
+        lifted_story = await h.simulator.action({"action": "handset", "state": "up"})
+        assert lifted_story["reason"] == "panel_handset_lifted"
+        assert h.state.mode == "menu_ready"
         await h.key(2)
         await h.key(1)
-        assert h.state.mode == "awaiting_handset" and h.state.pending_mode == "fixed_story_playing"
-        lifted_story = await h.simulator.action({"action": "handset", "state": "up"})
-        assert lifted_story["reason"] == "fixed_story_started_after_handset"
         assert h.state.mode == "fixed_story_playing"
         story_audio = dict(h.app._active_audio["stand"])
         async def pause_at_known_position():
@@ -121,10 +123,12 @@ async def test_panel_bear_dialogue_survives_handset_lift_without_second_welcome(
         await h.ready()
         await h.control("start")
         await h.menu()
-        await h.key(6)
-        assert h.state.mode == "awaiting_handset" and h.state.pending_mode == "bear_dialogue"
+        assert (await h.key(6))["reason"] == "handset_action_unavailable"
+        assert h.state.mode == "menu_ready" and h.state.pending_mode is None
         lifted = await h.simulator.action({"action": "handset", "state": "up"})
-        assert lifted["reason"] == "voice_open_pending_activity"
+        assert lifted["reason"] == "panel_handset_lifted"
+        assert h.state.mode == "menu_ready"
+        await h.key(6)
         assert h.state.mode == "bear_dialogue" and h.state.handset == "up"
         assert h.state.profile_status == "identified"
         assert h.stand.panel_snapshot()["simulator"]["microphone"]["eligible"]
@@ -172,7 +176,7 @@ def test_session_cancel_while_up_without_optional_identity_allows_handset_placed
 
 
 @pytest.mark.parametrize("button,expected_mode", [(5, "wellbeing_check"), (6, "bear_dialogue"), (7, "schedule_weather")])
-def test_silent_panel_help_and_day_are_available_before_lift_while_dialogue_waits(button, expected_mode):
+def test_silent_panel_help_and_day_remain_visible_while_dialogue_is_disabled(button, expected_mode):
     runtime = CanonicalRuntime(exhibition_mode=True, optional_identity=True)
     sid = f"silent-lift-{button}"
     def send(kind, sequence, payload=None):
@@ -187,7 +191,8 @@ def test_silent_panel_help_and_day_are_available_before_lift_while_dialogue_wait
     state = runtime.sessions[sid]
     assert state.handset == "down" and state.silent_mode
     if button == 6:
-        assert state.mode == "awaiting_handset" and state.pending_mode == expected_mode
+        assert pressed["reason"] == "handset_action_unavailable"
+        assert state.mode == "menu_ready" and state.pending_mode is None
     else:
         assert state.mode == expected_mode and state.pending_mode is None
         if button == 5:
@@ -195,17 +200,24 @@ def test_silent_panel_help_and_day_are_available_before_lift_while_dialogue_wait
                        for e in pressed["effects"])
         else:
             page = state.scene_menu_descriptor
-            assert page["scene"] == "schedule_weather" and page["buttons"] == [1, 7]
+            assert page["scene"] == "schedule_weather" and page["buttons"] == [7]
     lifted = send("HandsetLifted", 4)
-    assert state.mode == expected_mode and state.handset == "up" and not state.silent_mode
+    assert lifted["reason"] == "panel_handset_lifted"
+    assert state.handset == "up" and not state.silent_mode
     if button == 6:
-        assert lifted["reason"] == "voice_open_pending_activity"
-        assert any(e["type"] == "capture_open" for e in lifted["effects"])
+        assert state.mode == "menu_ready"
+        entered = send("ButtonPressed", 5, {"button_id": 6})
+        assert state.mode == expected_mode
+        assert any(e["type"] == "capture_open" for e in entered["effects"])
         assert any(e["type"] == "dialogue_prompt" and e["content_id"] == "DIALOGUE_INTRO"
-                   and e["text"] == "Давай поговорим. Чтобы вернуться в меню, нажми семь." for e in lifted["effects"])
+                   and e["text"] == "Давай поговорим. Чтобы вернуться в меню, нажми семь." for e in entered["effects"])
         assert state.pending_mode is None
     else:
-        assert lifted["reason"] == "panel_handset_lifted" and not lifted["effects"]
+        assert state.mode == expected_mode
         assert state.interaction_route == "panel"
         if button == 7:
-            assert state.scene_menu_descriptor == page
+            assert state.scene_menu_descriptor["items"] == page["items"]
+            assert state.scene_menu_descriptor["buttons"] == [1, 7]
+            assert not state.scene_menu_refresh_required
+        else:
+            assert any(e["type"] == "support_question" for e in lifted["effects"])

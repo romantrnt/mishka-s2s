@@ -92,7 +92,7 @@ async def test_held_key_survives_game_exit_root_and_second_game_entry():
         clock[0] += 6.
         assert (await h.release(7))['reason'] == 'game_exited_by_long_button'
         assert h.state.mode == 'game_menu'
-        assert h.state.game_engine_state is None and h.app._active_audio[h.sid]["content_id"] == "PHRASE_019"
+        assert h.state.game_engine_state is None and h.app._active_audio[h.sid]["content_id"] == "SECTION_GAME"
         assert 6 in h.state.accepted_buttons_down
         await select_quiz(h)
         assert (await h.button(6))['reason'] != 'game_progress'

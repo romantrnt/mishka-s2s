@@ -22,7 +22,7 @@ _CATALOGUE_QUESTION = re.compile(
     r"\bкакие\b(?=[^.!?]{0,80}\b(?:игры|сказки)\b)(?=[^.!?]{0,80}\b(?:есть|доступны|можно)\b)|"
     r"\bво что\s+(?:можно\s+)?поиграть\b|\bчто\s+можно\s+послушать\b", re.I)
 _RIDDLES = re.compile(r"\b(?:загад(?:к[а-яё]*|ок|очк[а-яё]*)|riddles?)\b", re.I)
-_BARE_AGREEMENT = re.compile(r"(?:ну\s+)?(?:да|ага|угу|конечно|хорошо|ладно|давай|согласен|согласна|(?:я )?не против)(?:,?\s+пожалуйста)?[.!?…]*", re.I)
+_BARE_AGREEMENT = re.compile(r"(?:(?:ну|да|ага|угу|конечно|хорошо|ладно)[, ]+)*(?:да|ага|угу|конечно|хорошо|ладно|давай|(?:я )?хочу|согласен|согласна|(?:я )?не против)(?:,?\s+пожалуйста)?[.!?…]*", re.I)
 
 
 def riddles_unavailable():
@@ -72,16 +72,44 @@ def inline_request(text):
 
 
 def initiative_agreed(text, offer=None):
-    value = normalized_request(text)
+    from .voice_controls import command_text
+    value = command_text(text)
+    if not value:
+        return False
     if _BARE_AGREEMENT.fullmatch(value):
         return True
-    pattern = _INLINE.get(getattr(offer, "kind", None))
+    kind = getattr(offer, "kind", None)
+    if kind is None:  # Consent receipts retain the exact external action/target.
+        kind = {"offer_game": "game", "play_story": "story"}.get(getattr(offer, "action", None))
+        if getattr(offer, "action", None) == "open_catalog":
+            kind = "game" if offer.target == "games" else "story"
+    if kind == "game" and re.fullmatch(
+            r"(?:(?:да|ага|угу|конечно)[, ]+)?(?:давай(?: поиграем| сыграем| играть| попробуем)?|поиграем|сыграем|(?:я )?хочу (?:играть|поиграть|сыграть))(?: в (?:эту )?игру)?", value):
+        return True
+    if kind == "story" and re.fullmatch(
+            r"(?:(?:да|ага|угу|конечно)[, ]+)?(?:давай (?:послушаем|слушать)|послушаем|(?:я )?хочу (?:послушать|сказку)|расскажи)(?: сказку)?", value):
+        return True
+    pattern = _INLINE.get(kind)
     return bool(pattern and re.fullmatch(r"(?:я\s+)?не против\s+(?:" + pattern + r")[.!?…]*", value, re.I))
 
 
+def unbound_game_offer(text):
+    """Reject a clear launch invitation without metadata, never infer its target."""
+    for clause in re.split(r"[.!?;]+", _QUOTED.sub(" ", str(text))):
+        if _REPORTED.search(clause) or re.search(r"\b(?:не|нет)\b", clause, re.I):
+            continue
+        if re.match(r"\s*(?:(?:хорошо|конечно|ладно|отлично|тогда)[, ]+)?"
+                    r"(?:давай\s+(?:поиграем|сыграем|играть)|хочешь\s+(?:поиграть|сыграть)|"
+                    r"(?:я\s+)?предлагаю\s+(?:поиграть|сыграть)|поиграем|сыграем|хочешь\s+(?:игру|викторину))\b", clause, re.I):
+            return True
+    return False
+
+
 def initiative_declined(text):
-    return bool(re.fullmatch(r"(?:нет(?:,? спасибо)?|не хочу(?: (?:это|играть|загадки|шутку|сказку))?|не надо|не сейчас|стоп|хватит(?: загадок|шуток|играть)?|давай потом)[.!?…]*",
-                             normalized_request(text), re.I))
+    from .voice_controls import command_text
+    value = command_text(text)
+    return bool(value and re.fullmatch(r"(?:нет(?:,? спасибо)?|не хочу(?: (?:это|играть|загадки|шутку|сказку))?|не надо|не сейчас|стоп|хватит(?: загадок|шуток|играть)?|давай потом)[.!?…]*",
+                             value, re.I))
 
 
 def initiative_continuation_requested(text, context):
@@ -143,7 +171,7 @@ class InitiativeConsentReceipt:
                     and self.source in {"voice", "button"} and self.action == action.value
                     and target and target[0] == self.target and self.turn == context.turns
                     and getattr(context, "_initiative_consumed_nonce", None) == self.nonce
-                    and ((self.source == "voice" and _BARE_AGREEMENT.fullmatch(self.utterance))
+                    and ((self.source == "voice" and initiative_agreed(self.utterance, self))
                          or (self.source == "button" and not self.utterance)))
 
 

@@ -24,7 +24,7 @@ import uuid
 import wave
 from .activity_requests import (ActivityRequestGate, ActivityRequestReceipt,
                                 OllamaActivityRequestClassifier, activity_target, named_game_candidate, catalogue_request_candidate,
-                                unavailable_game_request, unsupported_game_offer, riddles_unavailable,
+                                unavailable_game_request, unsupported_game_offer, unbound_game_offer, riddles_unavailable,
                                 DialogueInitiative, InitiativeConsentReceipt, consume_initiative, initiative_target,
                                 inline_request, initiative_declined, initiative_continuation_requested, initiative_agreed)
 from .spoken_numbers import sentence_matches
@@ -4041,7 +4041,7 @@ class BoundedConversationEngine:
         return_allowed = not ordinary_dialogue or (dialogue_exit_requested(text) and not inline_stop)
         response_contract = replace(response_contract, allow_return=return_allowed)
         # Vet the complete bounded bear reply before an early JSON prefix can promise an unavailable activity.
-        defer_legacy_speech = ordinary_dialogue and not return_allowed and (not structured or context.node_id == "bear_dialogue")
+        defer_legacy_speech = ordinary_dialogue and (context.node_id == "bear_dialogue" or (not return_allowed and not structured))
         if not activities_allowed:
             response_contract = DialogueResponseContract(response_contract.max_words, response_contract.young,
                                                          False, response_contract.story_ids, speech_only=True, allow_return=False)
@@ -4116,9 +4116,10 @@ class BoundedConversationEngine:
         messages=[{"role":"system","content":policy+f" Scenario={context.scenario_id}/{context.node_id}. Profile={profile_context}. History={history}\nNON_NEGOTIABLE_RUNTIME_OUTPUT: "+output_format},{"role":"user","content":text}]
         if continuation_repair:
             messages[0]["content"] += (
-                " The previous candidate restarted a greeting or otherwise failed the response contract. "
+                " The previous candidate failed the response contract. "
                 "Answer this SAME original utterance naturally and briefly, keeping its actual question and the current conversation. "
                 "Do not reintroduce yourself or restart onboarding. "
+                "Never put a game invitation or launch promise in plain say: a proactive proposal requires say_initiative with the exact available target and one consent question. "
                 + ("Do not emit any activity/navigation action. SPEECH_FORM only." if attention_turn else
                    "Keep the normal output forms and current activity authorization: an actual activity request still uses its matching catalogue action."))
         elif not activities_allowed:
@@ -4441,6 +4442,8 @@ class BoundedConversationEngine:
                     return TurnResult((), (action,), False, activity_request=replace(receipt, notice_code="riddles_unavailable"))
                 self.metrics.finish_voice_turn(context.session_id, "unsupported_activity_offer", generation_id=trace_generation_id)
                 return TurnResult((), (), True, "unsupported_activity_offer")
+            if initiative_semantics and initiative_output is None and unbound_game_offer(raw_spoken):
+                raise ResponseValidationError("dialogue_unbound_game_offer")
             if execution_required and initiative_output is None:
                 raise ValueError("initiative_content_required")
             if initiative_semantics:
@@ -4543,7 +4546,7 @@ class BoundedConversationEngine:
             await queue.abort(context.session_id, invalidate=False)
             if self.cancel.cancelled(context.session_id, token) or getattr(context, "_owner", None) != turn_owner:
                 raise asyncio.CancelledError
-            repair_continuation = attention_turn or exc.reason == "dialogue_greeting_mismatch"
+            repair_continuation = attention_turn or exc.reason in {"dialogue_greeting_mismatch", "dialogue_unbound_game_offer"}
             if repair_continuation and current_inline and context.initiative is None:
                 context.initiative = current_inline  # Preserve heard active content, never an offered consent.
             if repair_continuation and expected_repair_token is None:

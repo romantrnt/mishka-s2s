@@ -1701,10 +1701,10 @@ function interactionGuide(state, media) {
     return ['Физический телефон · наблюдение', 'Сценарий: ' + (state.session?.node || 'ожидание') + '. Управляйте трубкой и кнопками на устройстве. Звук — через динамик платы.'];
   }
   if (state?.session?.node === 'awaiting_handset' && state?.simulator?.session?.interaction_route === 'panel') {
-    return ['Нужен звук', 'Нажми «Включить звук», чтобы продолжить без поднятия трубки. Можно также поднять трубку или нажать 7 для возврата.'];
+    return ['Нужен звук', 'Подними трубку, чтобы продолжить. 7 — вернуться в меню.'];
   }
   if (state?.session?.node === 'schedule_weather' && state?.canonical_state?.pending_information_kind) {
-    return ['Выбор принят', 'Нажми «Включить звук» или подними трубку — Мишка ответит на выбранный вопрос. 7 — вернуться в меню.'];
+    return ['Выбор принят', 'Подними трубку — Мишка ответит на выбранный вопрос. 7 — вернуться в меню.'];
   }
   if (['accepted', 'preparing'].includes(state?.canonical_state?.story_audio_phase)) {
     return ['Выбор принят', 'Готовлю сказку. Можно подождать или нажать 7, чтобы вернуться.'];
@@ -1741,8 +1741,11 @@ function interactionGuide(state, media) {
     ? ['Начнём?', 'Нажми «Начать» (без звука), держи 6 пять секунд или подними трубку.'] : null;
   const node = state.session.node;
   const page = state.canonical_state?.scene_menu_descriptor;
+  if (['root_menu', 'menu_ready'].includes(node) && !state.session?.handset_up) {
+    return ['Тихое меню', '1 — игры с огоньками; 5 — помощь; 7 — мой день. Подними трубку, чтобы слушать сказки, разговаривать и отвечать на вопросы.'];
+  }
   if (['game_menu', 'fixed_story_menu', 'personal_story_theme', 'schedule_weather'].includes(node) && page?.scene === node) {
-    const choices = (page.items || []).map(item => `${item.slot} — ${item.title}`);
+    const choices = (page.items || []).map(item => `${item.slot} — ${item.title}${(page.buttons || []).includes(item.slot) ? "" : " (подними трубку)"}`);
     if ((page.buttons || []).includes(5) && !(page.items || []).some(item => item.slot === 5)) choices.push('5 — помощь');
     if ((page.buttons || []).includes(6)) choices.push('6 — следующие варианты');
     if ((page.buttons || []).includes(7)) choices.push('7 — назад');

@@ -65,7 +65,7 @@ class MenuStand:
         assert panel["session"]["enabled_buttons"] == expected
         assert [button["id"] for button in panel["simulator"]["devices"]["buttons"]
                 if button["enabled"]] == expected
-        assert panel["canonical_state"]["scene_menu_descriptor"]["buttons"] == expected
+        assert self.state.scene_menu_descriptor["buttons"] == expected
         return panel
 
     async def close(self):
@@ -79,7 +79,7 @@ async def test_actual_five_story_controls_project_choices_and_select_verified_as
     h = MenuStand(tmp_path, band)
     try:
         await h.key(2)
-        assert h.state.mode == "fixed_story_menu" and h.state.scene_menu_phase == "narrating"
+        assert h.state.mode == "fixed_story_menu" and h.state.scene_menu_phase == "orienting"
         page = h.state.scene_menu_descriptor
         assert page["page_count"] == 1 and page["page"] == 0
         assert page["buttons"] == [1, 2, 3, 4, 5, 7]

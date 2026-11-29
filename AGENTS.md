@@ -8,6 +8,7 @@
 - **Product UX invariants**:
   - Support all 4 entry combinations: handset UP/DOWN × authorized/guest.
   - Ordinary actions (menu, games, stories, "Мой день", return, end, new session) must work via buttons even without microphone access; live voice is primary for free dialogue and word game.
+  - Handset DOWN is silent, including panel sessions: disable and unlight speaker/microphone-dependent choices (stories, talk/ask, quiz/odd-one-out/word game), retaining silent light games, local yes/no help and section navigation. Lift refreshes the same visit and stable menu slots; browser audio controls cannot bypass the physical handset condition.
   - Recorded stories must play from verified assets, never improvised by LLM. Active playing story is not cut by idle timer; paused story ends after 120s idle.
   - Button 7: short press performs contextual action (answer 7 in quiz, etc.); hold shows clear light progress and exits on release after threshold without requiring millisecond precision.
   - 18-LED board logical state stays binary (`element_id,state,transition_ms`, IDs 0..17). Fill, digit, and emblem are independent; off-state is dim/gray. Serial digit wire state 2 is opt-in via LIGHTING_DIGIT_MODE=fill_color only; default legacy remains 0/1. See docs/digit-contract.md; physical firmware/color acceptance is separate.

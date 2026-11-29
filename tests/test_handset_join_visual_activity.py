@@ -8,8 +8,7 @@ from app.foundation.domain import Event
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("buttons,expected_mode", [
-    ([1], "game_menu"), ([2], "fixed_story_menu"),
-    ([3], "personal_story_theme"), ([5], "wellbeing_check"),
+    ([1], "game_menu"), ([5], "wellbeing_check"),
     ([7], "schedule_weather"), ([1, 3], "game_active"),
 ])
 async def test_lift_does_not_replace_visual_activity_controls(buttons, expected_mode):
@@ -40,7 +39,41 @@ async def test_lift_does_not_replace_visual_activity_controls(buttons, expected_
         result = await send("HandsetLifted")
         assert result["canonical_state"]["mode"] == expected_mode
         assert result["canonical_state"]["handset"] == "up"
-        assert dict(app.led.output.snapshot()) == before
-        assert any(effect.get("type") == "capture_open" for effect in result["outputs"])
+        after = dict(app.led.output.snapshot())
+        if expected_mode in {"game_active", "wellbeing_check"}:
+            assert after == before
+        else:
+            assert all(after[element] for element, value in before.items() if value)
+            assert len(state.scene_menu_descriptor["buttons"]) > 1
+        if expected_mode == "schedule_weather":
+            assert state.active_audio_id == "SECTION_DAY"
+            assert not state.scene_menu_refresh_required
+            lease = dict(app._active_audio[sid])
+            completed = await send("AudioCompleted", dict(response_id=lease["content_id"],
+                **{key: lease[key] for key in ("token", "generation", "playback_id", "playback_lease")}))
+            assert state.scene_menu_phase == "ready" and state.active_audio_id is None
+            assert any(effect.get("type") == "capture_open" for effect in completed["outputs"])
+        else:
+            assert any(effect.get("type") == "capture_open" for effect in result["outputs"])
+    finally:
+        await app._cleanup_session_resources(sid)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("button,mode", [(2, "fixed_story_menu"), (3, "personal_story_theme")])
+async def test_clinical_voice_catalogues_reject_down_then_open_after_lift(button, mode):
+    app, *_ = build_application(settings=Settings(profile="mock", runtime_mode="clinical"), background_scheduler=False)
+    sid = "clinical-voice-catalogue"
+    async def send(kind, seq, payload=None):
+        return await app.receive_async(Event(kind, sid, seq, 1., "test", payload or {}, f"catalogue:{seq}", 1.))
+    try:
+        down = await send("ButtonPressed", 1, {"button_id": button})
+        assert down["reason"] == "handset_action_unavailable"
+        assert app.canonical_runtime.sessions[sid].pending_mode is None
+        assert not app._active_audio
+        await send("ButtonReleased", 2, {"button_id": button})
+        await send("HandsetLifted", 3)
+        await send("ButtonPressed", 4, {"button_id": button})
+        assert app.canonical_runtime.sessions[sid].mode == mode
     finally:
         await app._cleanup_session_resources(sid)

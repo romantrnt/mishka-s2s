@@ -7,7 +7,7 @@ import pytest
 from app.foundation.canonical_contract import CanonicalState
 from app.foundation.application import EXHIBITION_MENU_PHASE_TIMINGS_MS
 from app.foundation.domain import Event
-from app.foundation.lighting import EXHIBITION_MENU_WAVE_GROUPS, EXHIBITION_WAVE_STAGE_MS
+from app.foundation.lighting import COMPENSATION_ELEMENTS, EXHIBITION_MENU_WAVE_GROUPS, EXHIBITION_WAVE_STAGE_MS
 from app.foundation.max_json import MaxJsonBoundary
 from test_card_doctors_profile import doctor_card
 from test_profile_onboarding import Client
@@ -191,7 +191,8 @@ async def test_explicit_start_down_opens_logical_session_without_lift(tmp_path):
         assert h.state.interaction_route == "panel" and h.state.interaction_open
         assert h.scope() == before
         assert not h.app.sessions.get("stand").handset_up
-        assert h.stand.panel_snapshot()["simulator"]["session"]["session_actions"] == ["end", "enable_audio"]
+        assert h.stand.panel_snapshot()["physical_lighting"][str(COMPENSATION_ELEMENTS[6])] == 0
+        assert h.stand.panel_snapshot()["simulator"]["session"]["session_actions"] == ["end"]
         version = h.state.state_version
         assert (await h.control("start"))["reason"] == "interaction_already_started"
         assert h.state.state_version == version
@@ -248,10 +249,12 @@ async def test_panel_down_auth_start_orders_and_ordinary_nonvoice_day(tmp_path, 
         assert h.state.mode == "schedule_weather"
         assert h.state.handset == ("up" if physical_up else "down")
         if physical_up:
-            assert h.state.active_audio_id == "MENU_DAY"
+            assert h.state.active_audio_id == "SECTION_DAY"
         else:
             assert h.state.silent_mode
-            assert h.stand.panel_snapshot()["canonical_state"]["scene_menu_descriptor"]["scene"] == "schedule_weather"
+            assert h.state.scene_menu_descriptor["scene"] == "schedule_weather"
+            assert not any(item["slot"] in h.stand.panel_snapshot()["session"]["enabled_buttons"]
+                           for item in h.state.scene_menu_descriptor["items"])
         await h.harness.advance(0.7)
         await h.key(7)
         assert h.state.mode == "root_menu" and h.state.handset == ("up" if physical_up else "down")

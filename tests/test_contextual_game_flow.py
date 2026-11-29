@@ -487,8 +487,8 @@ async def test_rejected_stale_lifecycle_edge_cannot_erase_saved_caller(kind):
         await h.close()
 
 
-@pytest.mark.parametrize('band,required', [('1-3', 'животное или еду'),
-    ('4-5', 'по очереди называть животных'), ('6-7', 'последнюю букву')])
+@pytest.mark.parametrize('band,required', [('1-3', 'знакомое слово'),
+    ('4-5', 'знакомое слово'), ('6-7', 'последнюю букву')])
 def test_initial_word_rules_match_age_specific_voice_game(band, required):
     from app.foundation.canonical_contract import CanonicalRuntime
     from app.foundation.game_engine import start

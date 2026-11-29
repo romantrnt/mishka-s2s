@@ -19,7 +19,7 @@ from weakref import WeakSet
 from .game_engine import next_deadline as game_deadline, cancel_exit_gesture
 from .engagement_idle import EngagementIdleMixin
 from .domain import AudioOutput, DisplayController, Event, EventPublisher, IntentClassifier, LEDController, Lifecycle, PlaybackHandle, ScenarioRepository, SessionRecord, SessionRepository
-from .lighting import BUTTON_DIGIT_ELEMENTS, BUTTON_FILL_ELEMENTS, LIGHTING_ELEMENT_IDS, LightingCommand, EXHIBITION_DIGIT_WAVE_GROUPS, EXHIBITION_MENU_WAVE_GROUPS, EXHIBITION_WAVE_STAGE_MS, READINESS_WAVE_DURATION_MS, READINESS_WAVE_GROUPS, PICTOGRAM_ELEMENTS
+from .lighting import BUTTON_WAVE_ELEMENTS, BUTTON_DIGIT_ELEMENTS, BUTTON_FILL_ELEMENTS, LIGHTING_ELEMENT_IDS, LightingCommand, EXHIBITION_DIGIT_WAVE_GROUPS, EXHIBITION_MENU_WAVE_GROUPS, EXHIBITION_WAVE_STAGE_MS, READINESS_WAVE_DURATION_MS, READINESS_WAVE_GROUPS, PICTOGRAM_ELEMENTS
 from .schedule_weather import ScheduleWeatherProviderError, validate_report
 from .age_policy import trusted_canonical_age
 from .canonical_services import LED_PRESETS, DIALOGUE_FILL_ELEMENTS, DIALOGUE_ANCHOR_ELEMENTS, BUTTON_ELEMENTS, RecordedPhraseResolver, TypedInfoRenderer, classify_intent, game_confirmation_intent, wellbeing_reassurance, weather_request_scope
@@ -33,7 +33,7 @@ from .private_welcome import PrivateWelcomeMixin
 from .owned_speech import OwnedSpeechMixin, TYPED_AUDIO_IDS, MENU_AUDIO_IDS
 from .personal_story import PersonalStoryMixin, STORY_MODES, STORY_ID, story_theme
 from .dialogue_memory import DialogueMemoryMixin
-from .game_presentation import GamePresentationMixin, game_light_commands
+from .game_presentation import GamePresentationMixin, game_light_commands, game_light_frame
 from app.scenarios.canonical_graph import CanonicalLangGraphAuthorizer
 
 logger = logging.getLogger("mishka.application")
@@ -2931,7 +2931,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             elif kind == "narrate_scene_menu":
                 from .scene_menus import MENU_PCM_MODES
                 def menu_current():
-                    return bool(still_current() and state_owner.interaction_open
+                    return bool(still_current() and state_owner.audio_open
                         and state_owner.mode==MENU_PCM_MODES.get(effect.get("content_id"))
                         and state_owner.scene_menu_phase=="narrating"
                         and state_owner.playback_lease==effect.get("playback_lease"))
@@ -2956,7 +2956,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     _set_audio_effect_status(effect,asset_status="unavailable",queued=False,resolution="scene_menu_audio_unavailable")
             elif kind == "game_prompt":
                 def game_current():
-                    return bool(still_current() and state_owner.interaction_open
+                    return bool(still_current() and state_owner.audio_open
                         and state_owner.mode == "game_active"
                         and state_owner.active_game_id == effect.get("game_id")
                         and state_owner.playback_lease == effect.get("playback_lease"))
@@ -3007,7 +3007,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     self._schedule_game_prompt_prewarm(event.session_id, state_owner)
             elif kind == "dialogue_prompt":
                 def prompt_current():
-                    return bool(still_current() and state_owner.interaction_open
+                    return bool(still_current() and state_owner.audio_open
                         and state_owner.active_audio_id == effect.get("content_id")
                         and state_owner.playback_lease == effect.get("playback_lease"))
                 streamed = None
@@ -3086,13 +3086,19 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                         next_preset = effect.get("next_preset")
                         if next_preset:
                             preset_cmds = LED_PRESETS.get(str(next_preset), ())
+                            if next_preset in {"ROOT_MENU", "GAME_MENU"}:
+                                allowed = (state_owner.scene_menu_descriptor.get("buttons", ())
+                                    if next_preset == "GAME_MENU" else [button for button in range(1, 8)
+                                        if self.canonical_runtime.handset_button_available(state_owner, button)])
+                                blocked = {element for button in range(1, 8) if button not in allowed
+                                           for element in BUTTON_WAVE_ELEMENTS[button]}
+                                preset_cmds = tuple((element, value) for element, value in preset_cmds if element not in blocked)
                             desired = {element_id: 0 for element_id in LIGHTING_ELEMENT_IDS}
                             for element_id, st_val in preset_cmds:
                                 desired[int(element_id)] = int(st_val)
                             next_cmds = tuple(LightingCommand(eid, st_val, 140) for eid, st_val in desired.items())
                         elif effect.get("next_buttons") is not None:
-                            active = dict(game_light_commands(effect.get("next_buttons", ()), effect.get("display", "digits")))
-                            next_cmds = tuple(LightingCommand(eid, int(eid in active), 140) for eid in LIGHTING_ELEMENT_IDS)
+                            next_cmds = game_light_frame(effect.get("next_buttons", ()), effect.get("display", "digits"))
                         else:
                             next_cmds = ()
                         effect["lighting_effect"] = start_success(
@@ -3182,10 +3188,16 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     commands = tuple((element, 1) for element in (14,13,10,9,6,3,1)[:int(effect['step'])])
                 if preset == "TARGET":
                     commands = tuple((element_id, 1) for element_id in BUTTON_ELEMENTS.get(int(effect.get("target_button", 0)), ()))
+                if preset == "ROOT_MENU":
+                    blocked = {element for button in range(1, 8)
+                        if not self.canonical_runtime.handset_button_available(state_owner, button)
+                        for element in BUTTON_WAVE_ELEMENTS[button]}
+                    commands = tuple((element, value) for element, value in commands if element not in blocked)
                 desired = {element_id: 0 for element_id in LIGHTING_ELEMENT_IDS}
                 for element_id, state in commands:
                     desired[int(element_id)] = int(state)
-                self.led.set_elements(tuple(
+                self.led.set_elements(game_light_frame(effect.get("buttons", ()), effect.get("display", "digits"))
+                    if preset == "GAME_OUTPUT" else tuple(
                     LightingCommand(element_id, state, 140 if preset in {"GAME_OUTPUT",'GAME_EXIT_HOLD'} else 0)
                     for element_id, state in desired.items()
                 ))
@@ -3715,7 +3727,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                         tool_kind, allow_demo=getattr(self.settings, "profile", "") == "mock",
                         weather_scope=request_scope, weather_query=_weather_query or transient_text)
                     def audio_current():
-                        return bool(still_current() and state_owner.interaction_open
+                        return bool(still_current() and state_owner.audio_open
                             and (state_owner.mode == "schedule_weather" or (is_information_dialogue(
                                 state_owner.mode, state_owner.safety_severity)
                                 and state_owner.dialogue_information_kind == tool_kind))
@@ -4150,7 +4162,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             return self._identity_result(session_id, "stale_session_generation")
         record = self.sessions.get(session_id)
         state = self.canonical_runtime.sessions.get(session_id)
-        if record is None or state is None or not state.interaction_open:
+        if record is None or state is None or not state.audio_open:
             return self._identity_result(session_id, "stale_session_generation")
         if state.mode in {"exhibition_name_capture", "exhibition_age_selection"}:
             result = await self._receive_canonical_event(Event("VoiceIntentReady", session_id, sequence,
@@ -4224,7 +4236,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
         if session.state == Lifecycle.ENDED or sequence <= session.last_sequence:
             return {**self._result(session, [], "late_or_duplicate_audio"), "pending": False}
         active = self.canonical_runtime.sessions.get(session_id)
-        if active is None or not active.interaction_open:
+        if active is None or not active.audio_open:
             return {**self._result(session, [], "audio_not_listening"), "audio_status": "handset_required", "pending": False, "barge_in": False}
         epoch = self._session_epochs.get(session_id, 0)
         session.last_sequence, session.last_activity_at = sequence, self.now()
@@ -4281,7 +4293,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             await self.expire_identity_leases()
             current = self.sessions.get(session_id)
             if (current is not session or session.state == Lifecycle.ENDED
-                    or not bool(getattr(self.canonical_runtime.sessions.get(session_id), "interaction_open", False))
+                    or not bool(getattr(self.canonical_runtime.sessions.get(session_id), "audio_open", False))
                     or self._session_epochs.get(session_id, 0) != epoch
                     or (_ingress_guard is not None and not getattr(_ingress_guard, "lifecycle_current", _ingress_guard)())):
                 return {"session_id": session_id, "state": "idle", "outputs": [],
@@ -4330,9 +4342,9 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             record = self.sessions.get(session_id)
             epoch = self._session_epochs.get(session_id, 0)
             active = self.canonical_runtime.sessions.get(session_id)
-            interaction_open = bool(active and active.interaction_open)
+            interaction_open = bool(active and active.audio_open)
             _ingress_guard = lambda: (self.sessions.get(session_id) is record
-                                     and bool(getattr(self.canonical_runtime.sessions.get(session_id), "interaction_open", False)) == interaction_open
+                                     and bool(getattr(self.canonical_runtime.sessions.get(session_id), "audio_open", False)) == interaction_open
                                      and self._session_epochs.get(session_id, 0) == epoch)
         # Ordinary phase authority is narrower than physical/session ownership:
         # a completed retry closes the old private-listener answer, but must not
@@ -4789,7 +4801,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                 preset = str(effect.get("preset", ""))
                 commands = LED_PRESETS.get(preset, ())
                 if preset == "GAME_OUTPUT":
-                    commands = game_light_commands(effect.get("buttons", ()), effect.get("display", "digits"))
+                    self.led.set_elements(game_light_frame(effect.get("buttons", ()), effect.get("display", "digits")))
+                    continue
                 if preset == "TARGET":
                     commands = tuple(
                         (element_id, 1)

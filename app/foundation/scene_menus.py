@@ -1,5 +1,6 @@
 """Canonical chooser ownership; menu text is derived only from public catalogues."""
 import re
+from dataclasses import replace
 from .menu_content import build_menu_page
 
 MENU_PCM_MODES = {'MENU_FIXED_STORY': 'fixed_story_menu', 'MENU_GAME': 'game_menu', 'MENU_STORY_THEMES': 'personal_story_theme', 'MENU_DAY': 'schedule_weather'}
@@ -38,12 +39,14 @@ class SceneMenuMixin:
             if not state.personal_story_selection:
                 state.personal_story_selection = select_stories(state.visit_profile(), seed=state.personal_story_seed)
             story_items = tuple((item['id'], item['title']) for item in state.personal_story_selection)
-        return build_menu_page(state.mode, state.age_band,
+        page = build_menu_page(state.mode, state.age_band,
             state.scene_menu_pages.get(state.mode, 0), stories=self.stories,
             game_specs=IMMERSIVE_GAME_SPECS,
             personal_story_available=getattr(self,'personal_story_capable',False),
             personal_story_items=story_items,
             day_items=getattr(self,'day_menu_items',lambda sid:(('date','Дата'),))(state.session_id))
+        return replace(page, buttons=tuple(button for button in page.buttons
+            if self.handset_button_available(state, button)))
 
     def _menu_selection(self, state, button):
         page = self._menu_page(state)
@@ -89,7 +92,7 @@ class SceneMenuMixin:
             # The triggering edge is consumed; a fresh edge may interrupt the
             # replacement narration but cannot silently select its new slot.
             state.state_version += 1
-            state.scene_menu_refresh_required = True
+            state.scene_menu_refresh_required = reason not in {'panel_handset_lifted', 'voice_open_activity', 'typed_menu_after_handset'}
             state.scene_menu_phase = 'ready'
             if state.mode in state.scene_menu_seen:
                 state.scene_menu_seen.remove(state.mode)
@@ -111,8 +114,8 @@ class SceneMenuMixin:
                     'play_placeholder', 'story_audio_resume', 'speak_dynamic', 'support_question', 'support_response',
                     'play_private_welcome', 'typed_info_request', 'play_personal_story', 'narrate_scene_menu',
                     'game_prompt', 'dialogue_prompt'} for e in effects)
-                and (entering or changed or reason in {'voice_open_activity','typed_menu_after_handset','scene_menu_page','scene_menu_refresh','personal_story_failure_finished','panel_audio_enabled'})):
-            narrate = changed or reason in {'scene_menu_page', 'scene_menu_refresh'}
+                and (entering or changed or reason in {'voice_open_activity','typed_menu_after_handset','scene_menu_page','scene_menu_refresh','personal_story_failure_finished','panel_audio_enabled','panel_handset_lifted'})):
+            narrate = (changed and reason not in {'panel_handset_lifted', 'voice_open_activity', 'typed_menu_after_handset'}) or reason in {'scene_menu_page', 'scene_menu_refresh'}
             if narrate and state.mode not in state.scene_menu_seen:
                 state.scene_menu_seen.append(state.mode)
             state.scene_menu_phase = 'narrating' if narrate else 'orienting'

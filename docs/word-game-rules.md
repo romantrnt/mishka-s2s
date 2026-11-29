@@ -3,17 +3,25 @@
 The introductory speech determines the actual rule, rather than an LLM deciding
 whether a child's answer is legal:
 
-- Ages 1–3 alternate familiar animals or foods; 4–5 alternate animals.
-- Ages 6–7 use common nouns in their dictionary form, on the previous word's last
-  letter. Terminal Ь, Ъ and Ы are skipped. Names and repeated lemmas are excluded.
-- Legacy policy aliases 3–5 and 5–7 use the corresponding animal/chain rule.
+- Every age accepts dictionary-known, unambiguous common nouns from different
+  categories: objects, transport, food, animals and other ordinary words. The
+  child's word is not restricted to Mishka's own small response bank.
+- Current working ages 1–3 and 4–5 alternate words without a letter constraint.
+  Ages 6–7 retain the existing last-letter chain. Terminal Ь, Ъ and Ы are skipped;
+  names and repeated lemmas are excluded. Legacy aliases 3–5 and 5–7 retain the
+  corresponding alternating/chain mechanics.
+- These age rules, turn limits and the exact response vocabulary are provisional
+  working settings, not an approved final dictionary or age curriculum. This
+  change removes the thematic restriction without redesigning those settings.
 
-Thus `обезьяну` is normalized to `обезьяна`. In animal mode a subsequent `слон`
-can be valid. In chain mode Mishka must first answer on А (currently `акула`),
-then the child's next word must start on А. Uncertain ASR, alternatives and
-unrecognized categories cause a short clarification, without consuming a round.
-The animal/food vocabulary is authored and bounded; it is not a complete taxonomy.
-The chain mode accepts dictionary-known unambiguous common nouns beyond that bank.
+Thus `обезьяну` becomes `обезьяна`, and `зонтиком` becomes `зонтик` at every age.
+In alternating mode a subsequent `слон` can be valid. In chain mode the next
+word must start with the required letter. Uncertain ASR, negated alternatives,
+ambiguous names and unknown words receive a short clarification without consuming
+an accepted turn. Mishka's authored, bounded response bank and examples include
+existing animal, food and object words. Alternating turns interleave these groups;
+the letter chain retains its existing reply order. This is not a complete dictionary or a
+limit on the child's categories.
 
 The existing output validators, cancellation tokens and owned PCM queue still
 apply to authored replies. No LLM invents the next word. A first PCM delivery
@@ -44,7 +52,7 @@ Preserve its distributed attribution/license metadata when packaging dependencie
 No dictionary binaries are vendored in this repository.
 
 `tests/test_word_game_rules.py` exercises actual morphology, synthetic ASR and
-the real application/validator/PCM-port path, including announced age modes,
+the real application/validator/PCM-port path, including the current provisional age modes,
 invalid/repeated input, interruption, natural return, held-button exit, bounded
 RAM and a new visit. `tests/test_stage1_nested_game_integrity.py` checks caller
 identity/history/budget and late callbacks. These do not establish real microphone,

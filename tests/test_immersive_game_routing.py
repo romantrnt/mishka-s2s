@@ -551,7 +551,7 @@ def test_hold_6_for_5s_starts_silent_session_and_handset_controls_audio():
     assert dup_down['reason'] == 'handset_already_placed'
     assert rt.sessions[sid].mode == 'menu_ready'
 
-    # 5. Sound-required game (quiz) asks for handset and resumes on HandsetLifted
+    # 5. A sound-required choice stays disabled until the current menu gains audio.
     seq += 1
     gmenu = rt.handle(CanonicalEvent('ButtonPressed', sid, seq, rt.sessions[sid].state_version, 'uart', {'button_id': 1}, f'c{seq}', t + 9.0))
     assert rt.sessions[sid].mode == 'game_menu'
@@ -559,11 +559,17 @@ def test_hold_6_for_5s_starts_silent_session_and_handset_controls_audio():
     rt.handle(CanonicalEvent('ButtonReleased', sid, seq, rt.sessions[sid].state_version, 'uart', {'button_id': 1}, f'c{seq}', t + 9.1))
     seq += 1
     qreq = rt.handle(CanonicalEvent('ButtonPressed', sid, seq, rt.sessions[sid].state_version, 'uart', {'button_id': 2}, f'c{seq}', t + 9.2))
-    assert qreq['reason'] == 'game_handset_required'
-    assert rt.sessions[sid].mode == 'awaiting_handset' and rt.sessions[sid].pending_game_id == 'quiz'
+    assert qreq['reason'] == 'handset_action_unavailable'
+    assert rt.sessions[sid].mode == 'game_menu' and rt.sessions[sid].pending_game_id is None
+    seq += 1
+    rt.handle(CanonicalEvent('ButtonReleased', sid, seq, rt.sessions[sid].state_version, 'uart', {'button_id': 2}, f'c{seq}', t + 9.3))
     seq += 1
     lift = rt.handle(CanonicalEvent('HandsetLifted', sid, seq, rt.sessions[sid].state_version, 'handset', {}, f'c{seq}', t + 10.0))
-    assert lift['reason'] == 'game_started'
+    assert lift['reason'] == 'panel_handset_lifted'
+    assert rt.sessions[sid].mode == 'game_menu'
+    seq += 1
+    selected = rt.handle(CanonicalEvent('ButtonPressed', sid, seq, rt.sessions[sid].state_version, 'uart', {'button_id': 2}, f'c{seq}', t + 10.1))
+    assert selected['reason'] == 'game_started'
     assert rt.sessions[sid].mode == 'game_active' and rt.sessions[sid].active_game_id == 'quiz'
     assert rt.sessions[sid].silent_mode is False
 
@@ -638,6 +644,5 @@ def test_free_lights_short_7_ripples_and_hold_7_exits_without_ripple():
     assert r7h['reason'] == 'game_exited_by_long_button'
     assert rt.sessions[sid].mode == 'game_menu'
     assert not [e for e in r7h['effects'] if e.get('animation') == 'ripple']
-
 
 

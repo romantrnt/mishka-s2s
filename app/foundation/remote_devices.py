@@ -165,7 +165,7 @@ class RemoteDeviceSimulator:
                      and state.substate != "profile_cleanup_failed")))
         if ready and not active:
             actions.append("start")
-        if ready and active and state.interaction_route == "panel" and state.silent_mode and not state.interaction_idle:
+        if ready and active and state.handset == "up" and state.interaction_route == "panel" and state.silent_mode and not state.interaction_idle:
             actions.append("enable_audio")
         if (ready and active and state.profile_status != "identified" and state.mode in {
                 "exhibition_introduction", "exhibition_name_question", "exhibition_name_capture",

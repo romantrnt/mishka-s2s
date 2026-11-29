@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from .word_game import ANIMALS, FOOD, WORDS, noun, spelling
+from .word_game import CHAIN_WORDS, WORDS, noun, spelling
 
 
 def local_hint_request(text: str) -> bool:
@@ -21,7 +21,7 @@ def example_for(state, band: str) -> str | None:
     current = state.pending or state
     used = set(state.used) | set(current.used)
     chain = band in {'5-7', '6-7'}
-    bank = ANIMALS + FOOD if band == '1-3' else WORDS if chain else ANIMALS
+    bank = CHAIN_WORDS if chain else WORDS
     for word in bank:
         key = spelling(word)
         if key in used or (chain and current.required and not key.startswith(current.required)):
@@ -42,16 +42,10 @@ def hint_for(state, band: str, level: int = 0, *, reason: str | None = None) -> 
     elif reason == 'repeat':
         required = (state.pending or state).required
         text = (f'Это слово уже было. Вспомни слово на букву {required.upper()}.' if chain and required
-                else 'Это слово уже было. Вспомни название предмета, животного или растения.' if chain
-                else 'Это слово уже было. Вспомни другое животное.' if band != '1-3'
-                else 'Это слово уже было. Вспомни животное или еду.')
+                else 'Это слово уже было. Вспомни другое знакомое слово.')
     elif chain and (state.pending or state).required:
         letter = (state.pending or state).required.upper()
         text = f'Вспомни слово на букву {letter}.'
-    elif band == '1-3':
-        text = 'Вспомни знакомое животное или еду.'
-    elif chain:
-        text = 'Вспомни название предмета, животного или растения.'
     else:
-        text = 'Вспомни знакомое домашнее или лесное животное.'
+        text = 'Вспомни любое знакомое слово.'
     return text, min(2, level + 1)

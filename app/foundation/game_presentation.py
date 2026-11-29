@@ -13,7 +13,7 @@ import wave
 from .domain import PlaybackHandle
 from .lighting import BUTTON_DIGIT_ELEMENTS, BUTTON_FILL_ELEMENTS, LIGHTING_ELEMENT_IDS, PICTOGRAM_ELEMENTS, LightingCommand
 from .private_welcome import valid_pcm
-from .word_game import INTRO_YOUNG, INTRO_ANIMALS, INTRO_CHAIN, introduction
+from .word_game import INTRO_WORDS, INTRO_CHAIN, introduction
 
 GAME_PCM_IDS = frozenset({"GAME_PROMPT", "GAME_HINT"})
 _GAME_CONTENT_VERSION = "game_v2"
@@ -31,7 +31,7 @@ STATIC_GAME_PHRASES = (
     "Посмотри на огонёк — попробуй нажать эту кнопку!",
     "Нажимай кнопки и смотри, как расходится свет.",
     "Посмотри на огоньки. Потом повтори их порядок.",
-    INTRO_YOUNG, INTRO_CHAIN, INTRO_ANIMALS,
+    INTRO_WORDS, INTRO_CHAIN,
     "Чтобы выйти, держи семь. Когда скажу «Теперь отпускай», отпусти.",
     "Чтобы выйти, нажми семь.",
 )
@@ -49,8 +49,16 @@ def game_light_commands(buttons, display="digits"):
         elif display == "colors":
             elements.add(BUTTON_FILL_ELEMENTS[button])
         else:
-            elements.update(BUTTON_DIGIT_ELEMENTS[button])
+            elements.add(BUTTON_DIGIT_ELEMENTS[button][1])
     return tuple((element, 1) for element in sorted(elements))
+
+
+def game_light_frame(buttons, display="digits"):
+    active = dict(game_light_commands(buttons, display))
+    # A colour answer must not expose its numeric label through fill-color projection.
+    return tuple(LightingCommand(element, int(element in active), 140,
+                                 follow_fill=display != "colors" or not active)
+                 for element in LIGHTING_ELEMENT_IDS)
 
 
 class GamePresentationMixin:
@@ -73,7 +81,8 @@ class GamePresentationMixin:
         if rules_intro:
             segments.append((rules_intro, (), None))
         if prompt:
-            segments.append((prompt, (), effect.get("phrase_asset_id")))
+            buttons = tuple(effect.get("answer_buttons") or ()) if effect.get("game_id") == "quiz" else ()
+            segments.append((prompt, buttons, effect.get("phrase_asset_id")))
         narrate_options = effect.get("game_id") == "odd_one_out"
         if narrate_options and effect.get("options") and not effect.get("is_hint"):
             labels = _COLOR_LABELS if effect.get("display") == "colors" else _DIGIT_LABELS
@@ -422,12 +431,11 @@ class GamePresentationMixin:
                         await asyncio.sleep(max(.001, started + offset - self.monotonic_now()))
                     if not current():
                         return
-                    active = dict(game_light_commands(buttons, owner[4]))
-                    target_cmds = tuple(LightingCommand(element, int(element in active), 140)
-                        for element in LIGHTING_ELEMENT_IDS)
+                    target_cmds = game_light_frame(buttons, owner[4])
                     effects_engine = getattr(self.led, "exhibition_effects", None)
                     if (getattr(effects_engine, "effect", None) == "wave"
-                            and getattr(effects_engine, "wave_phase", None) == "game_success"):
+                            and getattr(effects_engine, "wave_phase", None) == "game_success"
+                            and not (buttons and state.active_game_id == "quiz")):
                         effects_engine._wave_final_commands = target_cmds
                     else:
                         cancel = getattr(self.led, "cancel_effects", None)
@@ -770,12 +778,11 @@ class GamePresentationMixin:
                 return
             st.game_prompt_audible = True
             target = buttons if buttons else default_buttons
-            active = dict(game_light_commands(target, display))
-            target_cmds = tuple(LightingCommand(element, int(element in active), 140)
-                for element in LIGHTING_ELEMENT_IDS)
+            target_cmds = game_light_frame(target, display)
             effects_engine = getattr(self.led, "exhibition_effects", None)
             if (getattr(effects_engine, "effect", None) == "wave"
-                    and getattr(effects_engine, "wave_phase", None) == "game_success"):
+                    and getattr(effects_engine, "wave_phase", None) == "game_success"
+                    and not (buttons and effect.get("game_id") == "quiz")):
                 effects_engine._wave_final_commands = target_cmds
             else:
                 cancel = getattr(self.led, "cancel_effects", None)
@@ -884,7 +891,7 @@ class GamePresentationMixin:
     @staticmethod
     def _word_game_instructions(age_band):
         if age_band == "1-3":
-            rule = "Назови другое знакомое животное или еду и передай очередь одной короткой фразой. Весь ответ до 8 слов. Не требуй букв, чтения или счёта."
+            rule = "Назови другое знакомое слово и передай очередь одной короткой фразой. Весь ответ до 8 слов. Не требуй букв, чтения или счёта. Не ограничивай слова одной темой."
         elif age_band in {"6-7", "5-7"}:
             rule = (
                 "Называем обычные существительные без имён и повторов, в начальной форме. Играйте в цепочку слов по очереди на последнюю букву (если слово оканчивается на Ь, Ъ или Ы, "
@@ -894,7 +901,7 @@ class GamePresentationMixin:
                 "Теперь твоё слово на букву Р!»."
             )
         else:
-            rule = "Играйте по очереди в знакомых животных: похвали ответ ребёнка, назови ОДНО знакомое животное (не предмет и не еду) и передай ход."
+            rule = "Играйте по очереди в обычные слова: назови ОДНО знакомое слово и передай ход. Не ограничивай слова одной темой."
         return ("\nТЕКУЩАЯ ИГРА В СЛОВА: " + rule
                 + " Один короткий ход, затем жди ответа. Не превращай игру в обычную беседу."
                 + " Если ниже указан последний ход, завершение важнее приглашения назвать следующее слово."

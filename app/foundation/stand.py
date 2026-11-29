@@ -1083,7 +1083,7 @@ class HardwareIntegrationStand:
         # A callback/upload admitted while the handset was down must not
         # become owned by the next lift of this same mutable session record.
         state = self.application.canonical_runtime.sessions.get(sid)
-        interaction_open = bool(state and state.interaction_open)
+        interaction_open = bool(state and state.audio_open)
         handset_up = bool(record and record.handset_up)
         epoch = self.application._session_epochs.get(sid, 0)
         hid_generation = getattr(self, "_hid_generation", 0)
@@ -1092,7 +1092,7 @@ class HardwareIntegrationStand:
 
         def current():
             return (self.application.sessions.get(sid) is record
-                    and bool(getattr(self.application.canonical_runtime.sessions.get(sid), "interaction_open", False)) == interaction_open
+                    and bool(getattr(self.application.canonical_runtime.sessions.get(sid), "audio_open", False)) == interaction_open
                     and (not physical or bool(record and record.handset_up) == handset_up)
                     and self.application._session_epochs.get(sid, 0) == epoch
                     and (not physical or (
@@ -1423,7 +1423,7 @@ class HardwareIntegrationStand:
         from .owned_speech import OWNED_PCM_IDS, PRIVATE_TYPED_AUDIO_IDS
         lease = self.application._active_audio.get(handle.session_id)
         state = self.application.canonical_runtime.sessions.get(handle.session_id)
-        if not (state is not None and state.interaction_open and handle.response_id in OWNED_PCM_IDS
+        if not (state is not None and state.audio_open and handle.response_id in OWNED_PCM_IDS
                 and state.active_audio_id == handle.response_id and state.playback_lease == handle.playback_lease
                 and lease and self.active_session_id == handle.session_id
                 and self.application._session_epochs.get(handle.session_id,0) == handle.generation
@@ -3294,7 +3294,7 @@ class HardwareIntegrationStand:
             if state is None or state.mode != mode or state.safety_severity != "none":
                 return []
             return [button for button in range(1, 8) if f"button_{button}" in state.expected_inputs]
-        if mode in {"fixed_story_menu", "personal_story_theme", "schedule_weather"}:
+        if mode in {"game_menu", "fixed_story_menu", "personal_story_theme", "schedule_weather"}:
             state = self.application.canonical_runtime.sessions.get(session.session_id)
             if (state is None or state.mode != mode or state.scene_menu_active != mode
                     or state.safety_severity != "none"):
@@ -3336,10 +3336,13 @@ class HardwareIntegrationStand:
             return [5, 7]
         if mode == "wellbeing_check":
             # 1/7 are the explicit no/yes controls; 5 repeats the question.
-            return [1, 5, 7]
+            state = self.application.canonical_runtime.sessions.get(session.session_id)
+            return [1, 5, 7] if state and state.handset == "up" else [1, 7]
         if mode in {"session_closed", "safety_stop"}:
             return []
-        return list(range(1, 8))
+        state = self.application.canonical_runtime.sessions.get(session.session_id)
+        return [button for button in range(1, 8)
+                if state is None or self.application.canonical_runtime.handset_button_available(state, button)]
 
     async def _publish_lighting_wave_stage(self, stage_index: int, commands) -> None:
         self._lighting_wave = {'active': True, 'stage': stage_index + 1, 'total_stages': len(READINESS_WAVE_GROUPS), 'elements': [command.element_id for command in commands]}

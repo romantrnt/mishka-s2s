@@ -79,11 +79,14 @@ class LightingCommand:
     element_id: int
     state: int
     transition_ms: int = 0
+    follow_fill: bool = True
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "element_id", _element_id(self.element_id))
         object.__setattr__(self, "state", _state(self.state))
         object.__setattr__(self, "transition_ms", _transition(self.transition_ms))
+        if type(self.follow_fill) is not bool:
+            raise ValueError("follow_fill must be boolean")
 
     def to_wire(self) -> bytes:
         return f"{self.element_id},{self.state},{self.transition_ms}\n".encode("ascii")
@@ -793,6 +796,7 @@ class SerialLightingAdapter:
             raise ValueError("lighting digit mode must be legacy or fill_color")
         self.digit_mode = digit_mode
         self._logical_targets = dict.fromkeys(LIGHTING_ELEMENT_IDS, 0)
+        self._logical_follow_fill = dict.fromkeys(LIGHTING_ELEMENT_IDS, True)
         self.path = str(path)
         self.baudrate = int(baudrate)
         self.timeout_s = max(0.01, float(timeout_s))
@@ -951,11 +955,14 @@ class SerialLightingAdapter:
 
     def _write_validated_batch(self, validated: tuple[LightingCommand, ...], is_current) -> bool:
         logical = None
+        follow_fill = None
         projected = tuple((command, None) for command in validated)
         if self.digit_mode == "fill_color":
             logical = dict(self._logical_targets)
+            follow_fill = dict(self._logical_follow_fill)
             latest = {command.element_id: command for command in validated}
             logical.update({channel: command.state for channel, command in latest.items()})
+            follow_fill.update({channel: command.follow_fill for channel, command in latest.items()})
             indicators = {pair[1] for pair in BUTTON_DIGIT_ELEMENTS.values()} | set(PICTOGRAM_ELEMENTS.values())
             # Project digits and emblems from the final shared fill state.
             projected = [(latest[i], None) for i in sorted(latest) if i not in indicators]
@@ -972,7 +979,8 @@ class SerialLightingAdapter:
                 for element in elements:
                     transition = latest.get(element, trigger).transition_ms
                     command = LightingCommand(element, logical[element], transition)
-                    projected.append((command, 1 if logical[element] else 2 if logical[fill] else 0))
+                    projected.append((command, 1 if logical[element] else
+                                      2 if logical[fill] and follow_fill[element] else 0))
         last_index = len(projected) - 1
         for index, (command, wire_state) in enumerate(projected):
             if callable(is_current) and not is_current():
@@ -986,6 +994,7 @@ class SerialLightingAdapter:
             # A superseded or failed partial frame cannot become the next
             # generation's logical pair state. Reconnect retains this baseline.
             self._logical_targets = logical
+            self._logical_follow_fill = follow_fill
         return True
 
     def _write_line(self, payload: bytes) -> None:

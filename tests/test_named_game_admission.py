@@ -50,7 +50,7 @@ async def test_varied_named_requests_have_one_semantic_receipt_and_no_free_gener
 @pytest.mark.parametrize('text', [
     'Мне нравятся облака.', 'Квиз мне нравится.', 'Что такое квиз?',
     'Я прочитал фразу «давай сыграем в квиз».', 'Мама сказала «хочу квиз».',
-    'Не хочу играть в квиз.', 'Хочу квиз или игру в слова.', 'Хочу поиграть.', 'Да.',
+    'Не хочу играть в квиз.', 'Хочу квиз или игру в слова.', 'Да.',
 ])
 async def test_non_candidates_get_no_extra_semantic_hop_or_history_consent(text):
     assert named_game_candidate(text) is None
@@ -157,23 +157,21 @@ async def test_cancel_resistant_old_classifier_cannot_take_the_new_owner():
 
 
 @pytest.mark.asyncio
-async def test_application_heard_offer_and_fresh_consent_remain_the_only_game_entry():
+async def test_application_explicit_named_request_starts_once_without_second_consent():
     h=Harness()
     quick_public_audio(h)
     h.app.bounded_s2s.activity_request_gate,requests=classified()
     try:
         result=await h.send('SpeechReceived',text='Хочу сыграть в квиз.')
-        assert result['reason'] == 'game_offered'
-        assert h.state.pending_game_offer == 'quiz' and h.state.active_audio_id == 'DIALOGUE_OFFER'
+        assert result['reason'] == 'game_started'
+        assert h.state.pending_game_offer is None and h.state.active_audio_id == 'PHRASE_020'
         assert not h.model.calls and len(requests) == 1
-        context=h.app.conversation_contexts[h.state.session_id]
+        context=h.app._game_callers[h.state.session_id]['context']
         assert context.turns == 0 and context.history == [('Хочу сыграть в квиз.','')]
-        await h.key(1)
-        assert h.state.mode == 'bear_dialogue'
-        await h.done()
-        await h.key(1)
         assert h.state.active_game_id == 'quiz' and h.state.game_return_mode == 'bear_dialogue'
+        await h.done(); await h.done()
         await h.key(7,duration=6.)
         assert h.state.mode == 'bear_dialogue' and h.state.active_game_id is None
+        assert h.app.conversation_contexts[h.state.session_id] is context
     finally:
         await h.close()

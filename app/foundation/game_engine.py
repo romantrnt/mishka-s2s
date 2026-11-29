@@ -292,6 +292,18 @@ def _apply_game_button(state: GameState, button: int, now: float,
     return _progress(state)
 
 
+def answer_by_voice(state: GameState, *, button: int, sequence: int, now: float) -> GameTransition:
+    """A spoken answer has no physical down/up edge or seven-hold gesture."""
+    if not math.isfinite(now) or now < state.last_time or sequence <= state.last_sequence:
+        return GameTransition(state, desired_buttons(state), 'stale')
+    if (state.game_id not in {'quiz', 'odd_one_out'} or state.phase != 'playing'
+            or state.seven_exit_phase != 'idle' or type(button) is not int
+            or button not in game_answer_buttons(state)):
+        return GameTransition(state, desired_buttons(state), 'ignored')
+    state = replace(state, last_sequence=sequence, last_time=now)
+    return _apply_game_button(state, button, now, set(state.held), dict(state.down_times))
+
+
 def advance(state: GameState, *, edge: str, button: int, sequence: int, now: float, paused: bool = False,
             cancelled: bool = False) -> GameTransition:
     if (not math.isfinite(now) or now < state.last_time or sequence <= state.last_sequence

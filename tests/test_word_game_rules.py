@@ -40,9 +40,9 @@ def test_age_counterexample_monkey_to_elephant_is_not_a_universal_error():
     assert not rules.play('слона', older.state, '6-7').accepted
 
 
-def test_categories_and_repeat_inflections_are_actual_rules():
+def test_general_words_and_repeat_inflections_are_actual_rules():
     assert rules.play('яблоко', rules.WordState(), '1-3').accepted
-    assert not rules.play('яблоко', rules.WordState(), '4-5').accepted
+    assert rules.play('яблоко', rules.WordState(), '4-5').accepted
     assert rules.play('самолётом', rules.WordState(), '6-7').accepted
     first = rules.play('кот', rules.WordState(), '4-5')
     repeated = rules.play('котом', first.state, '4-5')
@@ -56,13 +56,40 @@ def test_familiar_child_animals_and_food_are_not_an_unknown_category(word, band)
     assert rules.play(word, rules.WordState(), band).accepted
 
 
-@pytest.mark.parametrize('band,bank', [('1-3',rules.ANIMALS+rules.FOOD),
-    ('4-5',rules.ANIMALS), ('6-7',rules.WORDS)])
-def test_all_authored_answers_are_accepted_common_noun_lemmas(band, bank):
-    for word in bank:
+@pytest.mark.parametrize('band', ['1-3', '3-5', '4-5', '5-7', '6-7'])
+def test_all_authored_answers_are_accepted_common_noun_lemmas(band):
+    for word in rules.WORDS:
         lemma, error = rules.noun(word, band)
         assert not error, word
         assert rules.spelling(lemma) == rules.spelling(word)
+
+
+@pytest.mark.parametrize('band', ['1-3', '3-5', '4-5', '5-7', '6-7'])
+@pytest.mark.parametrize('form,lemma', [('зонтиком', 'зонтик'), ('трактором', 'трактор'),
+    ('платьем', 'платье'), ('музыкой', 'музыка')])
+def test_ordinary_nouns_outside_authored_bank_are_valid_at_every_age(band, form, lemma):
+    assert lemma not in rules.WORDS
+    turn = rules.play(f'Моё слово {form}', rules.WordState(), band)
+    assert turn.accepted and turn.state.used[0] == rules.spelling(lemma)
+
+
+@pytest.mark.parametrize('band', ['1-3', '3-5', '4-5'])
+def test_alternating_words_can_cross_categories_without_a_letter_rule(band):
+    state = rules.WordState()
+    for word in ('зонтик', 'мороженое', 'платье', 'слон'):
+        result = rules.play(word, state, band)
+        assert result.accepted, (word, result.text)
+        state = result.state
+    assert state.required == ''
+
+
+@pytest.mark.parametrize('band', ['1-3', '3-5', '4-5', '5-7', '6-7'])
+def test_game_intro_and_runtime_context_do_not_restrict_to_animals(band):
+    from app.foundation.game_presentation import GamePresentationMixin
+    intro = rules.introduction(band)
+    context = GamePresentationMixin._word_game_instructions(band)
+    assert 'животн' not in intro and 'животн' not in context
+    assert 'слов' in intro and 'слов' in context
 
 
 def test_pending_pcm_does_not_prove_a_word_was_heard():
@@ -115,6 +142,25 @@ async def test_actual_vad_inflected_monkey_never_speaks_illegal_elephant():
         assert 'Акула' in ' '.join(render.texts) and 'Слон' not in ' '.join(render.texts)
         assert h.state.game_engine_state.round == context.turns == 1
         assert 'обезьяна' not in json.dumps(h.state.snapshot(), ensure_ascii=False)
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('band,form,lemma', [('1-3', 'Моё слово зонтиком', 'зонтик'),
+    ('4-5', 'Я назову платье', 'платье'), ('6-7', 'Трактором', 'трактор')])
+async def test_general_word_reaches_real_rules_validator_and_owned_pcm(band, form, lemma):
+    h, render = await start(band)
+    try:
+        h.app.s2s_audio.recognizer = MockSpeechRecognizer(form, .99)
+        h.seq += 1
+        result = await h.app.receive_audio_async(h.state.session_id, SPEECH + SILENCE, h.seq)
+        assert result['reason'] == 'word_game_turn_finished'
+        context = h.app.conversation_contexts[h.state.session_id]
+        assert context._word_state.used[0] == lemma
+        assert h.state.game_engine_state.round == context.turns == 1
+        assert len(render.texts) == 1 and context._word_state.used[-1].capitalize() in render.texts[0]
+        assert lemma not in json.dumps(h.state.snapshot(), ensure_ascii=False)
     finally:
         await h.close()
 
@@ -309,7 +355,7 @@ async def test_missing_morph_hint_does_not_autoretry_or_extend_idle(monkeypatch)
         h.clock += 121
         await h.app.expire_engagement_sessions()
         assert h.state.mode == 'root_menu' and not h.app._game_callers
-        assert len(render.texts) == 1
+        assert render.texts == ['Не могу проверить слово, для выхода держи семь.']
     finally:
         await h.close()
 

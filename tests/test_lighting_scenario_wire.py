@@ -144,7 +144,8 @@ def test_game_retry_hold_abort_exit_and_hangup_replace_entire_serial_frame(seed,
             return set().union(*(digit_channels[b] for b in buttons))
         def answers(buttons):
             fills = {1:14, 2:13, 3:10, 4:9, 5:6, 6:3, 7:1}
-            return digits(buttons) if display == "digits" else {fills[b] for b in buttons}
+            indicators = {1:15, 2:12, 3:11, 4:8, 5:7, 6:2, 7:0}
+            return {indicators[b] for b in buttons} if display == "digits" else {fills[b] for b in buttons}
         try:
             await h.press(1); await h.release(1)
             # Cover both real deck displays without depending on a random visit seed.

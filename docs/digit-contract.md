@@ -25,6 +25,15 @@ legacy default are retained. Digit IDs are
 No RGB payload or new channel is introduced. Wire framing remains
 `element_id,state,transition_ms` followed by LF.
 
+Game answer frames may explicitly keep an unlit indicator dark even while its
+fill is lit. The internal immutable `LightingCommand.follow_fill=False` flag
+requests wire 0 for that logical-off indicator in `fill_color` mode; it does not
+add a wire field or change binary logical state. Colour-answer frames use this
+flag so a number or emblem cannot give an unwanted answer cue. Ordinary menu
+frames keep the default `True` and the table above. Legacy bytes and compensation
+channels are unchanged. Partial shared-fill updates retain the last completed
+indicator policy; cancelled or failed batches cannot commit a future policy.
+
 The adapter computes each touched shared-fill group from final logical values.
 A fill-only update emits its digit and its mapped emblem; an indicator-only
 update reconciles its fill and sibling indicator after a cancelled partial frame.

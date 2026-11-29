@@ -243,6 +243,7 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
         return (
             target == "idle"
             or (current == "voice_welcome" and target == "idle")
+            or (current == "game_active" and target == "root_menu")
             or (current == "fixed_story_playing" and target == "story_suspended_ram")
             or (current not in {"game_active", "safety_stop"} and target == "dialogue_suspended_ram")
         )

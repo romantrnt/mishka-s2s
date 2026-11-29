@@ -4,7 +4,7 @@ from dataclasses import replace
 import pytest
 
 from app.foundation.game_engine import (
-    IMMERSIVE_GAME_SPECS, advance, current_challenge, desired_buttons,
+    IMMERSIVE_GAME_SPECS, advance, answer_by_voice, current_challenge, desired_buttons,
     finish_prompt, game_answer_buttons, next_deadline, start, timer_step,
 )
 
@@ -13,6 +13,34 @@ def edge(state, button, *, released=False, now=None):
     return advance(state, edge='ButtonReleased' if released else 'ButtonPressed',
                    button=button, sequence=state.last_sequence + 1,
                    now=state.last_time + .1 if now is None else now)
+
+
+@pytest.mark.parametrize('kind', ['quiz', 'odd_one_out'])
+def test_spoken_answer_never_creates_a_physical_hold_or_seven_exit(kind):
+    state = start(kind, sequence=1, now=10., selection_button=0, age_band='6-7')
+    question = replace(current_challenge(state), options=((1, 'один'), (7, 'семь')), answer=7)
+    state = replace(state, phase='playing', deck=(question, question), held=(2,), down_times=((2, 9.),))
+    result = answer_by_voice(state, button=7, sequence=2, now=11.)
+    assert result.status == 'progress' and result.state.round == 1
+    assert result.state.held == (2,) and result.state.down_times == ((2, 9.),)
+    assert result.state.seven_exit_down_at is None and result.state.seven_exit_phase == 'idle'
+    assert result.state.last_sequence == 2 and result.state.last_time == 11.
+    assert answer_by_voice(result.state, button=7, sequence=3, now=12.).status == 'ignored'
+    release = advance(result.state, edge='ButtonReleased', button=2, sequence=3, now=12.)
+    assert release.state.held == () and release.state.round == 1
+
+
+@pytest.mark.parametrize('mutation,sequence,now,status', [
+    ({}, 1, 11., 'stale'), ({}, 2, 9., 'stale'),
+    ({}, 2, float('nan'), 'stale'), ({'phase': 'awaiting_prompt'}, 2, 11., 'ignored'),
+    ({'seven_exit_phase': 'holding'}, 2, 11., 'ignored'),
+    ({'narrowed_options': (1,)}, 2, 11., 'ignored'),
+])
+def test_spoken_answer_rejects_stale_prompt_and_exit_gesture(mutation, sequence, now, status):
+    state = start('quiz', sequence=1, now=10., selection_button=0, age_band='6-7')
+    state = replace(replace(state, phase='playing'), **mutation)
+    result = answer_by_voice(state, button=7, sequence=sequence, now=now)
+    assert result.status == status and result.state is state
 
 
 def ready_pattern(state):

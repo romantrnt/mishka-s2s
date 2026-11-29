@@ -188,7 +188,7 @@ async def test_actual_app_timer_fills_real_channels_and_latches_owned_ready_once
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('hangup', [False,True])
-async def test_clinical_onhook_hold_and_hangup_disarm_use_current_question_projection(hangup):
+async def test_clinical_voice_game_hangup_revokes_pending_or_ready_exit(hangup):
     from app.foundation.api import build_application
     from app.foundation.config import Settings
     from app.foundation.domain import Event
@@ -207,34 +207,33 @@ async def test_clinical_onhook_hold_and_hangup_disarm_use_current_question_proje
         for kind,button in [('ButtonPressed',1),('ButtonReleased',1),('ButtonPressed',2),('ButtonReleased',2)]:
             await send(kind,button)
         state = app.canonical_runtime.sessions['clinical-hold']
-        assert state.mode == 'awaiting_handset' and state.pending_game_id == 'quiz'
+        assert state.mode == 'game_menu' and state.pending_game_id is None
         assert state.game_engine_state is None
-        assert (await send('HandsetLifted'))['reason'] == 'game_started'
+        assert (await send('HandsetLifted'))['reason'] == 'voice_open_activity'
+        assert (await send('ButtonPressed', 2))['reason'] == 'game_started'
+        await send('ButtonReleased', 2)
         assert app._active_audio['clinical-hold']['content_id'] == 'PHRASE_020'
         await complete()
         assert app._active_audio['clinical-hold']['content_id'] == 'GAME_PROMPT'
         await complete()
         assert state.active_game_id == 'quiz' and state.game_audio_stage == 'playing'
         assert current_challenge(state.game_engine_state) is not None
-        assert state.game_engine_state.phase == 'playing' and state.game_return_mode is None
-        if not hangup:
-            await send('HandsetPlaced')
-            assert state.mode == 'game_active' and state.handset == 'down'
-        current = dict(app.led.output.snapshot())
+        assert state.game_engine_state.phase == 'playing' and state.game_return_mode == 'game_menu'
         await send('ButtonPressed',7)
         scope = app._game_timer_scopes['clinical-hold']
         clock[0] += 6.
         if hangup:
             await app.flush_game_timers()
             assert state.active_audio_id == 'PHRASE_036'
-            await send('HandsetPlaced')
-            assert state.game_engine_state.seven_exit_phase == 'idle'
-            assert app.led.output.snapshot() == current
-            assert (await send('ButtonReleased',7))['reason'] != 'game_exited_by_long_button'
-            assert state.mode == 'game_active'
-        else:
-            assert (await send('ButtonReleased',7))['reason'] == 'game_exited_by_long_button'
-            assert state.mode == 'root_menu'
+        assert (await send('HandsetPlaced'))['reason'] == 'handset_down'
+        # Inspect the current canonical owner, not an object rolled back by authorization.
+        state = app.canonical_runtime.sessions['clinical-hold']
+        assert state.mode == 'root_menu' and state.handset == 'down'
+        assert state.game_engine_state is None and state.active_game_id is None
+        assert 'clinical-hold' not in app._active_audio
+        frame = dict(app.led.output.snapshot())
+        assert (await send('ButtonReleased',7))['reason'] != 'game_exited_by_long_button'
+        assert state.mode == 'root_menu' and app.led.output.snapshot() == frame
         assert await app._fire_game_timer('clinical-hold',scope) is None
     finally:
         await app._cleanup_session_resources('clinical-hold')

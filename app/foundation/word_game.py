@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from functools import lru_cache
+from itertools import zip_longest
 import re
 
 
@@ -11,16 +12,17 @@ ANIMALS = tuple("акула аист антилопа бобёр барсук б
 ANIMALS += tuple("бабочка бегемот бурундук гепард горностай динозавр кенгуру коала котёнок котик кошка кошечка крокодил кролик кузнечик курица лошадь муравей оса паук пингвин пони поросёнок пчела свинья собачка сорока страус стрекоза суслик тарантул тритон утёнок хамелеон цыплёнок чайка щенок ястреб".split())
 FOOD = tuple("абрикос апельсин арбуз банан булка вишня груша дыня йогурт каша капуста картофель малина молоко морковь огурец персик помидор рис суп сыр хлеб яблоко ягода".split())
 FOOD += tuple("блин брокколи варенье виноград горох гречка изюм клубника конфета кукуруза лапша лимон макароны масло мёд мороженое овсянка орех печенье пирог рыба свёкла сметана сосиска творог тыква фасоль яйцо".split())
-WORDS = (*ANIMALS, *FOOD, *"автобус барабан велосипед дом дверь ель ёлка жук замок игрушка игла карандаш лампа лодка мяч небо окно облако поезд робот самолёт телефон фонарь цветок цирк чашка шар шапка щётка экран эскимо юла якорь".split())
+OBJECTS = tuple("автобус барабан велосипед дом дверь ель ёлка жук замок игрушка игла карандаш лампа лодка мяч небо окно облако поезд робот самолёт телефон фонарь цветок цирк чашка шар шапка щётка экран эскимо юла якорь".split())
+CHAIN_WORDS = (*ANIMALS, *FOOD, *OBJECTS)
+WORDS = tuple(word for group in zip_longest(ANIMALS, FOOD, OBJECTS) for word in group if word)
 MAX_SEEN_WORDS = 24
 _FILLER = frozenset("я моё мое слово это называю назову выбираю скажу пусть будет тогда например".split())
-INTRO_YOUNG = "Сыграем небольшую партию. Назови животное или еду. Я назову другое. Не повторяем слова."
-INTRO_ANIMALS = "Сыграем небольшую партию. Будем по очереди называть животных. Не повторяем слова. Назови любое животное."
+INTRO_WORDS = "Сыграем небольшую партию. Назови любое знакомое слово. Я назову другое. Не повторяем слова."
 INTRO_CHAIN = "Сыграем небольшую партию. Называем обычные существительные на последнюю букву, без имён и повторов. Слова берём в начальной форме. Мягкий и твёрдый знак, ы пропускаем. Назови первое слово."
 
 
 def introduction(band):
-    return INTRO_YOUNG if band == "1-3" else INTRO_CHAIN if band in {"5-7", "6-7"} else INTRO_ANIMALS
+    return INTRO_CHAIN if band in {"5-7", "6-7"} else INTRO_WORDS
 
 
 def spelling(word):
@@ -63,11 +65,6 @@ def noun(text, band):
         lemmas = familiar
     elif any(parse.is_known and any(tag in parse.tag for tag in ("Name", "Surn", "Patr", "Geox", "Orgn")) for parse in original):
         return None, "uncertain"
-    # The young category is authored; morphology alone cannot identify an animal or food.
-    category = ANIMALS + FOOD if band == "1-3" else ANIMALS if band in {"3-5", "4-5"} else None
-    if category is not None:
-        allowed = {spelling(word) for word in category}
-        lemmas = {key: value for key, value in lemmas.items() if key in allowed}
     if len(lemmas) != 1:
         return None, "uncertain"
     return next(iter(lemmas.values())), None
@@ -118,7 +115,7 @@ def play(text, state, band, *, final=False, return_to_dialogue=False, hint_level
         ending = "Спасибо, мы вернулись к разговору." if return_to_dialogue else "Спасибо за игру, теперь можно выбрать другое занятие."
         return WordTurn(ending, WordState(used, state.required), True)
     letter = next_letter(word) if chain else ""
-    bank = ANIMALS + FOOD if band == "1-3" else WORDS if chain else ANIMALS
+    bank = CHAIN_WORDS if chain else WORDS
     answer = next((candidate for candidate in bank if spelling(candidate) not in used
                    and (not letter or spelling(candidate).startswith(letter))), None)
     if answer is None:

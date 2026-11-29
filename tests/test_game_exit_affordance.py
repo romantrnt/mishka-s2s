@@ -36,22 +36,23 @@ class GameHarness:
 async def test_game_exit_requires_hold_and_returns_to_game_menu(handset_up,slot):
     h=GameHarness()
     try:
+        active_handset_up = handset_up
         entry=await h.start(slot,voice=handset_up)
         if not handset_up and slot in {4,5}:
-            # Spoken games cannot invent an on-hook question. Admit the
-            # pending choice, hear its actual prompt, then continue on-hook.
-            assert entry['reason']=='game_handset_required'
-            assert h.state.mode=='awaiting_handset' and h.state.game_engine_state is None
-            assert h.state.pending_game_id==('odd_one_out' if slot==4 else 'word_game')
-            assert (await h.send('HandsetLifted'))['reason']=='game_started'
+            # A disabled choice cannot start until a new press after lifting.
+            assert entry['reason']=='handset_action_unavailable'
+            assert h.state.mode=='game_menu' and h.state.game_engine_state is None
+            assert h.state.pending_game_id is None
+            assert (await h.send('HandsetLifted'))['reason']=='voice_open_activity'
+            assert (await h.press(slot))['reason']=='game_started'
             assert h.app._active_audio[h.sid]['content_id']=='PHRASE_020'
             await h.terminal()
             assert h.app._active_audio[h.sid]['content_id']=='GAME_PROMPT'
             await h.terminal()
             assert h.state.game_audio_stage=='playing'
-            await h.send('HandsetPlaced')
-            assert h.state.handset=='down' and h.state.mode=='game_active'
-            assert h.state.game_return_mode is None  # Pending entry has root as caller.
+            assert h.state.handset=='up' and h.state.mode=='game_active'
+            assert h.state.game_return_mode == 'game_menu'
+            active_handset_up = True
         short=await h.press(7)
         assert short['reason']=='game_exit_pending'
         assert h.state.mode=='game_active'
@@ -61,9 +62,9 @@ async def test_game_exit_requires_hold_and_returns_to_game_menu(handset_up,slot)
         )
         exited=await h.send('ButtonReleased',{'button_id':7})
         assert exited['reason']=='game_exited_by_long_button'
-        expected_mode='game_menu' if handset_up else 'root_menu'
+        expected_mode='game_menu' if active_handset_up else 'root_menu'
         assert h.state.mode==expected_mode and h.state.game_engine_state is None
-        if not handset_up:
+        if not active_handset_up:
             assert h.sid not in h.app._active_audio
         assert {'audio_stop','capture_close','game_exit'} <= {e['type'] for e in exited['outputs']}
         assert (await h.press(5))['reason'] in {'help_priority', 'game_started'}

@@ -208,6 +208,10 @@ async def test_first_buffered_pcm_before_ready_never_acquires_new_consent_but_ur
     from test_game_audio_reminder_race import SPEECH,SILENCE
     h=await conversation()
     try:
+        if urgent:
+            # The running stand validates recorded WAVs before READY. Keep the
+            # PCM ownership deadline separate from a cold full-manifest scan.
+            h.app.voice_manifest.readiness()
         model(h,proposal(),content());await h.send('SpeechReceived',text='Мне нравится лес')
         first=await pcm(h,'Да',samples=SPEECH)
         assert first['audio_status']=='collecting' and h.app.s2s_audio.ingress[h.sid].active

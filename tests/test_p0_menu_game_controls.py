@@ -61,9 +61,10 @@ def test_exhibition_menu_support_requires_handset_like_root_menu():
             "ButtonPressed", sid, 1, 0, "test", {"button_id": 4},
             "menu-support-down-1", 1.0, 1.0,
         ))
-        assert result["state"]["mode"] == "awaiting_handset"
-        assert result["state"]["pending_mode"] == "support_intake"
-        assert any(effect.get("type") == "exhibition_menu_selected" for effect in result["effects"])
+        assert result["reason"] == "handset_action_unavailable"
+        assert result["state"]["mode"] == "menu_ready"
+        assert result["state"]["pending_mode"] is None
+        assert not result["effects"]
     asyncio.run(run())
 
 

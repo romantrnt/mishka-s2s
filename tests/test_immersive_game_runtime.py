@@ -210,7 +210,7 @@ async def test_word_game_context_retains_own_turns_and_drops_on_exit():
 
 @pytest.mark.parametrize("display,buttons,expected", [
     ("colors", (5,7), {6,1}), ("pictograms", (6,7), {4,17}),
-    ("digits", (5,7), {6,7,1,0}), ("pictograms", (1,3), set())])
+    ("digits", (5,7), {7,0}), ("pictograms", (1,3), set())])
 def test_game_frame_uses_exact_requested_channel_roles(display, buttons, expected):
     assert {element for element,_ in game_light_commands(buttons, display)} == expected
 
