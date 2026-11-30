@@ -3236,6 +3236,25 @@ class CanonicalRuntime(SceneMenuMixin):
                     {"type": "capture_open"},
                     {"type": "content_blocked", "error_code": "exhibition_age_audio_unavailable"},
                 ], "exhibition_age_audio_failed", clear_audio=True)
+            if response_id in {'PHRASE_084', 'PHRASE_085', 'PHRASE_087'} and state.safety_severity == 'none':
+                question_phrase = {'pain_or_discomfort': 'PHRASE_084', 'fear': 'PHRASE_085'}.get(state.support_question_kind)
+                question = state.mode == 'wellbeing_check' and response_id == question_phrase
+                finished = state.mode == 'root_menu' and response_id == 'PHRASE_087'
+                if (not (question or finished) or state.active_audio_id != response_id
+                        or not state.playback_lease or event.payload.get('playback_lease') != state.playback_lease):
+                    return self._session_action_noop(state, 'wellbeing_audio_stale')
+                failed = event.event_type == 'AudioFailed'
+                state.audio_status = 'failed' if failed else 'finished'
+                state.audio_failure_code = 'wellbeing_audio_unavailable' if failed else None
+                state.expected_inputs = ([f'button_{b}' for b in (1, 5, 7)] if question else
+                                         [f'button_{b}' for b in range(1, 8)]) + ['speech', 'handset_down']
+                # The question is unchanged; an answer may finish recognition after its recording.
+                if not question:
+                    state.state_version += 1
+                effects = ([{'type': 'audio_stop'}, {'type': 'lighting_preset',
+                            'preset': 'HELP' if question else 'ROOT_MENU'}] if failed else [])
+                return self._decision(state, effects + [{'type': 'capture_open'}],
+                    'wellbeing_audio_failed' if failed else 'wellbeing_audio_finished', clear_audio=True)
             if (response_id in {'PHRASE_104', 'PHRASE_074', 'DIALOGUE_RECOVERY'}
                     and is_information_dialogue(state.mode, state.safety_severity)):
                 if (state.active_audio_id != response_id or not state.playback_lease

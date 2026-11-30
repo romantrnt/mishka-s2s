@@ -42,6 +42,26 @@ VALID = {'quality': 'valid', 'decision': 'allow', 'confidence': .99}
 
 
 @pytest.mark.asyncio
+async def test_factual_question_keeps_current_topic_history_and_mandatory_validation():
+    model, ctx = JSONModel(GOOD), context()
+    ctx.history = [('Что ты любишь делать?',
+                    'Я люблю играть, рассказывать истории и помогать детям, когда им нужно.')]
+    before = list(ctx.history)
+    e = engine(model); requests = semantic(e, [VALID])
+    result = await e.run_text_turn('Почему небо голубое?', ctx)
+    assert result.fallback_reason is None and result.chunks == (GOOD,)
+    assert len(model.calls) == len(requests) == len(e.playback.played) == 1
+    prompt = model.calls[0][0][0]['content']
+    assert 'CURRENT_TOPIC_FOCUS: For a current factual question' in prompt
+    assert 'Do not append an unsolicited invitation' in prompt
+    assert 'explicit child activity requests' in prompt and 'INITIATIVE_FORM' in prompt
+    assert model.calls[0][0][-1] == {'role': 'user', 'content': 'Почему небо голубое?'}
+    assert ctx.history == before + [('Почему небо голубое?', GOOD)]
+    assert json.loads(requests[0]['messages'][1]['content'])['candidate'] == GOOD
+    assert requests[0]['format'] == e.response_validator.mini.SPOKEN_DECISION_SCHEMA
+
+
+@pytest.mark.asyncio
 async def test_actual_glued_reply_gets_one_real_revalidated_rephrasing_before_audio():
     model, ctx = JSONModel(BAD, GOOD), context()
     e = engine(model)

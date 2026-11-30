@@ -4150,6 +4150,12 @@ class BoundedConversationEngine:
             if not structured:
                 output_format += (' Legacy initiative form: one <say>text</say> followed by exactly one '
                     '<action type="dialogue_initiative" kind="riddle|joke|wordplay|game|story" target="exact_target" phase="offer|active|complete" answer="private_answer_or_empty"/>. ')
+        if ordinary_dialogue:
+            output_format += (
+                " CURRENT_TOPIC_FOCUS: For a current factual question, answer that question directly and briefly on its own topic. "
+                "Do not append an unsolicited invitation, activity offer or a different follow-up topic to an informational answer. "
+                "Keep explicit child activity requests and requests for suggestions: use their existing current action or INITIATIVE_FORM with consent. "
+                "Relevant proactive suggestions during general conversation remain available through INITIATIVE_FORM; never claim execution. ")
         initiative_directive = {
             "execute_kind":execution_kind,
             "current_content":current_inline.text if current_inline else None,

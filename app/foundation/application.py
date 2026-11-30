@@ -2422,6 +2422,10 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             (event.event_type == "StoryPositionUpdated" and event.source == "audio_pause")
             or (event.event_type in {"PersonalStoryReady", "AudioCompleted"} and personal_story_authorized)
             or (event.event_type == "DialogueFallback" and dialogue_fallback_authorized)
+            or (decision["reason"] in {"wellbeing_audio_finished", "wellbeing_audio_failed"}
+                and previous_state is not None and previous_state.mode == snapshot.get("mode") == "wellbeing_check"
+                and previous_state.support_question_kind == snapshot.get("support_question_kind")
+                and previous_state.state_version == snapshot.get("state_version"))
         )
         previous_version = previous_state.state_version if previous_state is not None else -1
         # A physical key release/hold acknowledgement is telemetry, not a
@@ -3557,6 +3561,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                                                      asset_ref=diagnosis.get("asset_ref"), exception_type=type(exc).__name__,
                                                      detail=type(exc).__name__, session_id=event.session_id)
                         audio_failure = {"response_id": phrase, "token": record.cancellation_token,
+                                         "playback_lease": effect.get("playback_lease"),
                                          "error_code": "audio_dispatch_failed", "detail": type(exc).__name__}
                     else:
                         _set_audio_effect_status(effect, asset_status=str(asset.get("status") or "approved"), queued=True)
@@ -3567,6 +3572,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                                                 asset_ref=diagnosis.get("asset_ref"), content_status=diagnosis.get("status"),
                                                 content_code=diagnosis.get("code"), session_id=event.session_id)
                     audio_failure = {"response_id": phrase, "token": record.cancellation_token,
+                                     "playback_lease": effect.get("playback_lease"),
                                      "error_code": str(diagnosis.get("code") or "content_unavailable")[:80]}
             elif kind == "bounded_dialogue_turn":
                 initiative_button_nonce = (previous_state.pending_initiative.nonce
