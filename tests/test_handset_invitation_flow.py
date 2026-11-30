@@ -170,3 +170,17 @@ async def test_pending_public_ring_still_starts_after_guest_card_upgrade(tmp_pat
  finally:
   if pending is not None and not pending.done():pending.cancel();await asyncio.gather(pending,return_exceptions=True)
   await h.close()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('root,choice', [(2,5),(3,1)])
+async def test_cancel_ring_then_same_story_starts_on_first_fresh_press(tmp_path,root,choice):
+ h=PanelStand(tmp_path)
+ try:
+  await h.control('start');await h.key(root);await h.key(choice)
+  assert h.state.mode=='awaiting_handset'
+  await h.key(7)
+  assert h.state.mode in {'fixed_story_menu','personal_story_theme'}
+  await h.key(choice)
+  assert h.state.mode=='awaiting_handset'
+  assert h.app._active_audio['stand']['content_id']=='RINGTONE'
+ finally:await h.close()

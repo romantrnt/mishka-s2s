@@ -2396,6 +2396,10 @@ class CanonicalRuntime(SceneMenuMixin):
                                          {"type": "lighting_dark"}], "interaction_idle", clear_audio=True)
         if event.event_type == "ButtonReleased":
             button = int(event.payload["button_id"])
+            # A chooser press may have moved into the pickup invitation. Its
+            # release still retires the chooser latch before waiting guards.
+            if button in state.scene_menu_held:
+                state.scene_menu_held.remove(button)
             if state.menu_early_choice_button == button:
                 state.menu_early_choice_button = None
             if button == 6 and state.silent_entry_completed:
