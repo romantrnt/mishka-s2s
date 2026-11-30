@@ -855,6 +855,8 @@ class AudioIngressPipeline:
         self._vad_pending: list[float] = []
         self._pre_roll: deque[float] = deque(maxlen=max(0, int(config.sample_rate * config.vad_preroll_ms / 1000)))
         self._speech_samples = 0
+        # Confirmation counts voiced PCM; endpoint keeps its speech-span policy.
+        self._voiced_samples = 0
         self._silence_samples = 0
         self._speech_confirmed = False
         # Monotonic so confirmation survives an utterance ending in the same feed.
@@ -891,16 +893,18 @@ class AudioIngressPipeline:
             self.active=True; self.buffer.clear(); self.silence_ms=0
             # Keep onset context in the PCM, but count speech from this frame.
             self._speech_samples = len(samples)
+            self._voiced_samples = len(samples)
             self._silence_samples = 0
             if self._pre_roll:
                 self.buffer.append(tuple(self._pre_roll)); self._pre_roll.clear()
             self.buffer.append(samples)
         elif probability >= self.config.vad_continue_threshold:
             self._speech_samples += self._silence_samples + len(samples)
+            self._voiced_samples += len(samples)
             self.silence_ms=0; self._silence_samples=0; self.buffer.append(samples)
         elif self.active:
             self.silence_ms += frame_ms; self._silence_samples += len(samples); self.buffer.append(samples)
-        if not self._speech_confirmed and self._speech_samples * 1000 >= self.config.min_speech_ms * self.config.sample_rate:
+        if not self._speech_confirmed and self._voiced_samples * 1000 >= self.config.min_speech_ms * self.config.sample_rate:
             self._speech_confirmed = True
             self.speech_confirmations += 1
         if self.buffer.duration_ms >= self.config.max_speech_ms:
@@ -916,7 +920,7 @@ class AudioIngressPipeline:
             if speech_samples * 1000 < self.config.min_speech_ms * self.config.sample_rate: return "too_short", None
             return "speech_end", chunk
         return "collecting", None
-    def reset(self): self.active=False; self.silence_ms=0; self._speech_samples=0; self._silence_samples=0; self._speech_confirmed=False; self.buffer.clear(); self._vad_pending.clear(); self._pre_roll.clear(); self._canonical_private_owner = None; self._canonical_private_stale_samples = 0; self._canonical_private_replacement_owner = None
+    def reset(self): self.active=False; self.silence_ms=0; self._speech_samples=0; self._voiced_samples=0; self._silence_samples=0; self._speech_confirmed=False; self.buffer.clear(); self._vad_pending.clear(); self._pre_roll.clear(); self._canonical_private_owner = None; self._canonical_private_stale_samples = 0; self._canonical_private_replacement_owner = None
 
     def close_capture(self):
         if self._capture_closed:
@@ -3866,7 +3870,11 @@ class BoundedConversationEngine:
 
     def is_active(self, session_id: str) -> bool:
         task = self.active_tasks.get(session_id)
-        return bool(task and not task.done())
+        queue = self.active_queues.get(session_id)
+        # Trusted narration uses the same output queue without a foreground
+        # LLM task. It still owns output that confirmed speech must interrupt.
+        return bool((task and not task.done()) or (queue and not queue.closed
+                    and queue.worker is not None and not queue.worker.done()))
 
     def _retire_queue(self, session_id, queue):
         if self.active_queues.get(session_id) is queue:
@@ -3898,6 +3906,10 @@ class BoundedConversationEngine:
             await queue.submit(text)
             await queue.wait_first_audio(self.config.first_audio_gate_s)
             await queue.finish()
+            if queue.closed or self.cancel.cancelled(session_id, token):
+                # abort() can drain a queued sentinel before finish() sees it.
+                # An interrupted narration must never acknowledge completion.
+                raise asyncio.CancelledError(_AUDIO_OWNER_CANCELLED)
             await self._notify_lifecycle(session_id, "listening", source="speak_text_finished")
             return TurnResult((text,), (), False)
         except asyncio.CancelledError:
