@@ -155,7 +155,7 @@ async def test_actual_ws_ready_seven_disconnect_cancels_then_short_fresh_seven_s
         h.app.bounded_s2s.llm=Model('<action type="offer_game" game_id="quiz"/>')
         h.app.bounded_s2s.activity_request_gate=ActivityRequestGate(ApprovedActivityRequests())
         old,task=await h.connect()  # Owned PCM needs an admitted browser output binding.
-        await event(h,'SpeechReceived',text='Хочу поиграть в викторину.')
+        await event(h,'SpeechReceived',text='Какую игру ты можешь предложить?')
         assert s.pending_game_offer=='quiz';await done(h)
         await event(h,'SpeechReceived',text='Да, давай.')
         await done(h);await done(h)
