@@ -135,9 +135,14 @@ def test_all_root_selections_send_only_the_current_scene_channels(button, band):
 
 
 @pytest.mark.parametrize("seed, display", [(0, "digits"), (12, "colors")])
-def test_game_retry_hold_abort_exit_and_hangup_replace_entire_serial_frame(seed, display):
+def test_game_retry_hold_abort_exit_and_hangup_replace_entire_serial_frame(seed, display, monkeypatch):
     async def scenario():
         h = Harness()
+        from app.foundation.game_content import build_deck
+        deck = build_deck('quiz', h.state.age_band, seed=seed)
+        first = next(i for i, item in enumerate(deck) if item.display == display)
+        # Keep actual bank questions, controlling only which display starts this wire scenario.
+        monkeypatch.setattr('app.foundation.game_engine.build_deck', lambda *args, **kwargs: deck[first:] + deck[:first])
         digit_channels = {1:{14,15}, 2:{12,13}, 3:{10,11}, 4:{8,9},
                           5:{6,7}, 6:{2,3}, 7:{0,1}}
         def digits(buttons):

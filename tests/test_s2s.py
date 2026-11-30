@@ -724,7 +724,8 @@ def test_async_validation_block_is_fail_closed_before_tts():
             self.timeout_s = timeout_s
             self.calls = []
 
-        async def validate(self, text, context=(), generation_id=None):
+        async def validate(self, text, context=(), generation_id=None, *, spoken_requirement=None):
+            assert spoken_requirement is not None
             self.calls.append((text, tuple(context), generation_id))
             return ValidationDecision("block", False, "blocked_fixture", 0.0, "fixture_validator", generation_id=generation_id)
 
@@ -749,7 +750,8 @@ def test_async_validation_block_is_fail_closed_before_tts():
 
 def test_async_validation_exception_is_diagnostic_and_fail_closed():
     class ExplodingValidator:
-        async def validate(self, text, context=(), generation_id=None):
+        async def validate(self, text, context=(), generation_id=None, *, spoken_requirement=None):
+            assert spoken_requirement is not None
             raise RuntimeError("validator exploded")
 
     tts = _CountingTTS()
@@ -867,6 +869,7 @@ def test_memory_cleanup_scenarios_leave_no_stale_registry():
             engine.active_tasks = {}
             engine.task_started_at = {scenario: time.monotonic()}
             engine.active_queues = {scenario: queue}
+            engine.retiring_tasks = {}
             engine.cancel = Cancel()
             engine.playback = Playback()
             await engine.cancel_session(scenario)

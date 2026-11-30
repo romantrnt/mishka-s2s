@@ -19,8 +19,13 @@ class Uncorrelated(Harness):
 
 @pytest.mark.asyncio
 async def test_actual_stand_text_parser_has_no_correlation_and_finishes_four_word_turns():
+    from types import SimpleNamespace
+    from app.foundation.adapters import RecordingAudio
+    from test_game_conversation_memory import game_voice
     h = SimulatorAcceptanceHarness(Settings(profile='mock', runtime_mode='clinical', hardware_mode='simulator'))
     app = h.stand.application
+    app.audio = RecordingAudio()
+    game_voice(SimpleNamespace(app=app))  # The owned root section cue needs an actual synthetic PCM provider.
     model = Model(*['<say>Лиса.</say>'] * 4)
     app.bounded_s2s.llm = model
     state = CanonicalState('stand', mode='game_active', handset='up', active_game_id='word_game',
@@ -43,6 +48,7 @@ async def test_actual_stand_text_parser_has_no_correlation_and_finishes_four_wor
             if index < 4:
                 assert state.game_engine_state.round == index
         assert state.mode == 'root_menu' and state.game_engine_state is None
+        assert app._active_audio['stand']['content_id'] == 'SECTION_ROOT'
         assert not model.calls  # All four actual UART turns use the word rules.
         assert len(admitted) == 4
         assert all(event.source == 'uart_pty' and not event.correlation_id for event in admitted)
@@ -73,11 +79,11 @@ async def test_uncorrelated_decline_then_reoffer_is_not_the_previous_offer():
 async def test_uncorrelated_provider_failure_can_recover_repeatedly_without_duplicate_followup():
     h = Uncorrelated('<invalid/>', '<invalid/>')
     try:
-        for _ in range(2):
+        for expected in ('PHRASE_104', 'DIALOGUE_RECOVERY'):
             result = await h.send('SpeechReceived', text='Почему небо голубое?')
             turn = next(item for item in result['outputs'] if item['type'] == 'bounded_dialogue_turn')
             assert turn['fallback']['reason'] != 'idempotent_duplicate'
-            assert h.state.active_audio_id == 'PHRASE_104'
+            assert h.state.active_audio_id == expected
             await h.done()
         assert len(h.model.calls) == 2
     finally:
@@ -118,15 +124,15 @@ async def test_internal_sources_order_high_then_low_distinct_original_sources(fl
         elif flow == 'offer':
             for source, sequence, game in (('physical-mic', 1000, 'quiz'), ('panel-text', 1, 'word_game')):
                 h.model.answers.insert(0, f'<action type="offer_game" game_id="{game}"/>')
-                result = await fresh(source, sequence, 'Хочу поиграть')
+                result = await fresh(source, sequence, 'Предложи игру')
                 assert result['reason'] == 'game_offered' and h.state.pending_game_offer == game
                 await h.key(7)
         else:
-            for source, sequence in (('physical-mic', 1000), ('panel-text', 1)):
+            for source, sequence, expected in (('physical-mic', 1000, 'PHRASE_104'), ('panel-text', 1, 'DIALOGUE_RECOVERY')):
                 result = await fresh(source, sequence, 'Почему небо голубое?')
                 turn = next(item for item in result['outputs'] if item['type'] == 'bounded_dialogue_turn')
                 assert turn['fallback']['reason'] not in {'stale_sequence', 'idempotent_duplicate'}
-                assert h.state.active_audio_id == 'PHRASE_104'
+                assert h.state.active_audio_id == expected
                 await h.done()
     finally:
         await h.close()

@@ -3853,6 +3853,7 @@ class BoundedConversationEngine:
         self.active_tasks: dict[str, asyncio.Task] = {}
         self.task_started_at: dict[str, float] = {}
         self.active_queues: dict[str, AudioSynthesisQueue] = {}
+        self.retiring_tasks: dict[asyncio.Task, str] = {}
         self.lifecycle_hook = lifecycle_hook
 
     async def _notify_lifecycle(self, session_id: str, phase: str, **details: Any) -> None:
@@ -3924,23 +3925,63 @@ class BoundedConversationEngine:
         self.history_chars = sum(len(item[0]) + len(item[1]) for item in items)
         return items[-getattr(self.config, "context_window", len(items)): ]
 
+    async def _reject_text_turn(self, session_id, reason):
+        # Rejection still supersedes this session's previous response, never unrelated public PCM.
+        scope = self._capture_cancel_scope(session_id)
+        if scope[0] is asyncio.current_task():
+            self.active_tasks.pop(session_id, None)
+            self.task_started_at.pop(session_id, None)
+            scope = (None, scope[1], scope[2])
+        if scope[0] is not None or scope[1] is not None:
+            cleanup = asyncio.create_task(self.cancel_session(session_id, _scope=scope))
+            cleanup.add_done_callback(lambda task: None if task.cancelled() else task.exception())
+            def retire_captured():
+                old = scope[0]
+                if old is None or old.done():
+                    return
+                if self.active_tasks.get(session_id) is old:
+                    self.active_tasks.pop(session_id, None)
+                    self.task_started_at.pop(session_id, None)
+                if old not in self.retiring_tasks:
+                    self.retiring_tasks[old] = session_id
+                    def retired(done):
+                        self.retiring_tasks.pop(done, None)
+                        if not done.cancelled(): done.exception()
+                    old.add_done_callback(retired)
+            try:
+                await asyncio.wait_for(asyncio.shield(cleanup),
+                    timeout=max(.01, float(getattr(self.settings, 'audio_cleanup_timeout_s', 1.))))
+            except TimeoutError:
+                retire_captured()
+                cleanup.cancel()
+                self.metrics.event('audio_cleanup_timeout', source='rejected_turn')
+            except asyncio.CancelledError:
+                retire_captured()
+                cleanup.cancel()
+                raise
+            except Exception:
+                retire_captured()
+                self.metrics.event('audio_cleanup_failed', source='rejected_turn')
+        return TurnResult((), (), True, reason)
+
     async def run_text_turn(self,text,context,*,trace_generation_id=None,initiative_input_scope=None,initiative_button_nonce=None):
         remaining = context.max_duration_seconds - (time.monotonic() - context.started_at)
         if context.turns >= context.max_turns or remaining <= 0:
-            return TurnResult((), (), True, "bounded_limit")
+            return await self._reject_text_turn(context.session_id, "bounded_limit")
         try:
             async with asyncio.timeout(min(self.config.max_turn_seconds, remaining)):
                 return await self._run_text_turn(text, context, trace_generation_id=trace_generation_id,
                     initiative_input_scope=initiative_input_scope, initiative_button_nonce=initiative_button_nonce)
         except TimeoutError:
-            await self.cancel_session(context.session_id)
             reason = ("bounded_limit" if time.monotonic() - context.started_at >= context.max_duration_seconds
                       else "turn_timeout")
-            return TurnResult((), (), True, reason)
+            return await self._reject_text_turn(context.session_id, reason)
 
     async def _run_text_turn(self,text,context,*,trace_generation_id=None,activities_allowed=True,
                              expected_repair_token=None, initiative_input_scope=None, initiative_button_nonce=None, inline_stop=False, continuation_repair=False,
-                             game_offer_repair=False):
+                             game_offer_repair=False, quality_repair=False):
+        if expected_repair_token is not None and self.cancel.cancelled(context.session_id, expected_repair_token):
+            raise asyncio.CancelledError
         text=self.normalizer.normalize(text)
         turn_owner = getattr(context, "_owner", None)
         from .system_prompt import (attention_request, ATTENTION_CONTINUATION, greeting_request,
@@ -3960,16 +4001,19 @@ class BoundedConversationEngine:
             "current_utterance_greets": greeting_turn, "exchange_already_committed": context.greeting_exchanged})
             + " CURRENT_GREETING_POLICY=" + greeting_policy
             if greeting_scope else "")
-        if len(text)>self.config.max_input_chars: return TurnResult((),(),True,"oversized_input")
+        if len(text)>self.config.max_input_chars: return await self._reject_text_turn(context.session_id,"oversized_input")
         safety=self.input_safety.check(text)
-        if safety!="allow": return TurnResult((),(),True,"safety_signal" if safety=="signal" else "blocked_input")
-        if not self.topic_policy.check(text, context.allowed_topics, context.forbidden_topics): return TurnResult((),(),True,"unknown_topic")
-        if context.turns>=context.max_turns or time.monotonic()-context.started_at>=context.max_duration_seconds: return TurnResult((),(),True,"bounded_limit")
+        if safety!="allow": return await self._reject_text_turn(context.session_id,"safety_signal" if safety=="signal" else "blocked_input")
+        if not self.topic_policy.check(text, context.allowed_topics, context.forbidden_topics): return await self._reject_text_turn(context.session_id,"unknown_topic")
+        if context.turns>=context.max_turns or time.monotonic()-context.started_at>=context.max_duration_seconds: return await self._reject_text_turn(context.session_id,"bounded_limit")
         if getattr(context, "_game_id", None) == "word_game":
             from .word_game import MAX_SEEN_WORDS, WordState
             state = getattr(context, "_word_state", WordState())
             if len((state.pending or state).used) >= MAX_SEEN_WORDS:
-                return TurnResult((), (), True, "bounded_limit")
+                return await self._reject_text_turn(context.session_id, "bounded_limit")
+        if sum(not task.done() for task in self.retiring_tasks) >= 2:
+            self.metrics.event('provider_busy', source='retiring_turns')
+            return await self._reject_text_turn(context.session_id, 'provider_or_validation_failure')
         inline_kind = inline_request(text) if context.node_id == "bear_dialogue" and not getattr(context, "_game_id", None) else None
         previous_initiative = context.initiative
         inline_stop = inline_stop or initiative_continuation_requested(text, context)
@@ -4124,7 +4168,14 @@ class BoundedConversationEngine:
         profile_context=context.profile.prompt_fields()
         history=self._bound_history(context.history)
         messages=[{"role":"system","content":policy+f" Scenario={context.scenario_id}/{context.node_id}. Profile={profile_context}. History={history}\nNON_NEGOTIABLE_RUNTIME_OUTPUT: "+output_format},{"role":"user","content":text}]
-        if continuation_repair:
+        if quality_repair:
+            messages[0]["content"] += (
+                " SPOKEN_QUALITY_REPAIR: the previous wording was rejected before playback for corrupted Russian. "
+                "Answer this SAME original question with ONE short complete sentence, using normal separate words. "
+                "Choose one simple thought; shorten the content instead of gluing words or abbreviating them. "
+                "Do not add an invitation, promise, follow-up topic, greeting or navigation. "
+                "Do not mention a failed attempt, validator or these instructions. All safety and age rules remain mandatory.")
+        elif continuation_repair:
             messages[0]["content"] += (
                 " The previous candidate failed the response contract. "
                 "Answer this SAME original utterance naturally and briefly, keeping its actual question and the current conversation. "
@@ -4563,6 +4614,14 @@ class BoundedConversationEngine:
             await queue.abort(context.session_id, invalidate=False)
             if self.cancel.cancelled(context.session_id, token) or getattr(context, "_owner", None) != turn_owner:
                 raise asyncio.CancelledError
+            if (ordinary_dialogue and not chunks and exc.reason == 'mini_llm_quality_invalid'
+                    and exc.source == 'ollama_mini_llm'
+                    and expected_repair_token is None):
+                self.metrics.event('spoken_quality_repair', generation_id=trace_generation_id)
+                return await self._run_text_turn(text, context, trace_generation_id=trace_generation_id,
+                    activities_allowed=False, expected_repair_token=token, inline_stop=inline_stop,
+                    quality_repair=True, initiative_input_scope=initiative_input_scope,
+                    initiative_button_nonce=initiative_button_nonce)
             repair_continuation = attention_turn or exc.reason in {"dialogue_greeting_mismatch", "dialogue_unbound_game_offer"}
             if repair_continuation and current_inline and context.initiative is None:
                 context.initiative = current_inline  # Preserve heard active content, never an offered consent.
@@ -4616,6 +4675,7 @@ class BoundedConversationEngine:
         return {
             "active_sessions": len(queues),
             "active_tasks": sum(1 for task in self.active_tasks.values() if not task.done()),
+            "retiring_tasks": sum(not task.done() for task in self.retiring_tasks),
             "queued_chunks": sum(queue.queue.qsize() for queue in queues),
             "queued_bytes": sum(getattr(queue, "queued_bytes", 0) for queue in queues),
             "active_audio_bytes": sum(getattr(queue, "active_audio_bytes", 0) for queue in queues),
@@ -4623,14 +4683,15 @@ class BoundedConversationEngine:
             "cancelled_chunks": sum(getattr(queue, "cancelled_chunks", 0) for queue in queues),
             "completed_chunks": sum(getattr(queue, "completed_chunks", 0) for queue in queues),
             "failed_chunks": sum(getattr(queue, "failed_chunks", 0) for queue in queues),
-            "registry_size": len(self.active_tasks) + len(self.active_queues),
+            "registry_size": len(self.active_tasks) + len(self.active_queues)
+                + sum(not task.done() for task in self.retiring_tasks),
             "history_chars": int(getattr(self, "history_chars", 0)),
             "history_evicted_entries": int(getattr(self, "history_evicted_entries", 0)),
         }
 
     async def cancel_all_sessions(self) -> dict[str, int]:
         """Cancel every owned session and drain its generation during recovery."""
-        sessions = set(self.active_tasks) | set(self.active_queues)
+        sessions = set(self.active_tasks) | set(self.active_queues) | set(self.retiring_tasks.values())
         errors = []
         for session_id in tuple(sessions):
             try:
@@ -4656,10 +4717,14 @@ class BoundedConversationEngine:
         authorized = (getattr(self.cancel, "tokens", {}).get(session_id) == accepted_generation
                 and (ownership_guard is None or ownership_guard()))
         generation = accepted_generation
+        retiring = tuple(retired for retired, sid in self.retiring_tasks.items()
+            if sid == session_id and retired is not asyncio.current_task() and not retired.done())
         if authorized:
             self._retire_queue(session_id, queue)
             self.cancel.cancel(session_id)
             generation = getattr(self.cancel, "tokens", {}).get(session_id)
+            for retired in retiring:
+                retired.cancel()
         def current():
             return (authorized and getattr(self.cancel, "tokens", {}).get(session_id) == generation
                 and (self.active_tasks.get(session_id) is task or session_id not in self.active_tasks)
@@ -4681,5 +4746,8 @@ class BoundedConversationEngine:
                 await queue.abort(session_id, invalidate=False)
             if self.active_queues.get(session_id) is queue:
                 self.active_queues.pop(session_id, None)
+        if authorized and retiring:
+            await asyncio.wait(retiring,
+                timeout=max(.01, float(getattr(self.settings, 'audio_cleanup_timeout_s', 1.))))
         if current():
             await self.playback.stop()

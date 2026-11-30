@@ -2554,7 +2554,15 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
         self._sync_silent_hold_timer(event.session_id)
         if profile_adopted or public_identity_preserved:
             engagement = self._engagement_owners.get(event.session_id)
-            if engagement is not None:
+            if profile_adopted and previous_state is not None and previous_state.interaction_idle:
+                # A validated card wakes parked activity as real user input.
+                engagement = {'scope': self._engagement_scope(event.session_id),
+                    'nonce': uuid.uuid4().hex, 'deadline': self.monotonic_now() + self.engagement_wait_seconds,
+                    'busy': False, 'busy_resets_wait': True, 'completed_work': False}
+                self._engagement_owners[event.session_id] = engagement
+                self._observe_engagement_busy(event.session_id, engagement, self.monotonic_now())
+                self._start_engagement_monitor()
+            elif engagement is not None:
                 engagement['scope'] = self._engagement_scope(event.session_id)
         else:
             self._engagement_event(event, decision, accepted=takes_ownership, voice_activity=verified_voice_activity)
@@ -2632,12 +2640,17 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                 or (state_owner.mode == 'fixed_story_playing' and content_id == state_owner.active_story_id
                     and content_id != STORY_ID)
                 or (state_owner.mode in {'bear_dialogue', 'support_intake'}
-                    and content_id in {'DIALOGUE_INTRO', 'DIALOGUE_RETURN', 'DIALOGUE_FINISH'})):
+                    and (content_id in {'DIALOGUE_INTRO', 'DIALOGUE_RETURN', 'DIALOGUE_FINISH'}
+                        or (content_id == 'DIALOGUE_RECOVERY' and state_owner.safety_severity == 'none')))):
             public_profile_audio = (content_id, state_owner.playback_lease)
         if ((content_id == 'RINGTONE' and state_owner.handset_invitation
                 and any(e.get('type') == 'play_asset' and e.get('content_id') == 'RINGTONE' for e in effects))
                 or (content_id in {'PHRASE_062', 'PHRASE_064'}
                     and any(e.get('type') == 'speak' and e.get('phrase_id') == content_id for e in effects))):
+            public_profile_audio = (content_id, state_owner.playback_lease)
+        if (state_owner.mode in {'bear_dialogue', 'support_intake'} and state_owner.safety_severity == 'none'
+                and state_owner.dialogue_recovery_count > 0 and content_id in {'PHRASE_104', 'PHRASE_074'}
+                and any(e.get('type') == 'speak' and e.get('phrase_id') == content_id for e in effects)):
             public_profile_audio = (content_id, state_owner.playback_lease)
         guest_story_work = any(e.get('type') in {'generate_personal_story', 'play_personal_story'} for e in effects)
         def still_current() -> bool:
@@ -2841,7 +2854,10 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     effect["resolution"] = "canonical_wave_intent_recorded_without_effect_adapter"
             elif kind == "story_audio_pause":
                 pause = getattr(self.audio, "pause", None)
-                if callable(pause):
+                pause_task = None
+                try:
+                    if not callable(pause):
+                        raise RuntimeError("story_pause_unavailable")
                     paused_owner = self._active_audio.get(event.session_id)
                     if (paused_owner is not None
                             and paused_owner.get("content_id") == effect.get("story_id")):
@@ -2850,16 +2866,29 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                             self._paused_story_playback[event.session_id]["browser_checkpoint_pending"] = True
                     outcome = pause()
                     if inspect.isawaitable(outcome):
-                        outcome = await outcome
+                        pause_task = asyncio.ensure_future(outcome)
+                        done, _ = await asyncio.wait({pause_task}, timeout=self.audio_cleanup_timeout_seconds)
+                        if not done:
+                            raise TimeoutError("story_pause_timeout")
+                        if pause_task.cancelled():
+                            raise RuntimeError("story_pause_cancelled")
+                        outcome = pause_task.result()
                     if not still_current():
                         return stale_result()
                     if isinstance(outcome, dict) and str(outcome.get("story_id") or "") == str(effect.get("story_id") or ""):
-                        offset_ms = max(0, int(outcome.get("offset_ms") or 0))
+                        offset_ms = outcome.get("offset_ms")
+                        if type(offset_ms) is not int or offset_ms < 0:
+                            raise ValueError("story_pause_invalid_position")
                         if effect.get("story_id") == STORY_ID:
                             owner = self._personal_stories.get(event.session_id)
-                            if (self._personal_story_scope(event.session_id,owner,checkpoint=True)
-                                    and offset_ms <= int(1000*len(owner.audio.samples)/owner.audio.sample_rate)):
-                                owner.checkpoint_ms = offset_ms
+                            if (not self._personal_story_scope(event.session_id,owner,checkpoint=True)
+                                    or offset_ms > int(1000*len(owner.audio.samples)/owner.audio.sample_rate)):
+                                raise ValueError("story_pause_invalid_position")
+                            owner.checkpoint_ms = offset_ms
+                        else:
+                            asset = self.canonical_runtime.stories.get_verified(effect.get("story_id"))
+                            if asset and offset_ms > int(asset.get("duration_ms") or 0):
+                                raise ValueError("story_pause_invalid_position")
                         checkpoint = await self._receive_canonical_event(self._internal_followup(
                             event, "StoryPositionUpdated", "audio_pause",
                             {"story_id": effect.get("story_id"), "offset_ms": offset_ms},
@@ -2870,8 +2899,34 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                         effect["checkpoint"] = checkpoint.get("canonical_state", {}).get("story_checkpoint")
                         self._paused_story_playback.pop(event.session_id, None)
                     effect["resolution"] = "story_audio_paused"
-                else:
-                    effect["resolution"] = "story_audio_pause_unavailable"
+                except asyncio.CancelledError:
+                    if pause_task is not None and not pause_task.done():
+                        pause_task.cancel()
+                        pause_task.add_done_callback(self._consume_detached_audio_cancel)
+                    raise
+                except Exception as exc:
+                    if pause_task is not None and not pause_task.done():
+                        pause_task.cancel()
+                        pause_task.add_done_callback(self._consume_detached_audio_cancel)
+                    if not still_current():
+                        return stale_result()
+                    # An unconfirmed position never authorizes a restart from zero.
+                    self._paused_story_playback.pop(event.session_id, None)
+                    self._invalidate_audio_lease(event.session_id, "failed")
+                    record.cancellation_token += 1
+                    try:
+                        self.audio.cancel(record.cancellation_token)
+                    except Exception as stop_error:
+                        effect["stop_error_type"] = type(stop_error).__name__
+                    effect["audio_cleanup"] = await self._cancel_audio_owner(
+                        self.bounded_s2s, event.session_id, operation="story_pause_failure",
+                        ownership_guard=still_current)
+                    if not still_current():
+                        return stale_result()
+                    effect.update(resolution="story_audio_pause_failed", error_type=type(exc).__name__)
+                    audio_failure = {"response_id": "PHRASE_062", "token": record.cancellation_token,
+                        "playback_lease": state_owner.playback_lease, "error_code": "story_pause_failed"}
+                    break
             elif kind == "story_audio_resume":
                 story_id = str(effect.get("story_id") or "")
                 manifest = getattr(self.canonical_runtime, "stories", None)
@@ -2895,8 +2950,14 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     if queued:
                         effect["resolution"] = "story_audio_resumed"
                         effect["offset_ms"] = offset_ms
+                    else:
+                        audio_failure.update(error_code="story_resume_failed", playback_lease=state_owner.playback_lease)
                 else:
                     effect["resolution"] = "story_audio_resume_unavailable"
+                    self._invalidate_audio_lease(event.session_id, "failed")
+                    self._paused_story_playback.pop(event.session_id, None)
+                    audio_failure = {"response_id": story_id, "token": record.cancellation_token,
+                        "playback_lease": state_owner.playback_lease, "error_code": "story_resume_failed"}
             elif kind == "lighting_wave_pause":
                 engine = getattr(self.led, "exhibition_effects", None)
                 pause_effect = getattr(engine, "pause_effect", None)
@@ -3063,7 +3124,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                         else BUTTON_ELEMENTS.get(int(button), ())
                     )
                 }
-                self.led.set_elements(tuple(LightingCommand(element,int(element in lit),0)
+                self.led.set_elements(tuple(LightingCommand(element, int(element in lit),
+                    int(effect.get('transition_ms', 0)) if element != BUTTON_DIGIT_ELEMENTS[7][1] else 0)
                     for element in LIGHTING_ELEMENT_IDS))
             elif kind == "narrate_scene_menu":
                 from .scene_menus import MENU_PCM_MODES
@@ -3192,7 +3254,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                                              resolution="dialogue_prompt_unavailable")
                 else:
                     try:
-                        if effect["content_id"] in {"DIALOGUE_INTRO", "DIALOGUE_RETURN", "ACTIVITY_UNAVAILABLE"}:
+                        if effect["content_id"] in {"DIALOGUE_INTRO", "DIALOGUE_RETURN", "DIALOGUE_RECOVERY", "ACTIVITY_UNAVAILABLE"}:
                             await self._set_dialogue_lighting_phase(event.session_id, "output", current=prompt_current)
                             if not prompt_current():
                                 return stale_result()
@@ -3626,6 +3688,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                                 getattr(turn, "activity_request", None), transient_text or "", action, turn_context)
                                for action in turn.actions if action.value in {"offer_game", "open_catalog", "play_story"}):
                             fallback_reason = "activity_request_unverified"
+                        if ordinary_dialogue and fallback_reason is None and turn.chunks:
+                            state_owner.dialogue_recovery_count = 0
                         effect["resolution"] = ("bounded_dialogue_completed" if fallback_reason is None
                                                 else "bounded_dialogue_fallback")
                         effect["fallback_reason"] = fallback_reason
@@ -3719,9 +3783,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                         return stale_result()
                     effect["fallback"] = {
                         "reason": fallback.get("reason"), "phrase_id": (
-                            "PHRASE_095" if fallback_reason in {"bounded_limit", "dialogue_exit"}
-                            else "PHRASE_104"
-                        ),
+                            fallback.get('canonical_state') or {}
+                        ).get('active_audio_id'),
                     }
                     deferred_effects.extend(fallback.get("outputs") or [])
             elif kind == "generate_personal_story":

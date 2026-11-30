@@ -81,7 +81,8 @@ class SceneMenuMixin:
             state.scene_menu_descriptor = {}
             return effects
         entering = state.scene_menu_active != state.mode
-        redraw = entering or reason == 'scene_menu_page'
+        redraw = entering or reason in {'scene_menu_page', 'panel_handset_lifted',
+            'voice_open_activity', 'typed_menu_after_handset'}
         if entering:
             state.scene_menu_generation += 1
             if state.mode == 'game_menu':
@@ -116,7 +117,10 @@ class SceneMenuMixin:
             and not (e.get('type')=='typed_info_request' and e.get('kind')=='menu')
             and not (e.get('type') == 'lighting_preset' and e.get('preset') in {'GAME_MENU','STORY_MENU','PERSONAL_STORY','SCHEDULE_WEATHER'})]
         if redraw:
-            effects.append({'type':'scene_menu_page','descriptor':page.as_dict()})
+            frame = {'type': 'scene_menu_page', 'descriptor': page.as_dict()}
+            if reason in {'panel_handset_lifted', 'voice_open_activity', 'typed_menu_after_handset'}:
+                frame['transition_ms'] = 180
+            effects.append(frame)
         state.expected_inputs = ['button_'+str(b) for b in page.buttons] + ['handset_down']
         if (state.mode in {'game_menu','fixed_story_menu'} and page.items) or state.scene_menu_phase == 'repeat_listen' or (state.mode in {'personal_story_theme','schedule_weather'}
                 and state.scene_menu_phase=='ready' and page.items): state.expected_inputs.append('speech')

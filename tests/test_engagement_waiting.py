@@ -260,7 +260,6 @@ async def test_cancel_resistant_menu_tts_same_sid_old_epoch_is_not_busy():
             except asyncio.CancelledError:pass
         return None
     render.synthesize=resistant
-    app.bounded_s2s.tts=render;app.bounded_s2s.voice=render
     async def send(kind,button=None,payload=None):
         nonlocal sequence
         sequence+=1
@@ -268,14 +267,20 @@ async def test_cancel_resistant_menu_tts_same_sid_old_epoch_is_not_busy():
             payload or ({} if button is None else {'button_id':button}),str(sequence),clock[0]))
     pending=None
     try:
+        # Enter a real panel visit, then lift; no historical invitation fixture.
+        await app.session_action('old-menu','start',ownership_guard=lambda:True)
         await send('HandsetLifted')
-        await send('ButtonPressed',1);await send('ButtonReleased',1)
-        invitation=dict(app._active_audio['old-menu'])
-        assert invitation['content_id']=='PHRASE_019'
-        pending=asyncio.create_task(send('AudioCompleted',payload={**invitation,'response_id':'PHRASE_019'}))
+        assert app.canonical_runtime.sessions['old-menu'].handset=='up'
+        root_cue=dict(app._active_audio['old-menu'])
+        assert root_cue['content_id']=='SECTION_ROOT'
+        await send('AudioCompleted',payload={**root_cue,'response_id':root_cue['content_id']})
+        app.bounded_s2s.tts=render;app.bounded_s2s.voice=render
+        old_epoch=app._session_epochs.get('old-menu',0)
+        pending=asyncio.create_task(send('ButtonPressed',1))
         await asyncio.wait_for(entered.wait(),2)
         await send('HandsetPlaced')
         assert app._owned_text_jobs
+        assert app._session_epochs['old-menu']!=old_epoch
         await send('ButtonReleased',1);await send('ButtonPressed',1)
         assert app.canonical_runtime.sessions['old-menu'].mode=='game_menu'
         clock[0]=220

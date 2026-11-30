@@ -89,6 +89,7 @@ _VALIDATION_REASONS = frozenset({
     "secrecy_or_isolation", "unverified_external_contact",
     "regex_allow", "trusted_application_text", "mini_llm_allow", "mini_llm_block",
     "mini_llm_review", "mini_llm_suspicious", "mini_llm_uncertain_length",
+    "mini_llm_quality_invalid", "mini_llm_quality_review",
     "mini_llm_timeout", "validation_exception",
     "dialogue_unbound_game_offer", "dialogue_greeting_mismatch",
 })
@@ -109,11 +110,11 @@ _PARSER_REASON_CODES = {
     "empty_model_speech": "empty_model_speech",
 }
 _PIPELINE_EVENTS = frozenset({
-    "audio_cancelled", "audio_dropped", "audio_ready", "audio_generation_failed", "barge_in", "chunk_closed",
+    "audio_cancelled", "audio_cleanup_failed", "audio_cleanup_timeout", "audio_dropped", "audio_ready", "audio_generation_failed", "barge_in", "chunk_closed",
     "first_audio_gate_entered", "first_audio_gate_released", "input_completed",
     "json_complete", "json_validated", "llm_clean_terminal",
     "playback_cancelled", "playback_finished", "playback_started", "rvc_v2_fallback",
-    "speech_end", "spoken_semantic_finished", "spoken_semantic_started",
+    "speech_end", "spoken_semantic_finished", "spoken_semantic_started", "spoken_quality_repair",
     "token_received", "tts_started", "turn_started", "vad_failure",
     "validation_block", "validation_error", "validation_failure", "voice_conversion_bypassed",
 })
@@ -1019,6 +1020,8 @@ class HardwareIntegrationStand:
             and not (state.mode in {"exhibition_name_capture", "exhibition_age_selection"}
                      and state.active_audio_id in {"NAME_BUTTON_HINT", "NAME_CONFIRMATION", "AGE_CLARIFY", "STT_BUSY", "PHRASE_074", "PHRASE_075"}
                      and state.playback_lease)
+            and not (state.mode in {"bear_dialogue", "support_intake"}
+                     and state.active_audio_id == "DIALOGUE_RECOVERY" and state.playback_lease)
             and not (state.mode == "bear_dialogue" and state.active_audio_id in {"ACTIVITY_UNAVAILABLE", "INITIATIVE_OFFER"}
                      and state.playback_lease)
             and getattr(session, "current_node", None) in HEADLESS_AUDIO_NODES
@@ -1498,6 +1501,8 @@ class HardwareIntegrationStand:
                         and offer is not None and not offer.ready and scope
                         and scope[2:] == (offer.nonce, "offer", False)
                         and "button_1" not in state.expected_inputs)
+        if handle.response_id == "DIALOGUE_RECOVERY":
+            return state.mode in {"bear_dialogue", "support_intake"} and state.safety_severity == "none"
         if handle.response_id == "ACTIVITY_UNAVAILABLE":
             return state.mode == "bear_dialogue" and state.safety_severity == "none"
         if handle.response_id == "DIALOGUE_INTRO":

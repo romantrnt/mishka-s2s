@@ -356,6 +356,7 @@ class CanonicalState:
     game_hint_stage: int = 0
     game_success_streak: int = 0
     voice_retry_count: int = 0
+    dialogue_recovery_count: int = 0
     pending_game_offer: str | None = None
     game_offer_id: str | None = None
     game_offer_ready: bool = False
@@ -1342,7 +1343,7 @@ class CanonicalRuntime(SceneMenuMixin):
                      "age_band", "age_band_source", "age_years", "age_policy", "profile_data_incomplete",
                      "current_date", "accessibility_policy", "interests", "active_trigger_topics", "acquaintance_kind",
                      "personal_story_selection", "personal_story_seed", "schedule_ref", "onboarding_name_collected", "pending_name", "name_confirmation_ready",
-                     "name_confirmation_attempts", "name_confirmation_return_to_age", "reported_age", "age_clarification_issued", "stt_busy_notified", "activity_notice_target", "pending_initiative"):
+                     "name_confirmation_attempts", "name_confirmation_return_to_age", "reported_age", "age_clarification_issued", "stt_busy_notified", "activity_notice_target", "pending_initiative", "dialogue_recovery_count"):
             setattr(state, name, getattr(fresh, name))
         state.history_tail.clear()
         state.dialogue_memory.clear()
@@ -1366,7 +1367,7 @@ class CanonicalRuntime(SceneMenuMixin):
             "age_policy", "profile_data_incomplete", "current_date",
             "accessibility_policy", "interests", "active_trigger_topics", "acquaintance_kind",
             "personal_story_selection", "personal_story_seed", "schedule_ref", "onboarding_name_collected",
-            "pending_name", "name_confirmation_ready", "name_confirmation_attempts", "name_confirmation_return_to_age", "reported_age", "age_clarification_issued", "stt_busy_notified", "activity_notice_target", "pending_initiative",
+            "pending_name", "name_confirmation_ready", "name_confirmation_attempts", "name_confirmation_return_to_age", "reported_age", "age_clarification_issued", "stt_busy_notified", "activity_notice_target", "pending_initiative", "dialogue_recovery_count",
         ):
             setattr(state, name, getattr(fresh, name))
         state.story_menu_hint_seen = state.story_menu_hint_active = False
@@ -1564,6 +1565,33 @@ class CanonicalRuntime(SceneMenuMixin):
     @staticmethod
     def _dialogue_prompt(content_id: str, text: str) -> dict[str, Any]:
         return {"type": "dialogue_prompt", "content_id": content_id, "text": text}
+
+    def _dialogue_recovery(self, state, reason, *, unclear_input=False):
+        if state.active_audio_id in {'PHRASE_104', 'PHRASE_074', 'DIALOGUE_RECOVERY'} and state.playback_lease:
+            return self._session_action_noop(state, 'dialogue_recovery_waiting')
+        state.dialogue_recovery_count = min(3, state.dialogue_recovery_count + 1)
+        state.expected_inputs = ['speech', 'button_5', 'button_7', 'handset_down']
+        state.state_version += 1
+        effects = [{'type': 'audio_stop'}, {'type': 'capture_open'},
+                   {'type': 'lighting_preset', 'preset': 'BEAR_DIALOGUE' if state.mode == 'bear_dialogue' else 'SUPPORT'}]
+        if state.dialogue_recovery_count == 1:
+            effects.append({'type': 'speak', 'phrase_id': 'PHRASE_074' if unclear_input else 'PHRASE_104'})
+            result = 'input_safety_retry' if unclear_input else 'dialogue_fallback'
+        elif state.dialogue_recovery_count == 2:
+            back = 'назад' if state.activity_return_mode == 'bear_dialogue' else 'в меню'
+            if unclear_input:
+                text = 'Скажи короткий вопрос. Или выбери занятие кнопкой.'
+            elif reason in {'blocked_input', 'safety_signal', 'unknown_topic', 'oversized_input'}:
+                text = 'Давай выберем другую тему. Можно поговорить об играх или сказках.'
+            else:
+                text = 'Попробуй задать короткий вопрос. Можно выбрать другое занятие кнопкой.'
+            if state.age_band == '1-3':
+                text = 'Скажи коротко.' if unclear_input else 'Попробуем другой вопрос.'
+            effects.append(self._dialogue_prompt('DIALOGUE_RECOVERY', text + f' Семь — {back}.'))
+            result = 'dialogue_recovery_prompt'
+        else:
+            result = 'dialogue_recovery_listening'
+        return self._decision(state, effects, result, clear_audio=True)
 
     def _support_entry_effects(self, state: CanonicalState) -> list[dict[str, Any]]:
         if state.mode != "support_intake" or not is_information_dialogue(state.mode, state.safety_severity) or not state.audio_open:
@@ -2476,6 +2504,7 @@ class CanonicalRuntime(SceneMenuMixin):
             state.mode = "idle"
         if self.optional_identity and event.event_type == "ClientProfileReady":
             adopting = profile_adoption_authorized and can_adopt_profile_in_visit(state)
+            waking_parked_visit = adopting and state.interaction_idle
             guest_upgrade = adopting and state.profile_ref is None
             if not adopting and state.mode not in {"idle", "profile_ready"} and not (
                 state.mode == "session_closed" and state.substate == "soft_end" and state.interaction_route is None
@@ -2546,6 +2575,10 @@ class CanonicalRuntime(SceneMenuMixin):
                         'profile_adopted', clear_audio=True)
                 if guest_upgrade and new_story_restrictions and state.mode == 'personal_story_theme':
                     return self._decision(state, [], 'profile_adopted')
+                if waking_parked_visit and state.mode in {'root_menu', 'menu_ready'}:
+                    state.expected_inputs = [*(f'button_{b}' for b in range(1, 8)), 'handset_down']
+                    return self._decision(state, [{'type': 'lighting_preset', 'preset': 'ROOT_MENU'},
+                        {'type': 'capture_open'}], 'profile_adopted')
                 return self._session_action_noop(state, 'profile_adopted')
 
             state.mode, state.expected_inputs = "profile_ready", ["handset_up"]
@@ -2996,6 +3029,8 @@ class CanonicalRuntime(SceneMenuMixin):
                 return self._decision(state, [], "dialogue_fallback_ignored")
             reason = str(event.payload.get("reason") or "provider_or_validation_failure")
             leaving = reason in {"bounded_limit", "dialogue_exit"}
+            if not leaving and is_information_dialogue(state.mode, state.safety_severity):
+                return self._dialogue_recovery(state, reason)
             phrase_id = "PHRASE_095" if leaving else "PHRASE_104"
             if (leaving and state.mode == "support_intake" and state.safety_severity == "none"
                     and state.activity_return_mode == "bear_dialogue"):
@@ -3201,6 +3236,20 @@ class CanonicalRuntime(SceneMenuMixin):
                     {"type": "capture_open"},
                     {"type": "content_blocked", "error_code": "exhibition_age_audio_unavailable"},
                 ], "exhibition_age_audio_failed", clear_audio=True)
+            if (response_id in {'PHRASE_104', 'PHRASE_074', 'DIALOGUE_RECOVERY'}
+                    and is_information_dialogue(state.mode, state.safety_severity)):
+                if (state.active_audio_id != response_id or not state.playback_lease
+                        or event.payload.get('playback_lease') != state.playback_lease):
+                    return self._session_action_noop(state, 'dialogue_recovery_stale_audio')
+                failed = event.event_type == 'AudioFailed'
+                state.audio_status = 'failed' if failed else 'finished'
+                state.expected_inputs = ['speech', 'button_5', 'button_7', 'handset_down']
+                state.state_version += 1
+                return self._decision(state, ([{'type': 'audio_stop'}] if failed else []) +
+                    [{'type': 'capture_open'}, {'type': 'lighting_preset',
+                        'preset': 'BEAR_DIALOGUE' if state.mode == 'bear_dialogue' else 'SUPPORT'}],
+                    'dialogue_recovery_failed' if failed else 'dialogue_recovery_finished',
+                    clear_audio=True)
             if response_id in {"DIALOGUE_INTRO", "DIALOGUE_OFFER", "DIALOGUE_RETURN", "DIALOGUE_FINISH"}:
                 if (not state.active_audio_id or not event.payload.get("playback_lease")
                         or event.payload["playback_lease"] != state.playback_lease):
@@ -3570,6 +3619,17 @@ class CanonicalRuntime(SceneMenuMixin):
                  "completion_event": "StoryChoiceWaveComplete", "stage_ms": 420},
             ], "fixed_story_finished", clear_audio=True)
         if event.event_type == "AudioFailed":
+            if (event.payload.get("error_code") == "story_resume_failed"
+                    and state.mode == "fixed_story_playing"
+                    and response_id == state.active_story_id == state.active_audio_id
+                    and state.playback_lease
+                    and event.payload.get("playback_lease") == state.playback_lease):
+                state.mode = "story_paused"
+                state.audio_status, state.audio_failure_code = "failed", "story_resume_failed"
+                state.expected_inputs = (["button_6"] if self._confirmed_story_checkpoint(state) else []) + ["button_7", "handset_down"]
+                state.state_version += 1
+                return self._decision(state, [{"type": "lighting_wave_pause"}],
+                                      "story_resume_failed", clear_audio=True)
             if state.activity_return_mode == 'bear_dialogue' and state.mode in {
                     'fixed_story_playing','story_speech_analysis','story_pause_announcement','story_paused','story_resume_announcement'}:
                 return self._activity_back(state, 'fixed_story_playback_failed')
@@ -4248,6 +4308,8 @@ class CanonicalRuntime(SceneMenuMixin):
             if transient_text:
                 state.stt_busy_notified = False
             if intent == "input_retry":
+                if is_information_dialogue(state.mode, state.safety_severity):
+                    return self._dialogue_recovery(state, 'input_retry', unclear_input=True)
                 if state.mode == "personal_welcome_listen" and state.audio_status == "failed":
                     return self._decision(state, [], "personal_welcome_audio_failed")
                 # A failed/uncertain classifier cannot authorize a command or

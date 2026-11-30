@@ -30,7 +30,8 @@ async function explicitSound(){
  const h=setup(),attributes={};h.fields['phone-sound'].setAttribute=(key,value)=>{attributes[key]=value;};h.show();const button=h.fields['phone-sound'];
  assert.strictEqual(button.textContent,'Включить звук сеанса','running local audio is not runtime sound admission');
  assert.strictEqual(attributes['aria-pressed'],'false');assert.match(h.fields['phone-media-status'].textContent,/Тихий режим/);
- assert.match(h.fields['phone-instruction'].textContent,/Включить звук.*поднять трубку.*7/);
+ assert.match(h.fields['phone-instruction'].textContent,/Подними трубку.*продолжить.*7/);
+ assert.doesNotMatch(h.fields['phone-instruction'].textContent,/Включить звук/);
  const enabling=button.onclick({detail:0});assert.strictEqual(h.unlocks(),1);assert.strictEqual(h.requests.length,0);
  h.unlock({state:'running'});await tick();
  assert.deepStrictEqual(h.requests[0].body,{action:'enable_audio',instance_id:'d'.repeat(16),epoch:30,session_id:'stand',context_generation:0,state_version:1});
@@ -63,7 +64,8 @@ async function staleUnlock(){
 }
 function quietDayHint(){
  const h=setup(),value=h.state({node:'schedule_weather'});value.canonical_state.pending_information_kind='date';h.context.render(value);
- assert.match(h.fields['phone-instruction'].textContent,/Включить звук.*подними трубку.*выбранный вопрос.*7/);
+ assert.match(h.fields['phone-instruction'].textContent,/Подними трубку.*выбранный вопрос.*7/);
+ assert.doesNotMatch(h.fields['phone-instruction'].textContent,/Включить звук/);
 }
 async function staleContextEnd(){
  const h=setup();h.show();const end=h.fields['phone-end'];end.onkeydown({code:'Enter',repeat:false});

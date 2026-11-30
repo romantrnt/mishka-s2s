@@ -51,7 +51,7 @@ async def test_failed_announcement_retains_exact_checkpoint_and_button_six_resum
         await h.complete(failed=True)
         assert h.state.mode == 'story_paused'
         assert h.state.dialogue_memory.story_checkpoint == checkpoint
-        assert h.state.expected_inputs == ['button_6', 'button_7', 'handset_down']
+        assert h.state.expected_inputs == ['button_6', 'button_7', 'handset_down', 'speech']
         assert h.state.audio_status == 'failed' and not h.app._active_audio
         assert h.app._engagement_owners[h.sid]['deadline'] == 230.
         await h.release(6)
@@ -63,7 +63,7 @@ async def test_failed_announcement_retains_exact_checkpoint_and_button_six_resum
         assert h.app._active_audio[h.sid]['playback_id'] != old['playback_id']
         assert h.state.dialogue_memory.story_checkpoint == checkpoint
         assert h.state.audio_failure_code is None
-        assert h.state.expected_inputs == ['button_6', 'button_7', 'handset_down']
+        assert h.state.expected_inputs == ['button_6', 'button_7', 'handset_down', 'speech']
         if kind == 'authored':
             assert h.app._personal_stories[h.sid].offset_ms == 250
         else:
@@ -95,7 +95,7 @@ async def test_unknown_checkpoint_never_resumes_zero_and_still_has_button_seven_
             h.state.dialogue_memory.story_checkpoint['story_id'] = 'SYNTHETIC_OTHER_STORY'
         await h.complete(failed=True)
         assert h.state.mode == 'story_paused'
-        assert h.state.expected_inputs == ['button_7', 'handset_down']
+        assert h.state.expected_inputs == ['button_7', 'handset_down', 'speech']
         played = list(h.played)
         before = dict(h.state.dialogue_memory.story_checkpoint)
         await h.button(6)
@@ -208,7 +208,7 @@ async def test_checkpoint_loss_during_resume_announcement_cannot_queue_story_or_
         result = await h.complete()
         assert result['reason'] == 'story_checkpoint_pending'
         assert h.state.mode == 'story_paused' and not h.app._active_audio
-        assert h.state.expected_inputs == ['button_7', 'handset_down']
+        assert h.state.expected_inputs == ['button_7', 'handset_down', 'speech']
         assert h.state.dialogue_memory.story_checkpoint is None and h.played == before
         await h.button(6)
         assert h.state.mode == 'story_paused' and not h.app._active_audio
@@ -226,12 +226,12 @@ async def test_normal_resume_restores_pause_exit_before_next_announcement_failur
         await pause(h, resume_announcement=True)
         await h.complete()
         assert h.state.mode == ('fixed_story_playing' if kind == 'recorded' else 'personal_story_playing')
-        assert h.state.expected_inputs == ['button_6', 'button_7', 'handset_down']
+        assert h.state.expected_inputs == ['button_6', 'button_7', 'handset_down', 'speech']
         await h.button(6)
         await h.release(6)
         assert h.state.mode == 'story_pause_announcement'
         await h.complete(failed=True)
         assert h.state.mode == 'story_paused'
-        assert h.state.expected_inputs == ['button_6', 'button_7', 'handset_down']
+        assert h.state.expected_inputs == ['button_6', 'button_7', 'handset_down', 'speech']
     finally:
         await h.close()

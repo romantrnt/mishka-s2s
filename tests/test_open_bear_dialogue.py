@@ -16,7 +16,7 @@ def event(kind, sequence, payload=None):
 
 
 class CountingLLM:
-    def __init__(self, answer="Привет, я слушаю."):
+    def __init__(self, answer="Я слушаю тебя."):
         self.calls = 0
         self.answer = answer
 
