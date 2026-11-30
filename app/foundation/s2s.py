@@ -682,7 +682,7 @@ class DialogueResponseContract:
             branches += [branch("offer_game", game_id=enum(spec.game_id for spec in IMMERSIVE_GAME_SPECS)),
                          branch("open_catalog", catalog=enum(("games", "stories", "new_stories")
                                 if self.authored_stories else ("games", "stories"))),
-                         branch("request_information", kind=enum(("date","weather","what_next","where_now","card_doctors")))]
+                         branch("request_information", kind=enum(("date","weather","schedule","what_next","where_now","card_doctors")))]
             if self.story_ids:
                 branches.append(branch("play_story", story_id=enum(self.story_ids)))
         return {"oneOf":branches}
@@ -1137,7 +1137,7 @@ class ResponseTagParser:
                         "offer_game": ("game_id", {spec.game_id for spec in IMMERSIVE_GAME_SPECS}),
                         "open_catalog": ("catalog", {"games", "stories", "new_stories"}),
                         "play_story": ("story_id", set(STORY_TITLES)),
-                        "request_information": ("kind", {"date", "weather", "what_next", "where_now", 'card_doctors'}),
+                        "request_information": ("kind", {"date", "weather", "schedule", "what_next", "where_now", 'card_doctors'}),
                     }[action]
                     pairs = self.ATTR.findall(match.group(2))
                     if (set(attrs) != {field} or len(pairs) != 2
@@ -4152,7 +4152,8 @@ class BoundedConversationEngine:
         provider_source = _DialogueLLMRequest(self.llm, response_contract) if structured else self.llm
         if getattr(context, "_game_id", None) == "word_game":
             from .word_game import AuthoredWordTurn, WordState, play
-            word_turn = play(text, getattr(context, "_word_state", WordState()), context.profile.age_band,
+            word_turn = play(text, getattr(context, "_word_state", WordState()),
+                getattr(context, '_word_game_age_band', context.profile.age_band),
                 hint_level=getattr(context, '_word_hint_level', 0),
                 final=context.turns + 1 >= context.max_turns,
                 return_to_dialogue=getattr(context, "_word_return_to_dialogue", False))

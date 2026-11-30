@@ -419,7 +419,8 @@ class ExhibitionLightingEngine:
     ) -> tuple[LightingCommand, ...]:
         active = base_elements if state == 0 else elements | base_elements
         return tuple(
-            LightingCommand(element_id, 1 if element_id in active else 0, transition_ms)
+            LightingCommand(element_id, 1 if element_id in active else 0,
+                transition_ms if self.breathing_phase != "handset_required" or element_id in elements else 0)
             for element_id in LIGHTING_ELEMENT_IDS
         )
 
@@ -626,9 +627,17 @@ class ExhibitionLightingEngine:
             # field is the transition duration, so standby breathing is a
             # pair of binary target states with a one-second fade each:
             #   all 0 -> all 1 over 1000 ms -> all 0 over 1000 ms -> ...
-            phase = int(elapsed_ms // EXHIBITION_BREATHING_PHASE_MS)
-            state = 1 if phase % 2 == 0 else 0
-            transition_ms = EXHIBITION_BREATHING_PHASE_MS
+            if self.breathing_phase == "handset_required":
+                # Only binary target + fade duration exist on this board.
+                # Reverse the slow rise early, then allow a full gentle fade out.
+                cycle, offset = divmod(elapsed_ms, 2100)
+                phase = int(cycle) * 2 + int(offset >= 650)
+                state = int(offset < 650)
+                transition_ms = 5000 if state else 1250
+            else:
+                phase = int(elapsed_ms // EXHIBITION_BREATHING_PHASE_MS)
+                state = 1 if phase % 2 == 0 else 0
+                transition_ms = EXHIBITION_BREATHING_PHASE_MS
             key = (phase, state)
             if not force and key == self.last_emit_key:
                 return None

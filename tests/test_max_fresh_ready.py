@@ -136,16 +136,25 @@ async def test_ready_after_real_lift_enters_authorized_welcome_without_synthetic
 
 
 @pytest.mark.asyncio
-async def test_scan_started_revokes_guest_name_and_history_before_new_ready(h):
+async def test_scan_started_keeps_guest_until_valid_card_replaces_onboarding_identity(h):
     await h.guest_name()
+    from test_game_conversation_memory import game_voice
+    game_voice(h)
+    h.app.audio.private_pcm_supported = True
+    h.app.audio.play_pcm_owned = lambda *args: None
     old = h.state
+    memory = deepcopy(old.dialogue_memory.bounded_turns)
     h.client.events.append({'kind': 'clear', 'reason_code': 'scan_started'})
     result = await h.boundary.step()
-    assert result['reason'] == 'profile_cleared'
-    assert h.state.display_name is None and not h.state.dialogue_memory.bounded_turns
-    assert (await h.ready())['reason'] == 'profile_ready'
+    assert result['reason'] == 'guest_profile_preserved'
+    assert h.state is old and h.state.display_name == 'Тестик'
+    assert h.state.dialogue_memory.bounded_turns == memory
+    assert (await h.ready())['reason'] == 'profile_adopted'
     assert h.state.handset == 'up' and h.state.profile_status == 'identified'
-    assert h.state.display_name != old.display_name or old.display_name is None
+    assert h.state is old and h.state.mode == 'root_menu'
+    assert h.state.display_name == 'Новоетестовоеимя'
+    assert not any(isinstance(item, dict) and item.get('kind') == 'name'
+                   for item in h.state.dialogue_memory.bounded_turns)
     assert 'Тестик' not in json.dumps(h.app._canonical_audio_context('software').history, ensure_ascii=False)
 
 
@@ -169,6 +178,7 @@ async def test_down_ready_is_silent_and_repeated_same_card_is_a_new_context(h):
     'fixed_story_playing', 'story_paused', 'personal_story_generating', 'personal_story_playing'])
 async def test_new_ready_retires_all_seeded_old_owners_before_first_cleanup_await(h, phase):
     await h.send('HandsetLifted')
+    assert (await h.ready('Староетестовоеимя'))['reason'] == 'profile_ready'
     old = h.state
     old.mode = phase
     old.display_name = 'Староетестовоеимя'
@@ -257,7 +267,7 @@ async def test_guest_without_private_ram_is_not_ended_by_scan_clear(h):
     await h.send('HandsetLifted')
     state = h.state
     h.client.events.append({'kind':'clear','reason_code':'scan_started'})
-    assert (await h.boundary.step())['reason'] == 'profile_already_clear'
+    assert (await h.boundary.step())['reason'] == 'guest_profile_preserved'
     assert h.state is state and h.state.mode == 'voice_welcome'
 
 

@@ -207,14 +207,14 @@ def build_menu_page(scene: str, band: str, page: int = 0, *,
         if any(not isinstance(item_id, str) or not item_id for item_id, _ in choices):
             raise ValueError("menu_item_invalid")
     elif scene == "schedule_weather":
-        approved = {'date':'Дата','weather':'Погода','what_next':'Следующее занятие','where_now':'Текущее занятие', 'card_doctors':'Врачи в моей карточке'}
+        approved = {'schedule':'Расписание','date':'Дата','weather':'Погода','what_next':'Следующее занятие','where_now':'Текущее занятие', 'card_doctors':'Врачи в моей карточке'}
         choices = tuple((item_id, title) for item_id,title in day_items
                         if approved.get(item_id) == title)
     else:
         choices = (tuple(personal_story_items) if personal_story_items is not None else STORY_THEME_ITEMS) if personal_story_available else ()
     if len({item_id for item_id, _ in choices}) != len(choices):
         raise ValueError("menu_duplicate_item")
-    size = 5 if scene in {"game_menu", "fixed_story_menu", "personal_story_theme"} else min(4, policy.max_choices)
+    size = 5 if scene in {"game_menu", "fixed_story_menu", "personal_story_theme"} else 3 if scene == "schedule_weather" else min(4, policy.max_choices)
     count = max(1, (len(choices) + size - 1) // size)
     page %= count
     items = tuple(MenuItem(slot, item_id, title)
@@ -231,7 +231,7 @@ def build_menu_page(scene: str, band: str, page: int = 0, *,
     spoken_text = " ".join(parts)
     if scene == 'schedule_weather':
         available = {item_id for item_id, _ in choices}
-        prefix = ('Расписания сейчас не вижу. ' if not {'what_next','where_now'}.intersection(available) else '')
+        prefix = ('Расписания сейчас не вижу. ' if not {'schedule','what_next','where_now'}.intersection(available) else '')
         if 'weather' not in available:
             prefix += 'Погоду сейчас не могу проверить. '
         spoken_text = prefix + spoken_text

@@ -7,29 +7,23 @@ from test_panel_session_actions import PanelStand
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('identity', [False, True])
-async def test_silent_root_disables_voice_actions_and_lift_restores_current_visit(tmp_path, identity):
+async def test_silent_story_menu_invites_pickup_and_lift_preserves_current_visit(tmp_path, identity):
     h = PanelStand(tmp_path, identity=identity)
     try:
         if identity:
             await h.ready()
         await h.control('start')
-        assert h.state.mode == 'menu_ready' and h.state.handset == 'down'
         before = (h.state.session_id, h.state.identity_request_id, h.state.profile_status)
-        panel = h.stand.panel_snapshot()
-        assert panel['session']['enabled_buttons'] == [1, 5, 7]
-        for button in (2, 3, 4, 6):
-            assert not any(panel['physical_lighting'][str(i)] for i in BUTTON_WAVE_ELEMENTS[button])
-            # The real ingress must reject unavailable buttons too, not just the UI.
-            await h.stand.inject('button', {'button_id': button, 'state': 'pressed'})
-            await h.stand.inject('button_released', {'button_id': button, 'state': 'released'})
-            assert h.state.mode == 'menu_ready' and h.state.pending_mode is None
-            assert not h.app._active_audio
-        result = await h.simulator.action({'action': 'handset', 'state': 'up'})
-        assert result['reason'] == 'panel_handset_lifted'
-        assert h.state.mode == 'menu_ready'
-        assert (h.state.session_id, h.state.identity_request_id, h.state.profile_status) == before
         assert h.stand.panel_snapshot()['session']['enabled_buttons'] == list(range(1, 8))
-        assert h.state.audio_open and not h.state.silent_mode
+        assert not h.state.audio_open and not h.app._active_audio
+        await h.key(2)
+        assert h.state.mode == 'fixed_story_menu'
+        assert h.state.scene_menu_descriptor['buttons'] == [1, 2, 3, 4, 5, 7]
+        assert not h.app._active_audio
+        await h.simulator.action({'action': 'handset', 'state': 'up'})
+        assert h.state.mode == 'fixed_story_menu' and h.state.audio_open
+        assert (h.state.session_id, h.state.identity_request_id, h.state.profile_status) == before
+        assert h.app._active_audio['stand']['content_id'] == 'SECTION_FIXED_STORY'
     finally:
         await h.close()
 
@@ -99,7 +93,7 @@ async def test_silent_entry_hold_stays_available_after_end_without_enabling_talk
         assert h.state.mode == 'menu_ready' and h.state.silent_mode and not h.state.audio_open
         assert not h.app._active_audio
         assert h.state.profile_status == ('identified' if identity else 'anonymous')
-        assert h.stand.panel_snapshot()['session']['enabled_buttons'] == [1, 5, 7]
+        assert h.stand.panel_snapshot()['session']['enabled_buttons'] == list(range(1, 8))
     finally:
         await h.close()
 

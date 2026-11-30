@@ -1454,6 +1454,11 @@ class HardwareIntegrationStand:
             return state.mode in {"exhibition_name_capture", "exhibition_age_selection"} and state.safety_severity == "none"
         if handle.response_id == "NAME_BUTTON_HINT":
             return state.mode == "exhibition_name_capture" and state.safety_severity == "none"
+        if handle.response_id == 'TYPED_SCHEDULE' and lease.get('_schedule_public') is True:
+            # Only two local no-data templates can acquire this public lease.
+            return ((state.profile_ref, state.identity_request_id) == identity_binding
+                and (state.mode == 'schedule_weather' or (is_information_dialogue(
+                    state.mode, state.safety_severity) and state.dialogue_information_kind == 'schedule')))
         if handle.response_id == "PERSONAL_WELCOME" or handle.response_id in PRIVATE_TYPED_AUDIO_IDS:
             if (handle.response_id in PRIVATE_TYPED_AUDIO_IDS and state.mode != "schedule_weather"
                     and not (is_information_dialogue(state.mode, state.safety_severity)
@@ -3903,7 +3908,7 @@ class HardwareIntegrationStand:
             except (OSError, ValueError):
                 return None
         elif mode == "schedule_weather":
-            titles = {"date": "Дата", "weather": "Погода", "what_next": "Следующее занятие", "where_now": "Текущее занятие",
+            titles = {"schedule": "Расписание", "date": "Дата", "weather": "Погода", "what_next": "Следующее занятие", "where_now": "Текущее занятие",
                       "card_doctors": "Врачи в моей карточке"}
         else:
             return None
@@ -3942,7 +3947,7 @@ class HardwareIntegrationStand:
             "silent_hold_active", "silent_hold_step", "silent_mode",
             "pending_mode", "pending_game_id",
         ) if key in canonical}
-        if canonical.get("mode") == "schedule_weather" and canonical.get("pending_tool") in {"date", "weather", "card_doctors", "what_next", "where_now"}:
+        if canonical.get("mode") == "schedule_weather" and canonical.get("pending_tool") in {"date", "weather", "schedule", "card_doctors", "what_next", "where_now"}:
             canonical_safe["pending_information_kind"] = canonical["pending_tool"]
         if canonical.get("mode") == "wellbeing_check" and canonical.get("support_question_kind") in {"pain_or_discomfort", "fear"}:
             canonical_safe["support_question"] = canonical["support_question_kind"]

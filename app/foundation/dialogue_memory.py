@@ -6,9 +6,9 @@ import copy
 import re
 
 
-_INFORMATION_CAPABILITIES = {"date": None, "weather": None, "what_next": "schedule",
+_INFORMATION_CAPABILITIES = {"date": None, "weather": None, "schedule": "schedule", "what_next": "schedule",
                              "where_now": "schedule", "card_doctors": "personalize"}
-_PRIVATE_INFORMATION_LABELS = {"what_next": "следующем занятии", "where_now": "текущем занятии",
+_PRIVATE_INFORMATION_LABELS = {"schedule": "расписании", "what_next": "следующем занятии", "where_now": "текущем занятии",
                                "card_doctors": "врачах в карточке"}
 
 

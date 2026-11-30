@@ -73,7 +73,7 @@ async def test_json_game_offer_still_needs_owned_prompt_then_fresh_consent(monke
     try:
         install(h)
         h.app.canonical_runtime.stories = catalogue(tmp_path)
-        await h.send("SpeechReceived",text="Хочу поиграть")
+        await h.send("SpeechReceived",text="Какую игру ты можешь предложить?")
         assert h.state.pending_game_offer == game and h.state.mode == "bear_dialogue"
         await h.key(1)  # The schema is not consent or launch authority.
         assert h.state.mode == "bear_dialogue"
@@ -174,7 +174,7 @@ async def test_json_word_game_continues_and_final_turn_restores_caller_once(monk
         render = h.app.bounded_s2s.tts
         h.app.canonical_runtime.stories = catalogue(tmp_path)
         semantic_requests = semantic(h.app.bounded_s2s)
-        await h.send("SpeechReceived",text="Хочу поиграть")  # Actual JSON offer, not named bypass.
+        await h.send("SpeechReceived",text="Какую игру ты можешь предложить?")  # Actual JSON offer, not chooser fast path.
         assert len(requests) == 1 and 'offer_game' in json.dumps(requests[0]['format'])
         assert h.state.mode == 'bear_dialogue' and h.state.pending_game_offer == 'word_game'
         assert h.state.active_audio_id == 'DIALOGUE_OFFER'
@@ -283,7 +283,7 @@ async def test_actual_app_hangup_or_reset_revokes_json_wait_before_action(monkey
     try:
         install(h)
         h.app.canonical_runtime.stories = catalogue(tmp_path)
-        task = asyncio.create_task(h.send("SpeechReceived",text="Хочу играть"))
+        task = asyncio.create_task(h.send("SpeechReceived",text="Какую игру ты можешь предложить?"))
         await asyncio.wait_for(entered.wait(),2)
         await h.send(boundary)
         release.set()

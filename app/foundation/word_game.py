@@ -16,7 +16,7 @@ OBJECTS = tuple("автобус барабан велосипед дом две�
 CHAIN_WORDS = (*ANIMALS, *FOOD, *OBJECTS)
 WORDS = tuple(word for group in zip_longest(ANIMALS, FOOD, OBJECTS) for word in group if word)
 MAX_SEEN_WORDS = 24
-_FILLER = frozenset("я моё мое слово это называю назову выбираю скажу пусть будет тогда например".split())
+_FILLER = frozenset("я моё мое это называю назову выбираю скажу пусть будет тогда например".split())
 INTRO_WORDS = "Сыграем небольшую партию. Назови любое знакомое слово. Я назову другое. Не повторяем слова."
 INTRO_CHAIN = "Сыграем небольшую партию. Называем обычные существительные на последнюю букву, без имён и повторов. Слова берём в начальной форме. Мягкий и твёрдый знак, ы пропускаем. Назови первое слово."
 
@@ -47,12 +47,19 @@ def noun(text, band):
     morph = _morphology()
     if morph is None:
         return None, "unavailable"
-    if len(text) > 160 or re.search(r"[^А-Яа-яЁё\s,.!?…—-]", text):
+    if len(text) > 160 or re.search(r"[^А-Яа-яЁё\s,:.!?…—-]", text):
         return None, "uncertain"
     tokens = re.findall(r"[а-яё]+", text.casefold())
     if not tokens or len(tokens) > 8 or any(token in {"не", "нет", "или"} for token in tokens):
         return None, "uncertain"
+    answer = " ".join(tokens)
+    answer = re.sub(r"^(?:(?:ну|а|ладно|хорошо) )?(?:мишка )?(?:(?:ну|а|ладно|хорошо) )?", "", answer)
+    answer = re.sub(r"^(?:(?:я )?(?:хочу (?:назвать|сказать)|говорю|скажу|называю|назову|выбираю)|давай|может быть) ", "", answer)
+    tokens = answer.split()
     tokens = [token for token in tokens if token not in _FILLER]
+    # A leading «слово» introduces an answer; a lone or final one is a real noun.
+    if len(tokens) > 1 and tokens[0] == "слово":
+        tokens = tokens[1:]
     if len(tokens) != 1:
         return None, "uncertain"
     original = morph.parse(tokens[0])
@@ -60,9 +67,17 @@ def noun(text, band):
               and not any(tag in parse.tag for tag in ("Name", "Surn", "Patr", "Geox", "Orgn", "Abbr"))]
     lemmas = {spelling(parse.normal_form): parse.normal_form for parse in parses}
     familiar = {key: value for key, value in lemmas.items() if key in {spelling(word) for word in WORDS}}
+    initial = {spelling(parse.normal_form): parse.normal_form for parse in parses
+               if spelling(parse.normal_form) == spelling(tokens[0])}
+    initial_name = any(parse.is_known and spelling(parse.normal_form) == spelling(tokens[0])
+                       and any(tag in parse.tag for tag in ("Name", "Surn", "Patr", "Geox", "Orgn"))
+                       for parse in original)
     if len(familiar) == 1:
         # A public common-noun definition resolves dictionary name/lemma homographs.
         lemmas = familiar
+    elif len(initial) == 1 and not initial_name:
+        # A spoken initial form outranks unrelated declined entries: ложка/ложок, машина/Машин.
+        lemmas = initial
     elif any(parse.is_known and any(tag in parse.tag for tag in ("Name", "Surn", "Patr", "Geox", "Orgn")) for parse in original):
         return None, "uncertain"
     if len(lemmas) != 1:
@@ -98,7 +113,7 @@ def play(text, state, band, *, final=False, return_to_dialogue=False, hint_level
     if error == "unavailable":
         return WordTurn("Не могу проверить слово, для выхода держи семь.", state, hint_level=hint_level)
     if error:
-        return assist()
+        return assist('uncertain')
     key = spelling(word)
     if state.pending is not None:
         # PCM delivery cannot prove the word was heard. Accept a continuation

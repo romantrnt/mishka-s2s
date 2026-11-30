@@ -170,7 +170,7 @@ function lightingProjection(){
  assert.deepStrictEqual(three,expected,'3D phone must follow physical fill/digit channels');
  const material=()=>({color:{set(value){this.value=value;}},emissiveIntensity:0});
  const keys=new Map(Object.keys(expected).map(id=>[Number(id),{color:'enabled-'+id,material:material(),labelMaterial:material(),symbolMaterial:material()}]));
- const start=modelSource.indexOf('update(simulator,localPressed=new Set())'),end=modelSource.indexOf('destroy()',start);
+ const start=modelSource.indexOf('update(simulator,localPressed=new Set(),effect=null)'),end=modelSource.indexOf('destroy()',start);
  const model=vm.runInNewContext('({'+modelSource.slice(start,end)+'})',{keys,CHANNELS:three,Set,up:false});
  const snapshot={devices:{handset:{state:'up'},buttons:[],lighting:{14:1,13:1,10:1,9:1,6:1,3:1,1:1,5:1,16:1}}};
  model.update(snapshot);

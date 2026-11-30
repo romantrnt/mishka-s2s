@@ -30,6 +30,28 @@ class IdentityValidationError(ValueError):
     """A safe field-level error: values, profiles and UIDs are never included."""
 
 
+def active_guest_visit(state: Any) -> bool:
+    """An external card lookup owns no part of an ongoing guest's activity."""
+    return bool(state is not None and state.interaction_open
+                and state.profile_ref is None and state.identity_request_id is None
+                and state.mode not in {'idle', 'profile_ready'}
+                and state.safety_severity == "none")
+
+
+def can_adopt_profile_in_visit(state: Any) -> bool:
+    if state is None or not state.interaction_open or state.safety_severity != "none":
+        return False
+    if active_guest_visit(state):
+        return state.mode not in {"idle", "profile_ready", "voice_welcome", "exhibition_introduction",
+            "exhibition_name_question", "personal_welcome_prompt", "personal_welcome_listen"}
+    # Max's public JSON has no stable child/card identifier. Only public
+    # activity may survive a card replacement; private history never does.
+    return state.active_story_id != 'PERSONAL_STORY' and (state.mode in {"root_menu", "menu_ready", "game_menu", "fixed_story_menu",
+                          "fixed_story_playing", "story_paused", "story_pause_announcement",
+                          "story_resume_announcement"}
+            or (state.mode == "game_active" and state.active_game_id != "word_game"))
+
+
 def _bounded_text(value: Any, field_name: str, maximum: int) -> str:
     if (not isinstance(value, str) or not value.strip() or len(value) > maximum
             or any(ord(char) < 32 or 127 <= ord(char) < 160 or 0xD800 <= ord(char) <= 0xDFFF for char in value)):

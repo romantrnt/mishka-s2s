@@ -113,3 +113,11 @@ body[data-phone] .phone-key[data-digit="true"] span {color:#ffffff;text-shadow:0
 body[data-phone] .phone-key[data-symbol="true"] svg {color:#ffffff;filter:drop-shadow(0 0 6px #fff8);}
 
 body[data-phone][data-panel-mode="observer"] [data-simulator-control] {display:none;}
+
+/* Match the commanded fade; the board has no independent brightness field. */
+body[data-phone] .phone-key span {transition:color var(--indicator-fade-ms,160ms) linear,text-shadow var(--indicator-fade-ms,160ms) linear;}
+body[data-phone] .phone-key svg {transition:color var(--indicator-fade-ms,160ms) linear,filter var(--indicator-fade-ms,160ms) linear;}
+
+@media(prefers-reduced-motion:reduce) {
+ body[data-phone] .phone-key[data-invitation="true"] span,body[data-phone] .phone-key[data-invitation="true"] svg {color:#77858b!important;text-shadow:none!important;filter:none!important;}
+}

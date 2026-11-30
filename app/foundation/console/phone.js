@@ -134,7 +134,7 @@ function mountPhone() {
   const input=new DeviceInput({send,snapshot:()=>simulator,enabled:id=>{const ok=canMutate()&&Boolean(simulator.devices.buttons.find(key=>key.id===id)?.enabled);return ok;},change:()=>{const cur=input.pressed();if(cur.size){for(const pid of cur)playSoftTapTone(pid);}renderMechanical();},error:showError});
   function renderMechanical() {
     const pressed=input.pressed();
-    model?.update(simulator,pressed);
+    model?.update(simulator,pressed,typeof state!=='undefined'?state?.lighting_effects:null);
     for(const [id,key] of keys) {
       const canonical=simulator?.devices?.buttons?.find(item=>item.id===id);
       const down=pressed.has(id)||Boolean(canonical?.pressed);
@@ -145,6 +145,11 @@ function mountPhone() {
       key.dataset.fill=String(lighting?.[channels[id][0]]===1);
       key.dataset.digit=String(lighting?.[channels[id][1]]===1);
       key.dataset.symbol=String(lighting?.[channels[id][2]]===1);
+      const effect=typeof state!=='undefined'?state?.lighting_effects:null;
+      const fades=effect?.effect==='breathing'&&effect?.phase==='handset_required'
+        &&effect?.breathing_elements?.some(element=>channels[id].slice(1,3).includes(element));
+      key.dataset.invitation=String(Boolean(fades));
+      key.style?.setProperty?.('--indicator-fade-ms', `${fades?effect.transition_ms:160}ms`);
     }
     const cs=(typeof state!=='undefined'?state?.canonical_state:null)||simulator?.canonical_state;
     if(simulator&&cs?.mode==='game_active'&&cs?.active_game_id==='quiz'&&cs?.game_audio_stage==='playing') {

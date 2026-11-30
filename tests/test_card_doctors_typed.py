@@ -64,24 +64,29 @@ async def test_actual_card_resolution_uses_personalize_only_for_qualified_partia
 
 
 @pytest.mark.asyncio
-async def test_day_menu_advertises_only_current_card_facts_without_schedule_grant():
+async def test_day_schedule_button_does_not_promote_doctor_names_without_a_schedule_grant():
     h = Harness(doctor_card())
     try:
         await h.ready()
         h.state.mode, h.state.handset = 'root_menu', 'up'
         await h.send('ButtonPressed', {'button_id':7})
         items = h.state.scene_menu_descriptor['items']
-        selected = next(item for item in items if item['id'] == 'card_doctors')
-        assert not {'what_next','where_now'}.intersection(item['id'] for item in items)
+        assert [(item['slot'], item['id']) for item in items] == [(1, 'schedule'), (2, 'date'), (3, 'weather')]
+        selected = items[0]
+        assert h.state.identity_capabilities == ['personalize']
         await h.send('ButtonReleased', {'button_id':selected['slot']})
         await h.send('ButtonPressed', {'button_id':selected['slot']})
-        assert h.state.active_audio_id == 'TYPED_CARD_DOCTORS'
+        assert h.state.active_audio_id == 'TYPED_SCHEDULE'
+        assert h.app._active_audio[h.boundary.session_id]['_schedule_public'] is True
+        assert NAME not in json.dumps((h.state.snapshot(), h.app.audio.commands), ensure_ascii=False)
         old = h.callback()
         await h.send('ButtonReleased', {'button_id':7})
         await h.send('ButtonPressed', {'button_id':7})
-        assert h.state.mode == 'root_menu' and not h.state.active_audio_id
+        assert h.state.mode == 'root_menu' and h.state.active_audio_id == 'SECTION_ROOT'
+        current = h.callback()
         await h.send('AudioCompleted', old)
-        assert h.state.mode == 'root_menu' and not h.state.active_audio_id
+        assert h.state.mode == 'root_menu' and h.state.active_audio_id == 'SECTION_ROOT'
+        assert h.callback() == current
     finally:
         await h.close()
 
@@ -195,9 +200,10 @@ async def test_weather_clothes_are_deterministic_from_returned_facts(temperature
     assert clothes in info['text'] and info['source'] == 'test'
 
 
-def test_day_page_does_not_claim_schedule_missing_when_available_on_another_page():
+def test_day_page_identifies_all_three_topics_without_claiming_schedule_facts():
     from app.foundation.menu_content import build_menu_page
     page = build_menu_page('schedule_weather', '1-3', day_items=(
-        ('date','Дата'), ('weather','Погода'), ('what_next','Следующее занятие')))
-    assert page.items[0].id == 'date' and page.page_count > 1
+        ('schedule','Расписание'), ('date','Дата'), ('weather','Погода')))
+    assert [(item.slot, item.id) for item in page.items] == [(1, 'schedule'), (2, 'date'), (3, 'weather')]
+    assert page.page_count == 1 and page.buttons == (1, 2, 3, 7)
     assert 'Расписания сейчас не вижу' not in page.spoken_text

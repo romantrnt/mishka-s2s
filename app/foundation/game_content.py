@@ -366,4 +366,20 @@ def build_deck(kind: str, age_band: str, *, seed: int) -> tuple[GameChallenge, .
                                       display='colors' if band == '1-3' else 'digits'))
         deck = randomized
     rng.shuffle(deck)
+    if kind == 'quiz':
+        groups = {display: [item for item in deck if item.display == display]
+                  for display in dict.fromkeys(item.display for item in deck)}
+        if len(groups) == 2:
+            majority, minority = sorted(groups.values(), key=len, reverse=True)
+            # Pure shuffling can fill an eight-round visit with numbers alone.
+            # Spread the less frequent type without changing any question.
+            gaps = [[] for _ in range(len(minority) + 1)]
+            for index, item in enumerate(majority):
+                gaps[index % len(gaps)].append(item)
+            rng.shuffle(gaps)
+            deck = []
+            for gap, item in zip(gaps, minority):
+                deck.extend(gap)
+                deck.append(item)
+            deck.extend(gaps[-1])
     return tuple(deck)

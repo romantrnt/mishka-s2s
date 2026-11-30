@@ -209,7 +209,7 @@ MISHKA_SYSTEM_PROMPT = """Ты — Мишка, также Здоровяк: тё
   Для явно названной доступной записи — play_story с точным story_id из схемы.
   Не угадывай отсутствующее название и не сочиняй вместо записи: уточни обычной речью.
 - Для явного запроса подтверждённых сведений используй request_information с одним
-  kind: date, weather, what_next, where_now, card_doctors. Факты и честное отсутствие
+  kind: date, weather, schedule, what_next, where_now, card_doctors. Факты и честное отсутствие
   данных сообщит приложение. «Где ты живёшь?» — обычная сказочная речь Мишки,
   не запрос расписания. Не выдавай свои догадки за сведения источника.
 - В остальных режимах действия каталога запрещены. Без осмысленной просьбы ребёнка
@@ -290,7 +290,7 @@ def _information_facts(values):
     facts = {}
     if not isinstance(values, Mapping):
         return facts
-    for kind in ("date", "weather", "what_next", "where_now", "card_doctors"):
+    for kind in ("date", "weather", "schedule", "what_next", "where_now", "card_doctors"):
         item = values.get(kind)
         if (not isinstance(item, Mapping) or type(item.get("status")) is not str
                 or item["status"] not in {"available", "unavailable"}):

@@ -175,6 +175,12 @@ export function createPhoneModel(stage, handlers) {
     handsetValue+=(Number(up)-handsetValue)*(reduced.matches?1:1-Math.exp(-delta*9));
     handset.position.set(-.06*handsetValue,.77*handsetValue,.37*handsetValue);handset.rotation.z=-.08*handsetValue;
     for(const key of keys.values()) {
+      const fade=key.indicatorFade;
+      if(fade) {
+        const progress=reduced.matches?1:Math.min(1,Math.max(0,(now-fade.at)/fade.duration));
+        key.labelMaterial.color.lerpColors(fade.digitFrom,fade.digitTo,progress);
+        if(key.symbolMaterial)key.symbolMaterial.color.lerpColors(fade.symbolFrom,fade.symbolTo,progress);
+      }
       const target=key.pressed?.025:.045;
       key.cap.position.z+=(target-key.cap.position.z)*(reduced.matches?1:1-Math.exp(-delta*(key.pressed?30:23)));
     }
@@ -182,7 +188,7 @@ export function createPhoneModel(stage, handlers) {
   };
   frame=requestAnimationFrame(animate);
   return {
-    update(simulator,localPressed=new Set()) {
+    update(simulator,localPressed=new Set(),effect=null) {
       up=simulator?.devices?.handset?.state==='up';
       const lights=simulator?.devices?.lighting||{};
       for(const [id,key] of keys) {
@@ -192,8 +198,21 @@ export function createPhoneModel(stage, handlers) {
         const lit=lights[fill]===1;
         key.material.color.set(lit?key.color:'#8b8b8b');
         key.material.emissiveIntensity=lit?.32:0;
-        key.labelMaterial.color.set(lights[digit]===1?'#ffffff':'#53626a');
-        if(key.symbolMaterial)key.symbolMaterial.color.set(lights[symbol]===1?'#ffffff':'#53626a');
+        const gentle=effect?.effect==='breathing'&&effect?.phase==='handset_required'
+          &&effect?.breathing_elements?.some(element=>element===digit||element===symbol);
+        const digitTo=gentle&&reduced.matches?'#77858b':lights[digit]===1?'#ffffff':'#53626a';
+        const symbolTo=gentle&&reduced.matches?'#77858b':lights[symbol]===1?'#ffffff':'#53626a';
+        if(gentle&&!reduced.matches) {
+          const target=`${digitTo}:${symbolTo}:${effect.generation}`;
+          if(key.indicatorFade?.target!==target)key.indicatorFade={target,at:performance.now(),
+            duration:Math.max(1,Number(effect.transition_ms)||160),
+            digitFrom:key.labelMaterial.color.clone(),digitTo:new THREE.Color(digitTo),
+            symbolFrom:key.symbolMaterial?.color.clone(),symbolTo:new THREE.Color(symbolTo)};
+        } else {
+          delete key.indicatorFade;
+          key.labelMaterial.color.set(digitTo);
+          if(key.symbolMaterial)key.symbolMaterial.color.set(symbolTo);
+        }
       }
     },
     destroy() {destroyed=true;cancelAnimationFrame(frame);observer.disconnect();if(activePointer?.button)handlers.release(activePointer.button,true);scene.traverse(object=>{object.geometry?.dispose();const materials=Array.isArray(object.material)?object.material:[object.material];for(const material of materials){material?.map?.dispose();material?.dispose();}});renderer.dispose();renderer.domElement.remove();},

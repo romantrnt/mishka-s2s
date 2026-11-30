@@ -48,23 +48,22 @@ def test_exhibition_menu_existing_use_cases_pass_application_and_graph():
     asyncio.run(run())
 
 
-def test_exhibition_menu_support_requires_handset_like_root_menu():
+def test_exhibition_menu_support_waits_for_handset_without_starting_voice():
     async def run():
         app, _, _, _ = build_application(settings=Settings(profile="mock", runtime_mode="exhibition"))
         sid = "menu-support-down"
         app.canonical_runtime.sessions[sid] = CanonicalState(sid, mode="menu_ready", handset="down")
-        # Application rejects all physical button input for a handset-down
-        # exhibition session before routing; exercise the canonical guard
-        # directly for this otherwise unreachable seeded state.
+        # Before panel entry there is no permission to ring or open capture;
+        # selecting support can retain the target but cannot speak below the handset.
         from app.foundation.canonical_contract import CanonicalEvent
         result = app.canonical_runtime.handle(CanonicalEvent(
             "ButtonPressed", sid, 1, 0, "test", {"button_id": 4},
             "menu-support-down-1", 1.0, 1.0,
         ))
-        assert result["reason"] == "handset_action_unavailable"
-        assert result["state"]["mode"] == "menu_ready"
-        assert result["state"]["pending_mode"] is None
-        assert not result["effects"]
+        assert result["reason"] == "handset_required"
+        assert result["state"]["mode"] == "awaiting_handset"
+        assert result["state"]["pending_mode"] == "support_intake"
+        assert not any(e.get("type") in {"capture_open", "speak", "play_asset"} for e in result["effects"])
     asyncio.run(run())
 
 

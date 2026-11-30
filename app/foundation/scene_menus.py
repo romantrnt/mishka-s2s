@@ -31,6 +31,16 @@ def section_prompt(mode):
 
 
 class SceneMenuMixin:
+    @staticmethod
+    def _refresh_story_variant(state):
+        # Keep the child's visible choices; age changes only the next retelling.
+        from .demo_story_catalog import load_catalog
+        catalog = {item['id']: item for item in load_catalog()}
+        variant = 'young_text' if state.age_band == '1-3' else 'text'
+        state.personal_story_selection = [
+            {**item, 'text': catalog[item['id']][variant]} if item['id'] in catalog else item
+            for item in state.personal_story_selection]
+
     def _menu_page(self, state):
         from .canonical_contract import IMMERSIVE_GAME_SPECS
         story_items = None
@@ -38,6 +48,7 @@ class SceneMenuMixin:
             from .demo_story_catalog import select_stories
             if not state.personal_story_selection:
                 state.personal_story_selection = select_stories(state.visit_profile(), seed=state.personal_story_seed)
+            self._refresh_story_variant(state)
             story_items = tuple((item['id'], item['title']) for item in state.personal_story_selection)
         page = build_menu_page(state.mode, state.age_band,
             state.scene_menu_pages.get(state.mode, 0), stories=self.stories,

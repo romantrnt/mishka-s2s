@@ -133,7 +133,7 @@ async def test_playing_transfer_accepts_only_exact_old_checkpoint_and_resumes_ne
         assert (await h.expire())['reason'] == 'public_story_identity_expired'
         h.assert_private_clear()
         assert h.state.public_story_checkpoint_pending
-        assert h.state.expected_inputs == ['button_7', 'handset_down']
+        assert h.state.expected_inputs == ['button_7', 'handset_down', 'speech']
         assert h.sid not in h.app._active_audio
         transfer = h.app._public_story_transfer(h.sid)
         assert transfer['epoch'] == epoch + 1
@@ -187,7 +187,7 @@ async def test_expiry_during_pause_resume_recording_uses_confirmed_checkpoint(ph
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('reason', ['scan_started', 'api_error', 'no_personalization'])
+@pytest.mark.parametrize('reason', ['api_error', 'no_personalization'])
 async def test_other_max_clear_reasons_stop_public_story(reason):
     h = await Harness().start('story_paused')
     try:
@@ -199,19 +199,37 @@ async def test_other_max_clear_reasons_stop_public_story(reason):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('terminal', ['fault', 'card', 'reset', 'hangup'])
+@pytest.mark.parametrize('terminal', ['reset', 'hangup'])
 async def test_transferred_anonymous_owner_still_revoked_by_terminal_boundary(terminal):
     h = await Harness().start()
     try:
         await h.expire()
         epoch = h.app._session_epochs[h.sid]
-        if terminal in {'fault', 'card'}:
-            await h.expire('api_error' if terminal == 'fault' else 'scan_started')
-        elif terminal == 'reset': await h.app.reset_session(h.sid)
+        if terminal == 'reset': await h.app.reset_session(h.sid)
         else: await h.send('HandsetPlaced')
         assert h.sid not in h.app._public_story_checkpoint_transfers
         assert h.sid not in h.app._active_audio
         assert (await h.endpoint('/stand/audio/checkpoint', h.checkpoint(target_generation=epoch)))['reason'] == 'stale_story_checkpoint'
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('reason', ['api_error', 'scan_started'])
+async def test_external_lookup_does_not_revoke_public_guest_checkpoint_transfer(reason):
+    h = await Harness().start()
+    try:
+        await h.expire()
+        transfer = h.app._public_story_transfer(h.sid)
+        expiry = transfer['expires']
+        assert (await h.expire(reason))['reason'] == 'guest_profile_preserved'
+        h.assert_private_clear()
+        assert h.app._public_story_transfer(h.sid) is transfer
+        assert transfer['expires'] == expiry
+        result = await h.endpoint('/stand/audio/checkpoint', h.checkpoint(target_generation=transfer['epoch']))
+        assert result['reason'] == 'public_story_checkpoint_resumed'
+        assert h.state.dialogue_memory.story_checkpoint['offset_ms'] == 34250
+        assert not h.app._identity_scope_live(h.sid)
     finally:
         await h.close()
 

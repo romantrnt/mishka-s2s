@@ -9,7 +9,7 @@ def local_hint_request(text: str) -> bool:
     text = ' '.join(str(text).casefold().split()).strip(' .!?…')
     return re.fullmatch(
         r'(?:мишка[,!:]?\s+)?(?:помоги(?: мне)?|подскажи|дай(?: мне)? подсказку|'
-        r'нужна подсказка|не знаю(?: слово| что сказать)?)(?:,? пожалуйста)?', text) is not None
+        r'нужна подсказка|(?:я )?не знаю(?: слово|,? что (?:сказать|назвать))?)(?:,? пожалуйста)?', text) is not None
 
 
 def hint_level(value) -> int:
@@ -37,7 +37,8 @@ def hint_for(state, band: str, level: int = 0, *, reason: str | None = None) -> 
     chain = band in {'5-7', '6-7'}
     if level:
         example = example_for(state, band)
-        text = (f'Например, {example}. Теперь твоя очередь.' if example
+        text = ((f'Например, {example}. Скажи его или держи семь.' if level == 2
+                 else f'Например, {example}. Теперь твоя очередь.') if example
                 else 'Не могу проверить пример, для выхода держи семь.')
     elif reason == 'repeat':
         required = (state.pending or state).required
@@ -46,6 +47,8 @@ def hint_for(state, band: str, level: int = 0, *, reason: str | None = None) -> 
     elif chain and (state.pending or state).required:
         letter = (state.pending or state).required.upper()
         text = f'Вспомни слово на букву {letter}.'
+    elif reason == 'uncertain':
+        text = 'Не понял слово. Назови его ещё раз.'
     else:
         text = 'Вспомни любое знакомое слово.'
     return text, min(2, level + 1)

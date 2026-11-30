@@ -6,9 +6,9 @@ from .domain import PlaybackHandle
 from .private_welcome import valid_pcm
 from .scene_menus import MENU_PCM_MODES, SECTION_PCM_MODES, CATALOGUE_CLARIFY, CATALOGUE_CLARIFY_TEXT
 
-TYPED_AUDIO_IDS = frozenset({'TYPED_MENU','TYPED_DATE','TYPED_WEATHER','TYPED_WHAT_NEXT','TYPED_WHERE_NOW', 'TYPED_CARD_DOCTORS',
+TYPED_AUDIO_IDS = frozenset({'TYPED_MENU','TYPED_SCHEDULE','TYPED_DATE','TYPED_WEATHER','TYPED_WHAT_NEXT','TYPED_WHERE_NOW', 'TYPED_CARD_DOCTORS',
     'DIALOGUE_INTRO', 'DIALOGUE_OFFER', 'DIALOGUE_RETURN', 'DIALOGUE_FINISH', 'NAME_BUTTON_HINT', 'NAME_CONFIRMATION', 'NAME_ANSWER', 'AGE_ACCEPTED', 'AGE_CLARIFY', 'STT_BUSY', 'ACTIVITY_UNAVAILABLE', 'INITIATIVE_OFFER', CATALOGUE_CLARIFY}) | frozenset(SECTION_PCM_MODES)
-PRIVATE_TYPED_AUDIO_IDS = frozenset({'TYPED_WHAT_NEXT','TYPED_WHERE_NOW', 'TYPED_CARD_DOCTORS'})
+PRIVATE_TYPED_AUDIO_IDS = frozenset({'TYPED_SCHEDULE','TYPED_WHAT_NEXT','TYPED_WHERE_NOW', 'TYPED_CARD_DOCTORS'})
 MENU_AUDIO_IDS = frozenset(MENU_PCM_MODES)
 _PUBLIC_DIALOGUE_INTRO = 'Давай поговорим. Чтобы вернуться в меню, нажми семь.'
 OWNED_PCM_IDS = TYPED_AUDIO_IDS | MENU_AUDIO_IDS | {'PERSONAL_WELCOME', 'PERSONAL_STORY', 'GAME_PROMPT', 'GAME_HINT'}
@@ -258,6 +258,10 @@ class OwnedSpeechMixin:
             return False
 
     async def _render_typed_audio(self, session_id, text, effect, token, current):
+        if effect.get('content_id') == 'TYPED_SCHEDULE' and effect.get('_schedule_public'):
+            from .canonical_services import SCHEDULE_GUEST_TEXT, SCHEDULE_MISSING_TEXT
+            if text not in {SCHEDULE_GUEST_TEXT, SCHEDULE_MISSING_TEXT}:
+                return None
         engine = self.bounded_s2s
         if (engine is None or not getattr(self.audio, 'private_pcm_supported', False)
                 or not callable(getattr(self.audio, 'play_pcm_owned', None))):
@@ -404,6 +408,8 @@ class OwnedSpeechMixin:
             playback_lease=effect['playback_lease'],response_id=response_id,token=token)
         self._register_audio_lease(session_id,response_id,token,handle.playback_id,
             handle.playback_lease,duration_ms=int(1000*len(audio.samples)/audio.sample_rate))
+        if response_id == 'TYPED_SCHEDULE':
+            self._active_audio[session_id]['_schedule_public'] = effect.get('_schedule_public') is True
         if response_id == CATALOGUE_CLARIFY:
             import copy
             lease = self._active_audio[session_id]

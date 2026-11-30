@@ -49,6 +49,7 @@ GRAPH_POLICY_VERSION = "canonical-product-policy-v3"
 TOOL_CAPABILITY_POLICY: dict[str, dict[str, Any]] = {
     "date": {"states": frozenset({"schedule_weather", "bear_dialogue", "support_intake"}), "profile_required": False},
     "weather": {"states": frozenset({"schedule_weather", "bear_dialogue", "support_intake"}), "profile_required": False},
+    "schedule_status": {"states": frozenset({"schedule_weather", "bear_dialogue", "support_intake"}), "profile_required": False},
     "schedule": {"states": frozenset({"schedule_weather", "bear_dialogue", "support_intake"}), "profile_required": True},
     'card_doctors': {'states':frozenset({'schedule_weather','bear_dialogue','support_intake'}), 'profile_required':True},
 }
@@ -59,7 +60,7 @@ MODEL_ACTION_POLICY: dict[str, Any] = {
                    "states": frozenset({"bear_dialogue"})},
     "open_catalog": {"targets": frozenset({"games","stories","new_stories"}), "states": frozenset({"bear_dialogue"})},
     "play_story": {"targets": frozenset({"fixed_aibolit_v1","fixed_squirrel_v1","fixed_lukomorye_v1","fixed_soft_paws_star_v1","fixed_neznayka_v1"}), "states": frozenset({"bear_dialogue"})},
-    "request_information": {"targets": frozenset({"date","weather","what_next","where_now",'card_doctors'}), "states": frozenset({"bear_dialogue"})},
+    "request_information": {"targets": frozenset({"date","weather","schedule","what_next","where_now",'card_doctors'}), "states": frozenset({"bear_dialogue"})},
 }
 SAFETY_POLICY = {
     "levels": frozenset({"none", "concern", "urgent"}),
@@ -171,7 +172,13 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
         return target == "root_menu"
     if event_type == "ClientProfileReady":
         return (current in {"idle", "profile_ready"} and target == "profile_ready"
-                or current == "idle" and target in {"voice_welcome", "menu_ready", "root_menu"})
+                or current == "idle" and target in {"voice_welcome", "menu_ready", "root_menu"}
+                or (current in {"exhibition_name_capture", "exhibition_age_prompt", "exhibition_age_hint",
+                                "exhibition_age_selection", "exhibition_age_complete", "exhibition_onboarding_complete"}
+                    and target == "root_menu")
+                or (current in {"personal_story_generating", "personal_story_validating", "personal_story_playing",
+                                "story_pause_announcement", "story_paused", "story_resume_announcement", "awaiting_handset"}
+                    and target == "root_menu"))
     if event_type == "ClientProfileCleared":
         return (target in {"idle", "session_closed", "safety_stop"}
                 or (current in {"fixed_story_playing", "story_paused", "story_pause_announcement", "story_resume_announcement"}
@@ -277,7 +284,7 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
                 "exhibition_menu_replay_buttons",
             } and target in BUTTON_TARGETS | {"menu_ready", "awaiting_handset"})
             or (current in ROOT_ENTRY_MODES and target in BUTTON_TARGETS | {"awaiting_handset"})
-            or (current == "awaiting_handset" and target == "root_menu")
+            or (current == "awaiting_handset" and target in {"root_menu", "menu_ready"})
             or (current == "personal_story_theme" and target in {"personal_story_generating", "awaiting_handset", "root_menu"})
             or (current == "automatic_mood_check" and target == "root_menu")
             or (current == "game_menu" and target in {"game_active", "awaiting_handset"})

@@ -24,7 +24,7 @@ from .schedule_weather import ScheduleWeatherProviderError, validate_report
 from .age_policy import trusted_canonical_age
 from .canonical_services import LED_PRESETS, DIALOGUE_FILL_ELEMENTS, DIALOGUE_ANCHOR_ELEMENTS, BUTTON_ELEMENTS, RecordedPhraseResolver, TypedInfoRenderer, classify_intent, game_confirmation_intent, wellbeing_reassurance, weather_request_scope
 from .config import settings_from_compat_env
-from .identity import IdentityDecision, IdentityValidationError, validate_identity_decision
+from .identity import IdentityDecision, IdentityValidationError, validate_identity_decision, can_adopt_profile_in_visit
 from .input_safety import InputSafetyGate
 from .lifecycle import RuntimeBusyError
 from .canonical_contract import CanonicalEvent, CanonicalRuntime, FixedStoryManifest, is_information_dialogue
@@ -296,6 +296,65 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     or any(key[0] == session_id and count for key, count in self._engagement_ingress.items())
                     or any(getattr(task, '_mishka_session_id', None) == session_id and not task.done()
                            for task in self._owned_text_jobs))
+
+    def _adopt_profile_context(self, session_id, *, preserve_guest_history):
+        """Rebind one visit's public activity without reusing a previous card's RAM."""
+        state = self.canonical_runtime.sessions[session_id]
+        self._discard_private_welcome(session_id)
+        self._profile_context_generations[session_id] = self._profile_context_generations.get(session_id, 0) + 1
+        if not preserve_guest_history:
+            self._game_callers.pop(session_id, None)
+            self._drop_dialogue_context(session_id)
+            return
+        if (state.mode == 'personal_story_generating'
+                or (state.active_story_id == STORY_ID and state.mode in STORY_MODES)):
+            state._guest_episode_adoption = self._profile_context_generations[session_id] - 1
+            story = self._personal_stories.get(session_id)
+            if (story is not None and not story.closed and story.identity == (None, None)
+                    and story.epoch == self._session_epochs.get(session_id, 0)):
+                story.identity = (state.profile_ref, state.identity_request_id)
+        fresh = self._canonical_audio_context(session_id)
+        contexts = [self.conversation_contexts.get(session_id),
+                    getattr(self, '_suspended_dialogue_contexts', {}).get(session_id)]
+        caller = self._game_callers.get(session_id)
+        if caller:
+            caller['owner'] = (self._session_epochs.get(session_id, 0), state.profile_ref, state.identity_request_id)
+            contexts.append(caller['context'])
+        for context in contexts:
+            if context is None:
+                continue
+            owner = getattr(context, '_owner', (self._session_epochs.get(session_id, 0), None))
+            context._owner = (owner[0], state.profile_ref, *owner[2:])
+            context.profile = fresh.profile
+            context.system_prompt = fresh.system_prompt
+            context.initiative = None
+            context.__dict__.pop('_approved_information', None)
+            context.__dict__.pop('_pending_activity_notice', None)
+
+    def _fence_profile_turn(self, session_id, revision):
+        """Revoke a detached old-profile turn before it can publish another PCM chunk."""
+        engine = self.bounded_s2s
+        if engine is None:
+            return
+        task = getattr(engine, 'active_tasks', {}).get(session_id)
+        queue = getattr(engine, 'active_queues', {}).get(session_id)
+        if task is None and queue is None:
+            return
+        state = self.canonical_runtime.sessions.get(session_id)
+        epoch = self._session_epochs.get(session_id, 0)
+        # A delayed private queue may stop only its own output, never an
+        # already playing public story/game or a newer child's response.
+        def cleanup_current():
+            return (self.canonical_runtime.sessions.get(session_id) is state
+                and self._session_epochs.get(session_id, 0) == epoch
+                and self._session_revisions.get(session_id, 0) == revision
+                and self._active_audio.get(session_id) is None)
+        if queue is not None:
+            queue._cleanup_ownership_guard = cleanup_current
+            engine._retire_queue(session_id, queue)
+        engine.cancel.cancel(session_id)
+        if task is not None and task is not asyncio.current_task() and not task.done():
+            task.cancel()
 
     async def _prepare_fresh_profile(self, event: Event, identity_current=None) -> str | None:
         """Retire the old scenario before making any new profile readable."""
@@ -612,7 +671,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                                       "story_pause_announcement", "story_resume_announcement"}):
             return None
         if event.event_type == "ClientProfileCleared":
-            if event.payload.get("reason_code") != "session_expired":
+            if event.payload.get("reason_code") not in {"session_expired", "scan_started"}:
                 return None
         elif (event.event_type != "IdentityAuthorizationExpired"
                 or state.identity_expires_monotonic is None
@@ -653,7 +712,9 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                 or self._session_epochs.get(sid, 0) != transfer["epoch"]
                 or self._session_revisions.get(sid, 0) != transfer["revision"]
                 or state is not transfer["state"] or not state.public_story_checkpoint_pending
-                or not state.interaction_open or state.profile_ref or state.active_story_id != transfer["story_id"]):
+                or not state.interaction_open
+                or (state.profile_ref, state.identity_request_id) != transfer.get('profile_owner', (None, None))
+                or state.active_story_id != transfer["story_id"]):
             self._drop_public_story_transfer(sid)
             return None
         return transfer
@@ -1957,6 +2018,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
         profile = None
         profile_request = None
         fresh_profile_prepared = False
+        adopting_profile = False
+        admitted_profile_generation = self._profile_context_generations.get(event.session_id, 0)
         verified_voice_activity = False
         current = self.canonical_runtime.sessions.get(event.session_id)
         if (current is not None and current.identity_request_id
@@ -1969,7 +2032,9 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             public_story_callback = (event.event_type in {'AudioStarted','AudioCompleted','AudioFailed','StoryPositionUpdated'}
                 and current.mode in {'fixed_story_playing','story_paused','story_pause_announcement','story_resume_announcement'}
                 and current.active_story_id and current.active_story_id != STORY_ID)
-            if not urgent and not public_story_callback:
+            public_game_callback = (event.event_type in {'AudioStarted', 'AudioCompleted', 'AudioFailed'}
+                and current.mode == 'game_active' and current.active_game_id != 'word_game')
+            if not urgent and not public_story_callback and not public_game_callback:
                 self._discard_personal_story(event.session_id)
                 return self._identity_result(event.session_id, 'stale_profile_context')
         if (event.event_type == 'WelcomeTimerFired' and event.source == 'canonical_welcome_timer'
@@ -2058,11 +2123,16 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                 rejected = self.canonical_runtime._admit(candidate, admission_state)
                 if rejected:
                     return self._identity_result(event.session_id, rejected)
-                rejected = await self._prepare_fresh_profile(event, identity_current)
-                if rejected:
-                    return self._identity_result(event.session_id, rejected)
-                current = self.canonical_runtime.sessions[event.session_id]
-                fresh_profile_prepared = True
+                adopting_profile = can_adopt_profile_in_visit(current)
+                if adopting_profile:
+                    if identity_current is not None and not identity_current():
+                        return self._identity_result(event.session_id, 'stale_profile_context')
+                else:
+                    rejected = await self._prepare_fresh_profile(event, identity_current)
+                    if rejected:
+                        return self._identity_result(event.session_id, rejected)
+                    current = self.canonical_runtime.sessions[event.session_id]
+                    fresh_profile_prepared = True
         if event.event_type in {"IdentityReadyExpired", "IdentityAuthorizationExpired"}:
             request = self._identity_requests.get(event.session_id)
             if not identity_event_authorized:
@@ -2121,6 +2191,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             explicit_help_request = parsed_intent == "help_request"
             admitted_handset = current.interaction_open if current is not None else False
             epoch = self._session_epochs.get(event.session_id, 0)
+            profile_generation = self._profile_context_generations.get(event.session_id, 0)
             revision = self._session_revisions.get(event.session_id, 0)
             admitted_game_scope = self._game_voice_scope(event.session_id)
             admitted_catalogue_scope = self._catalogue_voice_scope(event.session_id)
@@ -2151,6 +2222,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             # Classification is an async boundary: a hangup, reset or newer
             # event must fence its late result before any canonical mutation.
             if (self._session_epochs.get(event.session_id, 0) != epoch
+                    or self._profile_context_generations.get(event.session_id, 0) != profile_generation
                     or (_speech_lifecycle_guard is not None and not _speech_lifecycle_guard())):
                 return self._identity_result(event.session_id, "stale_session_generation")
             current = self.canonical_runtime.sessions.get(event.session_id)
@@ -2296,6 +2368,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
            dialogue_fallback_authorized=dialogue_fallback_authorized,
            personal_story_authorized=personal_story_authorized,
            identity_event_authorized=identity_event_authorized,
+           profile_adoption_authorized=adopting_profile,
            session_action_authorized=session_action_authorized,
            identity_context_present=self._has_private_identity_context(event.session_id),
            public_story_expiry=public_story,
@@ -2305,6 +2378,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
         if decision["reason"] in {"welcome_started", "personal_welcome_started"}:
             self._choose_private_welcome(event.session_id)
         snapshot, effects = decision["state"], decision["effects"]
+        profile_adopted = decision['reason'] == 'profile_adopted'
+        public_identity_preserved = decision["reason"] in {"public_game_identity_expired", "public_menu_identity_expired"}
         if decision["reason"] != "public_story_identity_expired":
             public_story = public_engagement = None
         exhibition_reset = bool(decision.get("reset_session"))
@@ -2370,19 +2445,34 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             # Fence Max only after canonical acceptance. Duplicate/stale handset
             # edges must not clear one side while the other retains its context.
             self._max_client_boundary.clear_client()
-        revision = self._session_revisions.get(event.session_id, 0) + (1 if takes_ownership and not child_ack else 0)
+        revision = self._session_revisions.get(event.session_id, 0) + (1 if takes_ownership and not child_ack
+            and not profile_adopted and not public_identity_preserved else 0)
         self._session_revisions[event.session_id] = revision
         if takes_ownership and not child_ack:
-            self._drop_public_story_transfer(event.session_id)
-            self._cancel_owned_text(event.session_id)
-            self._cancel_game_cues(event.session_id)
+            if not profile_adopted:
+                self._drop_public_story_transfer(event.session_id)
+            if not profile_adopted and not public_identity_preserved:
+                self._cancel_owned_text(event.session_id)
+                self._cancel_game_cues(event.session_id)
+        if profile_adopted:
+            self._identity_requests[event.session_id] = profile_request
+            self._canonical_profiles[event.session_id] = dict(profile or {})
+            self._canonical_schedule_refs[event.session_id] = (profile or {}).get('schedule_ref')
+            self._adopt_profile_context(event.session_id,
+                preserve_guest_history=previous_state.profile_ref is None)
+            transfer = self._public_story_checkpoint_transfers.get(event.session_id)
+            if transfer is not None:
+                transfer['profile_owner'] = (snapshot.get('profile_ref'), profile_request['request_id'])
+            self._fence_profile_turn(event.session_id, revision)
+        elif public_identity_preserved:
+            self._profile_context_generations[event.session_id] = self._profile_context_generations.get(event.session_id, 0) + 1
+            self._fence_profile_turn(event.session_id, revision)
         next_owner = self.canonical_runtime.sessions.get(event.session_id)
         identity_owner_changed = bool(self.optional_identity and previous_state is not None
             and previous_state.identity_request_id != getattr(next_owner, "identity_request_id", None))
         identity_ended = bool(previous_state is not None and previous_state.profile_ref
                               and getattr(next_owner, "profile_ref", None) is None)
-        public_identity_preserved = decision["reason"] in {"public_game_identity_expired", "public_menu_identity_expired"}
-        identity_cleanup = (not public_identity_preserved) and (
+        identity_cleanup = (not public_identity_preserved and not profile_adopted) and (
             identity_owner_changed or identity_ended or (
                 takes_ownership and event.event_type == "ClientProfileCleared")
         )
@@ -2422,12 +2512,13 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                 if game_context.history and not game_context.history[-1][1]:
                     game_context.history[-1] = (game_context.history[-1][0],
                         game_context.initiative.text + " " + INITIATIVE_CONTROLS)
-        self._transition_dialogue_memory(
-            event.session_id, event.event_type, previous_state,
-            self.canonical_runtime.sessions.get(event.session_id),
-            takes_ownership=takes_ownership, exhibition_reset=exhibition_reset,
-            event_payload=event.payload,
-        )
+        if not profile_adopted:
+            self._transition_dialogue_memory(
+                event.session_id, event.event_type, previous_state,
+                self.canonical_runtime.sessions.get(event.session_id),
+                takes_ownership=takes_ownership, exhibition_reset=exhibition_reset,
+                event_payload=event.payload,
+            )
         if (game_context is not None and previous_state is not None and next_owner is not None
                 and previous_state.mode in {"exhibition_name_capture", "exhibition_age_selection"}
                 and next_owner.mode in {"exhibition_name_capture", "exhibition_age_prompt", "exhibition_age_selection"}
@@ -2461,7 +2552,12 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
 
         self._sync_game_timer(event.session_id)
         self._sync_silent_hold_timer(event.session_id)
-        self._engagement_event(event, decision, accepted=takes_ownership, voice_activity=verified_voice_activity)
+        if profile_adopted or public_identity_preserved:
+            engagement = self._engagement_owners.get(event.session_id)
+            if engagement is not None:
+                engagement['scope'] = self._engagement_scope(event.session_id)
+        else:
+            self._engagement_event(event, decision, accepted=takes_ownership, voice_activity=verified_voice_activity)
 
         # A local safety signal must be visible before old audio cleanup awaits.
         if callable(self.technical_state_observer):
@@ -2528,12 +2624,36 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
 
         button_current = (self.canonical_runtime.button_input_guard()
             if event.event_type in {'ButtonPressed', 'ButtonReleased', 'ButtonHeld', 'ButtonLongHeld'} else lambda: True)
+        public_profile_audio = None
+        content_id = state_owner.active_audio_id
+        if ((state_owner.mode == 'game_active' and content_id in {'GAME_PROMPT', 'GAME_HINT', 'PHRASE_020'})
+                or (state_owner.mode in {'root_menu', 'menu_ready', 'game_menu', 'fixed_story_menu', 'personal_story_theme'}
+                    and content_id and content_id.startswith(('SECTION_', 'MENU_')))
+                or (state_owner.mode == 'fixed_story_playing' and content_id == state_owner.active_story_id
+                    and content_id != STORY_ID)
+                or (state_owner.mode in {'bear_dialogue', 'support_intake'}
+                    and content_id in {'DIALOGUE_INTRO', 'DIALOGUE_RETURN', 'DIALOGUE_FINISH'})):
+            public_profile_audio = (content_id, state_owner.playback_lease)
+        if ((content_id == 'RINGTONE' and state_owner.handset_invitation
+                and any(e.get('type') == 'play_asset' and e.get('content_id') == 'RINGTONE' for e in effects))
+                or (content_id in {'PHRASE_062', 'PHRASE_064'}
+                    and any(e.get('type') == 'speak' and e.get('phrase_id') == content_id for e in effects))):
+            public_profile_audio = (content_id, state_owner.playback_lease)
+        guest_story_work = any(e.get('type') in {'generate_personal_story', 'play_personal_story'} for e in effects)
         def still_current() -> bool:
             return (
                 button_current() and self._session_revisions.get(event.session_id) == revision
                 and self._session_epochs.get(event.session_id, 0) == epoch
                 and self.canonical_runtime.sessions.get(event.session_id) is state_owner
-                and (not fresh_profile_prepared or identity_current is None or identity_current(False))
+                and (profile_adopted or public_identity_preserved or fresh_profile_prepared
+                    or self._profile_context_generations.get(event.session_id, 0) == admitted_profile_generation
+                    or (guest_story_work and getattr(state_owner, '_guest_episode_adoption', None) == admitted_profile_generation
+                        and (state_owner.mode == 'personal_story_generating'
+                            or (state_owner.active_story_id == STORY_ID and state_owner.mode in STORY_MODES))
+                        and self._identity_scope_live(event.session_id))
+                    or (public_profile_audio is not None and public_profile_audio ==
+                        (state_owner.active_audio_id, state_owner.playback_lease)))
+                and (not (fresh_profile_prepared or profile_adopted) or identity_current is None or identity_current(False))
             )
 
         def stale_result() -> dict[str, Any]:
@@ -2810,7 +2930,10 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             elif kind == "play_asset":
                 asset_id = str(effect.get("content_id") or effect.get("asset_id") or "")
                 asset_path = str(effect.get("asset_id") or "")
-                if voice_open and asset_id and asset_path:
+                ring_invitation = (asset_id == "RINGTONE" and asset_path == "assets/sounds/ringtone.wav"
+                    and state_owner.handset_invitation is not None and state_owner.handset == "down"
+                    and state_owner.interaction_open and state_owner.active_audio_id == "RINGTONE")
+                if (voice_open or ring_invitation) and asset_id and asset_path:
                     try:
                         self._play_owned_audio(event.session_id, asset_id, asset_path,
                                                record.cancellation_token, effect)
@@ -2906,6 +3029,12 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                 else:
                     for element_id in elements:
                         self.led.set_element(element_id, target_state)
+            elif kind == "lighting_handset_invitation":
+                button = int(effect["button"])
+                elements = (BUTTON_DIGIT_ELEMENTS[button][1],) + ((4,) if button == 6 else ())
+                effect["lighting_effect"] = self.led.start_breathing(
+                    now=self.monotonic_now(), elements=elements, base_elements=(BUTTON_DIGIT_ELEMENTS[7][1],),
+                    phase="handset_required", preserve_current=False)
             elif kind == "scene_menu_page":
                 descriptor=effect["descriptor"]
                 if (snapshot.get("mode") == "game_menu"
@@ -2917,6 +3046,14 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                 cancel_effects=getattr(self.led,"cancel_effects",None)
                 if callable(cancel_effects): cancel_effects(clear=False)
                 buttons=descriptor["buttons"]
+                if (not state_owner.audio_open and snapshot.get("mode") in
+                        {"fixed_story_menu", "personal_story_theme", "schedule_weather"}):
+                    digits = tuple(BUTTON_DIGIT_ELEMENTS[int(item["slot"])][1] for item in descriptor["items"])
+                    if digits:
+                        effect["lighting_effect"] = self.led.start_breathing(
+                            now=self.monotonic_now(), elements=digits,
+                            base_elements=(BUTTON_DIGIT_ELEMENTS[7][1],), phase="handset_required")
+                        continue
                 lit={
                     element
                     for button in buttons
@@ -2965,7 +3102,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                         and effect.get("game_id") == "word_game"):
                     from .word_game_hints import hint_for
                     hint_context = self._bounded_dialogue_context(event.session_id, game_id="word_game")
-                    effect["prompt"], next_hint_level = hint_for(hint_context._word_state, state_owner.age_band,
+                    effect["prompt"], next_hint_level = hint_for(hint_context._word_state, state_owner.game_engine_state.age_band,
                         getattr(hint_context, "_word_hint_level", 0))
                 if getattr(self.audio, "private_pcm_supported", False) and hasattr(self.audio, "play_pcm_stream_owned"):
                     try:
@@ -3694,6 +3831,13 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     await self.expire_identity_leases()
                     if not still_current():
                         return stale_result()
+                    public_schedule = tool_kind == 'schedule' and (state_owner.profile_status != 'identified'
+                        or not self._identity_scope_live(event.session_id, 'schedule'))
+                    if public_schedule:
+                        # A local no-data explanation never receives a private DTO or provider grant.
+                        tool_name, private_capability = 'schedule_status', None
+                    if tool_kind == 'schedule':
+                        effect['_schedule_public'] = public_schedule
                     tool_auth = self.transition_authorizer.authorize_tool(
                         snapshot.get("mode"), tool_name,
                         profile_status=str(snapshot.get("profile_status") or "anonymous"),
@@ -3709,6 +3853,9 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     if tool_name != "schedule" and not self._identity_scope_live(event.session_id, "personalize"):
                         profile = None
                     schedule_ref = self._canonical_schedule_refs.get(event.session_id) if self._identity_scope_live(event.session_id, "schedule") else None
+                    if public_schedule:
+                        profile = {} if state_owner.profile_status == 'identified' else None
+                        schedule_ref = None
                     request_scope = weather_scope
                     if (tool_kind == 'weather'
                             and previous_state is not None and previous_state.mode == 'schedule_weather'
@@ -3747,7 +3894,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                             return stale_result()
                     self._play_typed_audio(event.session_id, audio, effect, record.cancellation_token)
                     self._remember_typed_information(event.session_id, tool_kind, transient_text, info,
-                        available=(tool_kind != "weather" or bool(info.get("source"))),
+                        available=(not public_schedule and (tool_kind != "weather" or bool(info.get("source")))),
                         weather_scope=info.get("weather_scope", request_scope))
                     info = None  # Private values never enter public effects, history or model facts.
                     audio = None
@@ -3833,6 +3980,12 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
         self.publisher.publish(published_event)
         final_state = dict(snapshot) if exhibition_reset else self.canonical_runtime.sessions[event.session_id].snapshot()
         self.last_canonical_state = dict(final_state)
+        if (profile_adopted and state_owner.active_audio_id is None and state_owner.audio_open
+                and (is_information_dialogue(state_owner.mode, state_owner.safety_severity) or
+                     (state_owner.mode == 'game_active' and state_owner.active_game_id == 'word_game'))):
+            await self._set_dialogue_lighting_phase(event.session_id, 'listening', current=still_current)
+            if not still_current():
+                return stale_result()
         hook = self.state_update_hook
         if callable(hook):
             try:
@@ -4056,8 +4209,9 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             from .word_game import WordState
             fresh._word_state = WordState()
             fresh._word_return_to_dialogue = state.game_return_mode == "bear_dialogue"
+            fresh._word_game_age_band = getattr(state.game_engine_state, 'age_band', fresh.profile.age_band)
             fresh.allowed_topics = ("__all__",)
-            fresh.system_prompt += self._word_game_instructions(fresh.profile.age_band)
+            fresh.system_prompt += self._word_game_instructions(fresh._word_game_age_band)
         current = self.conversation_contexts.get(session_id)
         if game_id == "word_game" and current is not None and getattr(current, "_game_id", None) is None:
             self._suspended_dialogue_contexts[session_id] = current
@@ -4077,6 +4231,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             current.allowed_topics = fresh.allowed_topics
             current.forbidden_topics = fresh.forbidden_topics
             if game_id == "word_game":
+                current._word_game_age_band = fresh._word_game_age_band
                 # Thinking between game turns belongs to engagement idle, not
                 # the ordinary absolute conversation generation budget.
                 current.started_at = time.monotonic()
@@ -4350,6 +4505,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
         # a completed retry closes the old private-listener answer, but must not
         # erase a danger disclosure from the same still-live capture owner.
         state = self.canonical_runtime.sessions.get(session_id)
+        profile_generation = self._profile_context_generations.get(session_id, 0)
         version = state.state_version if state is not None else None
         private_phase = bool(state and state.mode == "personal_welcome_listen")
         menu_repeat_phase = bool(state and state.mode == 'exhibition_menu_repeat_listen')
@@ -4387,6 +4543,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
         transport_guard = _ingress_guard
         initiative_scope = getattr(transport_guard, "initiative_scope", self._dialogue_initiative_scope(session_id))
         phase_guard = lambda: (transport_guard()
+            and self._profile_context_generations.get(session_id, 0) == profile_generation
             and (conversation_scene is None or ((id(self.canonical_runtime.sessions.get(session_id)),
                 getattr(self.canonical_runtime.sessions.get(session_id), 'mode', None)) == conversation_scene))
             and (catalogue_scope is None or self._catalogue_voice_scope(session_id) == catalogue_scope)
@@ -4409,7 +4566,9 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             and (not game_phase or (game_scope is not None
                 and self._game_speech_check_owner(session_id) == game_owner
                 and self._game_voice_scope(session_id) == game_scope)))
-        phase_guard.lifecycle_current = getattr(transport_guard, "lifecycle_current", transport_guard)
+        lifecycle_guard = getattr(transport_guard, "lifecycle_current", transport_guard)
+        phase_guard.lifecycle_current = lambda: (lifecycle_guard()
+            and self._profile_context_generations.get(session_id, 0) == profile_generation)
         phase_guard.admitted_mode = getattr(transport_guard, "admitted_mode", getattr(state, "mode", None))
         phase_guard.initiative_scope = initiative_scope
         if wellbeing_phase and state.safety_severity == 'none':

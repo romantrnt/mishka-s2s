@@ -275,9 +275,9 @@ async def test_old_cancellation_resistant_model_offer_cannot_reenter_after_scene
                 await release.wait()
             yield '<say>Давай играть.</say><action type="offer_game" game_id="quiz"/>'
     h.app.bounded_s2s.llm = LateModel()
-    task = asyncio.create_task(h.send('SpeechReceived', text='Хочу поиграть'))
+    task = asyncio.create_task(h.send('SpeechReceived', text='Какую игру ты можешь предложить?'))
     try:
-        await entered.wait()
+        await asyncio.wait_for(entered.wait(), 3)
         await h.key(7)
         release.set()
         await asyncio.gather(task, return_exceptions=True)
@@ -446,7 +446,7 @@ async def test_natural_word_completion_keeps_last_real_browser_pcm_without_stop(
 async def test_mixed_or_repeated_model_offer_is_rejected_without_game_authority(answer):
     h = Harness(answer)
     try:
-        await h.send('SpeechReceived', text='Хочу играть')
+        await h.send('SpeechReceived', text='Какую игру ты можешь предложить?')
         assert h.state.mode == 'bear_dialogue' and h.state.pending_game_offer is None
         assert not h.app._game_callers
     finally:

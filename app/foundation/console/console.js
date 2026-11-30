@@ -1742,7 +1742,7 @@ function interactionGuide(state, media) {
   const node = state.session.node;
   const page = state.canonical_state?.scene_menu_descriptor;
   if (['root_menu', 'menu_ready'].includes(node) && !state.session?.handset_up) {
-    return ['Тихое меню', '1 — игры с огоньками; 5 — помощь; 7 — мой день. Подними трубку, чтобы слушать сказки, разговаривать и отвечать на вопросы.'];
+    return ['Тихое меню', 'Выбери занятие. Если ему нужна трубка, она зазвонит. Подними её — выбранное занятие начнётся.'];
   }
   if (['game_menu', 'fixed_story_menu', 'personal_story_theme', 'schedule_weather'].includes(node) && page?.scene === node) {
     const choices = (page.items || []).map(item => `${item.slot} — ${item.title}${(page.buttons || []).includes(item.slot) ? "" : " (подними трубку)"}`);

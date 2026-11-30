@@ -77,7 +77,8 @@ async def test_actual_root_seven_weather_failure_keeps_date_and_guest_private(mo
                       "start_at": datetime.now(timezone.utc).isoformat(), "status": "in_progress"}]}
     try:
         assert h.state.profile_status != "identified"
-        assert [item["id"] for item in h.state.scene_menu_descriptor["items"]] == ["date", "weather"]
+        assert [(item["slot"], item["id"]) for item in h.state.scene_menu_descriptor["items"]] == [
+            (1, "schedule"), (2, "date"), (3, "weather")]
         slot = next(item["slot"] for item in h.state.scene_menu_descriptor["items"] if item["id"] == "weather")
         result, _ = await h.key(slot)
         assert len(calls) == 1 and h.state.active_audio_id == "PHRASE_100"
@@ -85,7 +86,7 @@ async def test_actual_root_seven_weather_failure_keeps_date_and_guest_private(mo
         assert not any(marker in json.dumps((result, h.state.snapshot(), h.app.audio.commands), ensure_ascii=False)
                        for marker in ("SYNTHETIC_PRIVATE", "SYNTHETIC_VISITOR"))
         await h.done()
-        await h.key(1)
+        await h.key(2)
         assert h.state.active_audio_id == "TYPED_DATE" and len(calls) == 1
         assert "Сегодня" in render.texts[-1] and not h.model.calls
     finally:
@@ -103,7 +104,7 @@ async def test_weather_and_dated_schedule_remain_independent_when_either_unavail
     with pytest.raises(ScheduleWeatherProviderError):
         await renderer.render("weather", weather_scope="configured_point")
     schedule = await renderer.render("what_next")
-    assert schedule["text"] == "Сегодня в 11:00 — Синтетическое занятие"
+    assert schedule["text"] == "Твоё расписание: Сегодня в 11:00 — Синтетическое занятие"
     assert "23:59" not in schedule["text"]
     available[0] = True
     guest = TypedInfoRenderer(service(), None, None, now=lambda: now)
@@ -157,7 +158,7 @@ async def test_dated_schedule_never_promotes_yesterday_or_undated_to_current_and
     with pytest.raises(ScheduleWeatherProviderError, match="schedule_current_item_unavailable"):
         await renderer.render("where_now")
     result = await renderer.render("what_next")
-    assert result["text"] == "25.11.2026 в 10:00 — Завтрашнее синтетическое занятие"
+    assert result["text"] == "Твоё расписание: 25.11.2026 в 10:00 — Завтрашнее синтетическое занятие"
     assert "Сегодня" not in result["text"] and "12:00" not in result["text"]
 
 

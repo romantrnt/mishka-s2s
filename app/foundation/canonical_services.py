@@ -9,7 +9,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Any, Mapping
 
 from .canonical_contract import PERSONA_FORBIDDEN, VoiceManifest
-from .schedule_weather import ScheduleWeatherProviderError, validate_report, weather_city_matches, weather_city_candidate
+from .schedule_weather import (ScheduleWeatherProviderError, ScheduleWeatherSchemaError,
+                               validate_report, validate_schedule, weather_city_matches, weather_city_candidate)
 from .lighting import (
     BUTTON_DIGIT_ELEMENTS, BUTTON_FILL_ELEMENTS, BUTTON_OUTPUT_ELEMENTS,
     COMPENSATION_ELEMENTS, PICTOGRAM_ELEMENTS, LIGHTING_ELEMENT_IDS,
@@ -173,6 +174,8 @@ def day_information_intent(text: str) -> str | None:
         return "weather"
     if re.search(r"какое?\s+(?:сегодня\s+)?число|дат[ауы]|день\s+недел|какой\s+(?:сегодня\s+)?день", value):
         return "date"
+    if re.fullmatch(r'(?:(?:мишка|пожалуйста|а|ну)[, :]+)*(?:(?:мо[её] )?расписание)(?: на сегодня)?[.!? ]*', value):
+        return 'schedule'
     if re.search(r"что\s+(?:будет\s+)?(?:потом|дальше)|следующ|после\s+этого", value):
         return "what_next"
     if re.search(r'\bградус(?:ов|а|ы)?\b', value):
@@ -256,6 +259,8 @@ def conversational_information_intent(text: str) -> str | None:
         return 'where_now'
     request = bool(re.search(r'\b(?:кто|кого|кому|кем|какой|какие|какая|какое|каком|какому|каким|какого|какую|каких|когда|куда|где|как|сколько|что|чего|чему|чем|покажи|скажи|расскажи|узнать)\b', value))
     if child and appointment and request:
+        if re.search(r'расписани', value) and not re.search(r'следующ|потом|дальше|после|когда|во сколько|через сколько|завтра|вчера', value):
+            return 'schedule'
         if re.search(r'следующ|потом|дальше|после|расписани|когда|во сколько|через сколько', value):
             return 'what_next'
         if (re.search(r'\b(?:кто|с кем)\b', value) or
@@ -341,6 +346,9 @@ class RecordedPhraseResolver:
     def diagnose(self, phrase_id: str, content_hash: str = "") -> dict[str, Any]:
         return self.manifest.diagnose(phrase_id, content_hash)
 
+SCHEDULE_GUEST_TEXT = 'Твоё расписание: приложи браслет, чтобы я узнал твою карточку.'
+SCHEDULE_MISSING_TEXT = 'Твоё расписание: точного плана на сегодня у меня пока нет.'
+
 class TypedInfoRenderer:
     """Render only typed provider facts; it never asks an LLM for information."""
     def __init__(self, service: Any, profile: Mapping[str, Any] | None, schedule_ref: str | None, *, now=None) -> None:
@@ -386,13 +394,48 @@ class TypedInfoRenderer:
         day = "Сегодня" if start.date() == now.date() else start.strftime("%d.%m.%Y")
         # Use the same dated instant used for selection, not a stale/conflicting
         # HH:MM or provider countdown. A future-day appointment must be labelled.
-        text = f"{day} в {start:%H:%M} — {item['title']}"
+        text = f"Твоё расписание: {day} в {start:%H:%M} — {item['title']}"
         if include_location:
             if item.get("room"):
                 text += f", кабинет {item['room']}"
             if item.get("floor") is not None:
                 text += f", {item['floor']} этаж"
         return text
+
+    async def _schedule_overview(self) -> dict[str, str]:
+        prefix = 'Твоё расписание: '
+        if not isinstance(self.profile, Mapping):
+            return {'kind': 'schedule', 'text': SCHEDULE_GUEST_TEXT}
+        missing = {'kind': 'schedule', 'text': SCHEDULE_MISSING_TEXT}
+        if not self.profile:
+            return missing
+        if not callable(getattr(self.service, 'schedule', None)):
+            raise ScheduleWeatherProviderError('typed_information_unavailable')
+        try:
+            schedule = validate_schedule(await self.service.schedule(dict(self.profile), self.schedule_ref or ''))
+        except ScheduleWeatherSchemaError as exc:
+            if str(exc) == 'schedule_data_unavailable':
+                return missing
+            raise
+        now = self.now()
+        if now.utcoffset() is None:
+            raise ScheduleWeatherProviderError('schedule_clock_unavailable')
+        today = []
+        for item in schedule:
+            if item.get('status') not in {'scheduled', 'in_progress'}:
+                continue
+            try:
+                start = datetime.fromisoformat(str(item.get('start_at') or '').replace('Z', '+00:00'))
+            except ValueError:
+                continue
+            if start.utcoffset() is not None and start.astimezone(now.tzinfo).date() == now.date():
+                today.append((start.astimezone(now.tzinfo), item))
+        if not today:
+            return missing
+        today.sort(key=lambda pair: pair[0])
+        items = '; '.join(f'в {start:%H:%M} — {item["title"]}' for start, item in today[:4])
+        partial = ' Это часть твоего расписания.' if len(today) > 4 else ''
+        return {'kind': 'schedule', 'text': prefix + f'сегодня {items}.' + partial}
 
     def _card_doctors_text(self):
         profile = self.profile or {}
@@ -413,7 +456,8 @@ class TypedInfoRenderer:
 
     @staticmethod
     def _weather_text(weather):
-        text = str(weather['summary']).strip().rstrip('.!') + '.'
+        # The provider supplies a current observation, not a whole-day prediction.
+        text = 'Прогноз погоды на сегодня: сейчас ' + str(weather['summary']).strip().rstrip('.!') + '.'
         temperature = weather.get('temperature_c')
         if type(temperature) not in (int, float) or not math.isfinite(temperature) or not -100 <= temperature <= 70:
             return text
@@ -429,7 +473,7 @@ class TypedInfoRenderer:
     async def render(self, kind: str, *, allow_demo: bool = False,
                      weather_scope: str | None = None, weather_query: str | None = None) -> dict[str, Any]:
         if kind == "menu":
-            return {"kind": "menu", "text": "Один — дата. Два — погода. Три — планы. Четыре — куда идти. Семь — назад."}
+            return {"kind": "menu", "text": "Один — расписание. Два — дата. Три — погода. Семь — назад."}
         if kind == "date":
             try:
                 timezone = ZoneInfo(str((self.profile or {}).get("timezone") or "Europe/Moscow"))
@@ -445,6 +489,8 @@ class TypedInfoRenderer:
             return {"kind": "date", "text": f"Сегодня {day} {months[current.month - 1]} {year} года."}
         if kind == 'card_doctors':
             return {'kind':kind, 'text':self._card_doctors_text()}
+        if kind == 'schedule':
+            return await self._schedule_overview()
         if kind not in {"weather", "what_next", "where_now"}:
             raise ValueError("unknown typed information kind")
         if kind == 'weather' and weather_scope != 'configured_point':

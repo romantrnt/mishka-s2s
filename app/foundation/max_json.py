@@ -11,7 +11,7 @@ import math
 import uuid
 from datetime import datetime, timezone
 
-from .identity import IdentityValidationError, normalize_profile, _bounded_text, _card_doctor_facts
+from .identity import IdentityValidationError, normalize_profile, active_guest_visit, _bounded_text, _card_doctor_facts
 
 
 def _map_card(card, context_ref, now, monotonic_now):
@@ -191,7 +191,7 @@ class MaxJsonBoundary:
         if generation == self.generation:
             self.generation += 1
             self.facts = None
-        await self._clear_context(expected_request_id=request_id)
+        await self._clear_context(expected_request_id=request_id, reason_code="invalid_client_profile")
         return True
 
     def start(self, *, background=True):
@@ -214,6 +214,8 @@ class MaxJsonBoundary:
                 and state.identity_request_id != expected_request_id):
             return {"reason": "newer_profile_owner_preserved"}
         self.facts = None
+        if reason_code is not None and active_guest_visit(state):
+            return self.app._identity_result(self.session_id, "guest_profile_preserved")
         if state is not None and not state.profile_ref and reason_code == "session_expired":
             return {"reason": "profile_already_clear"}
         if state is None or not self.app._has_private_identity_context(self.session_id):
@@ -331,7 +333,7 @@ class MaxJsonBoundary:
                 return {"reason": "client_unavailable"}
             self.generation += 1
             self.facts = None
-            await self._clear_context()
+            await self._clear_context(reason_code="client_unavailable")
             return {"reason": "client_unavailable"}
         finally:
             self._stepping = False
