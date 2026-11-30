@@ -566,10 +566,11 @@ class UARTLEDController:
     def start_profile_ready(self, *, now: float | None = None):
         return self.exhibition_effects.start_profile_ready(now=now)
 
-    def start_age_selection_wave(self, *, now: float | None = None):
+    def start_age_selection_wave(self, *, now: float | None = None, preserve_current: bool = False):
         return self.exhibition_effects.start_wave(
             now=now, groups=EXHIBITION_WAVE_GROUPS,
             follow_up_groups=EXHIBITION_DIGIT_WAVE_GROUPS, hold_on_complete=True,
+            preserve_current=preserve_current,
         )
 
     def cancel_effects(self, *, clear: bool = True):
@@ -2221,7 +2222,8 @@ class HardwareIntegrationStand:
             # browser playback reports the same event through its observer.
             if (response_id in self.stories
                     or response_id.startswith("placeholder:fixed_story:")
-                    or response_id.startswith("PHRASE_")):
+                    or response_id.startswith("PHRASE_")
+                    or response_id in {"RINGTONE", "WELCOME_RING"}):
                 self._audio_event_sequence += 1
                 if handle is None:
                     return
@@ -2257,7 +2259,8 @@ class HardwareIntegrationStand:
             })
             if not (response_id in self.stories
                     or response_id.startswith("placeholder:fixed_story:")
-                    or response_id.startswith("PHRASE_")):
+                    or response_id.startswith("PHRASE_")
+                    or response_id in {"RINGTONE", "WELCOME_RING"}):
                 return
             self._audio_event_sequence += 1
             if handle is None:
@@ -2652,9 +2655,10 @@ class HardwareIntegrationStand:
 
     async def asset_wav(self, asset_id: str) -> bytes | None:
         """Serve only the small allowlisted exhibition assets."""
-        if str(asset_id) != "RINGTONE":
+        filename = {"RINGTONE": "ringtone.wav", "WELCOME_RING": "welcome_ring.wav"}.get(str(asset_id))
+        if filename is None:
             return None
-        path = Path(__file__).resolve().parents[2] / "assets" / "sounds" / "ringtone.wav"
+        path = Path(__file__).resolve().parents[2] / "assets" / "sounds" / filename
         try:
             return path.read_bytes()
         except OSError:
@@ -2869,8 +2873,8 @@ class HardwareIntegrationStand:
                         if phrase:
                             payload["asset_path"] = str(phrase["asset_path"])
                             payload["content_kind"] = "phrase"
-                    elif str(payload.get("response_id", "")) == "RINGTONE":
-                        payload["asset_path"] = "RINGTONE"
+                    elif str(payload.get("response_id", "")) in {"RINGTONE", "WELCOME_RING"}:
+                        payload["asset_path"] = str(payload["response_id"])
                         payload["content_kind"] = "asset"
                 if frame.type in {"audio_pause", "audio_resume"}:
                     self._schedule_notification(
@@ -3916,13 +3920,13 @@ class HardwareIntegrationStand:
 
     def _panel_scene_menu(self, canonical):
         """Expose only chooser labels from public catalogues, never context."""
-        from .game_engine import IMMERSIVE_GAME_SPECS
+        from .game_engine import IMMERSIVE_GAME_SPECS, ALL_GAME_SPECS
         mode = canonical.get("mode")
         page = canonical.get("scene_menu_descriptor")
         if not isinstance(page, dict) or page.get("scene") != mode:
             return None
         if mode == "game_menu":
-            titles = {item.game_id: item.display_title for item in IMMERSIVE_GAME_SPECS if item.available}
+            titles = {item.game_id: item.display_title for item in ALL_GAME_SPECS if item.available}
         elif mode == "fixed_story_menu":
             titles = {key: item.get("display_title") for key, item in self.application.canonical_runtime.stories.stories.items()
                       if isinstance(item, dict)}
@@ -3987,7 +3991,7 @@ class HardwareIntegrationStand:
             owner = self.application._personal_stories.get(self.active_session_id)
             canonical_safe['story_audio_phase'] = ('accepted' if owner is None else
                 'playing' if owner.started else 'preparing')
-        from .game_engine import IMMERSIVE_GAME_SPECS
+        from .game_engine import IMMERSIVE_GAME_SPECS, ALL_GAME_SPECS
         if canonical.get("pending_game_offer") in tuple(spec.game_id for spec in IMMERSIVE_GAME_SPECS):
             canonical_safe["pending_game_offer"] = canonical["pending_game_offer"]
             canonical_safe["game_offer_ready"] = canonical.get("game_offer_ready") is True
@@ -4006,8 +4010,8 @@ class HardwareIntegrationStand:
         if menu is not None:
             canonical_safe["scene_menu_descriptor"] = menu
         if canonical.get("mode") == "game_active":
-            from .game_engine import IMMERSIVE_GAME_SPECS
-            if canonical.get("active_game_id") in tuple(spec.game_id for spec in IMMERSIVE_GAME_SPECS):
+            from .game_engine import IMMERSIVE_GAME_SPECS, ALL_GAME_SPECS
+            if canonical.get("active_game_id") in tuple(spec.game_id for spec in ALL_GAME_SPECS):
                 canonical_safe["active_game_id"] = canonical["active_game_id"]
             if canonical.get("game_audio_stage") in ("idle", "starting", "prompt", "playing", "prompt_failed"):
                 canonical_safe["game_audio_stage"] = canonical["game_audio_stage"]

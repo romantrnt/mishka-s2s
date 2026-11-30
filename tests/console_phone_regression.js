@@ -637,16 +637,19 @@ function gameGuidance(){
   show(id,'playing','instruction');check(/Дослушай Мишку/);
   show(id,'playing','playing','game_exit_confirmation');check(/6 — продолжить; 7 — закончить; 5 — помощь/);
  }
- show('free_lights');check(/1–7.*держи 7.*Теперь отпускай/);
+ show('catch_light');check(/Нажми светящуюся кнопку/);
+ show('find_pair');check(/две светящиеся кнопки по очереди/);
+ show('press_together');check(/обе светящиеся кнопки вместе/);
+ show('free_lights');check(/1–7.*держи 7.*пока не загорятся все кнопки/);
  show('repeat_pattern','playing','demonstrate');check(/Посмотри.*Потом повтори/);
- show('repeat_pattern');check(/Повтори подсвеченные кнопки.*держи 7.*Теперь отпускай/);
- show('odd_one_out');check(/подсвеченную кнопку.*держи 7.*Теперь отпускай/);
- show('quiz');check(/подсвеченную кнопку.*ответа 7 коротко нажми и отпусти.*держи 7.*Теперь отпускай/);
- show('quiz','playing','demonstrate');check(/подсвеченную кнопку.*держи 7.*Теперь отпускай/);
+ show('repeat_pattern');check(/Повтори подсвеченные кнопки.*держи 7.*пока не загорятся все кнопки/);
+ show('odd_one_out');check(/подсвеченную кнопку.*держи 7.*пока не загорятся все кнопки/);
+ show('quiz');check(/подсвеченную кнопку.*ответа 7 коротко нажми и отпусти.*держи 7.*пока не загорятся все кнопки/);
+ show('quiz','playing','demonstrate');check(/подсвеченную кнопку.*держи 7.*пока не загорятся все кнопки/);
  assert.doesNotMatch(fields['guide-text'].textContent,/7 —/,'quiz 7 may be an answer');
  for(const phase of ['pending','progress','ready']){
   const state=show('quiz','idle');state.canonical_state.game_exit_hold={phase,step:phase==='ready'?7:3};context.render(state);
-  check(phase==='ready'?/Теперь отпускай 7/:/Держи 7.*Огоньки заполняются/);
+  check(phase==='ready'?/Игра завершена.*Можно отпустить 7/:/Держи 7.*Огоньки заполняются/);
   state.simulator.prompt={text:'Теперь отпускай'};context.window.mishkaPhoneMedia();
   assert.strictEqual(fields['phone-instruction'].textContent,'Теперь отпускай','owned transcript keeps priority over hold guide');
  }
@@ -680,7 +683,7 @@ async function onboardingGuidance(){
  for(const [node,hint] of Object.entries({
   voice_welcome:'Сейчас Мишка поздоровается. Подожди немного.',
   exhibition_introduction:'Дослушай Мишку.',
-  exhibition_name_question:'Имя можно пропустить: нажми 7.',
+  exhibition_name_question:'Имя можно пропустить: нажми любую кнопку.',
   exhibition_age_prompt:'Нажми свой возраст: 1–7.',
   exhibition_age_hint:'Нажми свой возраст: 1–7.',
   exhibition_age_selection:'Нажми цифру своего возраста (1–7). Можно включить микрофон или написать возраст в «Инструментах».',
@@ -695,9 +698,9 @@ async function onboardingGuidance(){
   state.simulator.prompt={text:'Текущая записанная реплика'};context.render(state);
   assert.strictEqual(fields['phone-instruction'].textContent,'Текущая записанная реплика','valid-state transcript keeps priority');
  }
- const off='Имя необязательно. Нажми 7, чтобы пропустить.';
+ const off='Назови имя или ответь Мишке. Любая кнопка пропустит имя.';
  const pending=off;
- const accepting='Назови имя или нажми 7, чтобы пропустить.';
+ const accepting='Назови имя или ответь Мишке. Любая кнопка пропустит имя.';
  const paused=off;
  const name=show('exhibition_name_capture');assertHint(off);
  const enable=fields['phone-microphone'].onclick();assertHint(pending);await tick();

@@ -36,15 +36,11 @@ async def test_silent_game_slots_stay_stable_and_rejoin_without_reset(tmp_path):
         await h.key(1)
         assert h.state.mode == 'game_menu'
         page = h.state.scene_menu_descriptor
-        assert page['buttons'] == [1, 3, 7]
+        assert page['buttons'] == [1, 2, 3, 4, 5, 7]
         assert [(x['slot'], x['id']) for x in page['items']] == [
-            (1, 'free_lights'), (2, 'quiz'), (3, 'repeat_pattern'),
-            (4, 'odd_one_out'), (5, 'word_game')]
-        assert h.stand.panel_snapshot()['session']['enabled_buttons'] == [1, 3, 7]
-        for button in (2, 4, 5):
-            await h.stand.inject('button', {'button_id': button, 'state': 'pressed'})
-            await h.stand.inject('button_released', {'button_id': button, 'state': 'released'})
-            assert h.state.mode == 'game_menu' and h.state.pending_game_id is None
+            (1, 'free_lights'), (2, 'catch_light'), (3, 'repeat_pattern'),
+            (4, 'find_pair'), (5, 'press_together')]
+        assert h.stand.panel_snapshot()['session']['enabled_buttons'] == [1, 2, 3, 4, 5, 7]
         await h.simulator.action({'action': 'handset', 'state': 'up'})
         assert h.state.mode == 'game_menu'
         assert h.state.scene_menu_descriptor['buttons'] == [1, 2, 3, 4, 5, 7]
@@ -151,10 +147,10 @@ async def test_silent_light_game_early_exit_release_resumes_without_waiting_for_
         await h.stand.inject('button', {'button_id': 7, 'state': 'pressed'})
         await h.harness.advance(5.5)
         await h.app.flush_game_timers()
-        assert h.state.game_engine_state.seven_exit_phase == 'ready'
+        assert h.state.mode == 'game_menu' and h.state.game_engine_state is None
         assert h.state.active_audio_id is None and not h.app._active_audio
         await h.stand.inject('button_released', {'button_id': 7, 'state': 'released'})
         assert h.state.mode == 'game_menu'
-        assert h.state.scene_menu_descriptor['buttons'] == [1, 3, 7]
+        assert h.state.scene_menu_descriptor['buttons'] == [1, 2, 3, 4, 5, 7]
     finally:
         await h.close()

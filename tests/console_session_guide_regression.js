@@ -10,7 +10,7 @@ for(const up of [false,true]){
  if(up)assert.doesNotMatch(hint[1],/без звука/,'UP Start does not promise silent operation');
  else {
   assert.match(hint[1],/без звука/);
-  assert.match(hint[1],/держи 6 пять секунд/);
+  assert.match(hint[1],/держи 6.*пока не загорятся все кнопки/);
   assert.match(hint[1],/подними трубку/);
  }
  state.simulator.session.session_actions=[];

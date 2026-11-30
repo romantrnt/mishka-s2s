@@ -134,7 +134,8 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
             and target == 'bear_dialogue' and event_type in {'ButtonPressed', 'VoiceIntentReady', 'DialogueFallback'}):
         return True
     if target == 'bear_dialogue' and current in activity_modes:
-        return event_type in {'ButtonPressed','ButtonReleased','ButtonLongHeld','VoiceIntentReady','DialogueFallback','AudioCompleted','AudioFailed'}
+        return (event_type in {'ButtonPressed','ButtonReleased','ButtonLongHeld','VoiceIntentReady','DialogueFallback','AudioCompleted','AudioFailed'}
+                or (current == 'game_active' and event_type == 'GameTimer'))
     if current == 'bear_dialogue' and event_type == 'DialogueFallback' and target in {'game_menu','game_active','fixed_story_menu','fixed_story_playing','personal_story_theme'}:
         return True
     if current in {'game_menu','fixed_story_menu'} and event_type == 'VoiceIntentReady':
@@ -239,6 +240,8 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
     if event_type == "SessionAudioEnabled":
         return current == "awaiting_handset" and target in {
             "game_active", "fixed_story_playing", "personal_story_generating", "bear_dialogue", "support_intake"}
+    if event_type == "GameTimer":
+        return current == "game_active" and target in {"root_menu", "game_menu"}
     if event_type == "SilentHoldTick":
         return target in {"idle", "profile_ready", "menu_ready", "root_menu"}
     if event_type == "InterviewSkipped":
@@ -263,7 +266,7 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
     if event_type == "ButtonReleased":
         # The hold game completes its last round on a measured release.
         return (
-            (current in {"idle", "profile_ready", "session_closed"} and target in {"idle", "profile_ready", "session_closed"})
+            (current in {"idle", "profile_ready", "session_closed"} and target in {"idle", "profile_ready", "session_closed", "menu_ready", "root_menu"})
             or (current == "game_active" and target in {"root_menu", "game_menu"})
         )
     if event_type == "ButtonLongHeld":

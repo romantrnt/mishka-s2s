@@ -9,14 +9,12 @@ assert.doesNotMatch(guide()[1],/1 —/,'ordinary name capture does not invent co
 state.canonical_state.expected_inputs=['speech','button_1','button_5','button_7'];
 for(const mic of [true,false]){
  const hint=context.interactionGuide(state,{microphoneAccepting:mic});
- assert.match(hint[1],/1 — верно/,'accepted confirmation is available without voice');
- assert.match(hint[1],/7 — пропустить/);
- assert.match(hint[1],/5 — помощь/);
+ assert.match(hint[1],/Любая кнопка пропустит имя/,'skip is available without voice');
+ assert.doesNotMatch(hint[1],/1 — верно|5 — помощь/);
 }
 state.canonical_state.expected_inputs=['button_5','button_7','audio_completed'];
 state.simulator.prompt={phrase_id:'NAME_CONFIRMATION'};
-assert.match(guide()[1],/Дослушай/);
-assert.match(guide()[1],/7/);
+assert.match(guide()[1],/Любая кнопка пропустит имя/);
 assert.doesNotMatch(guide()[1],/1 —/,'confirmation cannot precede the owned terminal');
 delete state.simulator.prompt;
 assert.doesNotMatch(guide()[1],/1 —/,'new ordinary name phase does not retain the previous mapping');

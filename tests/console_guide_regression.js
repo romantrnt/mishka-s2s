@@ -41,7 +41,7 @@ assert(context.interactionGuide(offered(true),media)[0].includes('Вопросы
 assert(context.interactionGuide(offered(true),media)[1].includes('1 — начать; 7 — продолжить разговор'));
 for(const stage of ['prompt','playing']) {
  const quiz={session:{node:'game_active',handset_up:true},canonical_state:{active_game_id:'quiz',game_audio_stage:stage}};
- assert(context.interactionGuide(quiz,media)[1].includes('держи 7 до подсказки «Теперь отпускай», затем отпусти'));
+ assert(context.interactionGuide(quiz,media)[1].includes('держи 7, пока не загорятся все кнопки'));
 }
 console.log('console guide regression: contextual offer, nonvoice exit and existing guidance passed');
 
@@ -53,7 +53,7 @@ for (const active of [true,false]) {
 for (const node of ['exhibition_name_question', 'exhibition_name_capture']) {
  for (const pending of [false, true]) {
   const text = context.interactionGuide({session:{node,handset_up:true}}, {...media,pending})[1];
-  assert(text.includes('7') && text.includes('пропустить'), 'name skip stays discoverable without microphone');
+  assert(/любую кнопку|Любая кнопка/.test(text) && /пропуст/.test(text), 'any-key name skip stays discoverable without microphone');
  }
 }
 for (const node of ['exhibition_age_prompt', 'exhibition_age_hint', 'exhibition_age_selection']) {

@@ -68,22 +68,17 @@ def test_fresh_skip_during_name_audio_preserves_anonymous_identity(phase):
     assert h.state.active_audio_id == 'PHRASE_108'
 
 
-def test_name_hint_is_owned_short_announced_and_targets_available_controls():
+def test_name_hint_is_owned_and_any_key_skips_instead_of_replaying_hint():
     h = Flow().name('hint')
     assert h.state.active_audio_id == 'NAME_BUTTON_HINT' and h.state.playback_lease
-    old_lease = h.state.playback_lease
-    assert {'button_5', 'button_7'} <= set(h.state.expected_inputs)
-    rejected = h.send('ButtonPressed', {'button_id': 2})
-    assert rejected['reason'] == 'exhibition_name_button_hint'
-    assert h.state.mode == 'exhibition_name_capture'
-    lit = {element for effect in rejected['effects'] if effect['type'] == 'lighting'
-        for element in effect['elements'] if effect['state'] == 1}
-    assert lit == set(BUTTON_WAVE_ELEMENTS[5] + BUTTON_WAVE_ELEMENTS[7])
-    assert h.state.active_audio_id == 'NAME_BUTTON_HINT'
-    assert h.state.playback_lease != old_lease
-    assert [effect['text'] for effect in rejected['effects'] if effect['type'] == 'dialogue_prompt'] == [
-        'Имя можно не говорить. Чтобы пропустить, нажми семь.']
-    assert not h.send('ButtonPressed', {'button_id': 2})['effects']
+    old = {'response_id':h.state.active_audio_id,'playback_lease':h.state.playback_lease}
+    assert {f'button_{b}' for b in range(1,8)} <= set(h.state.expected_inputs)
+    result=h.send('ButtonPressed', {'button_id':2})
+    assert result['reason']=='exhibition_name_skipped_to_age'
+    assert h.state.mode=='exhibition_age_prompt' and h.state.active_audio_id=='PHRASE_108'
+    assert not h.send('AudioCompleted',old)['effects']
+    assert not h.send('ButtonPressed', {'button_id':2})['effects']
+    assert h.state.age_years is None
 
 
 @pytest.mark.parametrize('failed', [False, True])
@@ -128,12 +123,12 @@ def test_age_choice_during_safe_speech_and_seven_needs_a_fresh_press(age, during
 
 
 @pytest.mark.parametrize('phase', ['question', 'hint', 'retry'])
-def test_name_help_still_asks_the_real_pain_question(phase):
+def test_five_during_name_skips_without_opening_help(phase):
     h = Flow().name(phase)
     result = h.send('ButtonPressed', {'button_id': 5})
-    assert result['reason'] == 'help_priority'
-    assert h.state.mode == 'wellbeing_check' and h.state.support_question_kind == 'pain_or_discomfort'
-    assert h.state.active_audio_id == 'PHRASE_084'
+    assert result['reason'] == 'exhibition_name_skipped_to_age'
+    assert h.state.mode == 'exhibition_age_prompt' and h.state.support_question_kind is None
+    assert h.state.active_audio_id == 'PHRASE_108'
     assert {'button_1', 'button_7'} <= set(h.state.expected_inputs)
     assert h.state.display_name is None and h.state.age_years is None
 
@@ -189,9 +184,8 @@ async def test_actual_app_owned_hint_tts_input_skip_and_age_interrupt():
     try:
         await h.name()
         assert h.played[-1].response_id == 'NAME_BUTTON_HINT'
-        assert h.render.texts == ['Имя можно не говорить. Чтобы пропустить, нажми семь.']
-        assert {int(key) for key, value in h.app.led.output.snapshot().items() if value} == set(
-            BUTTON_WAVE_ELEMENTS[5] + BUTTON_WAVE_ELEMENTS[7])
+        assert h.render.texts == ['Имя можно не говорить. Чтобы пропустить, нажми любую кнопку.']
+        assert {int(key) for key, value in h.app.led.output.snapshot().items() if value} == set(BUTTON_FILL_ELEMENTS.values())
         old = dict(h.app._active_audio[h.sid])
         assert (await h.button(7))['reason'] == 'exhibition_name_skipped_to_age'
         assert h.state.mode == 'exhibition_age_prompt'
@@ -250,7 +244,7 @@ async def test_hint_keeps_mandatory_validation_and_never_plays_blocked_text():
         await h.name(hint=False)
         h.app.bounded_s2s.response_validator = Blocked()
         await h.complete()
-        assert checked == ['Имя можно не говорить. Чтобы пропустить, нажми семь.']
+        assert checked == ['Имя можно не говорить. Чтобы пропустить, нажми любую кнопку.']
         assert not h.render.texts and not h.played
         assert h.state.mode == 'exhibition_name_capture' and h.state.active_audio_id is None
         assert {'button_5', 'button_7'} <= set(h.state.expected_inputs)

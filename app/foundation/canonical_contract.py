@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 from zoneinfo import ZoneInfo
 
-from .game_engine import GameState, AVAILABLE_GAME_SPECS, start as start_game, advance as advance_game, desired_buttons, pause as pause_game, arm_wait, next_deadline, timer_step, begin_demonstration, IMMERSIVE_GAME_SPECS, current_challenge, game_answer_buttons, finish_prompt, hold_exit_policy, cancel_exit_gesture
+from .game_engine import GameState, AVAILABLE_GAME_SPECS, start as start_game, advance as advance_game, desired_buttons, pause as pause_game, arm_wait, next_deadline, timer_step, begin_demonstration, IMMERSIVE_GAME_SPECS, ONHOOK_GAME_SPECS, ALL_GAME_SPECS, current_challenge, game_answer_buttons, finish_prompt, hold_exit_policy, cancel_exit_gesture
 from .age_policy import age_details, policy_for, policy_for_band
 from .lighting import BUTTON_WAVE_ELEMENTS
 from .visit_profile import VisitProfile, infer_grammatical_gender, normalize_interests
@@ -49,7 +49,8 @@ def is_information_dialogue(mode: str | None, safety_severity: str | None) -> bo
 
 LIGHTING_ELEMENT_IDS = tuple(range(18))
 SILENT_HOLD_WAVE_ORDER = (6, 7, 5, 4, 3, 2, 1)
-SILENT_HOLD_STEP_SECONDS = 5.0 / len(SILENT_HOLD_WAVE_ORDER)
+SILENT_HOLD_STEP_SECONDS = 0.4
+SILENT_HOLD_SECONDS = round((len(SILENT_HOLD_WAVE_ORDER) - 1) * SILENT_HOLD_STEP_SECONDS, 6)
 
 
 def _silent_hold_wave_elements(step: int) -> list[int]:
@@ -1226,7 +1227,7 @@ class CanonicalRuntime(SceneMenuMixin):
         state.state_version += 1
         state.expected_inputs = ["button_5", "button_7", "audio_completed", "handset_down"]
         # Only the private renderer reads the candidate; no name in effect receipts.
-        return self._decision(state, [{"type": "audio_stop"}, {"type": "capture_close"}, {"type": "lighting_dark"},
+        return self._decision(state, [{"type": "audio_stop"}, {"type": "capture_close"}, {"type": "lighting_preset", "preset": "NAME_LISTENING"},
             {"type": "dialogue_prompt", "content_id": "NAME_CONFIRMATION"}],
             "exhibition_name_confirmation_started", clear_audio=True)
 
@@ -1251,17 +1252,20 @@ class CanonicalRuntime(SceneMenuMixin):
 
     def _commit_exhibition_name(self, state, name, now):
         self._store_exhibition_name(state, name, now)
-        return self._start_exhibition_age(state, "exhibition_age_question_started")
+        decision = self._start_exhibition_age(state, "exhibition_age_question_started")
+        for effect in decision["effects"]:
+            if effect.get("pattern") == "age_digits_wave":
+                effect["preserve_current"] = True
+        return decision
 
     def _exhibition_name_hint(self, state: CanonicalState, reason: str,
-                              text="Имя можно не говорить. Чтобы пропустить, нажми семь.") -> dict[str, Any]:
+                              text="Имя можно не говорить. Чтобы пропустить, нажми любую кнопку.") -> dict[str, Any]:
         state.mode = "exhibition_name_capture"
         state.expected_inputs = ["speech", "button_5", "button_7", "audio_completed", "handset_down"]
         state.state_version += 1
         return self._decision(state, [
             {"type": "audio_stop"}, {"type": "capture_close"},
-            {"type": "lighting_dark"},
-            {"type": "lighting", "elements": list(BUTTON_WAVE_ELEMENTS[5] + BUTTON_WAVE_ELEMENTS[7]), "state": 1},
+            {"type": "lighting_preset", "preset": "NAME_LISTENING"},
             self._dialogue_prompt("NAME_BUTTON_HINT", text),
             {"type": "exhibition_onboarding_step", "step": "name_capture"},
         ], reason, clear_audio=True)
@@ -1413,7 +1417,7 @@ class CanonicalRuntime(SceneMenuMixin):
         state.welcome_status = "pending"
         return self._decision(state, [
             {"type": "lighting_wave_intent", "pattern": "handset_lift_wave", "source": "canonical", **({"preserve_current": True} if preserve_lighting else {})},
-            {"type": "play_asset", "asset_id": "assets/sounds/ringtone.wav", "content_id": "RINGTONE"},
+            {"type": "play_asset", "asset_id": "assets/sounds/welcome_ring.wav", "content_id": "WELCOME_RING"},
             {"type": "welcome_timer_scheduled", "phrase_id": "PHRASE_001",
              "delay_seconds": EXHIBITION_WELCOME_DELAY_SECONDS,
              "t0_monotonic": state.welcome_t0_monotonic,
@@ -1766,7 +1770,7 @@ class CanonicalRuntime(SceneMenuMixin):
     def _start_game(self, state: CanonicalState, game_id: str, now: float, selection_button: int = 0,
                     *, from_dialogue: bool = False) -> dict[str, Any]:
         from_dialogue = from_dialogue or state.activity_return_mode == "bear_dialogue"
-        selected = next((spec for spec in IMMERSIVE_GAME_SPECS if spec.game_id == game_id), None)
+        selected = next((spec for spec in ALL_GAME_SPECS if spec.game_id == game_id), None)
         if selected is None:
             return self._decision(state, [], "game_unavailable")
         if not state.audio_open and selected.game_id in {"quiz", "odd_one_out", "word_game"}:
@@ -1812,12 +1816,15 @@ class CanonicalRuntime(SceneMenuMixin):
     def _game_prompt(self, state: CanonicalState, text: str | None = None, feedback_id: str | None = None) -> dict[str, Any]:
         engine = state.game_engine_state
         challenge = current_challenge(engine)
-        spec = next(item for item in IMMERSIVE_GAME_SPECS if item.game_id == engine.game_id)
+        spec = next(item for item in ALL_GAME_SPECS if item.game_id == engine.game_id)
         from .word_game import introduction
         word_prompt = introduction(engine.age_band)
         prompt = text or (challenge.prompt if challenge else {
             "free_lights":"Нажимай кнопки и смотри, как расходится свет.",
             "repeat_pattern":"Посмотри на огоньки. Потом повтори их порядок.",
+            "catch_light":"Нажми кнопку с огоньком. Потом найди следующий огонёк.",
+            "find_pair":"Горят два огонька. Нажми каждую из этих кнопок.",
+            "press_together":"Горят два огонька. Нажми обе кнопки вместе.",
             "word_game": word_prompt,
         }.get(engine.game_id, "Выбери ответ."))
         state.game_audio_stage = "prompt"
@@ -1829,9 +1836,9 @@ class CanonicalRuntime(SceneMenuMixin):
         rules_intro = None
         if engine.game_id == "quiz" and text is None and not state.quiz_rules_spoken:
             state.quiz_rules_spoken = True
-            rules_intro = "Нажимай нужный цвет или цифру. А если захочешь выйти, зажми семёрку и подержи, пока я не скажу отпускать."
+            rules_intro = "Нажимай нужный цвет или цифру. А если захочешь выйти, держи семёрку, пока не загорятся все кнопки."
         exit_hint = (None if engine.game_id == "quiz" else
-                     ("А если захочешь выйти, зажми семёрку и подержи, пока я не скажу отпускать." if hold_exit_policy(engine)
+                     ("А если захочешь выйти, держи семёрку, пока не загорятся все кнопки." if hold_exit_policy(engine)
                       else "Чтобы выйти, нажми семь.") if engine.round == 0 and text is None else None)
         return {"type":"game_prompt", "content_id":"GAME_PROMPT", "game_id":engine.game_id,
             "challenge_id":challenge.id if challenge else None, "prompt":prompt,
@@ -2004,7 +2011,7 @@ class CanonicalRuntime(SceneMenuMixin):
                     "type": "game_lighting",
                     "animation": "success",
                     "origin_button": button_id,
-                    "next_buttons": list(game_answer_buttons(outcome.state)),
+                    "next_buttons": list(desired_buttons(outcome.state) if engine.game_id in {"catch_light", "find_pair", "press_together"} else game_answer_buttons(outcome.state)),
                     "display": getattr(ch, "display", "digits") if ch else "colors",
                 })
             elif engine.game_id != 'free_lights':
@@ -2055,9 +2062,6 @@ class CanonicalRuntime(SceneMenuMixin):
             return True
         if state.mode == "awaiting_handset" and state.handset_invitation:
             return button == 7
-        if state.mode == "game_menu":
-            selected = next((spec for slot, spec in enumerate(IMMERSIVE_GAME_SPECS, 1) if slot == button), None)
-            return selected is None or selected.game_id not in {"quiz", "odd_one_out", "word_game"}
         if state.mode == "wellbeing_check":
             return button != 5
         return True
@@ -2104,6 +2108,10 @@ class CanonicalRuntime(SceneMenuMixin):
 
     def _decision(self, state: CanonicalState, effects: list[dict[str, Any]], reason: str, *,
                   reset_session: bool = False, clear_audio: bool = False) -> dict[str, Any]:
+        if (self.exhibition_mode and state.mode in {"exhibition_name_question", "exhibition_name_capture"}
+                and state.safety_severity == "none"):
+            state.expected_inputs = [*(f"button_{b}" for b in range(1, 8)),
+                *(item for item in state.expected_inputs if not item.startswith("button_"))]
         effects = self._prepare_handset_invitation(state, effects)
         story_owner = getattr(state, '_story_memory_owner', None)
         if (story_owner is not None and state.active_audio_id == state.active_story_id
@@ -2434,6 +2442,11 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.silent_entry_completed = False
                 return self._decision(state, [], "silent_hold_release_consumed")
             if button == 6 and state.silent_hold_active:
+                if (event.payload.get('cancelled') is not True
+                        and state.silent_hold_started_monotonic is not None
+                        and monotonic_now >= state.silent_hold_started_monotonic + SILENT_HOLD_SECONDS):
+                    state.silent_hold_generation += 1
+                    return self._start_silent_session(state, monotonic_now, reason="silent_hold_6_started")
                 state.silent_hold_active = False
                 state.silent_hold_started_monotonic = None
                 state.silent_hold_next_deadline = None
@@ -2452,16 +2465,19 @@ class CanonicalRuntime(SceneMenuMixin):
                     or state.silent_hold_started_monotonic is None):
                 return self._decision(state, [], "silent_hold_tick_stale")
             elapsed = monotonic_now - state.silent_hold_started_monotonic
-            if elapsed >= 5.0:
+            if monotonic_now >= state.silent_hold_started_monotonic + SILENT_HOLD_SECONDS:
                 state.silent_entry_completed = True
                 state.silent_hold_generation += 1
                 return self._start_silent_session(state, monotonic_now, reason="silent_hold_6_started")
             step = min(len(SILENT_HOLD_WAVE_ORDER), max(state.silent_hold_step + 1, int(elapsed / SILENT_HOLD_STEP_SECONDS) + 1))
             state.silent_hold_step = step
-            state.silent_hold_next_deadline = min(state.silent_hold_started_monotonic + 5.0,
+            state.silent_hold_next_deadline = min(state.silent_hold_started_monotonic + SILENT_HOLD_SECONDS,
                                                   state.silent_hold_started_monotonic + step * SILENT_HOLD_STEP_SECONDS)
             state.state_version += 1
             return self._decision(state, [{"type": "lighting", "elements": _silent_hold_wave_elements(step), "state": 1}], "silent_hold_progress")
+        if (event.event_type in {"ButtonPressed", "ButtonHeld", "ButtonLongHeld"}
+                and int(event.payload['button_id']) == 6 and state.silent_entry_completed):
+            return self._decision(state, [], "silent_hold_release_pending")
         if (event.event_type in {"ButtonHeld", "ButtonLongHeld"}
                 and int(event.payload['button_id']) in state.readiness_held_buttons):
             return self._decision(state, [], "readiness_button_held")
@@ -2862,6 +2878,11 @@ class CanonicalRuntime(SceneMenuMixin):
                 outcome = replace(outcome, state=replace(outcome.state, phase="instruction", demonstration_deadline=None))
             state.game_engine_state = outcome.state
             state.state_version += 1
+            if outcome.status == 'exit_requested':
+                state.menu_early_choice_button = 7
+                decision = self._game_exit(state, "game_exited_by_long_button")
+                decision['effects'].insert(0, {'type':'lighting_preset','preset':'GAME_EXIT_HOLD','step':7})
+                return decision
             if outcome.status in {'exit_progress','exit_ready'}:
                 effects = [{'type':'lighting_preset','preset':'GAME_EXIT_HOLD','step':outcome.state.seven_exit_step}]
                 if outcome.status == 'exit_progress' and outcome.state.seven_exit_step == 1:
@@ -3141,8 +3162,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.expected_inputs = ["speech", "button_5", "button_7", "handset_down"]
                 state.state_version += 1
                 return self._decision(state, [
-                    {"type": "audio_stop"}, {"type": "lighting_dark"},
-                    {"type": "lighting", "elements": list(BUTTON_WAVE_ELEMENTS[5] + BUTTON_WAVE_ELEMENTS[7]), "state": 1},
+                    {"type": "audio_stop"}, {"type": "lighting_preset", "preset": "NAME_LISTENING"},
                     {"type": "capture_open"},
                     {"type": "content_blocked", "error_code": "exhibition_name_audio_unavailable"},
                 ], "exhibition_name_question_failed", clear_audio=True)
@@ -3295,7 +3315,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.audio_status = "finished" if event.event_type == "AudioCompleted" else "failed"
                 state.state_version += 1
                 return self._decision(state, [], "handset_ring_finished" if event.event_type == "AudioCompleted" else "handset_ring_failed", clear_audio=True)
-            if response_id == "RINGTONE" and state.mode == "voice_welcome" and state.welcome_status == "pending":
+            if response_id == "WELCOME_RING" and state.mode == "voice_welcome" and state.welcome_status == "pending":
                 # The optional ring must never complete the welcome or cancel
                 # its timer. It still has an owned terminal playback state.
                 state.audio_status = "finished" if event.event_type == "AudioCompleted" else "failed"
@@ -3472,8 +3492,7 @@ class CanonicalRuntime(SceneMenuMixin):
             state.expected_inputs = ["button_5", "button_7", "audio_completed", "handset_down"]
             state.state_version += 1
             return self._decision(state, [
-                {"type": "lighting_dark"},
-                {"type": "lighting", "elements": list(BUTTON_WAVE_ELEMENTS[5] + BUTTON_WAVE_ELEMENTS[7]), "state": 1},
+                {"type": "lighting_preset", "preset": "NAME_LISTENING"},
                 {"type": "speak", "phrase_id": "PHRASE_099"},
                 {"type": "exhibition_onboarding_step", "step": "name_question"},
             ], "exhibition_name_question_started", clear_audio=True)
@@ -3945,14 +3964,10 @@ class CanonicalRuntime(SceneMenuMixin):
             if self.exhibition_mode and state.mode in {"exhibition_name_question", "exhibition_name_capture"}:
                 if not fresh_button_press:
                     return self._decision(state, [], "exhibition_name_button_release_required")
-                if button == 7:
-                    return self._start_exhibition_age(state, "exhibition_name_skipped_to_age")
-                if state.pending_name and button != 5:
-                    if button == 1 and state.name_confirmation_ready:
-                        return self._commit_exhibition_name(state, state.pending_name, now)
-                    return self._decision(state, [], "exhibition_name_confirmation_waiting")
-                if button != 5:
-                    return self._exhibition_name_hint(state, "exhibition_name_button_hint")
+                state.pending_name = None
+                state.name_confirmation_ready = False
+                state.name_confirmation_attempts = 0
+                return self._start_exhibition_age(state, "exhibition_name_skipped_to_age")
             if self.exhibition_mode and state.mode in {"exhibition_age_prompt", "exhibition_age_hint", "exhibition_age_selection"}:
                 if not fresh_button_press:
                     return self._decision(state, [], "exhibition_age_button_release_required")

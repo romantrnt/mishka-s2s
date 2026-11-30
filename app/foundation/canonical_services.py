@@ -50,6 +50,7 @@ LED_PRESETS = {
     "GAME_OFFER": _button_lights(1, digits=True) + ((BUTTON_DIGIT_ELEMENTS[7][1], 1),),
     "SCHEDULE_WEATHER": ((BUTTON_DIGIT_ELEMENTS[7][1], 1),),
     "MOOD_CHOICES": _button_lights(1, 2, 3, 4, 5, 6, 7),
+    "NAME_LISTENING": tuple((element, 1) for element in DIALOGUE_FILL_ELEMENTS),
     "LISTENING": tuple((element, 1) for element in DIALOGUE_FILL_ELEMENTS + DIALOGUE_ANCHOR_ELEMENTS),
     "EXHIBITION_AGE_CHOICES": _button_lights(1, 2, 3),
     "EXHIBITION_MENU_TUTORIAL": (),

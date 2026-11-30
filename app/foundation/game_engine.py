@@ -11,7 +11,7 @@ from .game_content import GameChallenge, build_deck, normalize_band
 
 BUTTONS = (1, 2, 3, 4)
 EXIT_RECOGNITION_S = .6
-EXIT_READY_S = 5.
+EXIT_READY_S = 2.4
 
 @dataclass(frozen=True)
 class GameSpec:
@@ -40,6 +40,16 @@ IMMERSIVE_GAME_SPECS = (
     GameSpec('odd_one_out', 'Выбери лишнее', 'PHRASE_020', 'odd_one_out', playable_buttons=(1, 2, 3, 4, 5)),
     GameSpec('word_game', 'Игра в слова', 'PHRASE_020', 'voice', playable_buttons=()),
 )
+
+# Silent chooser slots reuse visual mechanics; handset UP keeps its catalogue.
+ONHOOK_GAME_SPECS = (
+    IMMERSIVE_GAME_SPECS[0],
+    AVAILABLE_GAME_SPECS[0],
+    IMMERSIVE_GAME_SPECS[2],
+    AVAILABLE_GAME_SPECS[2],
+    AVAILABLE_GAME_SPECS[3],
+)
+ALL_GAME_SPECS = (*IMMERSIVE_GAME_SPECS, *ONHOOK_GAME_SPECS)
 
 @dataclass(frozen=True)
 class GameState:
@@ -338,6 +348,8 @@ def advance(state: GameState, *, edge: str, button: int, sequence: int, now: flo
         if started is None:
             return GameTransition(state, desired_buttons(state), 'released')
         state = cancel_exit_gesture(state)
+        if phase == 'committed':
+            return GameTransition(state, desired_buttons(state), 'released')
         if cancelled:
             return GameTransition(state, desired_buttons(state), 'exit_aborted')
         if phase == 'ready' or now >= started + EXIT_READY_S:
@@ -408,7 +420,7 @@ def finish_prompt(state: GameState, now: float) -> GameTransition:
 
 def next_deadline(state: GameState) -> float | None:
     if state.seven_exit_phase != 'idle':
-        if state.seven_exit_phase == 'ready':
+        if state.seven_exit_phase in {'ready', 'committed'}:
             return None
         if state.seven_exit_step == 6:
             return state.seven_exit_down_at + EXIT_READY_S
@@ -430,9 +442,9 @@ def timer_step(state: GameState, now: float) -> GameTransition:
         elapsed = now - state.seven_exit_down_at
         ready = now >= state.seven_exit_down_at + EXIT_READY_S
         step = 7 if ready else min(6, 1 + int((elapsed - EXIT_RECOGNITION_S) * 6 / (EXIT_READY_S - EXIT_RECOGNITION_S) + 1e-8))
-        state = replace(state, seven_exit_phase='ready' if ready else 'progress', seven_exit_step=step,
+        state = replace(state, seven_exit_phase='committed' if ready else 'progress', seven_exit_step=step,
                         timer_generation=state.timer_generation + 1)
-        return GameTransition(state, (), 'exit_ready' if ready else 'exit_progress', 'PHRASE_036' if ready else None)
+        return GameTransition(state, (), 'exit_requested' if ready else 'exit_progress')
     if state.phase == 'demonstrate':
         if state.demonstration_on:
             state = replace(state, demonstration_on=False, demonstration_deadline=now + .3,

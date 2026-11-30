@@ -32,7 +32,7 @@ STATIC_GAME_PHRASES = (
     "Нажимай кнопки и смотри, как расходится свет.",
     "Посмотри на огоньки. Потом повтори их порядок.",
     INTRO_WORDS, INTRO_CHAIN,
-    "Чтобы выйти, держи семь. Когда скажу «Теперь отпускай», отпусти.",
+    "Чтобы выйти, держи семь, пока не загорятся все кнопки.",
     "Чтобы выйти, нажми семь.",
 )
 
@@ -590,7 +590,7 @@ class GamePresentationMixin:
         )
         exit_hint = (
             None if engine_state.game_id == "quiz" else
-            ("Чтобы выйти, держи семь. Когда скажу «Теперь отпускай», отпусти." if hold_exit_policy(engine_state)
+            ("Чтобы выйти, держи семь, пока не загорятся все кнопки." if hold_exit_policy(engine_state)
              else "Чтобы выйти, нажми семь.")
             if engine_state.round == 0 else None
         )

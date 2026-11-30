@@ -1,9 +1,9 @@
-"""A quiz exit is a latched gesture completed only by an uncancelled release."""
+"""A held exit commits on the final fill; release and stale callbacks cannot undo it."""
 from dataclasses import replace
 
 import pytest
 
-from app.foundation.game_engine import advance, current_challenge, finish_prompt, game_answer_buttons, next_deadline, start, timer_step
+from app.foundation.game_engine import EXIT_READY_S, advance, current_challenge, finish_prompt, game_answer_buttons, next_deadline, start, timer_step
 
 FILL_ORDER = (14, 13, 10, 9, 6, 3, 1)
 
@@ -43,19 +43,19 @@ def test_recognized_early_release_aborts_without_answer(duration):
     assert result.state.round == 0 and result.state.challenge_attempts == 0
 
 
-def test_progress_uses_real_clock_and_ready_stays_latched_until_release():
+def test_progress_commits_at_final_fill_and_release_is_consumed():
     state = edge(quiz(), 'ButtonPressed', 100.).state
     assert next_deadline(state) == 100.6
     state = timer_step(state, 100.6).state
     assert state.seven_exit_phase == 'progress' and state.seven_exit_step == 1
-    state = timer_step(state, 105.).state
-    assert state.seven_exit_phase == 'ready' and state.seven_exit_step == 7
+    state = timer_step(state, 100. + EXIT_READY_S).state
+    assert state.seven_exit_phase == 'committed' and state.seven_exit_step == 7
     assert next_deadline(state) is None
     assert timer_step(state, 150.).state == state
     held = edge(state, 'ButtonLongHeld', 150.)
     assert held.status != 'exit_requested' and 7 in held.state.held
     result = edge(held.state, 'ButtonReleased', 151.)
-    assert result.status == 'exit_requested' and 7 not in result.state.held
+    assert result.status == 'released' and 7 not in result.state.held
 
 
 @pytest.mark.parametrize('started',[.1,10.01,100.3,1000000.25])
@@ -69,7 +69,7 @@ def test_progress_at_fractional_clock_boundaries_never_reschedules_the_same_tick
         deadlines.append(due)
         state = timer_step(state,due).state
         assert state.seven_exit_step == step
-    assert state.seven_exit_phase == 'ready' and deadlines[-1] == began + 5.
+    assert state.seven_exit_phase == 'committed' and deadlines[-1] == began + EXIT_READY_S
 
 
 @pytest.mark.parametrize('duration', [.3, 2., 6.])
@@ -117,8 +117,8 @@ def test_current_repeat_pool_keeps_age_choices_and_short_seven_separate_from_exi
     assert duplicate.status == 'released' and duplicate.state.answer_index == expected_index
     held = edge(state, 'ButtonPressed', 101.).state
     ready = timer_step(held, 106.).state
-    assert ready.seven_exit_phase == 'ready' and ready.answer_index == 0
-    assert edge(ready, 'ButtonReleased', 107.).status == 'exit_requested'
+    assert ready.seven_exit_phase == 'committed' and ready.answer_index == 0
+    assert edge(ready, 'ButtonReleased', 107.).status == 'released'
 
 
 def test_release_without_down_or_after_cancellation_cannot_exit():
@@ -138,52 +138,29 @@ async def test_actual_app_timer_fills_real_channels_and_latches_owned_ready_once
     from test_contextual_game_flow import Harness
     h = Harness(band='6-7')
     try:
-        await h.offer('quiz'); await h.done(); await h.key(1); await h.done()
-        sid = h.state.session_id
-        original_prompt = dict(h.app._active_audio[sid])
-        await h.done()
-        before = h.state.game_engine_state
-        started = h.clock
-        assert (await h.send('ButtonPressed', {'button_id':7}))['reason'] == 'game_exit_pending'
-        idle_deadline = h.app._engagement_owners[sid]['deadline']
-        scopes = []
+        await h.launch('quiz')
+        sid=h.state.session_id
+        before=h.state.game_engine_state
+        await h.send('ButtonPressed',{'button_id':7})
+        scopes=[]
+        started=h.clock
         for step in range(1,8):
-            scope = h.app._game_timer_scopes[sid]
-            scopes.append(scope)
-            h.clock = scope[-1]
-            result = (await h.app.flush_game_timers())[0]
-            assert result['reason'] == ('game_exit_ready' if step == 7 else 'game_exit_progress')
-            if step == 1:
-                assert h.state.game_audio_stage == 'idle' and h.app._game_voice_scope(sid) is None
-            lit = {int(element) for element,value in h.app.led.output.snapshot().items() if value}
-            assert lit == set(FILL_ORDER[:step])
-            assert h.state.game_engine_state.seven_exit_step == step
-        assert h.clock == started + 5.
-        assert sid not in h.app._game_timer_scopes
-        assert h.state.active_audio_id == 'PHRASE_036'
-        lease = dict(h.app._active_audio[sid])
-        frame = dict(h.app.led.output.snapshot())
-        for late in ['AudioCompleted','AudioFailed']:
-            await h.send(late,{**original_prompt,'response_id':original_prompt['content_id']})
-            h.app._game_audio_started(sid,original_prompt['playback_id'],original_prompt['playback_lease'],original_prompt['generation'])
-            assert h.app._active_audio[sid] == lease and h.app.led.output.snapshot() == frame
-        h.clock += 40
-        assert await h.app.flush_game_timers() == []
-        await h.send('ButtonLongHeld', {'button_id':7,'duration_ms':45000})
-        assert h.state.mode == 'game_active' and h.app._active_audio[sid] == lease
-        await h.send(terminal,{**lease,'response_id':lease['content_id'],'error_code':'browser_phrase_playback_failed'})
-        assert h.app._engagement_owners[sid]['deadline'] == idle_deadline, 'progress and owned ready speech are not user activity'
-        assert h.state.game_engine_state.seven_exit_phase == 'ready'
-        assert h.state.game_audio_stage == 'idle' and h.app._game_voice_scope(sid) is None
-        assert sid not in h.app._active_audio and not h.app._game_prompt_cues
-        assert {int(k) for k,v in h.app.led.output.snapshot().items() if v} == set(FILL_ORDER)
-        assert (await h.send('ButtonReleased', {'button_id':7}))['reason'] == 'game_exited_by_long_button'
-        assert h.state.mode == 'bear_dialogue' and h.state.game_engine_state is None
-        assert h.state.game_progress.get('quiz',0) == before.level
-        for scope in scopes:
-            assert await h.app._fire_game_timer(sid,scope) is None
-    finally:
-        await h.close()
+            scope=h.app._game_timer_scopes[sid];scopes.append(scope);h.clock=scope[-1]
+            result=(await h.app.flush_game_timers())[0]
+            assert result['reason']==('game_exited_by_long_button' if step==7 else 'game_exit_progress')
+            if step<7:
+                assert h.state.game_engine_state.seven_exit_step==step
+                assert {int(k) for k,v in h.app.led.output.snapshot().items() if v}==set(FILL_ORDER[:step])
+        assert h.clock==started+EXIT_READY_S
+        assert h.state.mode=='bear_dialogue' and h.state.game_engine_state is None
+        assert h.state.game_progress.get('quiz',0)==before.level
+        lease=dict(h.app._active_audio[sid])
+        await h.send('ButtonLongHeld',{'button_id':7,'duration_ms':45000})
+        await h.send('ButtonReleased',{'button_id':7,'cancelled':True})
+        assert h.state.mode=='bear_dialogue' and h.app._active_audio[sid]==lease
+        await h.send(terminal,{**lease,'response_id':lease['content_id']})
+        for scope in scopes: assert await h.app._fire_game_timer(sid,scope) is None
+    finally: await h.close()
 
 
 @pytest.mark.asyncio
@@ -204,7 +181,7 @@ async def test_clinical_voice_game_hangup_revokes_pending_or_ready_exit(hangup):
         owner=dict(app._active_audio['clinical-hold'])
         return await send('AudioCompleted',payload={**owner,'response_id':owner['content_id']})
     try:
-        for kind,button in [('ButtonPressed',1),('ButtonReleased',1),('ButtonPressed',2),('ButtonReleased',2)]:
+        for kind,button in [('ButtonPressed',1),('ButtonReleased',1),('ButtonPressed',6),('ButtonReleased',6)]:
             await send(kind,button)
         state = app.canonical_runtime.sessions['clinical-hold']
         assert state.mode == 'game_menu' and state.pending_game_id is None
@@ -221,10 +198,10 @@ async def test_clinical_voice_game_hangup_revokes_pending_or_ready_exit(hangup):
         assert state.game_engine_state.phase == 'playing' and state.game_return_mode == 'game_menu'
         await send('ButtonPressed',7)
         scope = app._game_timer_scopes['clinical-hold']
-        clock[0] += 6.
+        clock[0] += EXIT_READY_S - .01
         if hangup:
             await app.flush_game_timers()
-            assert state.active_audio_id == 'PHRASE_036'
+            assert state.active_audio_id is None
         assert (await send('HandsetPlaced'))['reason'] == 'handset_down'
         # Inspect the current canonical owner, not an object rolled back by authorization.
         state = app.canonical_runtime.sessions['clinical-hold']
@@ -277,7 +254,7 @@ async def test_actual_release_after_ready_threshold_does_not_need_a_timer_tick(c
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('ready',[False,True])
+@pytest.mark.parametrize('ready',[False])
 async def test_abort_restores_current_question_and_rejects_old_audio_and_timer_callbacks(ready):
     from test_contextual_game_flow import Harness
     h = Harness(band='6-7')
@@ -375,9 +352,9 @@ async def test_actual_boundary_disarms_gesture_and_late_callbacks(boundary):
         sid = h.state.session_id
         await h.send('ButtonPressed', {'button_id':7})
         scope = h.app._game_timer_scopes[sid]
-        h.clock += 5.
+        old = dict(h.app._active_audio[sid]) if sid in h.app._active_audio else None
+        h.clock += EXIT_READY_S - .01
         await h.app.flush_game_timers()
-        old = dict(h.app._active_audio[sid])
         if boundary in {'help','voice_exit'}:
             await h.send('SpeechReceived', text='Позови взрослого' if boundary=='help' else 'Не хочу играть')
         else:
@@ -387,7 +364,8 @@ async def test_actual_boundary_disarms_gesture_and_late_callbacks(boundary):
         assert state is None or state.game_engine_state is None or state.game_engine_state.seven_exit_phase == 'idle'
         assert sid not in h.app._game_timer_scopes
         assert await h.app._fire_game_timer(sid,scope) is None
-        await h.send('AudioCompleted', {**old,'response_id':old['content_id']})
+        if old:
+            await h.send('AudioCompleted', {**old,'response_id':old['content_id']})
         assert h.app.led.output.snapshot() == frame
     finally:
         await h.close()

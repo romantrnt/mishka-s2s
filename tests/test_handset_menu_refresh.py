@@ -51,18 +51,23 @@ async def test_pickup_without_selection_relights_the_current_chooser_and_hangup_
         before = [(item["slot"], item["id"]) for item in h.state.scene_menu_descriptor["items"]]
         scene_generation, game_seed = h.state.scene_menu_generation, h.state.game_entry_seed
         if root_button == 1:
-            assert h.state.scene_menu_descriptor["buttons"] == [1, 3, 7]
+            assert h.state.scene_menu_descriptor["buttons"] == [1, 2, 3, 4, 5, 7]
         else:
             assert h.app.led.exhibition_effects.breathing_phase == "handset_required"
         # Reproduce pickup while the down-handset invitation digits are faded.
         await h.harness.advance(.8)
-        assert actual_lit(h) == (chooser_lights([1, 3, 7]) if root_button == 1
+        assert actual_lit(h) == (chooser_lights([1, 2, 3, 4, 5, 7]) if root_button == 1
                                   else {BUTTON_DIGIT_ELEMENTS[7][1]})
         batches_before = len(h.app.led.output.batches)
         result = await h.simulator.action({"action": "handset", "state": "up"})
         assert h.state.mode == mode and h.state.audio_open and not h.state.silent_mode
         assert (h.state.session_id, h.state.identity_request_id, h.state.profile_status) == visit
-        assert [(item["slot"], item["id"]) for item in h.state.scene_menu_descriptor["items"]] == before
+        after = [(item["slot"], item["id"]) for item in h.state.scene_menu_descriptor["items"]]
+        if root_button == 1:
+            assert [item[1] for item in before] == ['free_lights','catch_light','repeat_pattern','find_pair','press_together']
+            assert [item[1] for item in after] == ['free_lights','quiz','repeat_pattern','odd_one_out','word_game']
+        else:
+            assert after == before
         assert h.state.scene_menu_descriptor["buttons"] == up_buttons
         assert (h.state.scene_menu_generation, h.state.game_entry_seed) == (scene_generation, game_seed)
         assert h.stand.panel_snapshot()["session"]["enabled_buttons"] == up_buttons

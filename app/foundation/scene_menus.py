@@ -42,7 +42,7 @@ class SceneMenuMixin:
             for item in state.personal_story_selection]
 
     def _menu_page(self, state):
-        from .canonical_contract import IMMERSIVE_GAME_SPECS
+        from .canonical_contract import IMMERSIVE_GAME_SPECS, ONHOOK_GAME_SPECS
         story_items = None
         if state.mode == 'personal_story_theme':
             from .demo_story_catalog import select_stories
@@ -52,7 +52,7 @@ class SceneMenuMixin:
             story_items = tuple((item['id'], item['title']) for item in state.personal_story_selection)
         page = build_menu_page(state.mode, state.age_band,
             state.scene_menu_pages.get(state.mode, 0), stories=self.stories,
-            game_specs=IMMERSIVE_GAME_SPECS,
+            game_specs=ONHOOK_GAME_SPECS if state.handset == "down" else IMMERSIVE_GAME_SPECS,
             personal_story_available=getattr(self,'personal_story_capable',False),
             personal_story_items=story_items,
             day_items=getattr(self,'day_menu_items',lambda sid:(('date','Дата'),))(state.session_id))

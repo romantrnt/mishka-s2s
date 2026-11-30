@@ -764,17 +764,13 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
         if phase == "output":
             if state.active_audio_id != "NAME_CONFIRMATION" or not state.pending_name:
                 return None
-            buttons, fill = (5, 7), 7
-        else:
-            if state.active_audio_id or "speech" not in state.expected_inputs:
-                return None
-            buttons = tuple(button for button in (1, 5, 7) if f"button_{button}" in state.expected_inputs)
-            fill = 1 if 1 in buttons else 7
+        elif state.active_audio_id or "speech" not in state.expected_inputs:
+            return None
         breathing = getattr(self.led, "start_breathing", None)
         if not callable(breathing):
             return None
-        lighting = dict(breathing(now=self.monotonic_now(), elements=(BUTTON_FILL_ELEMENTS[fill],),
-            base_elements=tuple(BUTTON_DIGIT_ELEMENTS[button][1] for button in buttons), phase=phase))
+        lighting = dict(breathing(now=self.monotonic_now(), elements=DIALOGUE_FILL_ELEMENTS,
+            base_elements=(), phase=phase, preserve_current=True))
         advance = getattr(self.led, "advance_effects", None)
         if callable(advance):
             advance(self.monotonic_now(), force=True)
@@ -2814,7 +2810,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     pattern = str(effect.get("pattern") or "")
                     wave_groups = None
                     if pattern == "age_digits_wave" and callable(start_age_wave):
-                        lighting = start_age_wave(now=accepted_monotonic)
+                        lighting = start_age_wave(now=accepted_monotonic,
+                            **({"preserve_current": True} if effect.get("preserve_current") else {}))
                     elif pattern == "age_digits_wave":
                         wave_groups = EXHIBITION_DIGIT_WAVE_GROUPS
                         lighting = start_wave(now=accepted_monotonic, groups=wave_groups, hold_on_complete=True)
@@ -3232,7 +3229,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     candidate = state_owner.pending_name
                     if not candidate or state_owner.mode != "exhibition_name_capture":
                         return stale_result()
-                    prompt_text = f"Я верно услышал: {candidate}? Скажи да или нажми один, поправь меня или пропусти — семь."
+                    prompt_text = f"Я верно услышал: {candidate}? Скажи да или поправь меня. Чтобы пропустить имя, нажми любую кнопку."
                 elif effect["content_id"] == "NAME_ANSWER":
                     name_allowed = (not self.optional_identity or self._identity_scope_live(event.session_id, "personalize"))
                     known_name = (state_owner.display_name if (
@@ -3347,6 +3344,13 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                         effect["lighting_effect"] = dict(lighting)
                         effect["resolution"] = "dialogue_entry_" + phase
                         continue
+                if (preset == "NAME_LISTENING" and callable(start_breathing)
+                        and state_owner.mode in {"exhibition_name_question", "exhibition_name_capture"}):
+                    effect["lighting_effect"] = dict(start_breathing(
+                        now=self.monotonic_now(), elements=DIALOGUE_FILL_ELEMENTS,
+                        base_elements=(), phase="listening", preserve_current=True))
+                    effect["resolution"] = "name_listening_lighting"
+                    continue
                 if preset == "LISTENING" and callable(start_breathing):
                     effect["lighting_effect"] = dict(start_breathing(
                         now=self.monotonic_now(), elements=DIALOGUE_FILL_ELEMENTS,

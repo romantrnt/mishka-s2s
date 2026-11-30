@@ -78,7 +78,9 @@ def noun(text, band):
     elif len(initial) == 1 and not initial_name:
         # A spoken initial form outranks unrelated declined entries: ложка/ложок, машина/Машин.
         lemmas = initial
-    elif any(parse.is_known and any(tag in parse.tag for tag in ("Name", "Surn", "Patr", "Geox", "Orgn")) for parse in original):
+    elif any(parse.is_known and any(tag in parse.tag for tag in ("Name", "Surn", "Patr", "Geox", "Orgn"))
+             and (spelling(parse.normal_form) in lemmas or spelling(parse.normal_form) == spelling(tokens[0]))
+             for parse in original):
         return None, "uncertain"
     if len(lemmas) != 1:
         return None, "uncertain"

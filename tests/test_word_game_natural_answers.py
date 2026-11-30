@@ -99,3 +99,14 @@ async def test_natural_answer_advances_real_application_round_after_a_retry():
         assert len(render.texts) == 4
     finally:
         await h.close()
+
+
+@pytest.mark.parametrize('spoken,lemma', [('машины','машина'),('машиной','машина'),('машине','машина'),('теплотрассы','теплотрасса'),('тарелки','тарелка'),('тетради','тетрадь'),('людей','человек'),('детьми','ребёнок'),('зонтами','зонт')])
+def test_inflected_common_nouns_do_not_become_unrelated_surnames(spoken,lemma):
+    from app.foundation.word_game import noun
+    assert noun(spoken,'5-7')==(lemma,None)
+
+@pytest.mark.parametrize('spoken',['Роман','Романа','Роза','розы','Вера','Лилия','лилии','Москва','Москвы','кот или слон','не кот'])
+def test_names_and_multiple_answers_still_require_clarification(spoken):
+    from app.foundation.word_game import noun
+    assert noun(spoken,'5-7')[0] is None

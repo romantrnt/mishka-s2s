@@ -97,16 +97,17 @@ async def test_selected_voice_activity_starts_once_after_lift(tmp_path, button, 
  finally:await h.close()
 
 @pytest.mark.asyncio
-async def test_game_menu_down_remains_unchanged_and_does_not_ring_for_blocked_games(tmp_path):
+async def test_game_menu_down_starts_the_three_silent_games_without_ringing(tmp_path):
  h=PanelStand(tmp_path)
  try:
-  await h.control('start');await h.key(1)
-  assert h.state.scene_menu_descriptor['buttons']==[1,3,7]
-  for button in (2,4,5):
-   await h.stand.inject('button',{'button_id':button,'state':'pressed'})
-   await h.stand.inject('button_released',{'button_id':button,'state':'released'})
-   assert h.state.mode=='game_menu' and not h.app._active_audio
+  for button,game in [(2,'catch_light'),(4,'find_pair'),(5,'press_together')]:
+   await h.control('start');await h.key(1)
+   assert h.state.scene_menu_descriptor['buttons']==[1,2,3,4,5,7]
+   await h.key(button)
+   assert h.state.mode=='game_active' and h.state.active_game_id==game and not h.app._active_audio
+   await h.control('end')
  finally:await h.close()
+
 
 
 def test_invitation_frame_only_fades_digits_and_keeps_back_steady_then_cancels():

@@ -242,7 +242,7 @@ def test_timer_boundary_races_and_audio_failure_are_terminal() -> None:
         clock[0] = 5.0
         due = await app.flush_welcome_timers()
         assert len(due) == 1
-        assert [call[0] for call in calls] == ["RINGTONE", "PHRASE_001"]
+        assert [call[0] for call in calls] == ["WELCOME_RING", "PHRASE_001"]
         assert due[0]["outputs"][0]["type"] == "welcome_ring_stop"
         speech = [effect for effect in due[0]["outputs"] if effect.get("type") == "speak"]
         assert len(speech) == 1 and speech[0]["phrase_id"] == "PHRASE_001"
