@@ -226,7 +226,13 @@ function mountPhone() {
     $('phone-sound').textContent=enabling?'Включаем звук…':quiet?'Включить звук сеанса':media.audioReady?'Звук включён':'Включить звук';
     $('phone-sound').disabled=enabling||Boolean(sessionPending)||(quiet&&!bridge.sessionActionIsCurrent(sessionScope('enable_audio')));
     $('phone-sound').setAttribute('aria-pressed',String(media.audioReady&&!quiet));
-    if(quiet)$('phone-media-status').textContent='Тихий режим. Можно пользоваться кнопками. Для озвучивания нажми «Включить звук»; микрофон не нужен.';
+    if(quiet)$('phone-media-status').textContent=state?.canonical_state?.handset==='down'
+      ? state.canonical_state.mode==='awaiting_handset'
+        ? 'Подними трубку — начнётся выбранное занятие. Семь — отмена.'
+        : ['fixed_story_menu','personal_story_theme','schedule_weather'].includes(state.canonical_state.mode)
+          ? 'Выбери занятие кнопкой. Трубка позвонит; подними её, чтобы начать. Семь — назад.'
+          : 'Тихий режим. Можно пользоваться кнопками. Для звука подними трубку.'
+      : 'Тихий режим. Можно пользоваться кнопками. Для озвучивания нажми «Включить звук сеанса»; микрофон не нужен.';
     renderInstruction(media);
     if(state)bridge.updateGuide(state);
   }

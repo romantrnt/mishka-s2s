@@ -346,7 +346,7 @@ class RecordedPhraseResolver:
     def diagnose(self, phrase_id: str, content_hash: str = "") -> dict[str, Any]:
         return self.manifest.diagnose(phrase_id, content_hash)
 
-SCHEDULE_GUEST_TEXT = 'Твоё расписание: приложи браслет, чтобы я узнал твою карточку.'
+SCHEDULE_GUEST_TEXT = 'Твоё расписание: сначала приложи браслет.'
 SCHEDULE_MISSING_TEXT = 'Твоё расписание: точного плана на сегодня у меня пока нет.'
 
 class TypedInfoRenderer:

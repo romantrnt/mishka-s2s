@@ -64,7 +64,7 @@ async def test_missing_dated_schedule_and_unconfigured_weather_remain_unavailabl
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("profile,expected", [
-    (None, "Твоё расписание: приложи браслет, чтобы я узнал твою карточку."),
+    (None, "Твоё расписание: сначала приложи браслет."),
     ({}, "Твоё расписание: точного плана на сегодня у меня пока нет."),
     ({"card_doctor_names": ["Синтетический врач"], "card_doctors_source": "data14.v1",
       "card_visit_date": "2026-11-30"}, "Твоё расписание: точного плана на сегодня у меня пока нет."),

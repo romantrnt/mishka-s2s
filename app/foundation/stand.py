@@ -1057,11 +1057,31 @@ class HardwareIntegrationStand:
         import copy
         admitted = copy.deepcopy(scene(state))
         consumed = False
+        initial_replaced = False
         def current():
-            return consumed or (self.application.canonical_runtime.sessions.get(sid) is state
+            nonlocal initial_replaced
+            if state is None and self.application.canonical_runtime.sessions.get(sid) is not None:
+                initial_replaced = True
+            return consumed or (not initial_replaced and self.application.canonical_runtime.sessions.get(sid) is state
                 and self.application._session_epochs.get(sid, 0) == epoch and scene(state) == admitted)
         def admit():
-            nonlocal consumed
+            nonlocal consumed, state, admitted
+            candidate = self.application.canonical_runtime.sessions.get(sid)
+            # handle() materializes idle synchronously before tracking this first UART edge.
+            # Only admission may bind it; a replacement already seen by the queue stays stale.
+            if (state is None and not initial_replaced and candidate is not None
+                    and self.application._session_epochs.get(sid, 0) == epoch
+                    and candidate.mode == candidate.substate == "idle" and candidate.state_version == 0
+                    and scene(candidate) == ("idle", 0, 0, {}, None, None)
+                    and candidate.handset == "down" and candidate.profile_status == "anonymous"
+                    and candidate.profile_ref is None and candidate.identity_request_id is None
+                    and candidate.active_audio_id is None and candidate.playback_lease is None
+                    and not candidate.accepted_buttons_down and not hasattr(candidate, '_button_gesture_owners')
+                    and set(candidate.last_sequence_by_source) == {"uart_pty"}):
+                state = candidate
+                admitted = copy.deepcopy(scene(candidate))
+            if state is None:
+                return False
             if not current():
                 return False
             consumed = True  # Canonical accepted this edge; its own transition may now change the scene.

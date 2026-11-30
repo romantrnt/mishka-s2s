@@ -280,7 +280,7 @@ async def test_day_schedule_selection_requires_live_grant_for_facts_even_with_a_
             assert text == "Твоё расписание: сегодня в 12:15 — Синтетическая встреча."
         else:
             assert lease["_schedule_public"] is True
-            assert text == ("Твоё расписание: приложи браслет, чтобы я узнал твою карточку." if not authorized
+            assert text == ("Твоё расписание: сначала приложи браслет." if not authorized
                             else "Твоё расписание: точного плана на сегодня у меня пока нет.")
             assert "Синтетическая встреча" not in text
         assert "PRIVATE_VISITOR" not in text

@@ -336,6 +336,10 @@ class OwnedSpeechMixin:
                         or text != engine.normalizer.normalize(CATALOGUE_CLARIFY_TEXT)):
                     return None
                 validation = await engine.response_validator.validate_trusted(text)
+            elif effect.get('content_id') == 'TYPED_SCHEDULE' and effect.get('_schedule_public'):
+                # Only the two exact application literals admitted above. No
+                # profile facts or model prose may use this public instruction.
+                validation = await engine.response_validator.validate_trusted(text)
             elif effect.get('content_id') == 'TYPED_CARD_DOCTORS':
                 # This exact application template contains private source names.
                 # Validate its current atomic DTO and rendering receipt locally;
