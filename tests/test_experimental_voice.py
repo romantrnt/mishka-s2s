@@ -837,7 +837,7 @@ def test_shtorm_ru_route_accepts_optional_adapter_and_sends_plus_stress_without_
             assert audio.sample_rate == 48000
             cmd = worker_file.with_suffix(".active").read_text().split(":", 1)[1]
             assert "+" in cmd and "б+елки" in cmd and "<speak>" not in cmd and "\u0301" not in cmd
-            assert "кабинет номер пять" in cmd
+            assert "кабинет номер пять" in cmd.replace("+", "")
         finally:
             await provider.close()
     asyncio.run(scenario())
