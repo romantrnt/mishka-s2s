@@ -564,6 +564,29 @@ class ExhibitionLightingEngine:
         self._wave_final_commands = tuple(next_commands) if next_commands else None
         return self.snapshot()
 
+    def start_game_retry_blink(
+        self,
+        wrong_button: int | None = None,
+        *,
+        next_commands: tuple[LightingCommand, ...] = (),
+        now: float | None = None,
+    ) -> dict[str, object]:
+        """Flash a wrong button press briefly, then restore active target buttons."""
+        elements = BUTTON_WAVE_ELEMENTS.get(int(wrong_button), ()) if wrong_button in BUTTON_WAVE_ELEMENTS else ()
+        if not elements:
+            elements = tuple(BUTTON_FILL_ELEMENTS.values())
+        groups = (elements, (), elements, ())
+        self.start_wave(
+            now=now,
+            groups=groups,
+            hold_on_complete=False,
+            stage_duration_ms=90,
+            preserve_current=False,
+        )
+        self.wave_phase = "game_retry"
+        self._wave_final_commands = tuple(next_commands) if next_commands else None
+        return self.snapshot()
+
     def start_profile_ready(self, *, now: float | None = None) -> dict[str, object]:
         """Own the acknowledgement wave and continuous breathing as one effect.
 

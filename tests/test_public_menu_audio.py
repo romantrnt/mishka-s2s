@@ -279,6 +279,7 @@ async def test_five_section_warmup_uses_no_session_then_first_actual_entry_needs
         assert not h.app.canonical_runtime.sessions and not h.app._active_audio
         h.app.canonical_runtime.sessions[h.sid] = state
         state.mode, state.active_audio_id, state.playback_lease = 'root_menu', None, None
+        state.scene_menu_seen = ['game_menu']
         h.app.audio.private_pcm_supported = True
         h.app.audio.play_pcm_owned = play
         voice.synthesize = forbidden

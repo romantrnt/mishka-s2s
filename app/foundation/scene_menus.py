@@ -106,7 +106,8 @@ class SceneMenuMixin:
             state.state_version += 1
             state.scene_menu_refresh_required = reason not in {'panel_handset_lifted', 'voice_open_activity', 'typed_menu_after_handset'}
             state.scene_menu_phase = 'ready'
-            if state.mode in state.scene_menu_seen:
+            if (state.mode in state.scene_menu_seen
+                    and reason not in {'panel_handset_lifted', 'voice_open_activity', 'typed_menu_after_handset'}):
                 state.scene_menu_seen.remove(state.mode)
             effects = [e for e in effects if e.get('type') not in
                        {'narrate_scene_menu', 'typed_info_request', 'speak', 'capture_open'}]
@@ -130,9 +131,11 @@ class SceneMenuMixin:
                     'play_private_welcome', 'typed_info_request', 'play_personal_story', 'narrate_scene_menu',
                     'game_prompt', 'dialogue_prompt'} for e in effects)
                 and (entering or changed or reason in {'voice_open_activity','typed_menu_after_handset','scene_menu_page','scene_menu_refresh','personal_story_failure_finished','panel_audio_enabled','panel_handset_lifted'})):
-            narrate = (changed and reason not in {'panel_handset_lifted', 'voice_open_activity', 'typed_menu_after_handset'}) or reason in {'scene_menu_page', 'scene_menu_refresh'}
-            if narrate and state.mode not in state.scene_menu_seen:
-                state.scene_menu_seen.append(state.mode)
+            narrate = (
+                (entering and state.mode not in state.scene_menu_seen)
+                or (changed and reason not in {'panel_handset_lifted', 'voice_open_activity', 'typed_menu_after_handset'})
+                or reason in {'scene_menu_page', 'scene_menu_refresh'}
+            )
             state.scene_menu_phase = 'narrating' if narrate else 'orienting'
             effects.extend([{'type':'capture_open' if state.mode in {'game_menu','fixed_story_menu'} else 'capture_close'},
                 {'type':'narrate_scene_menu', 'content_id':SCENE_AUDIO[state.mode], 'scene':state.mode}
@@ -227,7 +230,9 @@ class SceneMenuMixin:
                 'game_menu_invitation_finished',clear_audio=True)
         if state.scene_menu_phase=='narrating':
             state.scene_menu_refresh_required=False
-        if state.scene_menu_phase=='narrating' and state.mode not in state.scene_menu_answers:
+            if state.mode not in state.scene_menu_seen:
+                state.scene_menu_seen.append(state.mode)
+        if state.scene_menu_phase=='narrating' and state.scene_menu_answers.get(state.mode) not in {'yes', 'no', 'silence'}:
             state.scene_menu_phase='repeat_prompt'
             return self._decision(state,[{'type':'speak','phrase_id':'PHRASE_009'}],'scene_menu_repeat_question')
         if state.scene_menu_phase=='repeat_prompt':
@@ -236,6 +241,17 @@ class SceneMenuMixin:
         state.scene_menu_phase='ready'
         return self._decision(state,[{'type':'capture_open'}] if state.mode=='game_menu' else [],
                               'scene_menu_finished',clear_audio=True)
+
+    def _scene_menu_repeat_silence(self, state):
+        if state.mode not in SCENE_AUDIO or state.scene_menu_phase != 'repeat_listen':
+            return None
+        state.scene_menu_answers[state.mode] = 'silence'
+        state.scene_menu_phase = 'ready'
+        state.state_version += 1
+        effects = ([{'type': 'capture_open'}]
+                   if state.audio_open and state.mode in {'game_menu', 'fixed_story_menu', 'personal_story_theme', 'schedule_weather'}
+                   else [{'type': 'capture_close'}])
+        return self._decision(state, effects, 'scene_menu_repeat_silence', clear_audio=True)
 
     def _scene_menu_answer(self,state,intent,text,verified,admitted_descriptor=None):
         if state.mode not in SCENE_AUDIO:return None

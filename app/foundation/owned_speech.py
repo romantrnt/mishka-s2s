@@ -7,7 +7,7 @@ from .private_welcome import valid_pcm
 from .scene_menus import MENU_PCM_MODES, SECTION_PCM_MODES, CATALOGUE_CLARIFY, CATALOGUE_CLARIFY_TEXT
 
 TYPED_AUDIO_IDS = frozenset({'TYPED_MENU','TYPED_SCHEDULE','TYPED_DATE','TYPED_WEATHER','TYPED_WHAT_NEXT','TYPED_WHERE_NOW', 'TYPED_CARD_DOCTORS',
-    'DIALOGUE_INTRO', 'DIALOGUE_OFFER', 'DIALOGUE_RETURN', 'DIALOGUE_FINISH', 'DIALOGUE_RECOVERY', 'NAME_BUTTON_HINT', 'NAME_CONFIRMATION', 'NAME_ANSWER', 'AGE_ACCEPTED', 'AGE_CLARIFY', 'STT_BUSY', 'ACTIVITY_UNAVAILABLE', 'INITIATIVE_OFFER', CATALOGUE_CLARIFY}) | frozenset(SECTION_PCM_MODES)
+    'DIALOGUE_INTRO', 'DIALOGUE_OFFER', 'DIALOGUE_RETURN', 'DIALOGUE_FINISH', 'DIALOGUE_RECOVERY', 'NAME_BUTTON_HINT', 'NAME_CONFIRMATION', 'NAME_ANSWER', 'AGE_ACCEPTED', 'AGE_CLARIFY', 'STT_BUSY', 'ACTIVITY_UNAVAILABLE', 'INITIATIVE_OFFER', 'GAME_PRAISE', CATALOGUE_CLARIFY}) | frozenset(SECTION_PCM_MODES)
 PRIVATE_TYPED_AUDIO_IDS = frozenset({'TYPED_SCHEDULE','TYPED_WHAT_NEXT','TYPED_WHERE_NOW', 'TYPED_CARD_DOCTORS'})
 MENU_AUDIO_IDS = frozenset(MENU_PCM_MODES)
 _PUBLIC_DIALOGUE_INTRO = 'Давай поговорим. Чтобы вернуться в меню, нажми семь.'
@@ -334,6 +334,11 @@ class OwnedSpeechMixin:
                         or state.active_audio_id != CATALOGUE_CLARIFY or not state.playback_lease
                         or effect.get('playback_lease') != state.playback_lease
                         or text != engine.normalizer.normalize(CATALOGUE_CLARIFY_TEXT)):
+                    return None
+                validation = await engine.response_validator.validate_trusted(text)
+            elif effect.get('content_id') == 'GAME_PRAISE':
+                from .canonical_contract import PRAISE_PHRASES
+                if text not in PRAISE_PHRASES:
                     return None
                 validation = await engine.response_validator.validate_trusted(text)
             elif effect.get('content_id') == 'TYPED_SCHEDULE' and effect.get('_schedule_public'):

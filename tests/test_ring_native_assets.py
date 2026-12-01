@@ -46,7 +46,7 @@ async def test_new_ring_assets_use_mono_native_port_and_retire_exact_lease(tmp_p
 @pytest.mark.asyncio
 @pytest.mark.parametrize('scene,expected_after', [
     ('menu_ready', 'SECTION_ROOT'),
-    ('game_menu', 'SECTION_GAME'),
+    ('game_menu', 'MENU_GAME'),
     ('game_active', None),
 ])
 async def test_active_silent_handset_lift_plays_single_welcome_ring_without_onboarding(tmp_path, scene, expected_after):

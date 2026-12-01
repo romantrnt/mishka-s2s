@@ -24,6 +24,9 @@ _DIGIT_LABELS = {1:"Один", 2:"Два", 3:"Три", 4:"Четыре", 5:"Пя
 _ORDINAL_LABELS = {1:"Первый", 2:"Второй", 3:"Третий", 4:"Четвёртый", 5:"Пятый", 6:"Шестой", 7:"Седьмой"}
 _NUMERIC_WORDS = {"один": 1, "одно": 1, "одна": 1, "два": 2, "две": 2, "три": 3, "четыре": 4, "пять": 5, "шесть": 6, "семь": 7}
 STATIC_GAME_PHRASES = (
+    "Молодец!",
+    "Получилось!",
+    "Верно!",
     "Нажимай нужный цвет или цифру. Чтобы выйти, подержи семь.",
     "Нажми свой ответ.",
     "Что из этого лишнее?",
@@ -79,7 +82,9 @@ class GamePresentationMixin:
         rules_intro = str(effect.get("rules_intro") or "").strip()
         segments = []
         if effect.get("feedback_phrase_id"):
-            segments.append((str(effect.get("feedback_text") or "Получилось!"), (), effect["feedback_phrase_id"]))
+            fb_id = effect["feedback_phrase_id"]
+            segments.append((str(effect.get("feedback_text") or "Получилось!"), (),
+                             None if fb_id == "GAME_PRAISE" else fb_id))
         if rules_intro:
             segments.append((rules_intro, (), None))
         if prompt:

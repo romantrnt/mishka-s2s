@@ -210,6 +210,9 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
         self._welcome_timer_sequences: dict[str, int] = {}
         self._menu_tutorial_tasks: dict[str, asyncio.Task[Any]] = {}
         self._menu_tutorial_sequences: dict[str, int] = {}
+        self._menu_repeat_tasks: dict[str, asyncio.Task[Any]] = {}
+        self._menu_repeat_deadlines: dict[str, tuple[tuple, float]] = {}
+        self._menu_repeat_sequences: dict[str, int] = {}
         self._lighting_wave_tasks: dict[str, asyncio.Task[Any]] = {}
         self._lighting_wave_sequences: dict[str, int] = {}
         self._last_audio_ack_at: dict[str, float] = {}
@@ -1292,6 +1295,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
         # producer sequences monotonic until a full canonical session reset.
         self._cancel_welcome_timer(session_id)
         self._cancel_menu_tutorial(session_id)
+        self._cancel_menu_repeat_timer(session_id)
         self._cancel_lighting_wave(session_id)
         self._invalidate_audio_lease(session_id)
         self._last_audio_ack_at.pop(session_id, None)
@@ -1822,6 +1826,73 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
         for session_id, scope in tuple(getattr(self, "_silent_hold_scopes", {}).items()):
             if self.monotonic_now() >= scope[-1]:
                 res = await self._fire_silent_hold_tick(session_id, scope)
+                if res is not None:
+                    results.append(res)
+        return results
+
+    MENU_REPEAT_TIMEOUT_S = 8.0
+
+    def _current_menu_repeat_scope(self, session_id: str) -> tuple | None:
+        state = self.canonical_runtime.sessions.get(session_id) if self.canonical_runtime is not None else None
+        if state is None or not state.audio_open or state.active_audio_id:
+            return None
+        from .scene_menus import SCENE_AUDIO
+        in_scene_repeat = state.mode in SCENE_AUDIO and state.scene_menu_phase == "repeat_listen"
+        in_exhibition_repeat = state.mode == "exhibition_menu_repeat_listen"
+        if not (in_scene_repeat or in_exhibition_repeat):
+            return None
+        return (self._session_epochs.get(session_id, 0), id(state), state.mode, state.state_version)
+
+    def _cancel_menu_repeat_timer(self, session_id: str) -> None:
+        self._menu_repeat_deadlines.pop(session_id, None)
+        task = self._menu_repeat_tasks.pop(session_id, None)
+        if task is not None and task is not asyncio.current_task() and not task.done():
+            task.cancel()
+
+    def _sync_menu_repeat_timer(self, session_id: str) -> None:
+        scope = self._current_menu_repeat_scope(session_id)
+        existing = self._menu_repeat_deadlines.get(session_id)
+        if scope is not None and existing is not None and existing[0] == scope:
+            return
+        self._cancel_menu_repeat_timer(session_id)
+        if scope is None:
+            return
+        deadline = self.monotonic_now() + self.MENU_REPEAT_TIMEOUT_S
+        self._menu_repeat_deadlines[session_id] = (scope, deadline)
+        if not self.background_scheduler:
+            return
+        async def wait() -> None:
+            try:
+                await asyncio.sleep(max(0.0, deadline - self.monotonic_now()))
+                await self._fire_menu_repeat_timer(session_id, scope)
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:
+                logger.error("menu repeat timer failed type=%s", type(exc).__name__)
+            finally:
+                if self._menu_repeat_tasks.get(session_id) is asyncio.current_task():
+                    self._menu_repeat_tasks.pop(session_id, None)
+        self._menu_repeat_tasks[session_id] = asyncio.create_task(wait(), name="mishka-menu-repeat-timer")
+
+    async def _fire_menu_repeat_timer(self, session_id: str, scope: tuple) -> dict[str, Any] | None:
+        if self._current_menu_repeat_scope(session_id) != scope:
+            self._sync_menu_repeat_timer(session_id)
+            return None
+        entry = self._menu_repeat_deadlines.get(session_id)
+        if entry is None or entry[0] != scope or self.monotonic_now() < entry[1]:
+            return None
+        seq = self._menu_repeat_sequences.get(session_id, 0) + 1
+        self._menu_repeat_sequences[session_id] = seq
+        return await self._receive_canonical_event(Event(
+            "TimeoutFired", session_id, seq, self.now(), "canonical_menu_repeat_timer",
+            {"state_version": scope[3]}, f"menu-repeat:{scope[0]}:{scope[3]}:{seq}", self.monotonic_now(),
+        ))
+
+    async def flush_menu_repeat_timers(self) -> list[dict[str, Any]]:
+        results = []
+        for session_id, (scope, deadline) in tuple(self._menu_repeat_deadlines.items()):
+            if self.monotonic_now() >= deadline:
+                res = await self._fire_menu_repeat_timer(session_id, scope)
                 if res is not None:
                     results.append(res)
         return results
@@ -2568,6 +2639,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
 
         self._sync_game_timer(event.session_id)
         self._sync_silent_hold_timer(event.session_id)
+        self._sync_menu_repeat_timer(event.session_id)
         if profile_adopted or public_identity_preserved:
             engagement = self._engagement_owners.get(event.session_id)
             if profile_adopted and previous_state is not None and previous_state.interaction_idle:
@@ -2650,7 +2722,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             if event.event_type in {'ButtonPressed', 'ButtonReleased', 'ButtonHeld', 'ButtonLongHeld'} else lambda: True)
         public_profile_audio = None
         content_id = state_owner.active_audio_id
-        if ((state_owner.mode == 'game_active' and content_id in {'GAME_PROMPT', 'GAME_HINT', 'PHRASE_020'})
+        if ((state_owner.mode == 'game_active' and content_id in {'GAME_PROMPT', 'GAME_HINT', 'GAME_PRAISE', 'PHRASE_020'})
                 or (state_owner.mode in {'root_menu', 'menu_ready', 'game_menu', 'fixed_story_menu', 'personal_story_theme'}
                     and content_id and content_id.startswith(('SECTION_', 'MENU_')))
                 or (state_owner.mode == 'fixed_story_playing' and content_id == state_owner.active_story_id
@@ -3328,6 +3400,17 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                             now=self.monotonic_now(),
                         )
                         effect["resolution"] = "game_success_wave_started"
+                elif effect.get("animation") == "retry":
+                    effects_engine = getattr(self.led, "exhibition_effects", None)
+                    start_retry = getattr(effects_engine, "start_game_retry_blink", None)
+                    if callable(start_retry):
+                        next_cmds = game_light_frame(effect.get("next_buttons", ()), effect.get("display", "colors"))
+                        effect["lighting_effect"] = start_retry(
+                            effect.get("wrong_button"),
+                            next_commands=next_cmds,
+                            now=self.monotonic_now(),
+                        )
+                        effect["resolution"] = "game_retry_blink_started"
             elif kind == "game_exit":
                 self._cancel_game_cues(event.session_id)
                 effect["resolution"] = "game_presentation_released"
@@ -4999,6 +5082,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
         self._welcome_timer_sequences.pop(session_id, None)
         self._cancel_menu_tutorial(session_id)
         self._menu_tutorial_sequences.pop(session_id, None)
+        self._cancel_menu_repeat_timer(session_id)
+        self._menu_repeat_sequences.pop(session_id, None)
         self._cancel_lighting_wave(session_id)
         self._session_epochs[session_id] = self._session_epochs.get(session_id, 0) + 1
         self._session_revisions[session_id] = self._session_revisions.get(session_id, 0) + 1

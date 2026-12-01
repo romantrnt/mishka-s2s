@@ -42,21 +42,18 @@ async def test_actual_menu_short_orientation_explicit_narration_and_reentry():
     h=Harness()
     try:
         await h.button(2)
-        assert h.state.mode=='fixed_story_menu' and h.state.scene_menu_phase=='orienting'
-        assert h.played[-1].response_id=='SECTION_FIXED_STORY'
-        assert h.render.texts==[SECTION_TEXTS['SECTION_FIXED_STORY']]
-        assert 'PHRASE_054' not in str(h.app.last_canonical_effects)
-        await h.release(2)
-        await h.complete()
-        assert h.state.scene_menu_phase=='ready' and h.state.active_audio_id is None
-        assert h.render.texts==[SECTION_TEXTS['SECTION_FIXED_STORY']]
-        await h.narrate()
+        assert h.state.mode=='fixed_story_menu' and h.state.scene_menu_phase=='narrating'
         assert h.played[-1].response_id=='MENU_FIXED_STORY'
         assert h.render.texts[-1]==h.state.scene_menu_descriptor['spoken_text']
-        await h.complete()
-        assert h.state.scene_menu_phase=='ready'
+        assert 'PHRASE_054' not in str(h.app.last_canonical_effects)
+        await h.release(2)
+        await h.complete()  # MENU_FIXED_STORY -> PHRASE_009
+        await h.complete()  # PHRASE_009 -> repeat_listen
+        await h.send('SpeechReceived', text='Нет')
+        assert h.state.scene_menu_phase=='ready' and h.state.active_audio_id is None
         count=h.render.texts.count(h.state.scene_menu_descriptor['spoken_text'])
         await h.button(7);await h.release(7);await h.button(2)
+        assert h.state.scene_menu_phase=='orienting'
         assert h.render.texts[-1]==SECTION_TEXTS['SECTION_FIXED_STORY']
         assert h.render.texts.count(h.state.scene_menu_descriptor['spoken_text'])==count
     finally:await h.close()
@@ -123,11 +120,12 @@ async def test_repeat_yes_reads_once_and_does_not_ask_again():
     h=Harness()
     try:
         await h.button(1)
-        await h.complete()
-        assert h.state.scene_menu_phase=='ready' and h.state.active_audio_id is None
-        await h.narrate()
+        await h.complete()  # MENU_GAME -> PHRASE_009
+        await h.complete()  # PHRASE_009 -> repeat_listen
+        assert h.state.scene_menu_phase=='repeat_listen' and h.state.active_audio_id is None
+        await h.send('SpeechReceived', text='Да')
         assert h.state.scene_menu_answers['game_menu']=='yes'
-        assert h.render.texts.count(h.state.scene_menu_descriptor['spoken_text'])==1
+        assert h.render.texts.count(h.state.scene_menu_descriptor['spoken_text'])==2
         await h.complete()
         assert h.state.scene_menu_phase=='ready' and h.state.active_audio_id is None
     finally:await h.close()
@@ -139,7 +137,7 @@ async def test_onhook_menu_is_silent_until_lift():
         await h.release(2)
         assert not h.played and h.state.scene_menu_seen==[]
         await h.send('HandsetLifted')
-        assert h.played and h.state.scene_menu_phase=='orienting'
+        assert h.played and h.state.scene_menu_phase=='narrating'
     finally:await h.close()
 
 
@@ -149,7 +147,7 @@ async def test_menu_entry_button_repeat_does_not_skip_or_select():
     try:
         await h.button(2)
         await h.button(2)
-        assert h.state.scene_menu_phase=='orienting'
+        assert h.state.scene_menu_phase=='narrating'
         selected=h.state.scene_menu_descriptor['items'][1]['id']
         await h.release(2);await h.button(2)
         assert h.state.mode=='fixed_story_playing' and h.state.active_story_id==selected

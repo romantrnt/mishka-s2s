@@ -17,10 +17,11 @@ async def test_current_root_story_requests_open_the_actual_recorded_chooser(text
     h.state.mode = 'root_menu'
     try:
         await h.send('SpeechReceived', text=text)
-        assert h.state.mode == 'fixed_story_menu' and h.state.active_audio_id == 'SECTION_FIXED_STORY'
-        await h.done()
-        assert h.state.scene_menu_phase == 'ready' and h.state.active_audio_id is None
-        assert h.voice.texts == [SECTION_TEXTS['SECTION_FIXED_STORY']]
+        assert h.state.mode == 'fixed_story_menu' and h.state.active_audio_id == 'MENU_FIXED_STORY'
+        assert h.voice.texts[-1] == h.state.scene_menu_descriptor['spoken_text']
+        await h.done()  # MENU_FIXED_STORY -> PHRASE_009
+        await h.done()  # PHRASE_009 -> repeat_listen
+        assert h.state.scene_menu_phase == 'repeat_listen' and h.state.active_audio_id is None
     finally:
         await h.close()
 
@@ -50,8 +51,8 @@ async def test_child_pcm_punctuated_short_story_command_opens_the_actual_chooser
         h.seq += 1
         result = await h.app.receive_audio_async(h.state.session_id, SPEECH + SILENCE, h.seq)
         assert result['reason'] == 'voice_open_activity'
-        assert h.state.mode == 'fixed_story_menu' and h.state.active_audio_id == 'SECTION_FIXED_STORY'
-        assert h.voice.texts[-1] == SECTION_TEXTS['SECTION_FIXED_STORY'] and not h.model.calls
+        assert h.state.mode == 'fixed_story_menu' and h.state.active_audio_id == 'MENU_FIXED_STORY'
+        assert h.voice.texts[-1] == h.state.scene_menu_descriptor['spoken_text'] and not h.model.calls
     finally:
         await h.close()
 
@@ -103,7 +104,7 @@ async def test_generic_current_game_wish_opens_real_menu_without_a_second_yes():
     h.app.bounded_s2s.activity_request_gate = gate
     try:
         await h.send('SpeechReceived', text='Мишка я хочу сыграть в игру')
-        assert h.state.mode == 'game_menu' and h.state.active_audio_id == 'SECTION_GAME'
+        assert h.state.mode == 'game_menu' and h.state.active_audio_id == 'MENU_GAME'
         assert h.state.pending_game_offer is None and not h.model.calls
         assert len(requests) == 1
     finally:
@@ -191,7 +192,7 @@ async def test_child_pcm_stt_request_opens_the_actual_requested_activity(text, m
         assert h.state.pending_game_offer is None and len(requests) == 1
         assert json.loads(requests[0]['messages'][1]['content'])['utterance'] == text
         assert result['reason'] == ('game_started' if game else 'voice_open_activity')
-        assert h.state.active_audio_id == ('PHRASE_020' if game else 'SECTION_GAME')
+        assert h.state.active_audio_id == ('PHRASE_020' if game else 'MENU_GAME')
         assert len(h.model.calls) == 1
     finally:
         await h.close()

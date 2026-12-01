@@ -37,6 +37,7 @@ GAME_MEMORY_MAX_ROUNDS = 1_000_000
 GAME_MEMORY_RUN_ID = re.compile(r"[0-9a-f]{32}")
 EXHIBITION_WELCOME_DELAY_SECONDS = 5.0
 AGE_BANDS = ("1-3", "3-5", "5-7")
+PRAISE_PHRASES = ("Молодец!", "Получилось!", "Верно!")
 BUTTON_MODES = {
     1: "game_menu", 2: "fixed_story_menu", 3: "personal_story_theme",
     4: "support_intake", 5: "wellbeing_check", 6: "bear_dialogue",
@@ -353,6 +354,7 @@ class CanonicalState:
     game_prompt_audible: bool = False
     game_prompt_retry_count: int = 0
     quiz_rules_spoken: bool = False
+    last_praise_text: str | None = None
     game_attempts: int = 0
     game_hint_stage: int = 0
     game_success_streak: int = 0
@@ -1110,7 +1112,7 @@ def normalize_exhibition_repeat_answer(value: str) -> str | None:
         return None
     if re.search(r"\b(нет|неа|не хочу|не надо|не нужно|не повторяй|достаточно|понятно)\b", text):
         return "no"
-    if re.search(r"\b(да|ага|угу|конечно|хочу|повтори|повторить|ещё раз|еще раз)\b", text):
+    if re.search(r"\b(да|давай|ага|угу|конечно|хочу|повтори|повторить|ещё раз|еще раз)\b", text):
         return "yes"
     return None
 
@@ -1398,6 +1400,7 @@ class CanonicalRuntime(SceneMenuMixin):
         state.game_parameters = {}
         state.game_progress.clear()
         state.quiz_rules_spoken = False
+        state.last_praise_text = None
         state.game_entry_seed = 0
         state.game_audio_stage = "idle"
         state.game_prompt_is_hint = False
@@ -1577,6 +1580,15 @@ class CanonicalRuntime(SceneMenuMixin):
     @staticmethod
     def _dialogue_prompt(content_id: str, text: str) -> dict[str, Any]:
         return {"type": "dialogue_prompt", "content_id": content_id, "text": text}
+
+    @staticmethod
+    def _next_praise(state: CanonicalState) -> str:
+        idx = 0
+        if state.last_praise_text in PRAISE_PHRASES:
+            idx = (PRAISE_PHRASES.index(state.last_praise_text) + 1) % len(PRAISE_PHRASES)
+        phrase = PRAISE_PHRASES[idx]
+        state.last_praise_text = phrase
+        return phrase
 
     def _dialogue_recovery(self, state, reason, *, unclear_input=False):
         if state.active_audio_id in {'PHRASE_104', 'PHRASE_074', 'DIALOGUE_RECOVERY'} and state.playback_lease:
@@ -1851,7 +1863,8 @@ class CanonicalRuntime(SceneMenuMixin):
         return {"type":"game_prompt", "content_id":"GAME_PROMPT", "game_id":engine.game_id,
             "challenge_id":challenge.id if challenge else None, "prompt":prompt,
             "rules_intro": rules_intro,
-            "feedback_phrase_id":feedback_id, "feedback_text":"Получилось!" if feedback_id else None,
+            "feedback_phrase_id": "GAME_PRAISE" if feedback_id else None,
+            "feedback_text": self._next_praise(state) if feedback_id else None,
             "options":[item for item in challenge.options if item[0] in allowed] if challenge else [],
             "is_hint": is_hint,
             "phrase_id":(challenge.phrase_id if challenge else spec.instruction_phrase_id
@@ -2011,6 +2024,24 @@ class CanonicalRuntime(SceneMenuMixin):
             # The next demonstration owns its whole cue duration, including its first frame.
             success_wave = (outcome.status == "progress" and engine.game_id != "free_lights"
                             and outcome.state.phase != "demonstrate")
+            retry_blink = (
+                engine.game_id in {"catch_light", "find_pair", "press_together"}
+                and outcome.state.phase != "demonstrate"
+                and (
+                    outcome.status == "retry"
+                    or (
+                        engine.game_id == "press_together"
+                        and event.event_type == "ButtonPressed"
+                        and outcome.status == "waiting_overlap"
+                        and not set(desired_buttons(outcome.state)).issuperset(outcome.state.held)
+                    )
+                )
+            )
+            noop_release = (
+                event.event_type == "ButtonReleased"
+                and outcome.status in {"released", "ignored", "waiting_overlap"}
+                and desired_buttons(outcome.state) == desired_buttons(engine)
+            )
             if outcome.wave_origin is not None:
                 effects.append({"type":"game_lighting", "animation":"ripple", "origin_button":outcome.wave_origin})
             elif success_wave:
@@ -2022,12 +2053,25 @@ class CanonicalRuntime(SceneMenuMixin):
                     "next_buttons": list(desired_buttons(outcome.state) if engine.game_id in {"catch_light", "find_pair", "press_together"} else game_answer_buttons(outcome.state)),
                     "display": getattr(ch, "display", "digits") if ch else "colors",
                 })
-            elif engine.game_id != 'free_lights':
+            elif retry_blink:
+                effects.append({
+                    "type": "game_lighting",
+                    "animation": "retry",
+                    "wrong_button": button_id,
+                    "next_buttons": list(desired_buttons(outcome.state)),
+                    "display": "colors",
+                })
+            elif engine.game_id != 'free_lights' and not noop_release:
                 effects.append(self._game_lighting(outcome.state))
             if outcome.speech_text and state.audio_open:
                 effects = [{"type":"audio_stop"}, {"type":"capture_close"},
                            *(effects if (success_wave or engine.game_id == 'free_lights') else [self._game_lighting(outcome.state)]),
                            self._game_prompt(state, outcome.speech_text, outcome.feedback_id)]
+            elif (outcome.status == "progress"
+                    and engine.game_id in {"catch_light", "find_pair", "press_together", "repeat_pattern"}
+                    and state.audio_open):
+                effects = [{"type": "audio_stop"}, *effects,
+                           self._dialogue_prompt("GAME_PRAISE", self._next_praise(state))]
             elif outcome.feedback_id and state.audio_open:
                 effects.append({"type":"speak", "phrase_id":outcome.feedback_id})
             return self._decision(state, effects, "game_" + outcome.status)
@@ -2985,6 +3029,22 @@ class CanonicalRuntime(SceneMenuMixin):
                 effects.append({"type": "speak", "phrase_id": outcome.feedback_id})
             return self._decision(state, effects, "game_" + outcome.status)
         if event.event_type == "TimeoutFired":
+            if (event.payload.get("state_version") is not None
+                    and event.payload.get("state_version") != state.state_version):
+                return self._session_action_noop(state, "timeout_stale")
+            if state.scene_menu_phase == "repeat_listen":
+                repeat_silence = self._scene_menu_repeat_silence(state)
+                if repeat_silence is not None:
+                    return repeat_silence
+            if self.exhibition_mode and state.mode == "exhibition_menu_repeat_listen":
+                state.mode, state.substate = "menu_ready", "menu_repeat_defaulted"
+                state.expected_inputs = [f"button_{item}" for item in range(1, 8)] + ["handset_down"]
+                state.state_version += 1
+                return self._decision(state, [
+                    {"type": "capture_close"},
+                    {"type": "menu_tutorial_complete", "buttons": list(state.menu_lit_buttons), "repeat_defaulted": True},
+                    {"type": "lighting_preset", "preset": "ROOT_MENU"},
+                ], "exhibition_menu_repeat_defaulted", clear_audio=True)
             if state.mode == "game_active" and state.substate == "game_exit_confirmation":
                 return self._decision(state, [], "game_exit_confirmation_pending")
             if state.mode == "game_active":
@@ -3395,6 +3455,20 @@ class CanonicalRuntime(SceneMenuMixin):
                         'preset': 'BEAR_DIALOGUE' if state.mode == 'bear_dialogue' else 'SUPPORT'}],
                     'dialogue_recovery_failed' if failed else 'dialogue_recovery_finished',
                     clear_audio=True)
+            if response_id == "GAME_PRAISE":
+                if (state.mode != "game_active" or state.active_audio_id != response_id
+                        or not state.playback_lease
+                        or event.payload.get("playback_lease") != state.playback_lease):
+                    return self._session_action_noop(state, "game_praise_stale")
+                failed = event.event_type == "AudioFailed"
+                state.audio_status = "failed" if failed else "finished"
+                state.state_version += 1
+                effects = [{"type": "capture_open"}] if state.interaction_open else []
+                return self._decision(
+                    state, effects,
+                    "game_praise_failed" if failed else "game_praise_finished",
+                    clear_audio=True,
+                )
             if response_id in {"DIALOGUE_INTRO", "DIALOGUE_OFFER", "DIALOGUE_RETURN", "DIALOGUE_FINISH"}:
                 if (not state.active_audio_id or not event.payload.get("playback_lease")
                         or event.payload["playback_lease"] != state.playback_lease):
@@ -3436,7 +3510,18 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.audio_status = "finished" if event.event_type == "AudioCompleted" else "failed"
                 state.state_version += 1
                 effects: list[dict[str, Any]] = []
-                if state.mode in {"root_menu", "menu_ready", "game_menu", "fixed_story_menu", "personal_story_theme", "schedule_weather"}:
+                if state.mode in {"game_menu", "fixed_story_menu", "personal_story_theme", "schedule_weather"}:
+                    from .scene_menus import SCENE_AUDIO, section_prompt
+                    if state.mode not in state.scene_menu_seen and getattr(self, "menu_voice_capable", False):
+                        state.scene_menu_phase = "narrating"
+                        effects.extend([
+                            {"type": "capture_open" if state.mode in {"game_menu", "fixed_story_menu"} else "capture_close"},
+                            {"type": "narrate_scene_menu", "content_id": SCENE_AUDIO[state.mode], "scene": state.mode},
+                        ])
+                    else:
+                        state.scene_menu_phase = "orienting"
+                        effects.extend([section_prompt(state.mode), {"type": "capture_open"}])
+                elif state.mode in {"root_menu", "menu_ready"}:
                     from .scene_menus import section_prompt
                     effects.extend([section_prompt(state.mode), {"type": "capture_open"}])
                 elif state.mode == "wellbeing_check":
@@ -4482,6 +4567,10 @@ class CanonicalRuntime(SceneMenuMixin):
             if transient_text:
                 state.stt_busy_notified = False
             if intent == "input_retry":
+                if state.scene_menu_phase == "repeat_listen":
+                    repeat_silence = self._scene_menu_repeat_silence(state)
+                    if repeat_silence is not None:
+                        return repeat_silence
                 if is_information_dialogue(state.mode, state.safety_severity):
                     return self._dialogue_recovery(state, 'input_retry', unclear_input=True)
                 if state.mode == "personal_welcome_listen" and state.audio_status == "failed":

@@ -25,24 +25,27 @@ async def test_game_entry_and_reentry_have_one_short_orientation(tmp_path):
             effects = h.app.last_canonical_effects
             await h.release(1)
             assert h.state.mode == 'game_menu'
-            assert h.state.active_audio_id == 'SECTION_GAME'
-            assert h.state.scene_menu_phase == 'orienting'
-            assert h.render.texts[-1] == 'Ты в меню игр.'
             assert not any(effect.get('phrase_id') == 'PHRASE_019' for effect in effects)
             cue = dict(h.app._active_audio[h.sid])
-            await h.complete()
-            assert h.state.scene_menu_phase == 'ready' and h.state.active_audio_id is None
             if visit == 0:
-                await h.narrate()
                 assert h.state.active_audio_id == 'MENU_GAME'
+                assert h.state.scene_menu_phase == 'narrating'
                 page_text = h.state.scene_menu_descriptor['spoken_text']
                 assert h.render.texts[-1] == page_text
+                await h.complete()  # MENU_GAME -> PHRASE_009
                 current = dict(h.app._active_audio[h.sid])
-                assert current['playback_lease'] != cue['playback_lease']
-                await h.send('AudioCompleted', {**cue, 'response_id':cue['content_id']})
+                assert current['content_id'] == 'PHRASE_009'
+                await h.send('AudioCompleted', {**cue, 'response_id': cue['content_id']})
                 assert h.app._active_audio[h.sid] == current
+                await h.complete()  # PHRASE_009 -> repeat_listen
+                await h.send('SpeechReceived', text='Нет')
+                assert h.state.scene_menu_phase == 'ready' and h.state.active_audio_id is None
+            else:
+                assert h.state.active_audio_id == 'SECTION_GAME'
+                assert h.state.scene_menu_phase == 'orienting'
+                assert h.render.texts[-1] == 'Ты в меню игр.'
                 await h.complete()
-            assert h.state.scene_menu_phase == 'ready' and h.state.active_audio_id is None
+                assert h.state.scene_menu_phase == 'ready' and h.state.active_audio_id is None
             await h.button(7)
             await h.release(7)
         assert h.render.texts.count(page_text) == 1
@@ -55,18 +58,18 @@ async def test_story_entry_is_location_only_and_help_advertises_current_choices(
     h = Harness()
     h.app.canonical_runtime.stories = tiny_stories(tmp_path)
     try:
-        await h.button(2)
-        assert h.state.active_audio_id == 'SECTION_FIXED_STORY'
-        assert h.state.scene_menu_descriptor['items']
-        assert h.render.texts == ['Ты в меню сказок.']
-        await h.complete()
-        assert h.state.scene_menu_phase == 'ready' and h.state.active_audio_id is None
-        assert h.render.texts == ['Ты в меню сказок.']
-        await h.narrate()
+        await h.button(2); await h.release(2)
         assert h.state.active_audio_id == 'MENU_FIXED_STORY'
-        assert h.render.texts[-1] == h.state.scene_menu_descriptor['spoken_text']
-        await h.complete()
+        assert h.state.scene_menu_descriptor['items']
+        assert h.render.texts == [h.state.scene_menu_descriptor['spoken_text']]
+        await h.complete()  # PHRASE_009
+        await h.complete()  # repeat_listen
+        await h.send('SpeechReceived', text='Нет')
         assert h.state.scene_menu_phase == 'ready' and h.state.active_audio_id is None
+        await h.button(7); await h.release(7)
+        await h.button(2); await h.release(2)
+        assert h.state.active_audio_id == 'SECTION_FIXED_STORY'
+        assert h.render.texts[-1] == 'Ты в меню сказок.'
     finally:
         await h.close()
 
@@ -78,28 +81,31 @@ async def test_catalogue_outcomes_never_trigger_automatic_narration_on_reentry(o
     try:
         await h.button(1)
         await h.release(1)
-        await h.complete()
-        assert h.state.scene_menu_phase == 'ready' and h.state.active_audio_id is None
-        await h.narrate()
         assert h.state.active_audio_id == 'MENU_GAME'
         if outcome == 'skipped':
             await h.button(6)
             await h.release(6)
         else:
             await h.complete(failed=outcome == 'failed')
+            if outcome != 'failed':
+                await h.complete()  # PHRASE_009
+                await h.send('SpeechReceived', text='Нет')
         if outcome == 'later_repeat_failed':
             await h.narrate()
             await h.complete(failed=True)
-        assert h.state.scene_menu_phase == 'ready' and h.state.active_audio_id is None
+        assert h.state.scene_menu_phase in {'ready', 'narrating'}
         count = h.render.texts.count(h.state.scene_menu_descriptor['spoken_text'])
         await h.button(7)
         await h.release(7)
         await h.button(1)
         await h.release(1)
-        assert h.state.active_audio_id == 'SECTION_GAME'
-        await h.complete()
-        assert h.render.texts.count(h.state.scene_menu_descriptor['spoken_text']) == count
-        assert h.state.scene_menu_phase == 'ready' and h.state.active_audio_id is None
+        if outcome in {'failed', 'skipped'}:
+            assert h.state.active_audio_id == 'MENU_GAME'
+        else:
+            assert h.state.active_audio_id == 'SECTION_GAME'
+            await h.complete()
+            assert h.render.texts.count(h.state.scene_menu_descriptor['spoken_text']) == count
+            assert h.state.scene_menu_phase == 'ready' and h.state.active_audio_id is None
     finally:
         await h.close()
 
@@ -120,12 +126,12 @@ async def test_section_orientation_never_adds_a_second_independent_audio_effect(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('button,mode,content_id', [
-    (2, 'fixed_story_menu', 'SECTION_FIXED_STORY'),
-    (3, 'personal_story_theme', 'SECTION_STORY_THEMES'),
-    (7, 'schedule_weather', 'SECTION_DAY'),
+@pytest.mark.parametrize('button,mode,menu_id,section_id', [
+    (2, 'fixed_story_menu', 'MENU_FIXED_STORY', 'SECTION_FIXED_STORY'),
+    (3, 'personal_story_theme', 'MENU_STORY_THEMES', 'SECTION_STORY_THEMES'),
+    (7, 'schedule_weather', 'MENU_DAY', 'SECTION_DAY'),
 ])
-async def test_section_first_entry_return_and_audio_failure_are_short(tmp_path, button, mode, content_id):
+async def test_section_first_entry_return_and_audio_failure_are_short(tmp_path, button, mode, menu_id, section_id):
     h = Harness()
     h.app.canonical_runtime.stories = tiny_stories(tmp_path)
     clock = [10.]
@@ -133,22 +139,25 @@ async def test_section_first_entry_return_and_audio_failure_are_short(tmp_path, 
     try:
         await h.button(button)
         await h.release(button)
-        assert h.state.mode == mode and h.state.active_audio_id == content_id
-        assert h.render.texts[-1] == SECTION_TEXTS[content_id]
+        assert h.state.mode == mode and h.state.active_audio_id == menu_id
         await h.complete(failed=True)
         assert h.state.scene_menu_phase == 'ready' and h.state.active_audio_id is None
         assert h.state.scene_menu_answers[mode] == 'failed'
+        assert mode not in h.state.scene_menu_seen
         await h.button(7)
         await h.release(7)
         clock[0] += 1.
         await h.button(button)
-        assert h.state.mode == mode and h.state.active_audio_id == content_id
-        assert h.render.texts[-1] == SECTION_TEXTS[content_id]
-        await h.complete()
-        assert h.state.scene_menu_phase == 'ready' and h.state.active_audio_id is None
-        await h.narrate()
-        assert h.state.active_audio_id == {'fixed_story_menu':'MENU_FIXED_STORY',
-            'personal_story_theme':'MENU_STORY_THEMES', 'schedule_weather':'MENU_DAY'}[mode]
+        await h.release(button)
+        assert h.state.mode == mode and h.state.active_audio_id == menu_id
+        await h.complete()  # menu -> PHRASE_009
+        await h.complete()  # repeat_listen
+        await h.button(7)
+        await h.release(7)
+        clock[0] += 1.
+        await h.button(button)
+        assert h.state.active_audio_id == section_id
+        assert h.render.texts[-1] == SECTION_TEXTS[section_id]
         await h.complete()
         assert h.state.scene_menu_phase == 'ready' and h.state.active_audio_id is None
     finally:
@@ -222,18 +231,18 @@ async def test_stale_section_completion_cannot_clear_later_section(tmp_path):
         await h.button(2)
         current = dict(h.app._active_audio[h.sid])
         await h.send('AudioCompleted', {**old, 'response_id': old['content_id']})
-        assert h.state.mode == 'fixed_story_menu' and h.state.scene_menu_phase == 'orienting'
+        assert h.state.mode == 'fixed_story_menu' and h.state.scene_menu_phase == 'narrating'
         assert h.app._active_audio[h.sid] == current
     finally:
         await h.close()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('mode,content_id', [
-    ('game_menu', 'SECTION_GAME'), ('fixed_story_menu', 'SECTION_FIXED_STORY'),
-    ('personal_story_theme', 'SECTION_STORY_THEMES'), ('schedule_weather', 'SECTION_DAY'),
+@pytest.mark.parametrize('mode,menu_id', [
+    ('game_menu', 'MENU_GAME'), ('fixed_story_menu', 'MENU_FIXED_STORY'),
+    ('personal_story_theme', 'MENU_STORY_THEMES'), ('schedule_weather', 'MENU_DAY'),
 ])
-async def test_onhook_section_stays_silent_until_lift(tmp_path, mode, content_id):
+async def test_onhook_section_stays_silent_until_lift(tmp_path, mode, menu_id):
     h = Harness()
     h.app.canonical_runtime.stories = tiny_stories(tmp_path)
     h.state.mode, h.state.handset = mode, 'down'
@@ -241,8 +250,8 @@ async def test_onhook_section_stays_silent_until_lift(tmp_path, mode, content_id
         await h.release(2)
         assert not h.render.texts and not h.played and h.state.active_audio_id is None
         await h.send('HandsetLifted')
-        assert h.state.active_audio_id == content_id and h.state.scene_menu_phase == 'orienting'
-        assert h.render.texts == [SECTION_TEXTS[content_id]]
+        assert h.state.active_audio_id == menu_id and h.state.scene_menu_phase == 'narrating'
+        assert h.render.texts == [h.state.scene_menu_descriptor['spoken_text']]
     finally:
         await h.close()
 
@@ -252,6 +261,7 @@ async def test_onhook_section_stays_silent_until_lift(tmp_path, mode, content_id
 async def test_cancel_resistant_old_orientation_never_plays_or_fills_cache(tmp_path, boundary):
     h = Harness()
     h.app.canonical_runtime.stories = tiny_stories(tmp_path)
+    h.state.scene_menu_seen = ['fixed_story_menu', 'game_menu']
     cache = enable_public_menu_audio_cache(h.app)
     entered, release = asyncio.Event(), asyncio.Event()
     original = h.render.synthesize
@@ -381,7 +391,9 @@ async def test_explicit_discovery_reads_exact_current_page_once(tmp_path, button
     try:
         await h.button(button)
         await h.release(button)
-        await h.complete()
+        await h.complete()  # MENU_* -> PHRASE_009
+        await h.complete()  # PHRASE_009 -> repeat_listen
+        await h.send('SpeechReceived', text='Нет')
         assert h.state.scene_menu_phase == 'ready' and h.state.active_audio_id is None
         page = dict(h.state.scene_menu_descriptor)
         before = h.render.texts.count(page['spoken_text'])

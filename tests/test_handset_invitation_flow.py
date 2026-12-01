@@ -47,7 +47,7 @@ async def test_ring_cancel_returns_chooser_and_old_callback_cannot_relaunch(tmp_
   assert h.state.mode=='fixed_story_menu'
   assert h.app._active_audio['stand']['content_id']=='WELCOME_RING'
   await h.done()
-  assert h.app._active_audio['stand']['content_id']=='SECTION_FIXED_STORY'
+  assert h.app._active_audio['stand']['content_id']=='MENU_FIXED_STORY'
  finally:await h.close()
 
 @pytest.mark.asyncio

@@ -153,9 +153,11 @@ async def test_late_demo_step_does_not_overwrite_new_owner(sequence_game,action)
         await send('SpeechReceived',text='Позови взрослого')
     elif action=='exit':
         await send('ButtonPressed',7)
-        for _ in range(7):await tick()
-        assert app.canonical_runtime.sessions['sequence'].game_engine_state.seven_exit_phase=='ready'
-        assert (await send('ButtonReleased',7))['reason']=='game_exited_by_long_button'
+        for _ in range(6):await tick()
+        assert app.canonical_runtime.sessions['sequence'].game_engine_state.seven_exit_phase=='progress'
+        await tick()
+        assert app.canonical_runtime.sessions['sequence'].mode in {'game_menu','root_menu'}
+        assert app.canonical_runtime.sessions['sequence'].game_engine_state is None
     elif action=='reset':await send('SessionReset')
     else:await send('HardwareDisconnected')
     assert app.canonical_runtime.sessions['sequence'].mode!='game_active'

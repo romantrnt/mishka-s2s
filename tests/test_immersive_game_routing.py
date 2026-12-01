@@ -28,10 +28,14 @@ class Route:
     def release(self,b):return self.send('ButtonReleased',{'button_id':b})
     def menu(self):
         first=self.press(1);self.release(1)
-        assert first['state']['scene_menu_phase']=='orienting'
-        assert first['state']['active_audio_id']=='SECTION_GAME'
+        seen = 'game_menu' in self.state.scene_menu_seen
+        assert first['state']['scene_menu_phase'] == ('orienting' if seen else 'narrating')
+        assert first['state']['active_audio_id'] == ('SECTION_GAME' if seen else 'MENU_GAME')
         self.done()
-        assert self.state.scene_menu_phase=='ready'
+        if not seen:
+            assert self.state.active_audio_id == 'PHRASE_009'
+            self.done()
+        assert self.state.scene_menu_phase in {'ready', 'repeat_listen'}
         assert self.state.active_audio_id is None
     def start(self,slot):
         result=self.press(slot)
