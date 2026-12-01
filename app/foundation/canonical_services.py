@@ -157,11 +157,11 @@ def classify_intent(text: str, *, mode=None, descriptor=None) -> str:
 
 def game_confirmation_intent(text: str) -> str:
     """Only a complete answer confirms the current owned game proposal."""
-    value = " ".join(text.casefold().split()).strip(" .!?…,")
-    positive = r"(?:да|ага|угу|конечно|хорошо|ладно|согласен|согласна|давай(?: сыграем| поиграем)?|хочу(?: играть| поиграть)?|поиграем|запускай)"
-    if re.fullmatch(rf"(?:ну\s+)?{positive}(?:(?:\s*,\s*|\s+(?:и\s+)?){positive}){{0,2}}(?:,? пожалуйста)?", value):
+    value = " ".join(text.casefold().replace("ё", "е").split()).strip(" .!?…,")
+    positive = r"(?:да|ага|угу|конечно|хорошо|ладно|согласен|согласна|погнали|включай|начинай|начнем|идет|давай(?:те)?(?: сыграем| поиграем| начнем| попробуем)?|хочу(?: играть| поиграть| сыграть)?|поиграем|сыграем|запускай)"
+    if re.fullmatch(rf"(?:ну\s+)?{positive}(?:(?:\s*[,!]\s*|\s+(?:и\s+)?){positive}){{0,2}}(?:,? пожалуйста)?", value):
         return "yes"
-    if re.fullmatch(r"(?:нет|неа|не хочу|не надо|не нужно|отмена|передумал|передумала)(?:,? спасибо)?", value):
+    if re.fullmatch(r"(?:нет|неа|не хочу|не надо|не нужно|отмена|передумал|передумала|не сейчас|давай потом)(?:,? спасибо)?", value):
         return "no"
     return "free_speech"
 

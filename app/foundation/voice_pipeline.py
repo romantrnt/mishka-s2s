@@ -11,6 +11,7 @@ import html
 import math
 import re
 from collections.abc import Iterable
+from .russian_stress import apply_stress
 from .spoken_numbers import normalize_spoken_numbers
 
 SILERO_SAMPLE_RATE = 48_000
@@ -86,6 +87,7 @@ def normalize_text(text: str) -> str:
 
     yo_pattern = re.compile(r"\b(" + "|".join(map(re.escape, _YO_REPLACEMENTS)) + r")\b", re.IGNORECASE)
     value = yo_pattern.sub(restore_yo, value)
+    value = apply_stress(value)
     return re.sub(r"\s+", " ", value).strip()
 
 

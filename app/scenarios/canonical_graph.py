@@ -120,8 +120,13 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
             'open_schedule_weather': 'schedule_weather',
         }
         if current in {'root_menu', 'menu_ready', 'game_menu', 'fixed_story_menu',
-                       'personal_story_theme', 'schedule_weather'} and root_targets.get(intent) == target:
-            return True
+                       'personal_story_theme', 'schedule_weather'}:
+            if root_targets.get(intent) == target:
+                return True
+            if intent == 'play_named_game' and target == 'game_active':
+                return True
+            if intent == 'play_named_story' and target == 'fixed_story_playing':
+                return True
         if current == 'personal_story_playing':
             if intent in {'pause', 'pause_story'} and target == 'story_pause_announcement':
                 return True

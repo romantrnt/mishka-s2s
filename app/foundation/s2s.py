@@ -23,7 +23,7 @@ import time
 import uuid
 import wave
 from .activity_requests import (ActivityRequestGate, ActivityRequestReceipt,
-                                OllamaActivityRequestClassifier, activity_target, named_game_candidate, catalogue_request_candidate,
+                                OllamaActivityRequestClassifier, activity_target, named_game_candidate, named_story_candidate, catalogue_request_candidate,
                                 unavailable_game_request, unsupported_game_offer, unbound_game_offer, riddles_unavailable,
                                 DialogueInitiative, InitiativeConsentReceipt, consume_initiative, initiative_target,
                                 inline_request, initiative_declined, initiative_continuation_requested, initiative_agreed)
@@ -4573,11 +4573,14 @@ class BoundedConversationEngine:
                     actions.append(item)
             unavailable = unavailable_game_request(text) if activities_allowed and context.node_id == "bear_dialogue" else None
             candidate = named_game_candidate(text) if activities_allowed and context.node_id == "bear_dialogue" else None
+            story_candidate = named_story_candidate(text, context) if activities_allowed and context.node_id == "bear_dialogue" else None
             catalogue = catalogue_request_candidate(text, context) if activities_allowed and context.node_id == 'bear_dialogue' else None
             if unavailable and not inline_kind:
                 await handle(ParsedOutput("action", "open_catalog", {"catalog": "games"}))
             elif candidate is not None:
                 await handle(ParsedOutput("action", "offer_game", {"game_id": candidate}))
+            elif story_candidate is not None:
+                await handle(ParsedOutput("action", "play_story", {"story_id": story_candidate}))
             elif catalogue is not None:
                 await handle(ParsedOutput('action', 'open_catalog', {'catalog': catalogue}))
             else:

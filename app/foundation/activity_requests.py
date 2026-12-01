@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass, field
 
 from .game_engine import IMMERSIVE_GAME_SPECS
-from .menu_content import GAME_ALIASES, STORY_TITLES, catalogue_choice
+from .menu_content import GAME_ALIASES, STORY_TITLES, catalogue_choice, _NEGATIVE_OR_OPINION
 
 
 _QUOTED = re.compile(r'''«[^»]*»|“[^”]*”|„[^“]*“|"[^"]*"|'[^']*' ''', re.X)
@@ -17,12 +17,13 @@ _REPORTED = re.compile(r"\b(?:сказал[аи]?|говорил[аи]?|проч
 _REQUEST_HEAD = re.compile(
     r"\b(?:хочу|хотим|хочется|хотелось|хотел(?:а|и)?|давай(?:те)?|можно|можем|поиграем|сыграем|"
     r"послушаем|послушаю|поиграю|сыграю|почитаю|почитай(?:те)?|прочитай(?:те)?|расскажи(?:те)?|включи(?:те)?|открой(?:те)?|запусти(?:те)?|"
-    r"предложи(?:те)?|покажи(?:те)?|выбери(?:те)?|дай(?:те)?|мне бы|нам бы|не (?:против|прочь)|(?:поиграть|сыграть|послушать) бы)\b", re.I)
+    r"поставь(?:те)?|погнали|предложи(?:те)?|покажи(?:те)?|выбери(?:те)?|дай(?:те)?|мне бы|нам бы|не (?:против|прочь)|(?:поиграть|сыграть|послушать) бы)\b", re.I)
 _CATALOGUE_QUESTION = re.compile(
-    r"\bкакие\b(?=[^.!?]{0,80}\b(?:игры|сказки)\b)(?=[^.!?]{0,80}\b(?:есть|доступны|можно)\b)|"
+    r"\bкакие\b(?=[^.!?]{0,80}\b(?:игры|сказки|истории)\b)(?=[^.!?]{0,80}\b(?:есть|доступны|можно)\b)|"
     r"\bво что\s+(?:можно\s+)?поиграть\b|\bчто\s+можно\s+послушать\b", re.I)
 _RIDDLES = re.compile(r"\b(?:загад(?:к[а-яё]*|ок|очк[а-яё]*)|riddles?)\b", re.I)
-_BARE_AGREEMENT = re.compile(r"(?:(?:ну|да|ага|угу|конечно|хорошо|ладно)[, ]+)*(?:да|ага|угу|конечно|хорошо|ладно|давай|(?:я )?хочу|согласен|согласна|(?:я )?не против)(?:,?\s+пожалуйста)?[.!?…]*", re.I)
+_AGREE_ATOM = r"(?:ну|да|ага|угу|конечно|хорошо|ладно|давай(?:те)?|погнали|включай|запускай|начинай|начн[её]м|(?:я\s+)?хочу|согласен|согласна|(?:я\s+)?не против|попробуем|идёт)"
+_BARE_AGREEMENT = re.compile(rf"{_AGREE_ATOM}(?:(?:\s*[,!]\s*|\s+){_AGREE_ATOM}){{0,3}}(?:,?\s+пожалуйста)?[.!?…]*", re.I)
 
 
 def riddles_unavailable():
@@ -84,30 +85,50 @@ def initiative_agreed(text, offer=None):
         if getattr(offer, "action", None) == "open_catalog":
             kind = "game" if offer.target == "games" else "story"
     if kind == "game" and re.fullmatch(
-            r"(?:(?:да|ага|угу|конечно)[, ]+)?(?:давай(?: поиграем| сыграем| играть| попробуем)?|поиграем|сыграем|(?:я )?хочу (?:играть|поиграть|сыграть))(?: в (?:эту )?игру)?", value):
+            r"(?:(?:да|ага|угу|конечно|хорошо|ладно)[, ]+)?(?:давай(?: поиграем| сыграем| играть| попробуем| начн[её]м)?|поиграем|сыграем|погнали|включай|запускай|(?:я )?хочу (?:играть|поиграть|сыграть))(?: в (?:эту )?игру)?", value):
         return True
     if kind == "story" and re.fullmatch(
-            r"(?:(?:да|ага|угу|конечно)[, ]+)?(?:давай (?:послушаем|слушать)|послушаем|(?:я )?хочу (?:послушать|сказку)|расскажи)(?: сказку)?", value):
+            r"(?:(?:да|ага|угу|конечно|хорошо|ладно)[, ]+)?(?:давай(?: послушаем| слушать| сказку| почитаем)?|послушаем|погнали|включай|запускай|расскажи|читай|(?:я )?хочу (?:послушать|сказку|послушать сказку))(?: сказку)?", value):
         return True
     pattern = _INLINE.get(kind)
     return bool(pattern and re.fullmatch(r"(?:я\s+)?не против\s+(?:" + pattern + r")[.!?…]*", value, re.I))
 
 
+class _StoryCatalogueView:
+    """Lightweight manifest adapter backed by STORY_TITLES for static evidence helpers."""
+
+    def __init__(self, story_ids=None):
+        ids = STORY_TITLES if story_ids is None else story_ids
+        self.stories = {sid: {"display_title": STORY_TITLES[sid][0], "availability": "available",
+                              "eligible_age_bands": ("1-3", "3-5", "5-7")}
+                        for sid in ids if sid in STORY_TITLES}
+
+    def get_verified(self, story_id):
+        return self.stories.get(story_id)
+
+
 def unbound_game_offer(text):
     """Reject a clear launch invitation without metadata, never infer its target."""
+    stories_view = _StoryCatalogueView()
     for clause in re.split(r"[.!?;]+", _QUOTED.sub(" ", str(text))):
         if _REPORTED.search(clause) or re.search(r"\b(?:не|нет)\b", clause, re.I):
             continue
         if re.match(r"\s*(?:(?:хорошо|конечно|ладно|отлично|тогда)[, ]+)?"
-                    r"(?:давай\s+(?:поиграем|сыграем|играть)|хочешь\s+(?:поиграть|сыграть)|"
-                    r"(?:я\s+)?(?:предлагаю|могу\s+предложить)\s+(?:(?:тебе|вам|нам)\s+)?(?:поиграть|сыграть|игру|викторину)|"
-                    r"(?:мы\s+)?(?:можем|будем)\s+(?:поиграть|сыграть|играть)|"
+                    r"(?:давай\s+(?:поиграем|сыграем|играть|послушаем\s+сказку)|"
+                    r"хочешь\s+(?:поиграть|сыграть|послушать\s+(?:сказку|историю)|сказку)|"
+                    r"(?:я\s+)?(?:предлагаю|могу\s+предложить)\s+(?:(?:тебе|вам|нам)\s+)?(?:поиграть|сыграть|игру|викторину|сказку)|"
+                    r"(?:мы\s+)?(?:можем|будем)\s+(?:поиграть|сыграть|играть|слушать\s+сказку)|"
                     r"поиграем|сыграем|хочешь\s+(?:игру|викторину))\b", clause, re.I):
             return True
-        launch = re.match(r"\s*(?:(?:я|сейчас|тогда)\s+)?(?:запускаю|открываю|включаю)\s+(.+)", clause, re.I)
+        launch = re.match(r"\s*(?:(?:хорошо|конечно|ладно|отлично|тогда)[, ]+)?"
+                          r"(?:(?:я|сейчас|тогда)\s+)?(?:запускаю|открываю|включаю|ставлю)\s+(.+)", clause, re.I)
         if launch:
-            named = catalogue_choice(launch[1], "game_menu", "3-5", game_specs=IMMERSIVE_GAME_SPECS)
-            if named is not None or re.match(r"(?:игру|викторину)\b", launch[1], re.I):
+            tail = launch[1]
+            if re.match(r"(?:сейчас\s+)?(?:игру|викторину|сказку|историю)\b", tail, re.I):
+                return True
+            if catalogue_choice(tail, "game_menu", "3-5", game_specs=IMMERSIVE_GAME_SPECS) is not None:
+                return True
+            if catalogue_choice(tail, "fixed_story_menu", "3-5", stories=stories_view) is not None:
                 return True
     return False
 
@@ -271,29 +292,38 @@ def consistent_activity_evidence(text, action, target):
     evidence = current_request_evidence(text, action)
     if not evidence:
         return False
-    text = " ".join(evidence)
+    joined = " ".join(evidence)
     if action not in {"offer_game", "play_story"}:
         return True
+    # Filter explicit past-tense or passive-opinion wishes ("Вчера я хотел послушать Айболита"),
+    # while allowing clause-scoped contrast ("Хочу не квиз, а слова").
+    if re.search(r"\b(?:или|вместо|наверное|может|передумал|передумала|нравится|нравятся|понравил\w*|видел\w*|смотрел\w*|читал\w*|любил\w*|люблю|что\s+такое|кто\s+такой|зачем|почему|вчера|раньше|давно)\b",
+                 joined.casefold().replace("ё", "е")):
+        return False
     if action == "offer_game":
         names = {game.game_id: (game.display_title, *GAME_ALIASES.get(game.game_id, ()))
                  for game in IMMERSIVE_GAME_SPECS}
         scene = "game_menu"
+        stories_view = None
     else:
         names = {story: (title, *aliases) for story, (title, aliases) in STORY_TITLES.items()}
         scene = "fixed_story_menu"
-    mentions = _named_mentions(text, names)
-    if target not in mentions:
-        return False
+        stories_view = _StoryCatalogueView()
+    mentions = _named_mentions(joined, names)
+    clauses = [re.sub(r"^(?:теперь|лучше)\s+", "", clause.strip(), flags=re.I)
+               for clause in re.split(r"[,;.!?]|\b(?:а|но|зато)\b", joined, flags=re.I) if clause.strip()]
     choices = set()
-    for clause in re.split(r"[,;.!?]|\b(?:а|но|зато)\b", text, flags=re.I):
-        clause = re.sub(r"^(?:теперь|лучше)\s+", "", clause.strip(), flags=re.I)
-        chosen = catalogue_choice(clause, scene, "3-5", game_specs=IMMERSIVE_GAME_SPECS)
+    for clause in clauses:
+        chosen = catalogue_choice(clause, scene, "3-5", stories=stories_view,
+                                  game_specs=IMMERSIVE_GAME_SPECS, dialogue_context=True)
         if chosen:
             choices.add(chosen)
         elif _current_request_outside_quotes(clause) and not re.search(r"\bне\b(?!\s+против\b)", clause, re.I):
             mentioned = _named_mentions(clause, names)
             if len(mentioned) == 1:
                 choices.update(mentioned)
+    if target not in mentions and target not in choices:
+        return False
     if choices:
         return choices == {target}
     return mentions == {target}
@@ -307,6 +337,14 @@ def named_game_candidate(text):
     """A unique public target is a candidate; only the semantic gate grants it."""
     candidates = [game.game_id for game in IMMERSIVE_GAME_SPECS
                   if game.available and consistent_activity_evidence(text, "offer_game", game.game_id)]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def named_story_candidate(text, context=None):
+    """A unique verified story request in bear_dialogue is a candidate for the semantic gate."""
+    verified = tuple(getattr(context, "verified_story_ids", ()) or STORY_TITLES)
+    candidates = [story_id for story_id in verified
+                  if story_id in STORY_TITLES and consistent_activity_evidence(text, "play_story", story_id)]
     return candidates[0] if len(candidates) == 1 else None
 
 

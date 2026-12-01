@@ -106,10 +106,10 @@ def navigation_intent(text, *, mode=None, descriptor=None):
         if menu_help_requested(text):
             return 'menu_repeat'
         choices = (
-            ('open_game_menu', r'(?:игры|меню игр|играть|поиграем|давай (?:играть|поиграем|сыграем)(?: в игру)?|(?:я )?хочу (?:играть|поиграть|сыграть)(?: в (?:(?:какую-нибудь|любую) )?игру)?|можно(?: мне)? (?:поиграть|сыграть)(?: в игру)?|(?:открой|включи|покажи|запусти)(?: мне)? (?:игры|меню игр))'),
+            ('open_game_menu', r'(?:игры|меню игр|играть|поиграем|давай(?:те)? (?:играть|поиграем|сыграем)(?: в игру)?|(?:я )?хочу (?:играть|поиграть|сыграть)(?: в (?:(?:какую-нибудь|любую) )?игру)?|можно(?: мне)? (?:поиграть|сыграть)(?: в игру)?|(?:открой|включи|покажи|запусти)(?: мне)? (?:игры|меню игр))'),
             ('open_personal_story_theme', r'(?:(?:новые|авторские) (?:сказки|истории)|новая (?:сказка|история)|(?:я )?хочу (?:новую|авторскую) (?:сказку|историю)|(?:расскажи|сочини|придумай)(?: мне)? новую (?:сказку|историю)|(?:открой|включи|покажи)(?: мне)? (?:новые|авторские) (?:сказки|истории))'),
-            ('open_fixed_story_menu', r'(?:сказки|меню сказок|записанные сказки|(?:я )?хочу (?:(?:послушать|слушать) )?(?:записанную )?сказку|(?:открой|включи|покажи)(?: мне)? (?:меню сказок|сказки|записанные сказки)|(?:послушаем|включи|расскажи)(?: мне)? сказку)'),
-            ('open_bear_dialogue', r'(?:(?:поговорим|поболтаем|давай (?:поговорим|поболтаем)|(?:я )?хочу (?:поговорить|поболтать))(?: с тобой| с мишкой)?|поговори со мной|(?:открой|включи) (?:разговор|болталку))'),
+            ('open_fixed_story_menu', r'(?:сказки|меню сказок|записанные сказки|выбор сказок|(?:я )?хочу (?:(?:послушать|слушать) )?(?:записанную )?(?:сказку|сказки|истории)|(?:открой|включи|покажи)(?: мне)? (?:меню сказок|сказки|записанные сказки|выбор сказок)|(?:давай(?:те)? )?(?:послушаем|включи|расскажи)(?: мне)? сказку)'),
+            ('open_bear_dialogue', r'(?:(?:поговорим|поболтаем|давай(?:те)? (?:поговорим|поболтаем|общаться)|(?:я )?хочу (?:поговорить|поболтать|пообщаться))(?: с тобой| с мишкой)?|поговори со мной|(?:открой|включи) (?:разговор|болталку)|болталка)'),
             ('open_support_intake', r'(?:(?:я )?хочу (?:спросить|рассказать)|можно (?:спросить|рассказать)|расскажи или спроси)'),
             ('open_wellbeing_check', r'(?:проверь(?: мое)? самочувствие|проверка самочувствия|поговорим о самочувствии)'),
             ('open_schedule_weather', r'(?:мой день|расписание|(?:открой|покажи)(?: мне)? (?:мой день|расписание))'),
@@ -120,6 +120,21 @@ def navigation_intent(text, *, mode=None, descriptor=None):
                 return intent
         if mode in ROOT_MODES and re.fullmatch(r'(?:меню|(?:вернись |верни меня |открой |покажи )?(?:главное )?меню|в (?:главное )?меню)', value):
             return 'return_to_menu'
+        from .activity_requests import _StoryCatalogueView, current_request_evidence
+        from .game_engine import IMMERSIVE_GAME_SPECS
+        from .menu_content import catalogue_choice
+        root_scope = mode in ROOT_MODES
+        stories_view = _StoryCatalogueView()
+        named_game = (catalogue_choice(text, 'game_menu', '3-5', game_specs=IMMERSIVE_GAME_SPECS,
+                                       dialogue_context=root_scope)
+                      if current_request_evidence(text, 'offer_game') else None)
+        named_story = (catalogue_choice(text, 'fixed_story_menu', '3-5', stories=stories_view,
+                                        dialogue_context=root_scope)
+                       if (current_request_evidence(text, 'play_story') or '?' not in text) else None)
+        if named_game is not None and named_story is None and mode != 'game_menu':
+            return 'play_named_game'
+        if named_story is not None and named_game is None and mode != 'fixed_story_menu':
+            return 'play_named_story'
     if mode == 'wellbeing_check' and re.fullmatch(
             r'(?:повтори(?: вопрос| еще раз)?|еще раз|что ты спросил|не расслышал[а]?|не услышал[а]?)', value):
         return 'wellbeing_repeat'

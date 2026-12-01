@@ -1684,6 +1684,10 @@ class CanonicalRuntime(SceneMenuMixin):
         if state.handset != 'up' or not state.audio_open:
             return self._decision(state, [], 'voice_requires_handset')
         state.mode, preset = targets[intent]
+        state.scene_menu_phase = 'idle'
+        state.pending_game_offer = state.game_offer_id = None
+        state.game_offer_ready = False
+        state.pending_initiative = None
         state.selected_menu_button = None
         state.menu_pressed_buttons = []
         state.state_version += 1
@@ -1701,6 +1705,39 @@ class CanonicalRuntime(SceneMenuMixin):
             state.expected_inputs = ['speech', 'button_1', 'button_5', 'button_7', 'handset_down']
             effects.append({'type': 'support_question', 'question': state.support_question_kind})
         return self._decision(state, effects, 'voice_open_activity', clear_audio=True)
+
+    def _voice_direct_catalogue_launch(self, state, text: str, monotonic_now: float):
+        """Allow direct voice game/story selection from root_menu and cross-submenu jumps."""
+        if not text or not text.strip() or state.handset != 'up' or not state.audio_open:
+            return None
+        from .activity_requests import current_request_evidence
+        from .menu_content import catalogue_choice
+        root_scope = state.mode in {'root_menu', 'menu_ready'}
+        # In game_menu / fixed_story_menu, same-menu selection stays inside _scene_menu_answer
+        # so scene_menu_answers and stale-descriptor checks behave consistently.
+        named_game = None
+        if state.mode != 'game_menu' and current_request_evidence(text, 'offer_game'):
+            named_game = catalogue_choice(text, 'game_menu', state.age_band,
+                                          game_specs=IMMERSIVE_GAME_SPECS, dialogue_context=root_scope)
+        named_story = None
+        if state.mode != 'fixed_story_menu' and (current_request_evidence(text, 'play_story') or ('?' not in text and not root_scope)):
+            named_story = catalogue_choice(text, 'fixed_story_menu', state.age_band,
+                                           stories=self.stories, dialogue_context=root_scope)
+        if named_game is not None and named_story is not None:
+            return None
+        if named_game is not None:
+            state.scene_menu_phase = 'ready'
+            state.pending_game_offer = state.game_offer_id = None
+            state.pending_initiative = None
+            state.activity_return_mode = None
+            return self._start_game(state, named_game, monotonic_now, from_dialogue=False)
+        if named_story is not None:
+            state.scene_menu_phase = 'ready'
+            state.pending_game_offer = state.game_offer_id = None
+            state.pending_initiative = None
+            state.activity_return_mode = None
+            return self._start_fixed_story(state, named_story)
+        return None
 
     def _repeat_wellbeing_question(self, state):
         question = state.support_question_kind or 'pain_or_discomfort'
@@ -3086,6 +3123,18 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.pending_initiative = None
                 if kind == "game" and any(spec.game_id == target and spec.available for spec in IMMERSIVE_GAME_SPECS):
                     return self._start_game(state, target, monotonic_now, from_dialogue=True)
+                if kind == "story":
+                    state.activity_return_mode = "bear_dialogue"
+                    return self._start_fixed_story(state, target)
+                if kind == "catalog" and target in {"games", "stories", "new_stories"}:
+                    if target == "new_stories" and not getattr(self, "personal_story_capable", False):
+                        return self._decision(state, [], "initiative_execution_invalid")
+                    state.activity_return_mode = "bear_dialogue"
+                    state.mode = {"games": "game_menu", "stories": "fixed_story_menu",
+                                  "new_stories": "personal_story_theme"}[target]
+                    state.state_version += 1
+                    return self._decision(state, [{"type": "audio_stop"}, {"type": "capture_close"}],
+                                          "voice_open_activity", clear_audio=True)
                 return self._decision(state, [], "initiative_execution_invalid")
             if event.payload.get("reason") == "unsupported_activity_offer":
                 if state.mode == "bear_dialogue" and state.interaction_open and state.safety_severity == "none":
@@ -4695,6 +4744,10 @@ class CanonicalRuntime(SceneMenuMixin):
                     selected = self._voice_root_selection(state, intent)
                     if selected is not None:
                         return selected
+                if not state.scene_menu_refresh_required and intent not in {'menu_repeat', 'return_to_menu', 'open_root_menu', 'help_request', 'menu_next'} and not str(intent).startswith('menu_select_'):
+                    direct_launch = self._voice_direct_catalogue_launch(state, transient_text or '', monotonic_now)
+                    if direct_launch is not None:
+                        return direct_launch
             if state.mode in {'root_menu', 'menu_ready'} and personal_welcome_answer_verified:
                 if intent == 'menu_repeat' and state.handset == 'up':
                     state.state_version += 1

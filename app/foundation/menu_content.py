@@ -24,20 +24,65 @@ STORY_THEME_ITEMS = (
 )
 
 STORY_TITLES = {
-    'fixed_aibolit_v1': ('Айболит', ('айболит', 'айболита', 'доктор айболит', 'доктора айболита')),
-    'fixed_squirrel_v1': ('Как бельчонок страх преодолел', ('бельчонок', 'бельчонка', 'про бельчонка', 'о бельчонке')),
-    'fixed_lukomorye_v1': ('У Лукоморья дуб зелёный', ('лукоморье', 'лукоморья', 'у лукоморья')),
-    'fixed_soft_paws_star_v1': ('Кролик Мягкие Лапки и Звезда', ('кролик мягкие лапки', 'кролика мягкие лапки', 'мягкие лапки')),
-    'fixed_neznayka_v1': ('Телефон', ('телефон',)),
+    'fixed_aibolit_v1': ('Айболит', (
+        'айболит', 'айболита', 'айболитик', 'айболитика', 'айболите',
+        'доктор айболит', 'доктора айболита', 'про айболита', 'о докторе айболите',
+    )),
+    'fixed_squirrel_v1': ('Как бельчонок страх преодолел', (
+        'бельчонок', 'бельчонка', 'бельчонке', 'про бельчонка', 'о бельчонке',
+        'белочка', 'белочку', 'про белочку', 'про белку', 'о белке', 'как бельчонок страх преодолел',
+    )),
+    'fixed_lukomorye_v1': ('У Лукоморья дуб зелёный', (
+        'лукоморье', 'лукоморья', 'лукоморью', 'у лукоморья', 'у лукоморья дуб', 'дуб зеленый',
+    )),
+    'fixed_soft_paws_star_v1': ('Кролик Мягкие Лапки и Звезда', (
+        'кролик мягкие лапки', 'кролика мягкие лапки', 'мягкие лапки', 'мягкие лапки и звезда',
+        'мягкие лапки и звезду', 'мягкие лапочки', 'про кролика', 'кролик', 'кролика', 'кролике',
+    )),
+    'fixed_neznayka_v1': ('Телефон', ('телефон', 'сказка телефон', 'про телефон')),
 }
 GAME_ALIASES = {
-    'free_lights': ('живой свет', 'свободный свет', 'огоньки', 'игра с огоньками', 'игру с огоньками', 'в игру с огоньками'),
-    'quiz': ('вопросы мишки', 'квиз', 'квизы', 'викторина', 'викторину'),
-    'repeat_pattern': ('повтори огоньки', 'повторять огоньки', 'повторение огоньков'),
-    'odd_one_out': ('выбери лишнее', 'найди лишнее', 'лишнее'),
-    'word_game': ('игра в слова', 'игру в слова', 'в слова', 'слова',
+    'free_lights': (
+        'живой свет', 'живые огоньки', 'свободный свет', 'огоньки', 'огонечки', 'огонек',
+        'игра с огоньками', 'игру с огоньками', 'в игру с огоньками', 'цветные огоньки',
+    ),
+    'quiz': ('вопросы мишки', 'вопросики', 'квиз', 'квизы', 'квизик', 'викторина', 'викторину', 'викторинку'),
+    'repeat_pattern': ('повтори огоньки', 'повторять огоньки', 'повторение огоньков', 'повторялка', 'повтори свет', 'повтори за мной'),
+    'odd_one_out': ('выбери лишнее', 'найди лишнее', 'лишнее', 'лишний', 'найди лишний', 'четвертый лишний', 'что лишнее'),
+    'word_game': ('игра в слова', 'игру в слова', 'в слова', 'слова', 'словечки',
                   'игра в слово', 'игру в слово', 'в слово', 'в игру в слова', 'в игру в слово'),
 }
+STORY_THEME_ALIASES = {
+    'dinosaurs': ('динозавры', 'динозавр', 'динозавров', 'динозаврик', 'динозаврики', 'динозавриков', 'про динозавров'),
+    'космос': ('космос', 'космосе', 'про космос', 'звезды', 'звездочки', 'планеты', 'ракета', 'ракеты'),
+    'лес': ('лес', 'лесу', 'про лес', 'лесная', 'лесную', 'лесок'),
+    'дружелюбные машины': ('дружелюбные машины', 'машины', 'машинки', 'про машины', 'про машинки', 'автомобили', 'тачки'),
+    'море': ('море', 'о море', 'про море', 'океан', 'морская', 'рыбки'),
+}
+
+_NEGATIVE_OR_OPINION = re.compile(
+    r'\b(?:не|нет|ничего|или|вместо|наверное|может|передумал|передумала|'
+    r'нравится|нравятся|понравил\w*|видел\w*|смотрел\w*|читал\w*|любил\w*|люблю|'
+    r'что\s+такое|кто\s+такой|зачем|почему|как\s+устроен\w*|вчера|раньше|давно)\b'
+)
+_QUERY_WRAPPER_RE = re.compile(
+    r'^(?:(?:мишка|здоровяк|пожалуйста|ну|а|да|давай|давайте|можно|мне|нам|бы|'
+    r'я|мы|хочу|хотим|хочется|хотелось|хотел|хотела|хотели|сыграем|поиграем|поиграть|'
+    r'сыграть|играть|послушаем|послушаю|послушать|слушать|включи|включить|поставь|'
+    r'поставить|запусти|запустить|открой|открыть|расскажи|рассказать|почитай|почитать|'
+    r'выбери|выбрать|покажи|показать|предложи|про|о|об|в|во|на|к|по|тему|тема|'
+    r'сказку|сказка|сказки|сказке|историю|история|истории|игру|игра|игры|игре|вариант)\b\s*)+'
+)
+_QUERY_TAIL_RE = re.compile(r'(?:\s*,?\s*\b(?:пожалуйста|спасибо|можно|давай|скорее)\b)+$')
+_GENERIC_STOP_TOKENS = frozenset({
+    'в', 'во', 'и', 'на', 'о', 'об', 'от', 'по', 'про', 'с', 'со', 'у', 'к',
+    'игра', 'игру', 'игры', 'игре', 'сказка', 'сказку', 'сказки', 'сказке',
+    'история', 'историю', 'истории', 'тема', 'тему', 'вариант', 'как', 'что',
+    'мишка', 'здоровяк', 'доктор', 'доктора', 'докторе', 'пожалуйста',
+})
+_AMBIGUOUS_DIALOGUE_TOKENS = frozenset({'белка', 'белку', 'белке', 'белкой', 'белки', 'телефон', 'телефона', 'телефону', 'телефоном', 'звезда', 'звезду'})
+_STORY_PLAY_CUE_RE = re.compile(r'\b(?:сказк\w*|истор\w*|послуш\w*|слуша\w*|расскаж\w*|почита\w*|включ\w*|постав\w*|запуст\w*)\b')
+_EXPLICIT_STORY_NOUN_RE = re.compile(r'\b(?:сказк\w*|истор\w*|послуш\w*|расскаж\w*|почита\w*)\b')
 
 def _choice_text(text):
     value = ' '.join(str(text or '').casefold().replace('ё', 'е').split()).strip(' .!?…,«»"')
@@ -47,7 +92,130 @@ def _choice_text(text):
 _SLOT_WORDS = {'один':1, 'первый':1, 'первую':1, 'два':2, 'второй':2, 'вторую':2,
                'три':3, 'третий':3, 'третью':3, 'четыре':4, 'четвертый':4, 'четвертую':4,
                'пять':5, 'пятый':5, 'пятую':5}
-_CHOICE_PREFIX = r'(?:(?:мишка|пожалуйста)[, ]+)*(?:(?:я )?(?:хочу|бы хотел[а]?|хотел[а]? бы|хотелось бы) )?(?:можно (?:мне )?)?(?:(?:послушать|послушаем|слушать|включи|включить|поставь|расскажи|запусти|выбери|выбрать|давай(?: сыграем| поиграем| послушаем)?|сыграем|поиграем|поиграть) )?(?:мне )?(?:сказку |историю )?'
+_CHOICE_PREFIX = r'(?:(?:мишка|здоровяк|пожалуйста)[, ]+)*(?:(?:я )?(?:хочу|бы хотел[а]?|хотел[а]? бы|хотелось бы) )?(?:можно (?:мне )?)?(?:(?:послушать|послушаем|слушать|включи|включить|поставь|расскажи|почитай|запусти|выбери|выбрать|давай(?:те)?(?: сыграем| поиграем| послушаем)?|сыграем|поиграем|поиграть) )?(?:мне |нам )?(?:(?:в |про |о |об )?(?:сказку |историю |игру ))?'
+
+
+def _edit_distance_within(a: str, b: str, limit: int) -> bool:
+    if a == b:
+        return True
+    if abs(len(a) - len(b)) > limit:
+        return False
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        curr = [i]
+        min_row = i
+        for j, cb in enumerate(b, 1):
+            cost = 0 if ca == cb else 1
+            val = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+            # Adjacent transposition counts as 1 edit for ASR slips.
+            if i > 1 and j > 1 and ca == b[j - 2] and a[i - 2] == cb:
+                val = min(val, prev_prev[j - 2] + 1)
+            curr.append(val)
+            if val < min_row:
+                min_row = val
+        if min_row > limit:
+            return False
+        prev_prev, prev = prev, curr
+    return prev[-1] <= limit
+
+
+def _rus_stem(token: str) -> str:
+    value = token.casefold().replace('ё', 'е')
+    for suffix in (
+        'очками', 'ечками', 'онька', 'енька', 'очек', 'ечек', 'онок', 'енок',
+        'енка', 'онка', 'енке', 'онке', 'очку', 'ечку', 'очка', 'ечка', 'очки', 'ечки',
+        'чика', 'чику', 'чик', 'ика', 'ику', 'ике', 'ик', 'ями', 'ами', 'ого', 'его',
+        'ому', 'ему', 'ой', 'ей', 'ем', 'ом', 'ым', 'им', 'ую', 'юю', 'ия', 'ие',
+        'ья', 'ье', 'ию', 'ов', 'ев', 'ам', 'ям', 'ах', 'ях', 'а', 'у', 'ю', 'е', 'и', 'ы', 'я',
+    ):
+        if len(value) - len(suffix) >= 4 and value.endswith(suffix):
+            return value[:-len(suffix)]
+    return value
+
+
+def _content_tokens(text: str) -> list[str]:
+    words = re.findall(r'[a-zа-яё0-9]+', _choice_text(text).replace('ё', 'е'))
+    return [w for w in words if w not in _GENERIC_STOP_TOKENS]
+
+
+def _token_matches(query_tok: str, alias_tok: str) -> bool:
+    q = query_tok.replace('ё', 'е')
+    a = alias_tok.replace('ё', 'е')
+    if q == a:
+        return True
+    sq, sa = _rus_stem(q), _rus_stem(a)
+    if len(sq) >= 4 and len(sa) >= 4 and (sq == sa or sq.startswith(sa) or sa.startswith(sq)):
+        if min(len(sq), len(sa)) >= max(4, max(len(sq), len(sa)) - 3):
+            return True
+    if q[0:1] != a[0:1] or min(len(q), len(a)) < 5:
+        return False
+    limit = 1 if max(len(q), len(a)) <= 8 else 2
+    return _edit_distance_within(q, a, limit)
+
+
+def _strip_query_wrappers(value: str) -> str:
+    cleaned = value.replace('ё', 'е')
+    cleaned = _QUERY_TAIL_RE.sub('', cleaned).strip(' ,.!?…,«»"')
+    cleaned = _QUERY_WRAPPER_RE.sub('', cleaned).strip(' ,.!?…,«»"')
+    cleaned = _QUERY_TAIL_RE.sub('', cleaned).strip(' ,.!?…,«»"')
+    return cleaned
+
+
+def _catalogue_aliases(item_id: str, title: str, scene: str) -> list[str]:
+    aliases = [title]
+    if scene == 'game_menu':
+        aliases.extend(GAME_ALIASES.get(item_id, ()))
+    elif scene == 'personal_story_theme':
+        aliases.extend(STORY_THEME_ALIASES.get(item_id, ()))
+    else:
+        curated = STORY_TITLES.get(item_id)
+        if curated and _choice_text(curated[0]) == _choice_text(title):
+            aliases.extend(curated[1])
+    return aliases
+
+
+def _fuzzy_catalogue_choice(value: str, scene: str, choices: tuple[tuple[str, str], ...],
+                            *, dialogue_context: bool = False) -> str | None:
+    stripped = _strip_query_wrappers(value)
+    q_tokens = _content_tokens(stripped)
+    if not q_tokens:
+        return None
+    if dialogue_context and len(q_tokens) == 1 and q_tokens[0] in _AMBIGUOUS_DIALOGUE_TOKENS:
+        # "Хочу белку" without story/playback cue stays ambiguous in open conversation;
+        # require an explicit story/listen/tell cue to auto-launch.
+        if q_tokens[0].startswith('телефон') and not _EXPLICIT_STORY_NOUN_RE.search(value):
+            return None
+        if q_tokens[0].startswith('белк') and not _STORY_PLAY_CUE_RE.search(value):
+            return None
+    scored: list[tuple[int, int, str]] = []
+    for item_id, title in choices:
+        aliases = _catalogue_aliases(item_id, title, scene)
+        best_cov = 0
+        best_exact = 0
+        for alias in aliases:
+            a_norm = _choice_text(alias).replace('ё', 'е')
+            if stripped == a_norm:
+                best_cov = max(best_cov, 100)
+                best_exact = max(best_exact, 100)
+                continue
+            a_tokens = _content_tokens(a_norm)
+            if not a_tokens:
+                continue
+            if all(any(_token_matches(qt, at) for at in a_tokens) for qt in q_tokens):
+                # Avoid tiny 1-token overlap when alias needs more words unless distinctive >= 5 chars
+                if len(q_tokens) == 1 and len(a_tokens) > 1 and len(q_tokens[0]) < 5:
+                    continue
+                exact_cnt = sum(1 for qt in q_tokens if any(qt == at for at in a_tokens))
+                score = len(q_tokens) * 10 - max(0, len(a_tokens) - len(q_tokens))
+                if score > best_cov or (score == best_cov and exact_cnt > best_exact):
+                    best_cov, best_exact = score, exact_cnt
+        if best_cov > 0:
+            scored.append((best_cov, best_exact, item_id))
+    if not scored:
+        return None
+    max_score = max(s[:2] for s in scored)
+    winners = [item_id for cov, ex, item_id in scored if (cov, ex) == max_score]
+    return winners[0] if len(winners) == 1 else None
 
 
 def catalogue_slot(text, descriptor):
@@ -76,11 +244,18 @@ def catalogue_items(scene, band, *, stories=None, game_specs=()):
     return ()
 
 
-def catalogue_choice(text, scene, band, *, stories=None, game_specs=(), descriptor=None):
+def catalogue_choice(text, scene, band, *, stories=None, game_specs=(), descriptor=None,
+                     dialogue_context: bool = False):
     """Resolve a complete current catalogue choice, never a negated/title substring."""
     value = _choice_text(text)
-    if re.search(r'\b(?:не|нет|или|вместо|наверное|может|передумал|передумала)\b', value):
+    if _NEGATIVE_OR_OPINION.search(value.replace('ё', 'е')):
         return None
+    if any(mark in str(text or '') for mark in ('"', "'", '«', '»', '“', '”', '‘', '’', '`')):
+        # Allow a single quoted title inside a direct request ("Мишка, включи «викторину»"),
+        # never bare full-quoted text ("«Викторина»") or reported speech ("Герой сказал «викторина»").
+        if (re.match(r'^["\'«“]', str(text or '').strip())
+                or re.search(r'\b(?:сказал[аи]?|говорил[аи]?|спросил[аи]?|прочитал[аи]?|цитировал[аи]?|написал[аи]?)\b', value)):
+            return None
     prefix = _CHOICE_PREFIX
     number = catalogue_slot(text, descriptor)
     if number is not None:
@@ -91,16 +266,14 @@ def catalogue_choice(text, scene, band, *, stories=None, game_specs=(), descript
     if scene == 'personal_story_theme' and descriptor:
         choices = tuple((item['id'], item['title']) for item in descriptor.get('items', ()))
     for item_id, title in choices:
-        aliases = [title]
-        if scene == 'game_menu':
-            aliases.extend(GAME_ALIASES.get(item_id, ()))
-        else:
-            curated = STORY_TITLES.get(item_id)
-            if curated and _choice_text(curated[0]) == _choice_text(title):
-                aliases.extend(curated[1])
+        aliases = _catalogue_aliases(item_id, title, scene)
         if any(re.fullmatch(prefix+r'[«"]?'+re.escape(_choice_text(alias))+r'[»"]?(?:,? пожалуйста)?', value) for alias in aliases):
             matches.append(item_id)
-    return matches[0] if len(matches) == 1 else None
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1 or not choices:
+        return None
+    return _fuzzy_catalogue_choice(value, scene, choices, dialogue_context=dialogue_context)
 
 
 def normalized_age_band(band: str) -> str:
