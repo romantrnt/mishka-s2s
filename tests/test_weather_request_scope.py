@@ -153,8 +153,8 @@ async def test_unconfigured_day_keeps_button_path_back_to_root_help(tmp_path, ha
         h.app.bounded_s2s.llm = models
         await h.key(7)
         assert h.state.mode == 'schedule_weather'
-        assert [item['id'] for item in h.state.scene_menu_descriptor['items']] == ['date']
-        assert 'Погоду сейчас не могу проверить.' in h.state.scene_menu_descriptor['spoken_text']
+        assert [item['id'] for item in h.state.scene_menu_descriptor['items']] == ['schedule', 'date', 'weather']
+        assert 'Погоду сейчас не могу проверить.' not in h.state.scene_menu_descriptor['spoken_text']
         await h.key(7)
         assert h.state.mode == 'root_menu'
         await h.key(5)
@@ -167,10 +167,8 @@ async def test_unconfigured_day_keeps_button_path_back_to_root_help(tmp_path, ha
 def test_weather_on_another_page_is_not_announced_as_unavailable():
     items = (('date', 'Дата'), ('weather', 'Погода'))
     first = build_menu_page('schedule_weather', '1-3', day_items=items)
-    second = build_menu_page('schedule_weather', '1-3', 1, day_items=items)
-    assert first.items[0].id == 'date' and second.items[0].id == 'weather'
-    for page in (first, second):
-        assert 'Погоду сейчас не могу проверить.' not in page.spoken_text
+    assert [item.id for item in first.items] == ['date', 'weather']
+    assert 'Погоду сейчас не могу проверить.' not in first.spoken_text
 
 
 async def weather_app(route, service, *, band='4-5'):
@@ -462,8 +460,7 @@ async def test_young_day_voice_can_request_configured_weather_on_another_page(cu
     h, render = await weather_app('day', service, band='1-3')
     try:
         descriptor = h.state.scene_menu_descriptor
-        assert [item['id'] for item in descriptor['items']] == ['date']
-        assert descriptor['page_count'] == 2
+        assert [item['id'] for item in descriptor['items']] == ['schedule', 'date', 'weather']
         await h.send('SpeechReceived', text='Какая сейчас погода?')
         assert len(calls) == 1 and h.state.active_audio_id == 'TYPED_WEATHER'
         assert '+3 °C' in render.texts[-1]
@@ -480,9 +477,9 @@ async def test_young_day_missing_configuration_remains_unavailable(current_weath
     service.weather_provider.api_key = None
     h, render = await weather_app('day', service, band='1-3')
     try:
-        assert [item['id'] for item in h.state.scene_menu_descriptor['items']] == ['date']
+        assert [item['id'] for item in h.state.scene_menu_descriptor['items']] == ['schedule', 'date', 'weather']
         result = await h.send('SpeechReceived', text='Какая сейчас погода?')
-        assert result['reason'] == 'typed_information_unavailable'
+        assert result['reason'] == 'typed_info_requested'
         assert h.state.active_audio_id == 'PHRASE_100' and not calls and not render.texts
     finally:
         await h.close()
@@ -494,12 +491,10 @@ async def test_young_day_numeric_buttons_still_use_the_current_page_only(current
     h, render = await weather_app('day', service, band='1-3')
     try:
         descriptor = h.state.scene_menu_descriptor
-        await h.key(2)  # The second logical capability is not button 2 on this page.
+        await h.key(4)  # Unassigned slot on this page does nothing.
         assert not calls and h.state.active_audio_id is None
         assert h.state.scene_menu_descriptor == descriptor
-        await h.key(6)
-        assert [item['id'] for item in h.state.scene_menu_descriptor['items']] == ['weather']
-        await h.key(1)
+        await h.key(3)
         assert len(calls) == 1 and h.state.active_audio_id == 'TYPED_WEATHER'
         assert '+3 °C' in render.texts[-1]
     finally:

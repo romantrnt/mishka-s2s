@@ -55,9 +55,6 @@ let audioReady = false;
 let nextAudioTime = 0;
 const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
 const activeSources = new Set();
-const MIC_DUCK_GAIN = 0.063;
-const MIC_DUCK_ATTACK = 0.75;
-const MIC_DUCK_RELEASE = 0.35;
 let micInputGain = 1;
 let audioGeneration = 0;
 let failedPCMOwner = null;
@@ -2353,13 +2350,12 @@ async function startMic() {
       if (!microphoneEligible()) { resampler.reset(); micInputGain = 1; return; }
       const input = event.inputBuffer.getChannelData(0);
       const playbackActive = activeSources.size > 0;
-      const catalogueInput = ['game_menu', 'fixed_story_menu'].includes(String(current?.session?.node || '')) && microphoneEligible();
-      const targetGain = playbackActive && !catalogueInput ? MIC_DUCK_GAIN : 1;
-      const alpha = playbackActive ? MIC_DUCK_ATTACK : MIC_DUCK_RELEASE;
-      micInputGain += (targetGain - micInputGain) * alpha;
-      const ducked = new Float32Array(input.length);
-      for (let index = 0; index < input.length; index++) ducked[index] = input[index] * micInputGain;
-      resampler.feed(ducked);
+      const tracks = stream.getAudioTracks?.() || [];
+      const echoProtected = tracks.length > 0 && tracks.every(track => track.getSettings?.().echoCancellation === true);
+      // Preserve near-end speech at full level only with active browser AEC.
+      // A requested constraint alone does not establish echo protection.
+      if (playbackActive && !echoProtected) { resampler.reset(); return; }
+      resampler.feed(new Float32Array(input));
     };
     const mute = context.createGain();
     mute.gain.value = 0;

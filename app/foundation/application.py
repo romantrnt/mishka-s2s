@@ -1189,9 +1189,10 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
 
     async def _cancel_audio_owner(self, owner: Any, session_id: str, *, operation: str,
                                   ownership_guard: Callable[[], bool] | None = None,
-                                  cleanup_tasks: set[asyncio.Task[Any]] | None = None) -> dict[str, Any]:
+                                  cleanup_tasks: set[asyncio.Task[Any]] | None = None,
+                                  preserve_capture: bool = False) -> dict[str, Any]:
         """Bound provider cleanup so HID/reset cannot be held by native audio I/O."""
-        cancel_session = getattr(owner, "cancel_session", None)
+        cancel_session = getattr(owner, "cancel_output" if preserve_capture else "cancel_session", None)
         if not callable(cancel_session):
             return {"status": "unavailable", "operation": operation, "session_id": session_id}
         game_audio_waits = tuple(token for token, wait in self._game_audio_waits.items()
@@ -1915,12 +1916,15 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                                        identity_profile: dict[str, Any] | None = None,
                                        identity_current=None,
                                        _speech_ingress_guard=None, _speech_lifecycle_guard=None,
+                                       _speech_interrupt_owner=None,
                                        _stt_busy_authorized: bool = False,
                                        _initiative_offer=None, _initiative_execution=None,
                                        _weather_scope: str | None = None, _weather_origin_current=None,
                                        _weather_query: str | None = None,
                                        _story_checkpoint_guard=None,
                                        session_action_authorized: bool = False, _action_guard=None) -> dict[str, Any]:
+        if event.event_type == "SpeechStarted" and (_speech_interrupt_owner is None or not _speech_interrupt_owner.admitted()):
+            return self._identity_result(event.session_id, "speech_started_untrusted")
         if event.event_type == "InteractionIdleExpired" and not interaction_idle_authorized:
             return self._identity_result(event.session_id, "interaction_idle_untrusted")
         speech_work = event.event_type == "SpeechReceived"
@@ -1958,6 +1962,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                 identity_current=identity_current,
                 _speech_ingress_guard=_speech_ingress_guard,
                 _speech_lifecycle_guard=_speech_lifecycle_guard,
+                _speech_interrupt_owner=_speech_interrupt_owner,
                 _stt_busy_authorized=_stt_busy_authorized,
                 _initiative_offer=_initiative_offer, _initiative_execution=_initiative_execution,
                 _weather_scope=_weather_scope,
@@ -1999,6 +2004,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                                              identity_profile: dict[str, Any] | None = None,
                                              identity_current=None,
                                              _speech_ingress_guard=None, _speech_lifecycle_guard=None,
+                                       _speech_interrupt_owner=None,
                                              _stt_busy_authorized: bool = False,
                                              _initiative_offer=None, _initiative_execution=None,
                                              _weather_scope: str | None = None,
@@ -2334,6 +2340,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
         self.canonical_runtime.day_menu_items = lambda sid: day_menu_items(self,sid)
         if _action_guard is not None and not _action_guard():
             return self._identity_result(event.session_id, "stale_session_generation")
+        if event.event_type == "SpeechStarted" and (_speech_interrupt_owner is None or not _speech_interrupt_owner.admitted()):
+            return self._identity_result(event.session_id, "stale_session_generation")
         activity_notice_choice_authorized = False
         if (current is not None and event.event_type in {"AudioCompleted", "AudioFailed"}
                 and current.active_audio_id == "ACTIVITY_UNAVAILABLE"
@@ -2354,6 +2362,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             correlation_id=event.correlation_id, timestamp=event.timestamp, monotonic_timestamp=accepted_monotonic,
         ), profile, transient_text=transient_text,
            stt_busy_authorized=_stt_busy_authorized,
+           speech_started_authorized=_speech_interrupt_owner is not None,
            activity_notice_choice_authorized=activity_notice_choice_authorized,
            initiative_offer=_initiative_offer, initiative_execution=_initiative_execution,
            _voice_admission=voice_admission,
@@ -2409,6 +2418,10 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                 "outputs": [{"type": "transition_rejected", "authorization": authorization}],
                 "canonical_state": rejected_state,
             }
+        speech_interrupted = (event.event_type == "SpeechStarted" and decision["reason"] in
+            {"speech_started_interrupted", "story_speech_started_paused"})
+        if speech_interrupted:
+            _speech_interrupt_owner.commit()
         # A newer event owns this session as soon as its transition is
         # accepted. Handset reset also fences work that is currently awaiting
         # a provider before any cleanup await can yield.
@@ -2925,7 +2938,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     if not still_current():
                         return stale_result()
                     effect.update(resolution="story_audio_pause_failed", error_type=type(exc).__name__)
-                    audio_failure = {"response_id": "PHRASE_062", "token": record.cancellation_token,
+                    audio_failure = {"response_id": effect.get("story_id") if speech_interrupted else "PHRASE_062", "token": record.cancellation_token,
                         "playback_lease": state_owner.playback_lease, "error_code": "story_pause_failed"}
                     break
             elif kind == "story_audio_resume":
@@ -3062,7 +3075,11 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     continue
                 if hasattr(self, "_cancel_game_prewarm"):
                     self._cancel_game_prewarm(event.session_id)
-                if self.bounded_s2s is not None:
+                if speech_interrupted and self.s2s_audio is not None:
+                    effect["audio_cleanup"] = await self._cancel_audio_owner(
+                        self.s2s_audio, event.session_id, operation="speech_started",
+                        ownership_guard=still_current, preserve_capture=True)
+                elif self.bounded_s2s is not None:
                     effect["audio_cleanup"] = await self._cancel_audio_owner(
                         self.bounded_s2s, event.session_id, operation="audio_stop",
                         ownership_guard=still_current,
@@ -3070,7 +3087,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     )
                 if not still_current():
                     return stale_result()
-                if self.s2s_audio is not None and self.s2s_audio is not self.bounded_s2s:
+                if not speech_interrupted and self.s2s_audio is not None and self.s2s_audio is not self.bounded_s2s:
                     effect["s2s_cleanup"] = await self._cancel_audio_owner(
                         self.s2s_audio, event.session_id, operation="audio_stop",
                         ownership_guard=still_current,
@@ -4491,11 +4508,28 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                                                            'personal_story_generating', 'personal_story_validating',
                                                            'fixed_story_playing', 'story_speech_analysis', 'story_paused',
                                                            'exhibition_menu_repeat_listen', 'wellbeing_check',
-                                                           'exhibition_name_capture', 'exhibition_age_selection', 'bear_dialogue'} else None)
+                                                           'exhibition_name_question', 'exhibition_name_capture', 'exhibition_age_selection', 'bear_dialogue'} else None)
         async def no_llm_turn(_text: str, _generation: int):
             return TurnResult((), (), False, None)
+        async def speech_started():
+            if utterance_guard is None or not utterance_guard():
+                return False
+            current = self.canonical_runtime.sessions.get(session_id)
+            if current is None or not current.audio_open or current.handset != "up":
+                return False
+            if not current.active_audio_id and not self.bounded_s2s.is_active(session_id):
+                return None  # Pending recognition uses the pipeline's existing cancellation.
+            from .audio_interruption import SpeechInterruption
+            ticket = SpeechInterruption(self, session_id, pipeline, utterance_guard)
+            payload = {"playback_lease": current.playback_lease} if current.playback_lease else {}
+            result = await self._receive_canonical_event(Event("SpeechStarted", session_id, sequence,
+                self.now(), "audio_onset", payload, f"{session.correlation_id}:onset:{sequence}"),
+                _speech_interrupt_owner=ticket)
+            return ticket.current() and result.get("reason") in {
+                "speech_started_interrupted", "story_speech_started_paused"}
         with self._game_audio_wait(session_id, pipeline, utterance_guard) as audio_wait:
-            audio_result = await self.s2s_audio.feed_audio(session_id, samples, context, wait_for_turn=wait_for_turn, turn_handler=no_llm_turn)
+            kwargs = {"_speech_started": speech_started} if isinstance(self.s2s_audio, LocalS2SPipeline) else {}
+            audio_result = await self.s2s_audio.feed_audio(session_id, samples, context, wait_for_turn=wait_for_turn, turn_handler=no_llm_turn, **kwargs)
             if (isinstance(self.s2s_audio, LocalS2SPipeline)
                     and getattr(pipeline, "_canonical_private_owner", None) is utterance_guard
                     and audio_result.ingress_status == "collecting"):
@@ -4517,6 +4551,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                 else:
                     pipeline._canonical_private_stale_samples = 0
                     pipeline._canonical_private_replacement_owner = None
+            if audio_result.ingress_status != "collecting":
+                getattr(utterance_guard, "release_interruption", lambda: None)()
             _ingress_guard = utterance_guard
             await self.expire_identity_leases()
             current = self.sessions.get(session_id)
@@ -4582,7 +4618,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
         version = state.state_version if state is not None else None
         private_phase = bool(state and state.mode == "personal_welcome_listen")
         menu_repeat_phase = bool(state and state.mode == 'exhibition_menu_repeat_listen')
-        onboarding_mode = state.mode if state and state.mode in {'exhibition_name_capture', 'exhibition_age_selection'} else None
+        onboarding_mode = state.mode if state and state.mode in {'exhibition_name_question', 'exhibition_name_capture', 'exhibition_age_selection'} else None
         wellbeing_phase = bool(state and state.mode == 'wellbeing_check')
         wellbeing_question = state.support_question_kind if wellbeing_phase else None
         game_phase = bool(state and state.mode == "game_active")
@@ -4615,7 +4651,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     and (admitted_preparing[3] is None or current[3] == admitted_preparing[3]))
         transport_guard = _ingress_guard
         initiative_scope = getattr(transport_guard, "initiative_scope", self._dialogue_initiative_scope(session_id))
-        phase_guard = lambda: (transport_guard()
+        ordinary_phase_guard = lambda: (transport_guard()
             and self._profile_context_generations.get(session_id, 0) == profile_generation
             and (conversation_scene is None or ((id(self.canonical_runtime.sessions.get(session_id)),
                 getattr(self.canonical_runtime.sessions.get(session_id), 'mode', None)) == conversation_scene))
@@ -4639,6 +4675,16 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             and (not game_phase or (game_scope is not None
                 and self._game_speech_check_owner(session_id) == game_owner
                 and self._game_voice_scope(session_id) == game_scope)))
+        interruption = [None]
+        def phase_guard():
+            return ordinary_phase_guard() or bool(interruption[0] and interruption[0].current())
+        def accept_interruption(ticket):
+            interruption[0] = ticket
+            accept = getattr(transport_guard, "accept_interruption", None)
+            if callable(accept):
+                accept(ticket)
+        phase_guard.accept_interruption = accept_interruption
+        phase_guard.release_interruption = getattr(transport_guard, "release_interruption", lambda: None)
         lifecycle_guard = getattr(transport_guard, "lifecycle_current", transport_guard)
         phase_guard.lifecycle_current = lambda: (lifecycle_guard()
             and self._profile_context_generations.get(session_id, 0) == profile_generation)

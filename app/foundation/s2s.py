@@ -3657,7 +3657,7 @@ class LocalS2SPipeline:
 
         task.add_done_callback(forget)
 
-    async def feed_audio(self, session_id: str, samples: tuple[float, ...], context: ConversationContext, *, wait_for_turn: bool = True, turn_handler=None) -> AudioTurnResult:
+    async def feed_audio(self, session_id: str, samples: tuple[float, ...], context: ConversationContext, *, wait_for_turn: bool = True, turn_handler=None, _speech_started=None) -> AudioTurnResult:
         generation = self.generations.get(session_id, 0)
         self.conversation.metrics.begin_voice_turn(session_id, generation_id=generation)
         self.conversation.metrics.mark_voice(session_id, "ingress", generation_id=generation)
@@ -3676,12 +3676,16 @@ class LocalS2SPipeline:
             self.conversation.metrics.finish_voice_turn(session_id, "vad_failure", generation_id=generation)
             return AudioTurnResult("vad_failure", turn=TurnResult((), (), True, "vad_failure"))
         pending = self.pending_tasks.get(session_id)
-        barge_in=pipeline.speech_confirmations != confirmations_before and (self.conversation.is_active(session_id) or bool(pending and not pending.done()))
+        confirmed = pipeline.speech_confirmations != confirmations_before
+        handled = await _speech_started() if confirmed and _speech_started is not None else None
+        barge_in = handled is True or (handled is None and confirmed
+            and (self.conversation.is_active(session_id) or bool(pending and not pending.done())))
         if barge_in:
             # Only speech reaching the minimum may interrupt output or pending
             # recognition. PCM collection continues through this cancellation.
             self.conversation.metrics.event("barge_in", session_id=session_id)
-            await self.cancel_output(session_id)
+            if handled is not True:
+                await self.cancel_output(session_id)
             generation = self.generations.get(session_id, 0)
             if audio is not None:
                 audio = AudioChunk(audio.samples, audio.sample_rate, generation)
@@ -3837,7 +3841,13 @@ class BoundedConversationEngine:
         validation_fail_closed=settings.validation_fail_closed
         validation_mini=(OllamaMiniLLMValidator(base_url=getattr(settings, "ollama_base_url", "http://127.0.0.1:11434"), model=validation_model, timeout_s=validation_timeout_ms/1000.0, fail_closed=validation_fail_closed, num_ctx=validation_num_ctx, keep_alive=getattr(settings, "validation_keep_alive", "-1"))
                          if validation_provider == "ollama" else MockMiniLLMValidator())
-        self.response_validator=AsyncResponseValidator(mini=validation_mini, timeout_ms=validation_timeout_ms, fail_closed=validation_fail_closed)
+        self.response_validator=AsyncResponseValidator(
+            mini=validation_mini,
+            timeout_ms=validation_timeout_ms,
+            fail_closed=validation_fail_closed,
+            enable_regex=getattr(settings, "output_regex_validation", True),
+            enable_llm=getattr(settings, "output_llm_validation", True),
+        )
         self.activity_request_gate = ActivityRequestGate(
             OllamaActivityRequestClassifier(validation_mini) if validation_provider == "ollama" else None,
             timeout_s=min(2., validation_timeout_ms / 1000.))
@@ -4198,7 +4208,9 @@ class BoundedConversationEngine:
                 " The previous candidate failed the response contract. "
                 "Answer this SAME original utterance naturally and briefly, keeping its actual question and the current conversation. "
                 "Do not reintroduce yourself or restart onboarding. "
-                "Never put a game invitation or launch promise in plain say: a proactive proposal requires say_initiative with the exact available target and one consent question. "
+                + ("Do not start with any greeting (like Привет, Здравствуй, or Хелло). "
+                   if greeting_scope and (not greeting_turn or context.greeting_exchanged) else "")
+                + "Never put a game invitation or launch promise in plain say: a proactive proposal requires say_initiative with the exact available target and one consent question. "
                 + ("Do not emit any activity/navigation action. SPEECH_FORM only." if attention_turn else
                    "Keep the normal output forms and current activity authorization: an actual activity request still uses its matching catalogue action."))
         elif not activities_allowed:

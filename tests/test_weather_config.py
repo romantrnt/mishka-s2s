@@ -289,7 +289,7 @@ def test_yandex_temperature_plausibility_before_typed_rendering(monkeypatch, tem
         rendered = asyncio.run(renderer.render("weather", weather_scope='configured_point'))
         clothes = ('Для прогулки пригодятся тёплая куртка и шапка.' if temperature <= 5 else
                    'Для прогулки подойдёт лёгкая одежда.')
-        assert rendered == {"kind": "weather", "text": f"дождь, {temperature:+g} °C. {clothes} Если пойдёшь гулять, пригодится дождевик.",
+        assert rendered == {"kind": "weather", "text": f"Прогноз погоды на сегодня: сейчас дождь, {temperature:+g} °C. {clothes} Если пойдёшь гулять, пригодится дождевик.",
                             "source": "yandex_weather"}
     else:
         with pytest.raises(ScheduleWeatherSchemaError, match="^malformed_yandex_weather_response$"):

@@ -53,6 +53,9 @@ class BrowserCapture:
         self.app._cancel_welcome_timer(self.sid)
         self.app.sessions.get(self.sid).current_node = "bear_dialogue"
         self.app.canonical_runtime.sessions[self.sid].mode = "bear_dialogue"
+        state = self.app.canonical_runtime.sessions[self.sid]
+        state.active_audio_id = state.playback_lease = None
+        state.audio_status = "idle"
         self.app._active_audio.clear()
         harness = self
 

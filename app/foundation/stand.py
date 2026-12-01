@@ -66,7 +66,7 @@ HEADLESS_AUDIO_NODES = frozenset({
     "personal_story_generating", "personal_story_validating",
     "personal_welcome_listen", "fixed_story_menu", "game_menu",
     "exhibition_menu_repeat_listen",
-    "exhibition_name_capture", "exhibition_age_selection", "bear_dialogue", "support_intake",
+    "exhibition_name_question", "exhibition_name_capture", "exhibition_age_selection", "bear_dialogue", "support_intake",
     "personal_story_theme", "wellbeing_check", "schedule_weather",
     "fixed_story_playing", "story_paused", "story_speech_analysis", "game_active",
 })
@@ -864,8 +864,7 @@ class HardwareIntegrationStand:
                 _HeadlessTurnTakingPlaybackController(
                     self.settings.audio_output_device or None,
                     self._headless_output_started, self._headless_output_finished)
-                if self.settings.headless_turn_taking
-                else SoundDevicePlaybackController(self.settings.audio_output_device or None)
+
             )
             self.playback.hardware_current = lambda: not self._physical_output_faulted()
             self.audio_input = SoundDeviceCaptureController(
@@ -979,7 +978,7 @@ class HardwareIntegrationStand:
             # of this reply, beginning only when its first PCM reaches playback.
             self._headless_output_owners.add(worker)
             worker.add_done_callback(self._headless_output_finished)
-        if sid == self.active_session_id and self._headless_turn_taking_enabled():
+        if sid == self.active_session_id and self._headless_turn_taking_enabled() and not self._native_duplex_ready():
             ingress = getattr(self.application.s2s_audio, "ingress", {}).get(sid)
             if ingress is not None:
                 ingress.reset()
@@ -996,17 +995,40 @@ class HardwareIntegrationStand:
         return bool(record and record.handset_up and state and state.handset == "up"
                     and self._interaction_audio_accepting())
 
+    def _native_duplex_ready(self) -> bool:
+        frontend = getattr(self, "native_echo", None)
+        return bool(frontend is not None and getattr(frontend, "ready", False))
+
+    def _duplex_audio_accepting(self) -> bool:
+        """Logical voice admission; each capture transport also protects echo."""
+        session = self.application.sessions.get(self.active_session_id)
+        state = self.application.canonical_runtime.sessions.get(self.active_session_id)
+        if (session is None or state is None or not state.audio_open or state.handset != "up"
+                or getattr(self, "_capture_hid_fault", None) is not None
+                or self._physical_output_faulted() or state.interaction_idle
+                or getattr(session, "current_node", None) not in HEADLESS_AUDIO_NODES):
+            return False
+        if state.mode == "game_active":
+            return self.application._game_voice_scope(self.active_session_id) is not None
+        if state.mode in {"exhibition_age_prompt", "exhibition_age_hint"}:
+            return False  # The existing age-selection scenario begins on completion.
+        return True
+
     def _interaction_audio_accepting(self) -> bool:
+        if self._native_duplex_ready() or self.hardware_mode != "physical":
+            return self._duplex_audio_accepting()
         session = self.application.sessions.get(self.active_session_id)
         runtime = getattr(self.application, "canonical_runtime", None)
         state = runtime.sessions.get(self.active_session_id) if runtime is not None else None
+        if state is not None and state.mode == "exhibition_name_question":
+            return False  # This new early-listen phase requires an echo-protected transport.
         catalogue = self.application._catalogue_voice_scope(self.active_session_id) is not None
         from .scene_menus import SECTION_PCM_MODES
         return bool(
             session is not None
             and getattr(self, "_capture_hid_fault", None) is None
             and not self._physical_output_faulted()
-            and (not self._headless_turn_taking_enabled()
+            and (self._native_duplex_ready() or not self._headless_turn_taking_enabled()
                  or (not self._headless_output_owners
                      and time.monotonic() >= self._headless_output_resume_at))
             and bool(state and state.audio_open)
@@ -1141,7 +1163,7 @@ class HardwareIntegrationStand:
         owner_current = self._audio_owner_guard(sid, physical=True)
         output_epoch = getattr(self, "_headless_output_epoch", 0)
         accepting = self._headless_audio_accepting()
-        turn_taking = self._headless_turn_taking_enabled()
+        turn_taking = self._headless_turn_taking_enabled() and not self._native_duplex_ready()
         record = self.application.sessions.get(sid)
         node = getattr(record, "current_node", None)
         runtime = getattr(self.application, "canonical_runtime", None)
@@ -1151,7 +1173,7 @@ class HardwareIntegrationStand:
         catalogue_scope = self.application._catalogue_voice_scope(sid)
         initiative_scope = owner_current.initiative_scope
         private_phase = (node in {"personal_welcome_listen","fixed_story_menu","game_menu","personal_story_theme","schedule_weather",
-                                  "exhibition_name_capture", "exhibition_age_selection", "root_menu", "menu_ready",
+                                  "exhibition_name_question", "exhibition_name_capture", "exhibition_age_selection", "root_menu", "menu_ready",
                                   "personal_story_generating", "personal_story_validating"}
                          or bool(lease and lease.get("content_id") == "PERSONAL_WELCOME"))
         game_phase = node == "game_active"
@@ -1163,8 +1185,12 @@ class HardwareIntegrationStand:
             return ((id(current), current.active_story_id, current.playback_lease, phase)
                     if phase else None)
         story_owner = story_scope(state)
+        frame_scope = (output_epoch, node, version, id(lease), game_scope, story_owner, catalogue_scope)
+        successors = getattr(self, "_capture_successors", None)
+        if successors is None:
+            self._capture_successors = successors = {}
 
-        def phase_current():
+        def ordinary_phase_current():
             current = runtime.sessions.get(sid) if runtime is not None else None
             return (accepting and owner_current() and self._headless_audio_accepting()
                     and (not turn_taking or getattr(self, "_headless_output_epoch", 0) == output_epoch)
@@ -1176,6 +1202,18 @@ class HardwareIntegrationStand:
                         and self.application._active_audio.get(sid) is lease))
                     and (not game_phase or (game_scope is not None
                         and self.application._game_voice_scope(sid) == game_scope)))
+        def phase_current():
+            successor = successors.get(sid)
+            return ordinary_phase_current() or bool(accepting and owner_current() and successor
+                and successor[0] == frame_scope and successor[1].current())
+        def accept_interruption(ticket):
+            successors[sid] = (frame_scope, ticket)
+        def release_interruption():
+            successor = successors.get(sid)
+            if successor and successor[0] == frame_scope:
+                successors.pop(sid, None)
+        phase_current.accept_interruption = accept_interruption
+        phase_current.release_interruption = release_interruption
         # Distinguish a closed listening phase from a revoked physical owner.
         phase_current.lifecycle_current = owner_current
         phase_current.initiative_scope = initiative_scope
@@ -2995,6 +3033,9 @@ class HardwareIntegrationStand:
                 _ingress_guard = lambda: (remote.epoch == remote_epoch and remote.connected
                                           and (prior_guard is None or prior_guard()))
                 _ingress_guard.initiative_scope = getattr(prior_guard, "initiative_scope", None)
+                if hasattr(prior_guard, "accept_interruption"):
+                    _ingress_guard.accept_interruption = prior_guard.accept_interruption
+                    _ingress_guard.release_interruption = prior_guard.release_interruption
                 lifecycle_guard = getattr(prior_guard, "lifecycle_current", prior_guard)
                 _ingress_guard.lifecycle_current = lambda: (remote.epoch == remote_epoch and remote.connected
                     and (lifecycle_guard is None or lifecycle_guard()))

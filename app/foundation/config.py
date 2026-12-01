@@ -256,6 +256,9 @@ class Settings:
     validation_keep_alive: str = "-1"
     validation_num_ctx: int = 4096
     validation_fail_closed: bool = True
+    output_regex_validation: bool = True
+    output_llm_validation: bool = True
+    isolated_adult_test: bool = False
 
     watchdog_interval_s: float = 5.0
     watchdog_stale_after_s: float = 30.0
@@ -370,6 +373,12 @@ class Settings:
             raise SettingsError("LLM_PROVIDER is unsupported")
         if self.validation_provider not in {"mock", "ollama"}:
             raise SettingsError("VALIDATION_PROVIDER is unsupported")
+        if (not self.output_regex_validation or not self.output_llm_validation) and (
+                self.profile not in {"mock", "local_cpu", "local_gpu"} or not self.isolated_adult_test):
+            raise SettingsError(
+                "output regex/LLM validation cannot be disabled on child-facing profiles; "
+                "set MISHKA_ISOLATED_ADULT_TEST=true on an isolated non-production profile"
+            )
         if self.weather_provider not in {"demo", "yandex", "disabled"}:
             raise SettingsError("MISHKA_WEATHER_PROVIDER is unsupported")
         if not self.weather_endpoint.strip():
@@ -547,6 +556,7 @@ class Settings:
             audio_sample_rate=_int("AUDIO_SAMPLE_RATE", 16000), audio_channels=_int("AUDIO_CHANNELS", 1), audio_format=_text("AUDIO_FORMAT", "float32"), vad_threshold=_float("VAD_THRESHOLD", .25), vad_continue_threshold=_float("VAD_CONTINUE_THRESHOLD", .15), vad_preroll_ms=_int("VAD_PREROLL_MS", 320), vad_silence_ms=_int("VAD_SILENCE_MS", 250), min_speech_ms=_int("MIN_SPEECH_MS", 200), max_speech_ms=_int("MAX_SPEECH_MS", 12000), max_audio_buffer_seconds=_int("MAX_AUDIO_BUFFER_SECONDS", 15), stt_timeout_s=_float("STT_TIMEOUT_SECONDS", 8), llm_timeout_s=_float("LLM_TIMEOUT_SECONDS", 10), tts_timeout_s=_float("TTS_TIMEOUT_SECONDS", 10), rvc_timeout_s=_float("RVC_TIMEOUT_SECONDS", 45), playback_timeout_s=_float("PLAYBACK_TIMEOUT_SECONDS", 60), max_response_chars=_int("MAX_RESPONSE_CHARS", 320), max_tts_chunk_chars=_int("MAX_TTS_CHUNK_CHARS", 240), max_tts_first_chunk_chars=_int("MAX_TTS_FIRST_CHUNK_CHARS", 240), tts_queue_size=_int("TTS_QUEUE_SIZE", 4), tts_queue_put_timeout_s=_float("TTS_QUEUE_PUT_TIMEOUT_SECONDS", 2), stt_confidence_threshold=_float("STT_CONFIDENCE_THRESHOLD", .25), stt_beam_size=_int("STT_BEAM_SIZE", 3), max_turn_seconds=_float("MISHKA_MAX_TURN_SECONDS", 60), max_tts_queue_bytes=_int("MAX_TTS_QUEUE_BYTES", 256*1024), max_tts_chunks_per_generation=_int("MAX_TTS_CHUNKS_PER_GENERATION", 32), max_history_entries=_int("MAX_HISTORY_ENTRIES", 20), max_history_chars=_int("MAX_HISTORY_CHARS", 8192),
             story_backend_receipt_path=_text("MISHKA_STORY_BACKEND_RECEIPT_PATH", ""),
             validation_provider=_text("VALIDATION_PROVIDER", validation_default).lower(), validation_model=_text("VALIDATION_MODEL", "qwen3:14b"), validation_timeout_ms=_int("VALIDATION_TIMEOUT_MS", 120 if profile == "mock" else 10000), validation_keep_alive=_text("VALIDATION_KEEP_ALIVE", "-1"), validation_num_ctx=_int("VALIDATION_NUM_CTX", 4096), validation_fail_closed=_bool("VALIDATION_FAIL_CLOSED", True),
+            output_regex_validation=_bool("MISHKA_OUTPUT_REGEX_VALIDATION", True), output_llm_validation=_bool("MISHKA_OUTPUT_LLM_VALIDATION", True), isolated_adult_test=_bool("MISHKA_ISOLATED_ADULT_TEST", False),
             watchdog_interval_s=_float("MISHKA_WATCHDOG_INTERVAL_SECONDS", 5), watchdog_stale_after_s=_float("MISHKA_WATCHDOG_STALE_AFTER_SECONDS", 30), watchdog_cooldown_s=_float("MISHKA_WATCHDOG_COOLDOWN_SECONDS", 30), audio_cleanup_timeout_s=_float("MISHKA_AUDIO_CLEANUP_TIMEOUT_SECONDS", 1), observability_latency_limit=_int("OBSERVABILITY_LATENCY_LIMIT", 500), observability_event_limit=_int("OBSERVABILITY_EVENT_LIMIT", 500), observability_watchdog_limit=_int("OBSERVABILITY_WATCHDOG_LIMIT", 200), e2e_warmup_timeout_s=_float("MISHKA_WARMUP_E2E_TIMEOUT_S", 180), e2e_stage_timeout_s=_float("MISHKA_WARMUP_E2E_STAGE_TIMEOUT_S", 120), warmup_pcm_path=_text("MISHKA_WARMUP_PCM_PATH", "assets/reference/mishka_24k_mono.wav"), scenario_id=scenario_id, graph_backend=graph_backend, scenario_engine="canonical", langgraph_strict=_bool("MISHKA_LANGGRAPH_STRICT", True),
             weather_provider=_compat_text("MISHKA_WEATHER_PROVIDER", "WEATHER_PROVIDER", "demo" if profile == "mock" else "yandex").lower(),
             weather_endpoint=_compat_text("YANDEX_WEATHER_URL", "WEATHER_URL", "https://api.weather.yandex.ru/v2/forecast"),

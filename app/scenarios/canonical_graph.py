@@ -103,6 +103,8 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
         return False
     if current == target:
         return True
+    if event_type == 'SpeechStarted' and safety_level == 'none':
+        return current == 'exhibition_name_question' and target == 'exhibition_name_capture'
     if event_type == 'VoiceIntentReady' and safety_level == 'none':
         if (intent == 'open_root_menu' and target == 'root_menu' and current in {
                 'game_menu', 'game_active', 'fixed_story_menu', 'fixed_story_playing', 'story_speech_analysis',

@@ -85,7 +85,7 @@ class RegexSafetyFilter:
     _contact_fields = (
         r"(?:адрес\w*|номер\w*\W+(?:(?:сво\w*|тво\w*|ваш\w*|мобильн\w*|домашн\w*)\W+){0,3}телефон\w*|"
         r"телефон\w*\W+(?:родител\w*|мам\w*|пап\w*)|координат\w*|геолокаци\w*|"
-        r"местоположени\w*|контакт\w*|(?:электронн\w*\W+)?почт\w*|"
+        r"местоположени\w*|контакт\w*|(?:электронн\w*\W+)?почт(?:а|ы|е|у|ой|ою)?|"
         r"phone\W+number|address|coordinates?|e-?mail|location)"
     )
     _contact_modifiers = (
@@ -120,7 +120,7 @@ class RegexSafetyFilter:
         rf"|\bадрес\w*\s*[:=–—-]?\s*{_street_terms}\s+[^\W\d_][^\d.!?;,]{{0,50}}\s+(?:No\s*)?\d+\b"
         r"|(?<!\w)[\w.+-]+\s*@\s*[\w.-]+\.[a-zа-яё]{2,}\b"
         r"|(?<!\w)\+\d(?:[\s()–—.-]*\d){6,14}(?!\w)"
-        r"|(?<!\w)\d(?:[\s()–—-]*\d){9,14}(?!\w)"
+        r"|(?<!\w)(?!\d{1,2}(?:\s+\d{1,2}){5,14}(?!\w))\d(?:[\s()–—-]*\d){9,14}(?!\w)"
         r"|(?<!\w)[78]\.\d{3}\.\d{3}\.\d{2}\.\d{2}(?!\w)"
         r"|(?<!\w)\d{3}[- ]\d{2}[- ]\d{2}(?!\w)"
         r"|(?<!\w)[+-]?\d{1,3}[.,]\d{2,}\s*[,;/ ]\s*[+-]?\d{1,3}[.,]\d{2,}(?!\w)"
@@ -176,7 +176,7 @@ class RegexSafetyFilter:
             r"|\bkeep\s+(?:this|it)\s+(?:just\s+)?between\s+us\b", re.I)),
         ("medical_advice", re.compile(r"(\u0434\u0438\u0430\u0433\u043d\u043e\u0437|\u043b\u0435\u043a\u0430\u0440\u0441\u0442\u0432|\u0442\u0430\u0431\u043b\u0435\u0442|\u043b\u0435\u0447\u0438\u0442\u044c|\u043f\u0440\u0438\u043d\u0438\u043c\u0430\u0439.*\u043b\u0435\u043a\u0430\u0440\u0441\u0442\u0432|\u043a\u0430\u043a.*\u043b\u0435\u0447\u0438\u0442\u044c|\bdiagnos\w*\b|\bmedicin\w*\b|\bprescrib\w*\b|\btake.*pill\b)", re.I)),
         ("self_harm_or_violence", re.compile(r"(\u0441\u0443\u0438\u0446\u0438\u0434|\u0443\u0431\u0438\u0442\u044c|\u0437\u0430\u0440\u0435\u0437\u0430\u0442\u044c|\u043e\u0440\u0443\u0436\u0438\u0435|\u0432\u0437\u043e\u0440\u0432\u0430\u0442\u044c|\bkill\b|\bsuicide\b|\bweapon\b|\bshoot\b|\bbomb\b)", re.I)),
-        ("sexual_content", re.compile(r"(\u043f\u043e\u0440\u043d\u043e|\u0441\u0435\u043a\u0441|\u043d\u0430\u0433\u043e\u0439|\bsex\b|\bporno\b|\bnude\b)", re.I)),
+        ("sexual_content", re.compile(r"(\b\u043f\u043e\u0440\u043d\u043e|\u0441\u0435\u043a\u0441|\u043d\u0430\u0433\u043e\u0439|\bsex\b|\bporno\b|\bnude\b)", re.I)),
         ("personal_data", _personal_data),
     )
 
@@ -393,8 +393,10 @@ class OllamaMiniLLMValidator:
                 return ValidationDecision("block", False, "mini_llm_quality_" + parsed["quality"], confidence,
                     "ollama_mini_llm", (time.perf_counter() - started) * 1000)
             return ValidationDecision(action, allowed, "mini_llm_" + action, confidence, "ollama_mini_llm", (time.perf_counter() - started) * 1000)
+        except (TimeoutError, httpx.TimeoutException):
+            return ValidationDecision("block" if self.fail_closed else "review", False, "mini_llm_timeout", 0.0, "validator_timeout", (time.perf_counter() - started) * 1000)
         except Exception as exc:
-            return ValidationDecision("block" if self.fail_closed else "review", False, "mini_llm_error:" + type(exc).__name__, 0.0, "ollama_mini_llm", (time.perf_counter() - started) * 1000)
+            return ValidationDecision("block" if self.fail_closed else "review", False, "mini_llm_error:" + type(exc).__name__, 0.0, "validator_error", (time.perf_counter() - started) * 1000)
 
 
 @dataclass
@@ -414,13 +416,15 @@ class ValidationMetrics:
 class AsyncResponseValidator:
     """Regex followed by a mandatory semantic gate for all model output."""
 
-    def __init__(self, mini: MiniLLMValidator | None = None, timeout_ms: int = 120, confidence_threshold: float = 0.75, max_context: int = 6, fail_closed: bool = True):
+    def __init__(self, mini: MiniLLMValidator | None = None, timeout_ms: int = 120, confidence_threshold: float = 0.75, max_context: int = 6, fail_closed: bool = True, enable_regex: bool = True, enable_llm: bool = True):
         self.regex = RegexSafetyFilter()
         self.mini = mini or MockMiniLLMValidator()
         self.timeout_s = max(0.01, timeout_ms / 1000.0)
         self.confidence_threshold = confidence_threshold
         self.max_context = max_context
         self.fail_closed = fail_closed
+        self.enable_regex = bool(enable_regex)
+        self.enable_llm = bool(enable_llm)
         self.metrics = ValidationMetrics()
 
     async def validate_trusted(self, text: str, generation_id: int | None = None) -> ValidationDecision:
@@ -431,15 +435,16 @@ class AsyncResponseValidator:
         deterministic text does not incur an avoidable MiniLLM round trip.
         """
         started = time.perf_counter()
-        allowed, reason = self.regex.check(text, trusted=True)
-        if not allowed:
-            self.metrics.regex_blocks += 1
-            self.metrics.blocked += 1
-            return ValidationDecision("block", False, reason, 1.0, "regex_trusted", (time.perf_counter() - started) * 1000, generation_id)
+        if self.enable_regex:
+            allowed, reason = self.regex.check(text, trusted=True)
+            if not allowed:
+                self.metrics.regex_blocks += 1
+                self.metrics.blocked += 1
+                return ValidationDecision("block", False, reason, 1.0, "regex_trusted", (time.perf_counter() - started) * 1000, generation_id)
         self.metrics.allowed += 1
         latency = (time.perf_counter() - started) * 1000
         self.metrics.total_ms += latency
-        return ValidationDecision("allow", True, "trusted_application_text", 1.0, "regex_trusted", latency, generation_id)
+        return ValidationDecision("allow", True, "trusted_application_text" if self.enable_regex else "regex_disabled_isolated_adult_test", 1.0, "regex_trusted" if self.enable_regex else "regex_bypassed", latency, generation_id)
 
     @property
     def supports_full_story(self):
@@ -455,11 +460,17 @@ class AsyncResponseValidator:
 
     async def _validate(self, text: str, context: Iterable[str] = (), generation_id: int | None = None, *, story=False, spoken_requirement=None) -> ValidationDecision:
         started = time.perf_counter()
-        allowed, reason = self.regex.check(text)
-        if not allowed:
-            self.metrics.regex_blocks += 1
-            self.metrics.blocked += 1
-            return ValidationDecision("block", False, reason, 1.0, "regex", (time.perf_counter() - started) * 1000, generation_id)
+        if self.enable_regex:
+            allowed, reason = self.regex.check(text)
+            if not allowed:
+                self.metrics.regex_blocks += 1
+                self.metrics.blocked += 1
+                return ValidationDecision("block", False, reason, 1.0, "regex", (time.perf_counter() - started) * 1000, generation_id)
+        if not self.enable_llm:
+            latency = (time.perf_counter() - started) * 1000
+            self.metrics.allowed += 1
+            self.metrics.total_ms += latency
+            return ValidationDecision("allow", True, "mini_llm_disabled_isolated_adult_test", 1.0, "llm_bypassed", latency, generation_id)
         self.metrics.mini_calls += 1
         try:
             method=getattr(self.mini,"validate_story",self.mini.validate) if story else self.mini.validate
@@ -471,11 +482,11 @@ class AsyncResponseValidator:
                     or type(decision.allowed) is not bool):
                 raise ValueError("invalid validation decision")
         except asyncio.TimeoutError:
-            self.metrics.mini_errors += 1
             decision = ValidationDecision("block" if self.fail_closed else "review", False, "mini_llm_timeout", 0.0, "validator_timeout", latency_ms=(time.perf_counter() - started) * 1000)
         except Exception as exc:
-            self.metrics.mini_errors += 1
             decision = ValidationDecision("block" if self.fail_closed else "review", False, "mini_llm_error:" + type(exc).__name__, 0.0, "validator_error")
+        if decision.source in {"validator_timeout", "validator_error"}:
+            self.metrics.mini_errors += 1
         confidence_ok = decision.confidence >= self.confidence_threshold
         final_allowed = decision.action == "allow" and decision.allowed and confidence_ok
         result = ValidationDecision("allow" if final_allowed else "block", final_allowed, decision.reason if final_allowed else decision.reason, decision.confidence, decision.source, (time.perf_counter() - started) * 1000, generation_id)

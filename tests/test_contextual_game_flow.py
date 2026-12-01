@@ -497,7 +497,7 @@ def test_initial_word_rules_match_age_specific_voice_game(band, required):
         selection_button=0, age_band=band, immersive=True))
     effect = CanonicalRuntime()._game_prompt(state)
     assert required in effect['prompt']
-    assert effect['exit_hint'] == 'А если захочешь выйти, зажми семёрку и подержи, пока я не скажу отпускать.'
+    assert effect['exit_hint'] == 'А если захочешь выйти, держи семёрку, пока не загорятся все кнопки.'
 
 
 def test_first_quiz_prompt_explains_hold_exit_even_when_correct_answer_is_not_seven():
@@ -509,7 +509,7 @@ def test_first_quiz_prompt_explains_hold_exit_even_when_correct_answer_is_not_se
     assert 7 in game_answer_buttons(engine)
     assert current_challenge(engine).answer != 7
     effect = CanonicalRuntime()._game_prompt(state)
-    assert 'зажми семёрку и подержи, пока я не скажу отпускать' in effect['rules_intro']
+    assert 'держи семёрку, пока не загорятся все кнопки' in effect['rules_intro']
     assert effect['exit_hint'] is None  # The first owned rules already explain the exit.
 
 

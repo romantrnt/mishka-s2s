@@ -11,7 +11,7 @@ class RecordingAllow:
     def __init__(self):
         self.calls = []
 
-    async def validate(self, text, context=()):
+    async def validate(self, text, context=(), *, spoken_requirement=None):
         self.calls.append((text, context))
         return ValidationDecision("allow", True, "synthetic_allow", .99, "test")
 

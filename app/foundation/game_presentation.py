@@ -67,7 +67,9 @@ class GamePresentationMixin:
         state = self.canonical_runtime.sessions.get(session_id)
         engine = getattr(state, "game_engine_state", None)
         if (state is None or state.mode != "game_active" or not state.interaction_open
-                or state.game_audio_stage != "playing" or engine is None or engine.seven_exit_phase != 'idle'):
+                or engine is None or engine.seven_exit_phase != 'idle'
+                or not (state.game_audio_stage == "playing"
+                        or (state.game_audio_stage == "prompt" and state.audio_status == "playing"))):
             return None
         return (id(state), self._session_epochs.get(session_id, 0), state.active_game_id,
                 engine.run_id, state.game_audio_stage, state.active_audio_id, state.playback_lease)

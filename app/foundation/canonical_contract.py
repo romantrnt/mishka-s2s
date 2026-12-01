@@ -2286,6 +2286,7 @@ class CanonicalRuntime(SceneMenuMixin):
 
     def handle(self, event: CanonicalEvent, profile: Mapping[str, Any] | None = None, *,
                transient_text: str | None = None,
+               speech_started_authorized: bool = False,
                stt_busy_authorized: bool = False,
                activity_notice_choice_authorized: bool = False,
                initiative_offer: Any = None,
@@ -2317,6 +2318,8 @@ class CanonicalRuntime(SceneMenuMixin):
             self.sessions[event.session_id] = state
         # Authority is an out-of-band server argument, never event.source or
         # client-controlled payload. Untrusted resolve does not consume sequence.
+        if event.event_type == "SpeechStarted" and not speech_started_authorized:
+            return self._session_action_noop(state, "speech_started_untrusted")
         if event.event_type == "VoiceIntentReady" and event.payload.get("intent") == "input_busy" and not stt_busy_authorized:
             return self._session_action_noop(state, "stt_busy_untrusted")
         if event.event_type in {"SessionStarted", "SessionAudioEnabled", "InterviewSkipped"} and not session_action_authorized:
@@ -2387,6 +2390,72 @@ class CanonicalRuntime(SceneMenuMixin):
         if event.event_type == "HardwareDisconnected":
             return self._enter_local_safety(state, severity=state.safety_severity,
                                             reason="hardware_disconnected", guidance=False)
+        if event.event_type == "SpeechStarted":
+            if (not state.audio_open or state.interaction_idle or state.safety_severity != 'none'
+                    or state.mode not in {'exhibition_name_question', 'exhibition_name_capture',
+                        'exhibition_age_selection', 'game_active', 'root_menu', 'menu_ready',
+                        'game_menu', 'fixed_story_menu', 'personal_story_theme', 'schedule_weather',
+                        'personal_story_generating', 'personal_story_validating',
+                        'support_intake', 'bear_dialogue', 'wellbeing_check'}):
+                return self._session_action_noop(state, 'speech_started_ineligible')
+            if state.active_audio_id:
+                if (not state.playback_lease or event.payload.get('playback_lease') != state.playback_lease):
+                    return self._session_action_noop(state, 'speech_started_stale_audio')
+                if state.audio_status != 'playing':
+                    return self._session_action_noop(state, 'speech_started_waiting_for_audio')
+            elif (event.payload.get('playback_lease') or not (
+                    is_information_dialogue(state.mode, state.safety_severity)
+                    or (state.mode == 'game_active' and state.active_game_id == 'word_game'
+                        and state.game_audio_stage == 'playing' and state.game_engine_state is not None
+                        and state.game_engine_state.phase == 'playing'))):
+                return self._session_action_noop(state, 'speech_started_no_audio')
+            if state.mode in {'fixed_story_playing', 'personal_story_playing', 'story_speech_analysis'}:
+                if state.active_audio_id != state.active_story_id or not state.active_story_id:
+                    return self._session_action_noop(state, 'speech_started_stale_audio')
+                owner = getattr(state, '_story_memory_owner', None)
+                if owner is not None and owner.get('playback_lease') == state.playback_lease:
+                    owner['playback_started'] = owner['current_lease_started'] = True
+                state.mode, state.audio_status = 'story_paused', 'paused'
+                state.dialogue_memory.story_checkpoint = None
+                state.story_checkpoint_confirmed = False
+                state.expected_inputs = ['button_7', 'speech', 'handset_down']
+                state.state_version += 1
+                # Keep the old lease until the real pause position or failure arrives.
+                return self._decision(state, [
+                    {'type': 'story_audio_pause', 'story_id': state.active_story_id},
+                    {'type': 'lighting_wave_pause'}, {'type': 'capture_open'},
+                ], 'story_speech_started_paused')
+            previous_mode = state.mode
+            effects = [{'type': 'audio_stop'}, {'type': 'capture_open'}]
+            if state.mode == 'game_active':
+                engine = state.game_engine_state
+                if state.game_audio_stage == 'starting':
+                    return self._session_action_noop(state, 'speech_started_game_waiting')
+                if (engine is not None and state.active_audio_id == 'GAME_PROMPT'
+                        and state.game_audio_stage == 'prompt'):
+                    if engine.game_id in {'word_game', 'quiz', 'odd_one_out'}:
+                        outcome = finish_prompt(engine, monotonic_now)
+                        if outcome.status != 'prompt_finished':
+                            return self._session_action_noop(state, 'speech_started_game_waiting')
+                        state.game_engine_state = outcome.state
+                        effects.append(self._game_lighting(outcome.state))
+                    # A sequence instruction may be repeated by voice; it has not
+                    # completed and cannot start a demonstration on interruption.
+                    state.game_audio_stage = 'playing'
+                state.expected_inputs = ['button', 'speech', 'handset_down']
+            if state.mode == 'exhibition_name_question':
+                state.mode = 'exhibition_name_capture'
+                state.state_version += 1
+                effects.append({'type': 'lighting_preset', 'preset': 'NAME_LISTENING'})
+            state.expected_inputs = [item for item in state.expected_inputs if item != 'audio_completed']
+            if 'speech' not in state.expected_inputs:
+                state.expected_inputs.append('speech')
+            substate = state.substate
+            result = self._decision(state, effects, 'speech_started_interrupted', clear_audio=True)
+            # Same-question interruption is an acknowledgement, not a new turn.
+            if state.mode == previous_mode:
+                state.substate = result['state']['substate'] = substate
+            return result
         fresh_button_press = False
         if event.event_type in {"ButtonPressed", "ButtonReleased", "ButtonHeld", "ButtonLongHeld"}:
             button = int(event.payload["button_id"])
@@ -3080,7 +3149,7 @@ class CanonicalRuntime(SceneMenuMixin):
                     state.mode = "fixed_story_playing"
                     return self._decision(state, [{"type": "story_audio_resume", "story_id": state.active_story_id,
                         "checkpoint": state.dialogue_memory.story_checkpoint}], "public_story_checkpoint_resumed")
-            return self._decision(state, [], "story_checkpoint_updated")
+            return self._decision(state, [], "story_checkpoint_updated", clear_audio=state.audio_status == 'paused')
         if event.event_type == 'AudioStarted':
             owner = getattr(state, '_story_memory_owner', None)
             if (owner is not None and state.active_story_id
@@ -3091,12 +3160,31 @@ class CanonicalRuntime(SceneMenuMixin):
                 owner['current_lease_started'] = True
                 state.audio_status = 'playing'
                 return self._decision(state, [], 'story_playback_started')
+            if (state.audio_open and state.active_audio_id
+                    and event.payload.get('response_id') == state.active_audio_id
+                    and state.playback_lease and event.payload.get('playback_lease') == state.playback_lease
+                    and state.audio_status in {'queued', 'playing'}):
+                state.audio_status = 'playing'
+                return self._session_action_noop(state, 'audio_playback_started')
+            return self._session_action_noop(state, 'audio_playback_start_ignored')
         if event.event_type in {"AudioCompleted", "AudioFailed"}:
             response_id = str(event.payload.get("response_id") or event.payload.get("content_id") or "")
             if state.active_audio_id and response_id != state.active_audio_id:
                 return self._decision(state, [], "event_ignored")
             if event.payload.get("playback_lease") and event.payload.get("playback_lease") != state.playback_lease:
                 return self._decision(state, [], "event_ignored")
+            if (event.event_type == 'AudioFailed' and event.payload.get('error_code') == 'story_pause_failed'
+                    and state.mode == 'story_paused' and state.audio_status == 'paused'
+                    and response_id == state.active_story_id == state.active_audio_id
+                    and state.playback_lease and event.payload.get('playback_lease') == state.playback_lease):
+                state.audio_status, state.audio_failure_code = 'failed', 'story_pause_failed'
+                state.expected_inputs = ['button_7', 'speech', 'handset_down']
+                state.state_version += 1
+                return self._decision(state, [{'type': 'lighting_wave_pause'}, {'type': 'capture_open'}],
+                    'story_pause_failed', clear_audio=True)
+            if (state.mode == 'story_paused' and state.audio_status == 'paused'
+                    and response_id == state.active_story_id == state.active_audio_id):
+                return self._session_action_noop(state, 'story_pause_terminal_ignored')
             if state.mode in {'root_menu', 'menu_ready'} and response_id in {'SECTION_ROOT', 'PHRASE_008'}:
                 if (state.active_audio_id != response_id or not state.playback_lease
                         or event.payload.get('playback_lease') != state.playback_lease):

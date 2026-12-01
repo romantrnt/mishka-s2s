@@ -324,7 +324,9 @@ async function latePermission(){
 }
 async function microphoneWireFlow(){
  const sent=[],fields={};let stopped=0;
- const track={stop:()=>stopped++};const stream={getTracks:()=>[track]};
+ let echoCancellation=true;
+ const track={stop:()=>stopped++,getSettings:()=>({echoCancellation})};
+ const stream={getTracks:()=>[track],getAudioTracks:()=>[track]};
  const mediaContext={state:'running',sampleRate:48000,destination:{},createMediaStreamSource:()=>({connect:()=>{},disconnect:()=>{}}),createScriptProcessor:()=>({connect:()=>{},disconnect:()=>{}}),createGain:()=>({gain:{},connect:()=>{},disconnect:()=>{}})};
  const context=vm.createContext({
   current:micState(),authBlocked:false,wsSnapshotReady:true,wsReloadRequired:false,mic:null,micStarting:false,micGeneration:0,micOwner:null,window:{},
@@ -364,8 +366,16 @@ async function microphoneWireFlow(){
  context.current.session.node='bear_dialogue';context.mic.resampler.reset();
  for(let i=0;i<20;i++)process({inputBuffer:{getChannelData:()=>new Float32Array(1024).fill(.25)}});
  const ordinaryPCM=Buffer.from(sent.at(-1).data_b64,'base64').readFloatLE(0);
- assert(ordinaryPCM>.015 && ordinaryPCM<.018,'ordinary playback retains echo ducking; catalogue permission is scoped');
+ assert.strictEqual(ordinaryPCM,.25,'verified browser AEC preserves the child onset during ordinary output');
+ echoCancellation=false;
+ const unprotected=sent.length;
+ for(let i=0;i<6;i++)process({inputBuffer:{getChannelData:()=>new Float32Array(1024).fill(.25)}});
+ assert.strictEqual(sent.length,unprotected,'without actual AEC, output cannot feed its own voice back');
+ echoCancellation=true;
+ for(let i=0;i<6;i++)process({inputBuffer:{getChannelData:()=>new Float32Array(1024).fill(.75)}});
+ assert.strictEqual(Buffer.from(sent[unprotected].data_b64,'base64').readFloatLE(0),.75,'protection recovery does not prepend stale output PCM');
  context.activeSources.clear();
+ process({inputBuffer:{getChannelData:()=>new Float32Array(1024).fill(.75)}});
  const beforeStop=sent.length;context.stopMic();assert.strictEqual(stopped,1);
  assert.strictEqual(sent.at(-1).type,'flush_audio','explicit stop terminates the current capture');
  assert(sent.length>beforeStop+1,'explicit stop flushes the remaining PCM first');

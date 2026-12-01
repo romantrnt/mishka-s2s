@@ -338,7 +338,7 @@ def test_quiz_rules_spoken_once_and_third_miss_highlights_answer_without_autosco
     r.start(2)
     first_prompt = r.done()
     eff1 = next(e for e in first_prompt['effects'] if e['type'] == 'game_prompt')
-    assert eff1['rules_intro'] == 'Нажимай нужный цвет или цифру. А если захочешь выйти, зажми семёрку и подержи, пока я не скажу отпускать.'
+    assert eff1['rules_intro'] == 'Нажимай нужный цвет или цифру. А если захочешь выйти, держи семёрку, пока не загорятся все кнопки.'
     assert eff1['exit_hint'] is None
     r.done()
     ch = current_challenge(r.state.game_engine_state)
@@ -551,7 +551,7 @@ def test_hold_6_for_5s_starts_silent_session_and_handset_controls_audio():
     assert dup_down['reason'] == 'handset_already_placed'
     assert rt.sessions[sid].mode == 'menu_ready'
 
-    # 5. A sound-required choice stays disabled until the current menu gains audio.
+    # 5. DOWN slot 2 starts its silent game; lifting joins the same game.
     seq += 1
     gmenu = rt.handle(CanonicalEvent('ButtonPressed', sid, seq, rt.sessions[sid].state_version, 'uart', {'button_id': 1}, f'c{seq}', t + 9.0))
     assert rt.sessions[sid].mode == 'game_menu'
@@ -559,18 +559,17 @@ def test_hold_6_for_5s_starts_silent_session_and_handset_controls_audio():
     rt.handle(CanonicalEvent('ButtonReleased', sid, seq, rt.sessions[sid].state_version, 'uart', {'button_id': 1}, f'c{seq}', t + 9.1))
     seq += 1
     qreq = rt.handle(CanonicalEvent('ButtonPressed', sid, seq, rt.sessions[sid].state_version, 'uart', {'button_id': 2}, f'c{seq}', t + 9.2))
-    assert qreq['reason'] == 'handset_action_unavailable'
-    assert rt.sessions[sid].mode == 'game_menu' and rt.sessions[sid].pending_game_id is None
+    assert qreq['reason'] == 'game_started'
+    assert rt.sessions[sid].mode == 'game_active' and rt.sessions[sid].active_game_id == 'catch_light'
+    assert rt.sessions[sid].pending_game_id is None and rt.sessions[sid].active_audio_id is None
     seq += 1
     rt.handle(CanonicalEvent('ButtonReleased', sid, seq, rt.sessions[sid].state_version, 'uart', {'button_id': 2}, f'c{seq}', t + 9.3))
+    engine = rt.sessions[sid].game_engine_state
     seq += 1
     lift = rt.handle(CanonicalEvent('HandsetLifted', sid, seq, rt.sessions[sid].state_version, 'handset', {}, f'c{seq}', t + 10.0))
     assert lift['reason'] == 'panel_handset_lifted'
-    assert rt.sessions[sid].mode == 'game_menu'
-    seq += 1
-    selected = rt.handle(CanonicalEvent('ButtonPressed', sid, seq, rt.sessions[sid].state_version, 'uart', {'button_id': 2}, f'c{seq}', t + 10.1))
-    assert selected['reason'] == 'game_started'
-    assert rt.sessions[sid].mode == 'game_active' and rt.sessions[sid].active_game_id == 'quiz'
+    assert rt.sessions[sid].mode == 'game_active' and rt.sessions[sid].active_game_id == 'catch_light'
+    assert rt.sessions[sid].game_engine_state == engine
     assert rt.sessions[sid].silent_mode is False
 
     # 6. Real HandsetPlaced (up -> down) resets cleanly
@@ -644,5 +643,3 @@ def test_free_lights_short_7_ripples_and_hold_7_exits_without_ripple():
     assert r7h['reason'] == 'game_exited_by_long_button'
     assert rt.sessions[sid].mode == 'game_menu'
     assert not [e for e in r7h['effects'] if e.get('animation') == 'ripple']
-
-
