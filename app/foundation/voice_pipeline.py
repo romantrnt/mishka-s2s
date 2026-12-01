@@ -11,7 +11,7 @@ import html
 import math
 import re
 from collections.abc import Iterable
-from .russian_stress import apply_stress
+from .russian_stress import acute_to_silero_plus, apply_stress
 from .spoken_numbers import normalize_spoken_numbers
 
 SILERO_SAMPLE_RATE = 48_000
@@ -87,7 +87,7 @@ def normalize_text(text: str) -> str:
 
     yo_pattern = re.compile(r"\b(" + "|".join(map(re.escape, _YO_REPLACEMENTS)) + r")\b", re.IGNORECASE)
     value = yo_pattern.sub(restore_yo, value)
-    value = apply_stress(value)
+    value = apply_stress(value, style="acute")
     return re.sub(r"\s+", " ", value).strip()
 
 
@@ -113,7 +113,7 @@ def plan_prosody(text: str) -> str:
     Preserves Silero's native punctuation-driven pitch and tempo while giving
     sentences, dashes, ellipses, and conversational openers human breathing room.
     """
-    normalized = normalize_text(text)
+    normalized = acute_to_silero_plus(normalize_text(text))
     sentences = [part.strip() for part in re.findall(r".+?(?:[.!?…]+|$)", normalized, re.S) if part.strip()]
     if not sentences:
         raise ValueError("Silero cannot build prosody for empty text")

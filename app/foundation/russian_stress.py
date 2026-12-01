@@ -15,6 +15,7 @@ _DEFAULT_DICT_PATH = Path(__file__).resolve().parents[2] / "content/tts/replace-
 _ENTRY_RE = re.compile(r'^(\^?)"([^"]*)"\s+"([^"]*)"\s*$')
 _ACUTE = "\u0301"
 _CYR_VOWEL_ACUTE_RE = re.compile(r"([аеиоуыэюяАЕИОУЫЭЮЯ])\u0301")
+_PLUS_CYR_VOWEL_RE = re.compile(r"\+([аеёиоуыэюяАЕЁИОУЫЭЮЯ])")
 _YO_ACUTE_RE = re.compile(r"([ёЁ])\u0301")
 _WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё0-9]+(?:-[A-Za-zА-Яа-яЁё0-9]+)*")
 _MULTIWORD_SPLIT_RE = re.compile(r"[A-Za-zА-Яа-яЁё0-9-]+")
@@ -185,6 +186,14 @@ def acute_to_silero_plus(text: str) -> str:
     return _CYR_VOWEL_ACUTE_RE.sub(r"+\1", cleaned)
 
 
+def silero_plus_to_acute(text: str) -> str:
+    """Convert Silero '+vowel' markers into Unicode combining acute (U+0301)."""
+    return _PLUS_CYR_VOWEL_RE.sub(
+        lambda m: m.group(1) if m.group(1).lower() == "ё" else m.group(1) + _ACUTE,
+        text,
+    )
+
+
 def _match_case(template: str, replacement: str) -> str:
     if not template or "+" in template:
         return replacement
@@ -315,8 +324,15 @@ def _disambiguate_homograph(
     return _match_case(token, chosen)
 
 
-def apply_stress(text: str, dict_path: str | Path = _DEFAULT_DICT_PATH) -> str:
-    """Apply contextual homograph stress and curated Roman dictionary stresses."""
+def apply_stress(text: str, dict_path: str | Path = _DEFAULT_DICT_PATH, *, style: str = "acute") -> str:
+    """Apply contextual homograph stress and curated Roman dictionary stresses.
+
+    ``style='acute'`` emits Unicode combining acute (``бе́лки``, safe for
+    VoxCPM2 and standard text); ``style='silero'`` emits Silero ``+vowel``
+    markers (``б+елки``).
+    """
+    if style not in {"acute", "silero"}:
+        raise ValueError(f"unsupported stress style: {style}")
     if not text:
         return text
     tables = load_stress_tables(dict_path)
@@ -328,17 +344,18 @@ def apply_stress(text: str, dict_path: str | Path = _DEFAULT_DICT_PATH) -> str:
     if not matches:
         return text
 
+    fmt = silero_plus_to_acute if style == "acute" else (lambda s: s)
     raw_tokens = [m.group(0) for m in matches]
     sent_bounds = _sentence_token_bounds(text, matches)
     resolved: dict[int, str] = {}
 
     # 1. Contextual homograph pass scoped within sentence boundaries.
     for idx, tok in enumerate(raw_tokens):
-        if "+" in tok:
+        if "+" in tok or _ACUTE in tok:
             continue
         stress_word = _disambiguate_homograph(tok, raw_tokens, idx, sent_bounds[idx])
         if stress_word is not None:
-            resolved[idx] = stress_word
+            resolved[idx] = fmt(stress_word)
 
     # 2. Multi-word dictionary phrase pass (only checking buckets whose head exists).
     idx = 0
@@ -369,7 +386,7 @@ def apply_stress(text: str, dict_path: str | Path = _DEFAULT_DICT_PATH) -> str:
                 else:
                     eq = all(raw_tokens[idx + k].lower() == pat_tokens[k].lower() for k in range(plen))
                 if eq:
-                    phrase_spans[idx] = (matches[idx + plen - 1].end(), dst_phrase)
+                    phrase_spans[idx] = (matches[idx + plen - 1].end(), fmt(dst_phrase))
                     for k in range(idx, idx + plen):
                         occupied.add(k)
                     idx += plen
@@ -398,13 +415,13 @@ def apply_stress(text: str, dict_path: str | Path = _DEFAULT_DICT_PATH) -> str:
         tok = m.group(0)
         if idx in resolved:
             out.append(resolved[idx])
-        elif "+" in tok or (m.start() > 0 and text[m.start() - 1] == "+"):
+        elif "+" in tok or _ACUTE in tok or (m.start() > 0 and text[m.start() - 1] == "+"):
             out.append(tok)
         elif tok in cs_words:
-            out.append(cs_words[tok])
+            out.append(fmt(cs_words[tok]))
         else:
             repl = ci_words.get(tok.lower())
-            out.append(_match_case(tok, repl) if repl is not None else tok)
+            out.append(_match_case(tok, fmt(repl)) if repl is not None else tok)
         cursor = m.end()
         idx += 1
     out.append(text[cursor:])

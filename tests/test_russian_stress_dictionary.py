@@ -38,21 +38,28 @@ def test_dictionary_loads_cleanly_and_preserves_existing_project_rules():
     ("Платье из мягкого хлопка.", "Громкий хлопок в ладоши.", "хл+опка", "хлоп+ок"),
 ])
 def test_contextual_homograph_disambiguation(animal_sentence, protein_sentence, a_expected, b_expected):
-    a_out = apply_stress(animal_sentence)
-    b_out = apply_stress(protein_sentence)
-    assert a_expected in a_out
-    assert b_expected in b_out
-    assert a_out != b_out
+    a_silero = apply_stress(animal_sentence, style="silero")
+    b_silero = apply_stress(protein_sentence, style="silero")
+    assert a_expected in a_silero
+    assert b_expected in b_silero
+    assert a_silero != b_silero
+
+    a_acute = normalize_text(animal_sentence)
+    b_acute = normalize_text(protein_sentence)
+    assert "+" not in a_acute and "+" not in b_acute
+    assert "\u0301" in a_acute and "\u0301" in b_acute
+    assert a_acute != b_acute
 
 
 def test_ambiguous_neutral_homograph_not_pinned():
     assert apply_stress("Слово белки.") == "Слово белки."
-    assert apply_stress("Вот замок.") == "Вот замок."
+    assert apply_stress("Вот замок.", style="silero") == "Вот замок."
 
 
 def test_roman_dictionary_words_and_ssml_safety():
-    out = normalize_text("Аввакум и Батильды встретились у Atari.")
-    assert "+" in out
+    acute_out = normalize_text("Аввакум и Батильды встретились у Atari.")
+    assert "Авваку\u0301м" in acute_out and "Бати\u0301льды" in acute_out and "Ата\u0301ри" in acute_out
+    assert "+" not in acute_out
     ssml = plan_prosody("В парке бегают белки. В яйцах есть белки.")
     assert "б+елки" in ssml and "белк+и" in ssml
     ET.fromstring(ssml)
