@@ -36,6 +36,7 @@ def test_dictionary_loads_cleanly_and_preserves_existing_project_rules():
     ("На столе стоят кружки для чая.", "Дети ходят в школьные кружки рисования.", "кр+ужки", "кружк+и"),
     ("Часы показывают стрелки вперёд.", "Меткие стрелки попали в мишень.", "стр+елки", "стрелк+и"),
     ("Платье из мягкого хлопка.", "Громкий хлопок в ладоши.", "хл+опка", "хлоп+ок"),
+    ("Белый хлопок растёт в поле.", "Раздался громкий хлопок.", "хл+опок", "хлоп+ок"),
 ])
 def test_contextual_homograph_disambiguation(animal_sentence, protein_sentence, a_expected, b_expected):
     a_silero = apply_stress(animal_sentence, style="silero")

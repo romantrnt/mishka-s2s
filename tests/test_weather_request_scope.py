@@ -180,7 +180,8 @@ async def weather_app(route, service, *, band='4-5'):
     h.app.schedule_weather = service
     if route == 'day':
         await h.key(7)
-        await h.done()
+        while h.state.active_audio_id:
+            await h.done()
         await h.send('SpeechReceived', text='Нет')
         assert h.state.mode == 'schedule_weather' and h.state.scene_menu_phase == 'ready'
     render.texts.clear()

@@ -4577,11 +4577,11 @@ class BoundedConversationEngine:
             catalogue = catalogue_request_candidate(text, context) if activities_allowed and context.node_id == 'bear_dialogue' else None
             if unavailable and not inline_kind:
                 await handle(ParsedOutput("action", "open_catalog", {"catalog": "games"}))
-            elif candidate is not None:
+            elif candidate is not None and not inline_kind:
                 await handle(ParsedOutput("action", "offer_game", {"game_id": candidate}))
             elif story_candidate is not None:
                 await handle(ParsedOutput("action", "play_story", {"story_id": story_candidate}))
-            elif catalogue is not None:
+            elif catalogue is not None and not inline_kind:
                 await handle(ParsedOutput('action', 'open_catalog', {'catalog': catalogue}))
             else:
                 consume_provider = (_DialogueJSONBridge(provider, response_contract, self.consumer.max_chars,
