@@ -215,3 +215,37 @@ async def test_cancelled_or_replaced_greeting_cannot_commit_the_visit_flag(bound
         if pending is not None:
             await asyncio.gather(pending, return_exceptions=True)
         await h.close()
+
+
+def test_strip_unsolicited_greeting_handles_comma_prefixes_and_preserves_pure_greetings():
+    from app.foundation.system_prompt import strip_unsolicited_greeting
+
+    assert strip_unsolicited_greeting("Привет, Рома, я тут!", "Рома") == "Я тут!"
+    assert strip_unsolicited_greeting("Привет, у кота четыре лапы.", "Рома") == "У кота четыре лапы."
+    assert strip_unsolicited_greeting("Привет! Я здесь, слушаю тебя.", "Рома") == "Я здесь, слушаю тебя."
+    for pure in (
+        GREETING,
+        "Привет, Роман!",
+        "Привет, Роман, ещё раз!",
+        "Привет, друг!",
+        "Привет! Рад тебя слышать.",
+        "Привет, я Мишка!",
+    ):
+        assert strip_unsolicited_greeting(pure, "Роман") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("structured", [False, True])
+async def test_attention_turn_strips_leading_greeting_prefix_without_mismatch_repair(structured):
+    reply = "Привет! Я здесь, слушаю тебя."
+    e, context, model, tts = engine(wire(reply, structured), structured=structured)
+    context.profile = ProfileContext(display_name="Рома", age_band="6-7")
+    try:
+        result = await e.run_text_turn("Мишка?", context)
+        assert not result.fallback_reason
+        assert result.chunks == ("Я здесь, слушаю тебя.",)
+        assert tts.texts == ["Я здесь, слушаю тебя."]
+        assert len(model.calls) == 1
+        assert not context.greeting_exchanged
+    finally:
+        await e.cancel_session(context.session_id)

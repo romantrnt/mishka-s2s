@@ -185,3 +185,25 @@ async def test_dialogue_exit_stops_processing_wave_and_sets_root_menu_lighting()
                    for x in result['outputs'])
     finally:
         await h.close()
+
+
+@pytest.mark.asyncio
+async def test_uncertain_stt_in_bear_dialogue_restores_listening_lighting():
+    from app.foundation.domain import Event
+    h = Harness()
+    h.state.mode = 'bear_dialogue'
+    try:
+        await h.app._set_dialogue_lighting_phase(h.sid, 'processing')
+        assert h.led.exhibition_effects.effect == 'wave'
+        assert h.app.runtime_status['dialogue_lighting_phase'] == 'processing'
+        h.sequence += 1
+        result = await h.app.receive_async(
+            Event('SpeechReceived', h.sid, h.sequence, h.clock, 'uart_audio',
+                  {'_stt_untrusted': True}, str(h.sequence), h.clock),
+            'хм',
+        )
+        assert result['reason'] == 'audio_retry'
+        assert h.app.runtime_status['dialogue_lighting_phase'] == 'listening'
+        assert h.led.exhibition_effects.effect != 'wave'
+    finally:
+        await h.close()

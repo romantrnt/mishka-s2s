@@ -3884,7 +3884,7 @@ class BoundedConversationEngine:
         )
         self.activity_request_gate = ActivityRequestGate(
             OllamaActivityRequestClassifier(validation_mini) if validation_provider == "ollama" else None,
-            timeout_s=min(2., validation_timeout_ms / 1000.))
+            timeout_s=min(4.0, validation_timeout_ms / 1000.))
         from .story_context import load_story_contracts
         self.story_backend_contracts=load_story_contracts(
             getattr(settings,"story_backend_receipt_path",""),
@@ -3919,6 +3919,14 @@ class BoundedConversationEngine:
         # LLM task. It still owns output that confirmed speech must interrupt.
         return bool((task and not task.done()) or (queue and not queue.closed
                     and queue.worker is not None and not queue.worker.done()))
+
+    def is_speaking(self, session_id: str) -> bool:
+        queue = self.active_queues.get(session_id)
+        return bool(
+            queue and not queue.closed
+            and queue.worker is not None and not queue.worker.done()
+            and getattr(queue, "_output_lifecycle_notified", False)
+        )
 
     def _retire_queue(self, session_id, queue):
         if self.active_queues.get(session_id) is queue:
@@ -4480,7 +4488,7 @@ class BoundedConversationEngine:
                     greeting_kind = greeting_response_kind(raw_spoken, context.profile.display_name) if greeting_scope else None
                     if greeting_kind and (not greeting_turn or (context.greeting_exchanged and greeting_kind != "repeat")):
                         stripped = (strip_unsolicited_greeting(raw_spoken, context.profile.display_name)
-                                    if spoken_chars == 0 and not attention_turn else None)
+                                    if spoken_chars == 0 else None)
                         if stripped is None:
                             raise ResponseValidationError("dialogue_greeting_mismatch")
                         raw_spoken = stripped
@@ -4514,9 +4522,11 @@ class BoundedConversationEngine:
                         raise ValueError("initiative_mixed_with_action")
                     if not activities_allowed:
                         activity_rejected = True
+                        self.metrics.event("activity_request_rejected", action=item.value, generation_id=trace_generation_id)
                         return
                     if item.value == "return_to_scenario" and not return_allowed:
                         activity_rejected = True
+                        self.metrics.event("activity_request_rejected", action=item.value, generation_id=trace_generation_id)
                         return
                     if item.value in {"offer_game", "open_catalog", "play_story", "request_information"} and (context.node_id != "bear_dialogue" or raw_spoken.strip() or actions):
                         raise ValueError("game_offer_mixed_or_out_of_context")
@@ -4525,6 +4535,7 @@ class BoundedConversationEngine:
                     target = activity_target(item, context)
                     if item.value in {"offer_game", "open_catalog", "play_story"} and target is None:
                         activity_rejected = True
+                        self.metrics.event("activity_request_rejected", action=item.value, generation_id=trace_generation_id)
                         return
                     if target is not None:
                         if activities_allowed:
@@ -4536,6 +4547,7 @@ class BoundedConversationEngine:
                             raise asyncio.CancelledError
                         if activity_receipt is None:
                             activity_rejected = True
+                            self.metrics.event("activity_request_rejected", action=item.value, generation_id=trace_generation_id)
                             return
                     actions.append(item)
             unavailable = unavailable_game_request(text) if activities_allowed and context.node_id == "bear_dialogue" else None

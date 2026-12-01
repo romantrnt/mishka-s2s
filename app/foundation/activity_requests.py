@@ -430,7 +430,7 @@ class OllamaActivityRequestClassifier:
 class ActivityRequestGate:
     def __init__(self, classifier=None, *, timeout_s=2.):
         self.classifier = classifier
-        self.timeout_s = min(2., max(.01, timeout_s))
+        self.timeout_s = min(4.0, max(.01, timeout_s))
 
     async def authorize(self, text, action, context):
         target = activity_target(action, context)

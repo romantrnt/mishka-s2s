@@ -2255,6 +2255,9 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             uncertain_stt = payload.pop("_stt_untrusted", False)
             verified_voice_activity = bool(safety.verified and not uncertain_stt and not stale_speech_phase and text.strip())
             if uncertain_stt and safety.severity == "none" and not explicit_help_request:
+                if (current.mode == "bear_dialogue" and current.active_audio_id is None
+                        and not (self.bounded_s2s is not None and self.bounded_s2s.is_active(event.session_id))):
+                    await self._set_dialogue_lighting_phase(event.session_id, "listening")
                 return {**self._identity_result(event.session_id, "audio_retry"),
                         "outputs": [{"action": "audio_retry", "reason": "stt_low_confidence"}]}
             if (safety.verified and safety.severity == "none" and not explicit_help_request
@@ -4449,6 +4452,13 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                             and not self.bounded_s2s.is_active(session_id))):
                     await self._set_dialogue_lighting_phase(session_id, "listening")
                 return
+            state_now = self.canonical_runtime.sessions.get(session_id)
+            logger.info(
+                "speech_received chars=%d conf=%.2f mode=%s",
+                len(audio_result.stt.text.strip()),
+                float(getattr(audio_result.stt, "confidence", 0.0) or 0.0),
+                getattr(state_now, "mode", None),
+            )
             payload = await self._receive_canonical_event(
                 Event("SpeechReceived", session_id, sequence, self.now(), "uart_audio",
                       {"length": len(audio_result.stt.text), "_stt_untrusted": self._untrusted_stt(audio_result), "_name_confident": (not self._untrusted_stt(audio_result) and audio_result.stt.confidence >= 0.75)},
@@ -4524,16 +4534,27 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             current = self.canonical_runtime.sessions.get(session_id)
             if current is None or not current.audio_open or current.handset != "up":
                 return False
-            if not current.active_audio_id and not self.bounded_s2s.is_active(session_id):
-                return None  # Pending recognition uses the pipeline's existing cancellation.
+            if not current.active_audio_id:
+                s2s_active = bool(self.bounded_s2s is not None and self.bounded_s2s.is_active(session_id))
+                if not s2s_active:
+                    return None  # Pending recognition uses the pipeline's existing cancellation.
+                is_speaking_fn = getattr(self.bounded_s2s, "is_speaking", None)
+                speaking = bool(is_speaking_fn(session_id)) if callable(is_speaking_fn) else True
+                if not speaking:
+                    return False
             from .audio_interruption import SpeechInterruption
             ticket = SpeechInterruption(self, session_id, pipeline, utterance_guard)
             payload = {"playback_lease": current.playback_lease} if current.playback_lease else {}
             result = await self._receive_canonical_event(Event("SpeechStarted", session_id, sequence,
                 self.now(), "audio_onset", payload, f"{session.correlation_id}:onset:{sequence}"),
                 _speech_interrupt_owner=ticket)
-            return ticket.current() and result.get("reason") in {
+            accepted = ticket.current() and result.get("reason") in {
                 "speech_started_interrupted", "story_speech_started_paused"}
+            if accepted and result.get("reason") == "speech_started_interrupted":
+                state_after = self.canonical_runtime.sessions.get(session_id)
+                if state_after is not None and state_after.active_audio_id is None:
+                    await self._set_dialogue_lighting_phase(session_id, "listening")
+            return accepted
         with self._game_audio_wait(session_id, pipeline, utterance_guard) as audio_wait:
             kwargs = {"_speech_started": speech_started} if isinstance(self.s2s_audio, LocalS2SPipeline) else {}
             audio_result = await self.s2s_audio.feed_audio(session_id, samples, context, wait_for_turn=wait_for_turn, turn_handler=no_llm_turn, **kwargs)

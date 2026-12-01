@@ -50,18 +50,31 @@ def greeting_response_kind(text, name=None):
 
 
 def strip_unsolicited_greeting(text: str, name=None) -> str | None:
-    """Strip a redundant leading greeting sentence when substantive content follows."""
+    """Strip a redundant leading greeting clause/sentence when substantive content follows."""
     raw = " ".join(str(text or "").split())
     if not raw or greeting_response_kind(raw, name) is None:
         return None
-    # Split after the first greeting sentence/clause (e.g. "Привет, Рома! У кота четыре лапы.")
+    # Split after the first greeting sentence ("Привет, Рома! У кота четыре лапы.")
+    # or comma/dash-separated greeting prefix ("Привет, Рома, я тут!").
     m = re.match(r"^(?:[^.!?]{1,60}[.!?]\s+)(.+)$", raw)
+    if m is None:
+        clean_name = " ".join(str(name or "").split())
+        name_pat = re.escape(clean_name) if clean_name else None
+        prefix_pat = r"(?:о[,!]?\s+)?" + _GREETING_PREFIX
+        if name_pat:
+            start_pat = rf"^(?:{name_pat}[,!:]\s*)?{prefix_pat}(?:\s*[,!:]\s*{name_pat})?"
+        else:
+            start_pat = rf"^{prefix_pat}"
+        m = re.match(rf"{start_pat}\s*[,;:—-]+\s+(.+)$", raw, re.I)
     if m is None:
         return None
     rest = m.group(1).strip()
-    if len(rest.split()) < 2 or re.search(r"давай знакомиться|меня зовут|я\s+мишка", rest, re.I):
+    if (len(rest.split()) < 2
+            or re.match(r"(?:ещ[её]\s+раз|снова)\b", rest, re.I)
+            or re.search(r"давай знакомиться|меня зовут|я\s+мишка|рад(?:а)? тебя слышать", rest, re.I)
+            or greeting_response_kind(rest, name) is not None):
         return None
-    return rest
+    return rest[0].upper() + rest[1:]
 
 
 def strip_repetitive_leading_name(text: str, name: str | None, history) -> str:
