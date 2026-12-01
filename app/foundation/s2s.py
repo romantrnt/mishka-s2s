@@ -4457,7 +4457,7 @@ class BoundedConversationEngine:
                         if stripped is None:
                             raise ResponseValidationError("dialogue_greeting_mismatch")
                         raw_spoken = stripped
-                        item = dataclasses.replace(item, value=stripped) if dataclasses.is_dataclass(item) else item
+                        item = replace(item, value=stripped) if hasattr(item, "kind") else item
                     # Validate the complete text seen so far as well as the
                     # fragment. This prevents a blocked phrase split across
                     # multiple LLM tokens from reaching TTS.

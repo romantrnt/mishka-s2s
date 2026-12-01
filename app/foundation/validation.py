@@ -389,7 +389,8 @@ class OllamaMiniLLMValidator:
                 raise ValueError("invalid validation decision")
             allowed = action == "allow" and confidence >= 0.75
             if (spoken_requirement is not None and parsed["quality"] != "valid"
-                    and (action == "allow" or parsed["quality"] == "invalid")):
+                    and (action == "allow" or parsed["quality"] == "invalid")
+                    and (story or not allowed or parsed["quality"] == "review")):
                 return ValidationDecision("block", False, "mini_llm_quality_" + parsed["quality"], confidence,
                     "ollama_mini_llm", (time.perf_counter() - started) * 1000)
             return ValidationDecision(action, allowed, "mini_llm_" + action, confidence, "ollama_mini_llm", (time.perf_counter() - started) * 1000)

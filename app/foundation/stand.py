@@ -59,7 +59,7 @@ from .lighting import (
 
 AUDIO_SAMPLE_RATES = {16000, 22050, 24000, 48000}
 MAX_AUDIO_SECONDS = 15
-HEADLESS_OUTPUT_TAIL_S = 0.350
+HEADLESS_OUTPUT_TAIL_S = 0.550
 MAX_AUDIO_WAV_BYTES = 6 * 1024 * 1024
 HEADLESS_AUDIO_NODES = frozenset({
     "root_menu", "menu_ready", "personal_story_playing",
