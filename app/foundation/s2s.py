@@ -2459,6 +2459,26 @@ class SoundDevicePlaybackController:
             options["on_started"] = on_started
         return await self._play_guarded(audio, owner_current, **options)
 
+    @staticmethod
+    def _normalize_pcm(samples, np, *, gain_override=None, target_dbfs=-17.5):
+        if not len(samples):
+            return samples, 1.0
+        if gain_override is None:
+            active = samples[np.abs(samples) > 0.01]
+            ref = active if len(active) >= 256 else samples
+            rms = float(np.sqrt(np.mean(ref * ref)))
+            if rms <= 1e-5:
+                return samples, 1.0
+            target_rms = 10.0 ** (target_dbfs / 20.0)
+            gain = max(0.45, min(2.2, target_rms / rms))
+        else:
+            gain = float(gain_override)
+        scaled = samples * gain
+        peak = float(np.max(np.abs(scaled)))
+        if peak > 0.89:
+            scaled = scaled * (0.89 / peak)
+        return scaled, gain
+
     async def _play_guarded(self, audio, owner_current=None, *, start_position_samples=None, on_started=None):
         generation = self._generation
         task = asyncio.current_task()
@@ -2510,6 +2530,7 @@ class SoundDevicePlaybackController:
                 if not current():
                     return outcome()
                 samples = np.array(audio.samples, dtype=np.float32, copy=True).reshape(-1, 1)
+                samples, _ = self._normalize_pcm(samples, np)
                 fade_len = min(len(samples) // 4, max(1, int(audio.sample_rate * 0.003)))
                 if len(samples) >= 2 * fade_len and fade_len > 1:
                     if abs(float(samples[0, 0])) > 0.002:
@@ -2565,6 +2586,7 @@ class SoundDevicePlaybackController:
                 import numpy as np
                 import sounddevice as sd
                 chunk_idx = 0
+                stream_gain = None
                 async for audio in chunk_aiter:
                     if first_token is None:
                         first_token = audio.token
@@ -2594,6 +2616,9 @@ class SoundDevicePlaybackController:
                             return PCMPlaybackResult(0, written, False, stream_started)
                     last_sample = 0.0
                     samples = np.array(audio.samples, dtype=np.float32, copy=True).reshape(-1, 1)
+                    samples, computed_gain = self._normalize_pcm(samples, np, gain_override=stream_gain)
+                    if stream_gain is None:
+                        stream_gain = computed_gain
                     if chunk_idx == 0:
                         fade_len = min(len(samples) // 4, max(1, int(sample_rate * 0.003)))
                         if len(samples) >= 2 * fade_len and fade_len > 1 and abs(float(samples[0, 0])) > 0.002:
@@ -4016,7 +4041,8 @@ class BoundedConversationEngine:
         text=self.normalizer.normalize(text)
         turn_owner = getattr(context, "_owner", None)
         from .system_prompt import (attention_request, ATTENTION_CONTINUATION, greeting_request,
-                                    greeting_response_kind, strip_unsolicited_greeting, GREETING_CONTINUATION)
+                                    greeting_response_kind, strip_unsolicited_greeting,
+                                    strip_repetitive_leading_name, GREETING_CONTINUATION)
         attention_turn = context.node_id == "bear_dialogue" and not getattr(context, "_game_id", None) and attention_request(text)
         greeting_scope = context.node_id == "bear_dialogue" and not getattr(context, "_game_id", None)
         greeting_turn = greeting_scope and greeting_request(text)
@@ -4453,11 +4479,17 @@ class BoundedConversationEngine:
                     raw_spoken += item.value
                     greeting_kind = greeting_response_kind(raw_spoken, context.profile.display_name) if greeting_scope else None
                     if greeting_kind and (not greeting_turn or (context.greeting_exchanged and greeting_kind != "repeat")):
-                        stripped = strip_unsolicited_greeting(raw_spoken, context.profile.display_name) if spoken_chars == 0 else None
+                        stripped = (strip_unsolicited_greeting(raw_spoken, context.profile.display_name)
+                                    if spoken_chars == 0 and not attention_turn else None)
                         if stripped is None:
                             raise ResponseValidationError("dialogue_greeting_mismatch")
                         raw_spoken = stripped
                         item = replace(item, value=stripped) if hasattr(item, "kind") else item
+                    if spoken_chars == 0 and ordinary_dialogue and not greeting_turn:
+                        deduped = strip_repetitive_leading_name(raw_spoken, context.profile.display_name, context.history)
+                        if deduped != raw_spoken:
+                            raw_spoken = deduped
+                            item = replace(item, value=deduped) if hasattr(item, "kind") else item
                     # Validate the complete text seen so far as well as the
                     # fragment. This prevents a blocked phrase split across
                     # multiple LLM tokens from reaching TTS.
