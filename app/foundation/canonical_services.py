@@ -10,7 +10,8 @@ from typing import Any, Mapping
 
 from .canonical_contract import PERSONA_FORBIDDEN, VoiceManifest
 from .schedule_weather import (ScheduleWeatherProviderError, ScheduleWeatherSchemaError,
-                               validate_report, validate_schedule, weather_city_matches, weather_city_candidate)
+                               stand_timezone, validate_report, validate_schedule,
+                               weather_city_matches, weather_city_candidate)
 from .lighting import (
     BUTTON_DIGIT_ELEMENTS, BUTTON_FILL_ELEMENTS, BUTTON_OUTPUT_ELEMENTS,
     COMPENSATION_ELEMENTS, PICTOGRAM_ELEMENTS, LIGHTING_ELEMENT_IDS,
@@ -354,10 +355,7 @@ class TypedInfoRenderer:
     """Render only typed provider facts; it never asks an LLM for information."""
     def __init__(self, service: Any, profile: Mapping[str, Any] | None, schedule_ref: str | None, *, now=None) -> None:
         self.service, self.profile, self.schedule_ref = service, profile, schedule_ref
-        try:
-            zone = ZoneInfo(str((profile or {}).get("timezone") or "Europe/Moscow"))
-        except (ValueError, ZoneInfoNotFoundError):
-            zone = ZoneInfo("Europe/Moscow")
+        zone = stand_timezone(dict(profile) if isinstance(profile, Mapping) else None)
         self.now = now or (lambda: datetime.now(zone))
 
     def _select_schedule_item(self, schedule, kind):
@@ -457,8 +455,12 @@ class TypedInfoRenderer:
 
     @staticmethod
     def _weather_text(weather):
-        # The provider supplies a current observation, not a whole-day prediction.
-        text = 'Прогноз погоды на сегодня: сейчас ' + str(weather['summary']).strip().rstrip('.!') + '.'
+        # Fresh observations report current conditions; cached forecasts stay explicitly labeled as forecasts.
+        summary = str(weather['summary']).strip().rstrip('.!')
+        if weather.get('kind') == 'forecast':
+            text = f'По прогнозу на сегодня: {summary}.'
+        else:
+            text = f'Прогноз погоды на сегодня: сейчас {summary}.'
         temperature = weather.get('temperature_c')
         if type(temperature) not in (int, float) or not math.isfinite(temperature) or not -100 <= temperature <= 70:
             return text
@@ -476,10 +478,7 @@ class TypedInfoRenderer:
         if kind == "menu":
             return {"kind": "menu", "text": "Один — расписание. Два — дата. Три — погода. Семь — назад."}
         if kind == "date":
-            try:
-                timezone = ZoneInfo(str((self.profile or {}).get("timezone") or "Europe/Moscow"))
-            except Exception:
-                timezone = ZoneInfo("Europe/Moscow")
+            timezone = stand_timezone(dict(self.profile) if isinstance(self.profile, Mapping) else None)
             current = self.now().astimezone(timezone)
             months = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")
             # This typed date knows the grammatical case; generic digit

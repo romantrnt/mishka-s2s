@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from functools import lru_cache
 import json
 import hashlib
+import logging
 import math
 import os
 from pathlib import Path
@@ -13,8 +14,20 @@ import tempfile
 import threading
 import time
 from urllib.parse import urlencode, urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import httpx
 from typing import Any
+
+logger = logging.getLogger(__name__)
+
+
+def stand_timezone(profile: dict[str, Any] | None = None) -> ZoneInfo:
+    """Resolve the stand/profile timezone locally without network access."""
+    candidate = str((profile or {}).get("timezone") or os.getenv("MISHKA_TIMEZONE") or os.getenv("TZ") or "Europe/Moscow")
+    try:
+        return ZoneInfo(candidate)
+    except (ValueError, ZoneInfoNotFoundError):
+        return ZoneInfo("Europe/Moscow")
 
 
 class ScheduleWeatherProviderError(RuntimeError):
@@ -122,13 +135,14 @@ class YandexWeatherProvider:
 
     def __init__(self, api_key: str | None, latitude: float | None, longitude: float | None,
                  timeout_s: float = 2.0, *, endpoint: str | None = None,
-                 city_cache_path: str | Path | None = None):
+                 city_cache_path: str | Path | None = None, now_fn=None):
         self.api_key = api_key.strip() if isinstance(api_key, str) else None
         self.latitude = latitude
         self.longitude = longitude
         self.timeout_s = timeout_s
         self._http_slots = asyncio.Semaphore(2)
         self.endpoint = (endpoint or self._endpoint).rstrip("?")
+        self._now_fn = now_fn
         self._city_lock = asyncio.Lock()
         self._city_cache: dict[str, Any] = {}
         self._city_cache_path = Path(city_cache_path) if city_cache_path is not None else (
@@ -241,7 +255,7 @@ class YandexWeatherProvider:
     MAX_OBSERVATION_AGE_S = 2 * 60 * 60
     MAX_FUTURE_SKEW_S = 5 * 60
 
-    async def _fetch(self) -> dict[str, Any]:
+    async def _fetch_payload(self) -> dict[str, Any]:
         params = {"lat": self.latitude, "lon": self.longitude, "lang": "ru_RU"}
         if urlsplit(self.endpoint).path.rstrip("/") != "/v2/informers":
             params.update(limit=1, hours="false")
@@ -263,17 +277,107 @@ class YandexWeatherProvider:
                                 if len(body) + len(chunk) > self.MAX_RESPONSE_BYTES:
                                     raise ScheduleWeatherProviderError("yandex_weather_response_too_large")
                                 body.extend(chunk)
-            payload = json.loads(body.decode("utf-8"))
+            return json.loads(body.decode("utf-8"))
         except ScheduleWeatherProviderError:
             raise
         except (TimeoutError, httpx.TimeoutException):
             raise ScheduleWeatherProviderError("weather_provider_timeout") from None
         except Exception:
             raise ScheduleWeatherProviderError("yandex_weather_network_failure") from None
+
+    async def _fetch(self) -> dict[str, Any]:
+        payload = await self._fetch_payload()
         return self._normalize(payload)
 
+    async def fetch_bundle(self) -> dict[str, Any]:
+        if not self.api_key:
+            raise ScheduleWeatherProviderError("yandex_weather_api_key_not_configured")
+        if self.latitude is None or self.longitude is None:
+            raise ScheduleWeatherProviderError("yandex_weather_coordinates_not_configured")
+        if not -90 <= self.latitude <= 90 or not -180 <= self.longitude <= 180:
+            raise ScheduleWeatherProviderError("yandex_weather_coordinates_invalid")
+        payload = await self._fetch_payload()
+        now_epoch = float(self._now_fn()) if callable(self._now_fn) else None
+        now_dt = datetime.fromtimestamp(now_epoch, timezone.utc) if now_epoch is not None else None
+        current = None
+        try:
+            current = self._normalize(payload, now_epoch=now_epoch)
+        except ScheduleWeatherProviderError as exc:
+            if str(exc) != "yandex_weather_observation_not_current":
+                raise
+        city = current.get("city") if isinstance(current, dict) else None
+        if city is None and isinstance(payload, dict):
+            geography = payload.get("geo_object")
+            locality = geography.get("locality") if isinstance(geography, dict) else None
+            city = _city_name(locality.get("name")) if isinstance(locality, dict) else None
+        forecast = self._normalize_forecast(payload, city=city, now_dt=now_dt)
+        if current is None and forecast is None:
+            raise ScheduleWeatherProviderError("yandex_weather_observation_not_current")
+        return {"current": current, "forecast": forecast}
+
     @classmethod
-    def _normalize(cls, payload: Any) -> dict[str, Any]:
+    def _normalize_forecast(cls, payload: Any, *, city: str | None = None,
+                            now_dt: datetime | None = None) -> dict[str, Any] | None:
+        if not isinstance(payload, dict):
+            return None
+        forecasts = payload.get("forecasts")
+        if not isinstance(forecasts, list) or not forecasts:
+            return None
+        day_entry = forecasts[0]
+        if not isinstance(day_entry, dict):
+            return None
+        raw_date = day_entry.get("date")
+        if not isinstance(raw_date, str):
+            return None
+        try:
+            forecast_date = date.fromisoformat(raw_date.strip()).isoformat()
+        except ValueError:
+            return None
+        parts = day_entry.get("parts")
+        if not isinstance(parts, dict):
+            return None
+        part = next((parts.get(k) for k in ("day_short", "day", "day_night", "morning", "evening")
+                     if isinstance(parts.get(k), dict)), None)
+        if not isinstance(part, dict):
+            return None
+        condition = part.get("condition")
+        if not isinstance(condition, str) or condition not in cls._conditions:
+            return None
+        temp_min = part.get("temp_min")
+        temp_max = part.get("temp_max")
+        temp_avg = part.get("temp_avg", part.get("temp"))
+        temps = [t for t in (temp_min, temp_max, temp_avg)
+                 if isinstance(t, (int, float)) and not isinstance(t, bool)
+                 and math.isfinite(t) and -100 <= t <= 70]
+        if not temps:
+            return None
+        rep_temp = temp_avg if isinstance(temp_avg, (int, float)) and not isinstance(temp_avg, bool) else temps[0]
+        if (isinstance(temp_min, (int, float)) and not isinstance(temp_min, bool)
+                and isinstance(temp_max, (int, float)) and not isinstance(temp_max, bool)
+                and temp_min != temp_max):
+            summary = f"{cls._conditions[condition]}, от {temp_min:+g} до {temp_max:+g} °C"
+        else:
+            summary = f"{cls._conditions[condition]}, {rep_temp:+g} °C"
+        fetched = (now_dt or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
+        result: dict[str, Any] = {
+            "date": forecast_date,
+            "summary": summary,
+            "temperature_c": rep_temp,
+            "condition": condition,
+            "source": "yandex_weather",
+            "fetched_at": fetched,
+            "kind": "forecast",
+        }
+        if isinstance(temp_min, (int, float)) and not isinstance(temp_min, bool):
+            result["temp_min"] = temp_min
+        if isinstance(temp_max, (int, float)) and not isinstance(temp_max, bool):
+            result["temp_max"] = temp_max
+        if city is not None:
+            result["city"] = city
+        return result
+
+    @classmethod
+    def _normalize(cls, payload: Any, *, now_epoch: float | None = None) -> dict[str, Any]:
         # Current observations use fact; forecast/informers have different
         # prediction envelopes, neither of which supplies current authority.
         if not isinstance(payload, dict) or not isinstance(payload.get("info"), dict):
@@ -296,7 +400,8 @@ class YandexWeatherProvider:
         if not finite or not -100 <= temperature <= 70:
             raise ScheduleWeatherSchemaError("malformed_yandex_weather_response")
         # now/now_dt describe the API server clock, not the age of the measurement.
-        if not -cls.MAX_FUTURE_SKEW_S <= time.time() - observed <= cls.MAX_OBSERVATION_AGE_S:
+        reference = time.time() if now_epoch is None else now_epoch
+        if not -cls.MAX_FUTURE_SKEW_S <= reference - observed <= cls.MAX_OBSERVATION_AGE_S:
             raise ScheduleWeatherProviderError("yandex_weather_observation_not_current")
         result = {
             "summary": f"{cls._conditions[condition]}, {temperature:+g} °C",
@@ -359,12 +464,181 @@ def validate_report(value: Any, *, allow_demo: bool = False) -> dict[str, Any]:
     return {"spoken_text": spoken.strip(), "schedule": schedule, "weather": weather, "source": weather["source"]}
 
 
+class WeatherCacheStore:
+    """Disk-backed weather cache distinguishing fresh observations from daily forecasts."""
+
+    CURRENT_REFRESH_S = 3600.0
+    FORECAST_REFRESH_S = 21600.0
+    MAX_CURRENT_AGE_S = 5400.0
+
+    def __init__(
+        self,
+        cache_path: str | Path,
+        *,
+        current_refresh_s: float = CURRENT_REFRESH_S,
+        forecast_refresh_s: float = FORECAST_REFRESH_S,
+        max_current_age_s: float = MAX_CURRENT_AGE_S,
+        now_fn=None,
+    ) -> None:
+        self.cache_path = Path(cache_path)
+        self.current_refresh_s = float(current_refresh_s)
+        self.forecast_refresh_s = float(forecast_refresh_s)
+        self.max_current_age_s = float(max_current_age_s)
+        self.now_fn = now_fn or (lambda: datetime.now(stand_timezone()))
+        self._lock = asyncio.Lock()
+        self._data: dict[str, Any] | None = None
+
+    def _current_now(self, now_dt: datetime | None = None) -> datetime:
+        value = now_dt if now_dt is not None else self.now_fn()
+        if value.tzinfo is None:
+            return value.replace(tzinfo=stand_timezone())
+        return value
+
+    def _load(self) -> dict[str, Any]:
+        if self._data is not None:
+            return self._data
+        loaded: dict[str, Any] = {}
+        try:
+            if self.cache_path.is_file() and self.cache_path.stat().st_size <= 65536:
+                raw = json.loads(self.cache_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    if isinstance(raw.get("current"), dict):
+                        loaded["current"] = dict(raw["current"])
+                    if isinstance(raw.get("forecast"), dict):
+                        loaded["forecast"] = dict(raw["forecast"])
+        except (OSError, ValueError):
+            loaded = {}
+        self._data = loaded
+        return self._data
+
+    def _save(self, data: dict[str, Any]) -> None:
+        self._data = data
+        temporary = None
+        try:
+            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.cache_path.parent, delete=False) as out:
+                temporary = Path(out.name)
+                json.dump(data, out, ensure_ascii=False)
+            temporary.replace(self.cache_path)
+        except OSError:
+            pass
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    @staticmethod
+    def _parse_iso(value: Any) -> datetime | None:
+        if not isinstance(value, str) or not value.strip():
+            return None
+        try:
+            dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+    def should_refresh(self, *, now_dt: datetime | None = None, force: bool = False) -> bool:
+        if force:
+            return True
+        now = self._current_now(now_dt)
+        data = self._load()
+        current = data.get("current")
+        forecast = data.get("forecast")
+        cur_fetched = self._parse_iso(current.get("fetched_at") if isinstance(current, dict) else None)
+        if cur_fetched is None or (now.astimezone(timezone.utc) - cur_fetched.astimezone(timezone.utc)).total_seconds() >= self.current_refresh_s:
+            return True
+        fc_fetched = self._parse_iso(forecast.get("fetched_at") if isinstance(forecast, dict) else None)
+        if (not isinstance(forecast, dict)
+                or forecast.get("date") != now.date().isoformat()
+                or fc_fetched is None
+                or (now.astimezone(timezone.utc) - fc_fetched.astimezone(timezone.utc)).total_seconds() >= self.forecast_refresh_s):
+            return True
+        return False
+
+    async def refresh_if_due(self, provider: YandexWeatherProvider, *, now_dt: datetime | None = None,
+                             force: bool = False) -> bool:
+        async with self._lock:
+            now = self._current_now(now_dt)
+            if not self.should_refresh(now_dt=now, force=force):
+                return False
+            try:
+                bundle = await provider.fetch_bundle()
+            except Exception as exc:
+                logger.warning("weather_scheduled_refresh_failed reason=%s", type(exc).__name__)
+                return False
+            data = dict(self._load())
+            updated = False
+            now_iso = now.astimezone(timezone.utc).isoformat()
+            cur = bundle.get("current") if isinstance(bundle, dict) else None
+            if isinstance(cur, dict) and cur.get("summary"):
+                data["current"] = {**cur, "fetched_at": now_iso, "kind": "current"}
+                updated = True
+            fc = bundle.get("forecast") if isinstance(bundle, dict) else None
+            if isinstance(fc, dict) and fc.get("summary") and fc.get("date"):
+                data["forecast"] = {**fc, "fetched_at": now_iso, "kind": "forecast"}
+                updated = True
+            if updated:
+                self._save(data)
+                logger.info("weather_scheduled_refresh current=%s forecast=%s",
+                            bool(cur), bool(fc))
+            return updated
+
+    def read_weather(self, *, now_dt: datetime | None = None) -> dict[str, Any]:
+        now = self._current_now(now_dt)
+        now_utc = now.astimezone(timezone.utc)
+        data = self._load()
+        current = data.get("current")
+        if isinstance(current, dict) and current.get("summary"):
+            observed = self._parse_iso(current.get("observed_at"))
+            if observed is not None:
+                age_s = (now_utc - observed.astimezone(timezone.utc)).total_seconds()
+                if -300.0 <= age_s <= self.max_current_age_s:
+                    return {**current, "kind": "current"}
+        forecast = data.get("forecast")
+        if isinstance(forecast, dict) and forecast.get("summary") and forecast.get("date") == now.date().isoformat():
+            return {**forecast, "kind": "forecast"}
+        raise ScheduleWeatherProviderError("weather_cache_unavailable")
+
+
 class ProductionScheduleWeatherService:
     """Production schedule/weather service backed by the configured RU adapter."""
 
-    def __init__(self, weather_provider: YandexWeatherProvider | None = None, timeout_s: float = 2.0):
+    def __init__(self, weather_provider: YandexWeatherProvider | None = None, timeout_s: float = 2.0,
+                 *, cache_store: WeatherCacheStore | None = None):
         self.weather_provider = weather_provider
         self.timeout_s = timeout_s
+        self.cache_store = cache_store
+        self._refresh_task: asyncio.Task[None] | None = None
+
+    async def refresh_weather_cache(self, *, force: bool = False) -> bool:
+        if self.weather_provider is None or self.cache_store is None:
+            return False
+        return await self.cache_store.refresh_if_due(self.weather_provider, force=force)
+
+    def start_background_refresh(self, *, interval_s: float = 60.0) -> None:
+        if self.weather_provider is None or self.cache_store is None:
+            return
+        if self._refresh_task is not None and not self._refresh_task.done():
+            return
+        async def _loop() -> None:
+            while True:
+                try:
+                    await self.refresh_weather_cache(force=False)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("weather_background_loop_error reason=%s", type(exc).__name__)
+                await asyncio.sleep(max(1.0, float(interval_s)))
+        self._refresh_task = asyncio.create_task(_loop(), name="mishka-weather-refresh")
+
+    async def stop_background_refresh(self) -> None:
+        task = self._refresh_task
+        self._refresh_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     async def schedule(self, profile: Any, schedule_ref: str) -> list[dict[str, Any]]:
         if not isinstance(profile, dict):
@@ -376,6 +650,8 @@ class ProductionScheduleWeatherService:
             raise ScheduleWeatherProviderError("ru_weather_provider_not_configured")
         if not isinstance(profile, dict):
             raise ScheduleWeatherProviderError("profile_data_unavailable")
+        if self.cache_store is not None:
+            return validate_weather(self.cache_store.read_weather(), allow_demo=allow_demo)
         try:
             value = await asyncio.wait_for(self.weather_provider.current(profile, schedule_ref), timeout=self.timeout_s)
         except asyncio.TimeoutError as exc:

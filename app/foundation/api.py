@@ -14,7 +14,7 @@ from pathlib import Path
 
 from .adapters import (RecordingAudio, RecordingLED, RuleBasedIntentClassifier)
 from .application import ScenarioApplication
-from .schedule_weather import DemoScheduleWeatherService, ProductionScheduleWeatherService, YandexWeatherProvider
+from .schedule_weather import DemoScheduleWeatherService, ProductionScheduleWeatherService, WeatherCacheStore, YandexWeatherProvider
 from .canonical_services import CanonicalContentCatalog
 from .config import Settings, settings_with_compat_env
 from .events import parse_event
@@ -193,7 +193,21 @@ def build_application(content_root: str | Path | None = None, settings: Settings
     if weather_config.provider == "demo":
         weather = DemoScheduleWeatherService()
     elif weather_config.provider == "yandex":
-        weather = ProductionScheduleWeatherService(YandexWeatherProvider.from_settings(settings), weather_config.timeout_s)
+        cache_store = None
+        if settings.profile != "mock":
+            cache_root = os.getenv("MISHKA_CACHE_ROOT", "").strip()
+            if cache_root:
+                cache_path = Path(cache_root) / "weather_cache.json"
+            elif settings.silero_cache_path:
+                cache_path = Path(settings.silero_cache_path).resolve().parent.parent / "weather_cache.json"
+            else:
+                cache_path = Path(__file__).resolve().parents[2] / "runtime" / "cache" / "weather_cache.json"
+            cache_store = WeatherCacheStore(cache_path)
+        weather = ProductionScheduleWeatherService(
+            YandexWeatherProvider.from_settings(settings),
+            weather_config.timeout_s,
+            cache_store=cache_store,
+        )
     else:
         weather = ProductionScheduleWeatherService(None, weather_config.timeout_s)
     app = ScenarioApplication(sessions, scenarios, RuleBasedIntentClassifier(), audio_output or RecordingAudio(), led_controller or RecordingLED(), publisher, now=time.time, threshold=settings.confidence_threshold, bounded_s2s=s2s, history=history, max_session_seconds=settings.session_timeout_s, idle_timeout_seconds=settings.session_idle_timeout_s, display=display_controller, schedule_weather=weather, allow_quick_replies=settings.profile == "mock", settings=settings, monotonic_now=monotonic_now or time.monotonic, background_scheduler=background_scheduler)
@@ -261,6 +275,10 @@ def create_app(application=None, *, include_test_routes: bool = False, admission
                     await application.start_idle_monitor()
                 if hasattr(application, "start_watchdog"):
                     await application.start_watchdog(lifecycle, manager)
+            if getattr(application, "background_scheduler", True):
+                weather_service = getattr(application, "schedule_weather", None)
+                if hasattr(weather_service, "start_background_refresh"):
+                    weather_service.start_background_refresh()
             boundary = getattr(application, "_max_client_boundary", None)
             if boundary is not None:
                 boundary.start()
@@ -268,6 +286,12 @@ def create_app(application=None, *, include_test_routes: bool = False, admission
         finally:
             lifecycle.begin_shutdown()
             cleanup_errors = []
+            weather_service = getattr(application, "schedule_weather", None)
+            if hasattr(weather_service, "stop_background_refresh"):
+                try:
+                    await weather_service.stop_background_refresh()
+                except BaseException as error:
+                    cleanup_errors.append(error)
             operations = [getattr(application, name, None) for name in
                           ("shutdown_identity", "stop_watchdog", "stop_idle_monitor")]
             operations.append(lifecycle.stop)

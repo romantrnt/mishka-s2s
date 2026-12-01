@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 from zoneinfo import ZoneInfo
 
-from .game_engine import GameState, AVAILABLE_GAME_SPECS, start as start_game, advance as advance_game, desired_buttons, pause as pause_game, arm_wait, next_deadline, timer_step, begin_demonstration, IMMERSIVE_GAME_SPECS, ONHOOK_GAME_SPECS, ALL_GAME_SPECS, current_challenge, game_answer_buttons, finish_prompt, hold_exit_policy, cancel_exit_gesture
+from .game_engine import GameState, AVAILABLE_GAME_SPECS, EXIT_RECOGNITION_S, start as start_game, advance as advance_game, desired_buttons, pause as pause_game, arm_wait, next_deadline, timer_step, begin_demonstration, IMMERSIVE_GAME_SPECS, ONHOOK_GAME_SPECS, ALL_GAME_SPECS, current_challenge, game_answer_buttons, finish_prompt, hold_exit_policy, cancel_exit_gesture
 from .age_policy import age_details, policy_for, policy_for_band
 from .lighting import BUTTON_WAVE_ELEMENTS
 from .visit_profile import VisitProfile, infer_grammatical_gender, normalize_interests
@@ -49,7 +49,7 @@ def is_information_dialogue(mode: str | None, safety_severity: str | None) -> bo
 
 LIGHTING_ELEMENT_IDS = tuple(range(18))
 SILENT_HOLD_WAVE_ORDER = (6, 7, 5, 4, 3, 2, 1)
-SILENT_HOLD_STEP_SECONDS = 0.4
+SILENT_HOLD_STEP_SECONDS = 0.20
 SILENT_HOLD_SECONDS = round((len(SILENT_HOLD_WAVE_ORDER) - 1) * SILENT_HOLD_STEP_SECONDS, 6)
 
 
@@ -365,6 +365,7 @@ class CanonicalState:
     silent_mode: bool = False
     handset_invitation: dict[str, Any] | None = field(default=None, repr=False)
     silent_hold_active: bool = False
+    pickup_ring_pending: bool = False
     silent_hold_started_monotonic: float | None = None
     silent_hold_next_deadline: float | None = None
     silent_hold_step: int = 0
@@ -1959,7 +1960,7 @@ class CanonicalRuntime(SceneMenuMixin):
             return self._decision(state, [], 'game_exit_pending')
         if outcome.status == 'exit_aborted':
             recognized = (engine.seven_exit_phase in {'progress', 'ready'}
-                          or (engine.seven_exit_down_at is not None and now >= engine.seven_exit_down_at + 0.6))
+                          or (engine.seven_exit_down_at is not None and now >= engine.seven_exit_down_at + EXIT_RECOGNITION_S))
             if not recognized:
                 return self._decision(state, [], 'game_exit_aborted')
             state.game_engine_state = replace(pause_game(outcome.state),
@@ -2131,6 +2132,7 @@ class CanonicalRuntime(SceneMenuMixin):
         mode_changed = previous_mode is not None and previous_mode != state.mode
         if mode_changed:
             state._navigation_epoch = getattr(state, '_navigation_epoch', 0) + 1
+            state.pickup_ring_pending = False
         state._navigation_mode = state.mode
         if state.safety_severity != 'none':
             state.dialogue_memory.last_story = None
@@ -2249,11 +2251,14 @@ class CanonicalRuntime(SceneMenuMixin):
                     story_owner['playback_lease'] = state.playback_lease
                     story_owner['current_lease_started'] = False
             ring_invitation = any(e.get("content_id") == "RINGTONE" for e in audio_effects) and state.handset_invitation is not None
+            if not any(e.get("content_id") == "WELCOME_RING" for e in audio_effects):
+                state.pickup_ring_pending = False
             state.audio_status = "queued" if state.audio_open or ring_invitation else "idle"
             if not state.audio_open and not ring_invitation:
                 state.active_audio_id = state.playback_lease = None
             state.audio_failure_code = None
         elif clear_audio or any(item.get("type") == "audio_stop" for item in effects):
+            state.pickup_ring_pending = False
             state.active_audio_id = None
             state.playback_lease = None
             state.audio_status = (
@@ -3423,6 +3428,39 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.state_version += 1
                 return self._decision(state, [], "ringtone_finished" if event.event_type == "AudioCompleted"
                                       else "ringtone_failed", clear_audio=True)
+            if response_id == "WELCOME_RING" and state.pickup_ring_pending:
+                if (state.active_audio_id != response_id or not state.playback_lease
+                        or event.payload.get("playback_lease") != state.playback_lease):
+                    return self._session_action_noop(state, "pickup_ring_stale")
+                state.pickup_ring_pending = False
+                state.audio_status = "finished" if event.event_type == "AudioCompleted" else "failed"
+                state.state_version += 1
+                effects: list[dict[str, Any]] = []
+                if state.mode in {"root_menu", "menu_ready", "game_menu", "fixed_story_menu", "personal_story_theme", "schedule_weather"}:
+                    from .scene_menus import section_prompt
+                    effects.extend([section_prompt(state.mode), {"type": "capture_open"}])
+                elif state.mode == "wellbeing_check":
+                    effects.extend([
+                        {"type": "support_question", "question": state.support_question_kind or "pain_or_discomfort"},
+                        {"type": "capture_open"},
+                    ])
+                elif state.mode == "game_active":
+                    if (state.game_engine_state is not None
+                            and getattr(state.game_engine_state, "immersive", False)
+                            and state.game_audio_stage in {"starting", "prompt"}):
+                        effects.append(self._game_prompt(state))
+                    else:
+                        effects.append({"type": "capture_open"})
+                else:
+                    effects.append({"type": "capture_open"})
+                return self._decision(
+                    state,
+                    effects,
+                    "pickup_ring_finished" if event.event_type == "AudioCompleted" else "pickup_ring_failed",
+                    clear_audio=True,
+                )
+            if response_id == "WELCOME_RING":
+                return self._session_action_noop(state, "pickup_ring_stale")
             if (state.mode == "game_active" and state.game_engine_state is not None
                     and getattr(state.game_engine_state, 'immersive', False)
                     and response_id in {"PHRASE_020", "GAME_PROMPT"}):
@@ -3822,6 +3860,7 @@ class CanonicalRuntime(SceneMenuMixin):
                     {"type": "standby_dark_started"},
                 ], "exhibition_reset", reset_session=True)
             state.handset = "down"
+            state.pickup_ring_pending = False
             if state.mode == "voice_welcome" and state.welcome_status == "pending":
                 state.welcome_status = "cancelled"
                 state.mode, state.expected_inputs = "idle", ["handset_up"]
@@ -3876,19 +3915,19 @@ class CanonicalRuntime(SceneMenuMixin):
             elif state.mode == "session_closed" and state.handset == "down" and state.substate == "soft_end":
                 state.mode = "idle"
                 state.substate = None
-            if state.interaction_route == "panel" and state.mode != "awaiting_handset" and not state.pending_mode:
+            if (state.interaction_route == "panel"
+                    and state.mode not in {"idle", "awaiting_handset"}
+                    and not state.pending_mode):
                 state.handset = "up"
                 if state.mode == "schedule_weather" and state.pending_tool:
                     state.state_version += 1
                     return self._decision(state, [self._information_effect(state, state.pending_tool)],
                                           "typed_info_after_handset")
+                state.pickup_ring_pending = True
                 state.state_version += 1
-                effects = [{"type": "capture_open"}]
+                effects = [{"type": "play_asset", "asset_id": "assets/sounds/welcome_ring.wav", "content_id": "WELCOME_RING"}]
                 if state.mode in {"root_menu", "menu_ready"}:
-                    from .scene_menus import section_prompt
-                    effects.extend([{"type": "lighting_preset", "preset": "ROOT_MENU"}, section_prompt(state.mode)])
-                elif state.mode == "wellbeing_check":
-                    effects.append({"type": "support_question", "question": state.support_question_kind or "pain_or_discomfort"})
+                    effects.append({"type": "lighting_preset", "preset": "ROOT_MENU"})
                 return self._decision(state, effects, "panel_handset_lifted")
             state.interaction_route = "handset"
             state.handset = "up"; state.state_version += 1

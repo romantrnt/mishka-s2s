@@ -23,6 +23,8 @@ async def test_silent_story_menu_invites_pickup_and_lift_preserves_current_visit
         await h.simulator.action({'action': 'handset', 'state': 'up'})
         assert h.state.mode == 'fixed_story_menu' and h.state.audio_open
         assert (h.state.session_id, h.state.identity_request_id, h.state.profile_status) == before
+        assert h.app._active_audio['stand']['content_id'] == 'WELCOME_RING'
+        await h.done()
         assert h.app._active_audio['stand']['content_id'] == 'SECTION_FIXED_STORY'
     finally:
         await h.close()
@@ -44,6 +46,8 @@ async def test_silent_game_slots_stay_stable_and_rejoin_without_reset(tmp_path):
         await h.simulator.action({'action': 'handset', 'state': 'up'})
         assert h.state.mode == 'game_menu'
         assert h.state.scene_menu_descriptor['buttons'] == [1, 2, 3, 4, 5, 7]
+        assert h.app._active_audio['stand']['content_id'] == 'WELCOME_RING'
+        await h.done()
         assert h.app._active_audio['stand']['content_id'] == 'SECTION_GAME'
         await h.done()
         await h.key(5)

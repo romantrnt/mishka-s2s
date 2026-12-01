@@ -1,5 +1,6 @@
 """Canonical age/accessibility policy; no age is guessed from identity or voice."""
 from __future__ import annotations
+import os
 from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from typing import Any, Mapping
@@ -30,7 +31,8 @@ POLICIES = {
 
 def age_details(profile: Mapping[str, Any] | None, *, now: datetime | None = None) -> dict[str, Any]:
     value = profile or {}; raw = value.get("date_of_birth")
-    result = {"age_years": None, "age_band": "3-5", "age_band_source": "anonymous_default" if not profile else "profile_missing_default", "profile_data_incomplete": bool(profile) and not isinstance(raw, str), "current_date": None, "timezone": str(value.get("timezone") or "Europe/Moscow")}
+    default_tz = os.getenv("MISHKA_TIMEZONE") or os.getenv("TZ") or "Europe/Moscow"
+    result = {"age_years": None, "age_band": "3-5", "age_band_source": "anonymous_default" if not profile else "profile_missing_default", "profile_data_incomplete": bool(profile) and not isinstance(raw, str), "current_date": None, "timezone": str(value.get("timezone") or default_tz)}
     if (type(value.get("age_years")) is int and 0 <= value["age_years"] <= 130
             and value.get("age_source") == "data14_age_years"):
         years = value["age_years"]

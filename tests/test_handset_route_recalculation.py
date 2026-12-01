@@ -206,7 +206,11 @@ def test_silent_panel_help_and_day_remain_visible_while_dialogue_is_disabled(but
     assert state.handset == "up" and not state.silent_mode
     if button == 6:
         assert state.mode == "menu_ready"
-        entered = send("ButtonPressed", 5, {"button_id": 6})
+        assert any(e["type"] == "play_asset" and e["content_id"] == "WELCOME_RING" for e in lifted["effects"])
+        ring_done = send("AudioCompleted", 5, {"response_id": "WELCOME_RING", "playback_lease": state.playback_lease})
+        assert ring_done["reason"] == "pickup_ring_finished"
+        assert any(e["type"] == "capture_open" for e in ring_done["effects"])
+        entered = send("ButtonPressed", 6, {"button_id": 6})
         assert state.mode == expected_mode
         assert any(e["type"] == "capture_open" for e in entered["effects"])
         assert any(e["type"] == "dialogue_prompt" and e["content_id"] == "DIALOGUE_INTRO"
@@ -215,9 +219,14 @@ def test_silent_panel_help_and_day_remain_visible_while_dialogue_is_disabled(but
     else:
         assert state.mode == expected_mode
         assert state.interaction_route == "panel"
+        assert any(e["type"] == "play_asset" and e["content_id"] == "WELCOME_RING" for e in lifted["effects"])
         if button == 7:
             assert state.scene_menu_descriptor["items"] == page["items"]
             assert state.scene_menu_descriptor["buttons"] == [1, 7]
             assert not state.scene_menu_refresh_required
+        ring_done = send("AudioCompleted", 5, {"response_id": "WELCOME_RING", "playback_lease": state.playback_lease})
+        assert ring_done["reason"] == "pickup_ring_finished"
+        if button == 5:
+            assert any(e["type"] == "support_question" for e in ring_done["effects"])
         else:
-            assert any(e["type"] == "support_question" for e in lifted["effects"])
+            assert any(e["type"] == "dialogue_prompt" and e["content_id"] == "SECTION_DAY" for e in ring_done["effects"])

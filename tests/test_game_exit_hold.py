@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import pytest
 
-from app.foundation.game_engine import EXIT_READY_S, advance, current_challenge, finish_prompt, game_answer_buttons, next_deadline, start, timer_step
+from app.foundation.game_engine import EXIT_READY_S, EXIT_RECOGNITION_S, advance, current_challenge, finish_prompt, game_answer_buttons, next_deadline, start, timer_step
 
 FILL_ORDER = (14, 13, 10, 9, 6, 3, 1)
 
@@ -35,7 +35,7 @@ def test_short_seven_remains_a_real_answer_only_on_its_current_question():
     assert result.state.challenge_attempts or result.state.round == 1
 
 
-@pytest.mark.parametrize('duration',[.6,2.])
+@pytest.mark.parametrize('duration',[EXIT_RECOGNITION_S, EXIT_READY_S - 0.1])
 def test_recognized_early_release_aborts_without_answer(duration):
     state = quiz()
     result = edge(edge(state, 'ButtonPressed', 100.).state, 'ButtonReleased', 100. + duration)
@@ -45,8 +45,8 @@ def test_recognized_early_release_aborts_without_answer(duration):
 
 def test_progress_commits_at_final_fill_and_release_is_consumed():
     state = edge(quiz(), 'ButtonPressed', 100.).state
-    assert next_deadline(state) == 100.6
-    state = timer_step(state, 100.6).state
+    assert next_deadline(state) == 100. + EXIT_RECOGNITION_S
+    state = timer_step(state, 100. + EXIT_RECOGNITION_S).state
     assert state.seven_exit_phase == 'progress' and state.seven_exit_step == 1
     state = timer_step(state, 100. + EXIT_READY_S).state
     assert state.seven_exit_phase == 'committed' and state.seven_exit_step == 7
@@ -72,7 +72,7 @@ def test_progress_at_fractional_clock_boundaries_never_reschedules_the_same_tick
     assert state.seven_exit_phase == 'committed' and deadlines[-1] == began + EXIT_READY_S
 
 
-@pytest.mark.parametrize('duration', [.3, 2., 6.])
+@pytest.mark.parametrize('duration', [.2, 1.0, 6.])
 def test_cancelled_release_never_answers_or_exits(duration):
     state = edge(quiz(), 'ButtonPressed', 100.).state
     result = edge(state, 'ButtonReleased', 100. + duration, cancelled=True)
@@ -265,7 +265,7 @@ async def test_abort_restores_current_question_and_rejects_old_audio_and_timer_c
         question = current_challenge(h.state.game_engine_state)
         await h.send('ButtonPressed', {'button_id':7})
         scope = h.app._game_timer_scopes[sid]
-        h.clock += 6. if ready else 2.
+        h.clock += 6. if ready else (EXIT_READY_S - 0.1)
         if ready:
             await h.app.flush_game_timers()
             old_ready = dict(h.app._active_audio[sid])

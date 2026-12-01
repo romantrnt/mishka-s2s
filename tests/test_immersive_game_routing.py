@@ -515,13 +515,14 @@ def test_hold_6_for_5s_starts_silent_session_and_handset_controls_audio():
     assert p1['reason'] == 'silent_hold_started'
     assert rt.sessions[sid].silent_hold_active is True
     from app.foundation.lighting import BUTTON_WAVE_ELEMENTS
+    from app.foundation.canonical_contract import SILENT_HOLD_SECONDS, SILENT_HOLD_STEP_SECONDS
     assert p1['effects'][0]['elements'] == list(BUTTON_WAVE_ELEMENTS[6])
-    t += 0.72
+    t += SILENT_HOLD_STEP_SECONDS * 1.8
     seq += 1
     tick2 = rt.handle(CanonicalEvent('SilentHoldTick', sid, seq, p1['state']['state_version'], 'timer', {'generation': rt.sessions[sid].silent_hold_generation}, f'c{seq}', t))
     assert tick2['reason'] == 'silent_hold_progress'
     assert tick2['effects'][0]['elements'] == list(BUTTON_WAVE_ELEMENTS[6]) + list(BUTTON_WAVE_ELEMENTS[7])
-    t += 1.28
+    t += SILENT_HOLD_SECONDS - (SILENT_HOLD_STEP_SECONDS * 1.8) - 0.1
     seq += 1
     rel1 = rt.handle(CanonicalEvent('ButtonReleased', sid, seq, tick2['state']['state_version'], 'uart', {'button_id': 6}, f'c{seq}', t))
     assert rel1['reason'] == 'silent_hold_cancelled'
@@ -622,11 +623,11 @@ def test_free_lights_short_7_ripples_and_hold_7_exits_without_ripple():
             rt.handle(CanonicalEvent('ButtonReleased', sid, seq, p['state']['state_version'], 'uart', {'button_id': btn}, f'fl-r{btn}', clock[0]))
         assert rt.sessions[sid].active_game_id == 'free_lights'
 
-    # Early release of 7 in middle of hold (>= 0.6s, < 5s) -> cancels exit, no ripple
+    # Early release of 7 in middle of hold (>= 0.35s, < 1.40s) -> cancels exit, no ripple
     clock[0] += 2.0
     seq += 1
     p7e = rt.handle(CanonicalEvent('ButtonPressed', sid, seq, rt.sessions[sid].state_version, 'uart', {'button_id': 7}, 'fl-p7e', clock[0]))
-    clock[0] += 1.5
+    clock[0] += 0.8
     seq += 1
     r7e = rt.handle(CanonicalEvent('ButtonReleased', sid, seq, p7e['state']['state_version'], 'uart', {'button_id': 7}, 'fl-r7e', clock[0]))
     assert r7e['reason'] == 'game_exit_aborted'

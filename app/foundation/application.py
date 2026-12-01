@@ -2659,8 +2659,9 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     and (content_id in {'DIALOGUE_INTRO', 'DIALOGUE_RETURN', 'DIALOGUE_FINISH'}
                         or (content_id == 'DIALOGUE_RECOVERY' and state_owner.safety_severity == 'none')))):
             public_profile_audio = (content_id, state_owner.playback_lease)
-        if ((content_id == 'RINGTONE' and state_owner.handset_invitation
-                and any(e.get('type') == 'play_asset' and e.get('content_id') == 'RINGTONE' for e in effects))
+        if (((content_id == 'RINGTONE' and state_owner.handset_invitation)
+                    or (content_id == 'WELCOME_RING' and state_owner.pickup_ring_pending))
+                and any(e.get('type') == 'play_asset' and e.get('content_id') == content_id for e in effects)
                 or (content_id in {'PHRASE_062', 'PHRASE_064'}
                     and any(e.get('type') == 'speak' and e.get('phrase_id') == content_id for e in effects))):
             public_profile_audio = (content_id, state_owner.playback_lease)

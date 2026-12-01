@@ -71,7 +71,7 @@ async def test_pickup_without_selection_relights_the_current_chooser_and_hangup_
         assert h.state.scene_menu_descriptor["buttons"] == up_buttons
         assert (h.state.scene_menu_generation, h.state.game_entry_seed) == (scene_generation, game_seed)
         assert h.stand.panel_snapshot()["session"]["enabled_buttons"] == up_buttons
-        assert h.app._active_audio["stand"]["content_id"] == section
+        assert h.app._active_audio["stand"]["content_id"] == "WELCOME_RING"
         assert actual_lit(h) == chooser_lights(up_buttons), {
             "reason": result.get("reason"), "actual_lit": sorted(actual_lit(h)),
             "expected_lit": sorted(chooser_lights(up_buttons)),
@@ -87,6 +87,9 @@ async def test_pickup_without_selection_relights_the_current_chooser_and_hangup_
                    for command in frame)
         assert h.app.led.exhibition_effects.effect == "idle"
         assert h.stand.panel_snapshot()["physical_lighting"] == h.app.led.output.snapshot()
+        await h.done()
+        assert h.app._active_audio["stand"]["content_id"] == section
+        assert actual_lit(h) == chooser_lights(up_buttons)
         old = dict(h.app._active_audio["stand"])
         await h.simulator.action({"action": "handset", "state": "up"})
         assert h.app._active_audio["stand"] == old
@@ -112,6 +115,8 @@ async def test_start_button_and_fast_back_during_pickup_section_do_not_revive_ol
         mode = h.state.mode
         await h.harness.advance(.8)
         await h.simulator.action({"action": "handset", "state": "up"})
+        assert h.app._active_audio["stand"]["content_id"] == "WELCOME_RING"
+        await h.done()
         old = dict(h.app._active_audio["stand"])
         await h.key(7)  # Child changes their mind while the short section name is still playing.
         assert h.state.mode == "root_menu"
@@ -160,6 +165,9 @@ async def test_pickup_in_root_or_local_help_keeps_its_controls_and_hangup_clears
         assert h.app.led.exhibition_effects.breathing_phase != "handset_required"
         if root_button is None:
             assert all(h.app.led.output.snapshot()[str(element)] for element in BUTTON_FILL_ELEMENTS.values())
+        assert h.app._active_audio["stand"]["content_id"] == "WELCOME_RING"
+        await h.done()
+        if root_button is None:
             assert h.app._active_audio["stand"]["content_id"] == "SECTION_ROOT"
         assert h.app._active_audio
         old = dict(h.app._active_audio["stand"])

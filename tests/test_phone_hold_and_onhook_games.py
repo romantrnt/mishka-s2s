@@ -1,6 +1,7 @@
 """Phone entry regressions through the actual simulator/App boundary."""
 import pytest
-from app.foundation.game_engine import advance, next_deadline, start, timer_step, desired_buttons
+from app.foundation.canonical_contract import SILENT_HOLD_SECONDS
+from app.foundation.game_engine import EXIT_READY_S, advance, next_deadline, start, timer_step, desired_buttons
 from test_panel_session_actions import PanelStand
 
 @pytest.mark.asyncio
@@ -10,7 +11,7 @@ async def test_silent_hold_commits_on_final_fill_and_release_never_restarts(tmp_
     try:
         await h.edge(6)
         began=h.harness.clock.now()
-        await h.harness.advance(2.399 if early else 2.4)
+        await h.harness.advance((SILENT_HOLD_SECONDS - 0.001) if early else SILENT_HOLD_SECONDS)
         await h.app.flush_silent_hold_timers()
         await h.edge(6,'release')
         assert h.state.mode == ('idle' if early else 'menu_ready')
@@ -67,7 +68,7 @@ def test_exit_commits_on_final_fill_without_waiting_for_release():
         result=timer_step(engine,deadline)
         engine=result.state
         if engine.seven_exit_step==7: break
-    assert deadline==12.4
+    assert deadline==10. + EXIT_READY_S
     assert result.status=='exit_requested'
     assert engine.seven_exit_step==7
 
@@ -76,11 +77,30 @@ async def test_silent_release_at_threshold_commits_even_before_timer_dispatch(tm
     h=PanelStand(tmp_path)
     try:
         await h.edge(6)
-        h.harness.clock.advance(2.4)
+        h.harness.clock.advance(SILENT_HOLD_SECONDS)
         result=await h.edge(6,'release')
         assert h.state.mode=='menu_ready' and result['reason']=='silent_hold_6_started'
         assert not h.app._active_audio
     finally: await h.close()
+
+
+@pytest.mark.asyncio
+async def test_silent_hold_fast_repeat_after_early_release_commits_on_last_light(tmp_path):
+    h = PanelStand(tmp_path)
+    try:
+        await h.edge(6)
+        await h.harness.advance(SILENT_HOLD_SECONDS - 0.05)
+        await h.app.flush_silent_hold_timers()
+        early = await h.edge(6, 'release')
+        assert early['reason'] == 'silent_hold_cancelled' and h.state.mode == 'idle'
+        await h.edge(6)
+        await h.harness.advance(SILENT_HOLD_SECONDS)
+        await h.app.flush_silent_hold_timers()
+        assert h.state.mode == 'menu_ready' and not h.state.silent_hold_active
+        rel = await h.edge(6, 'release')
+        assert rel['reason'] == 'silent_hold_release_consumed'
+    finally:
+        await h.close()
 
 @pytest.mark.asyncio
 async def test_actual_game_timer_exits_once_and_held_release_cannot_navigate(tmp_path):
