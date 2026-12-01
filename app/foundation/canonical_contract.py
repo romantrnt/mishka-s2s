@@ -1063,6 +1063,13 @@ def normalize_exhibition_age(value: str) -> int | float | None:
     if not text or len(text) > 120 or onboarding_declined(text):
         return None
     text = re.sub(r"^(?:(?:ну|эм+|э+|хм)(?:\s*[,;:]\s*|\s+))+", "", text)
+    # Strip optional leading greeting / bear address ("Привет, Мишка, мне шесть годиков").
+    text = re.sub(
+        r"^(?:(?:привет(?:-привет|ик)?|здравствуй(?:те)?|доброе утро|добрый (?:день|вечер)|мишка|здоровяк|а|ну|да)(?:\s*[,!.:;]\s*|\s+))+",
+        "",
+        text,
+    )
+    text = re.sub(r"(?:\s*[,!.:;]\s*|\s+)(?:мишка|здоровяк|ага|угу|да|спасибо)$", "", text).strip(" ,.!?;:")
     # A bounded explicit correction replaces an earlier complete age answer.
     correction = re.fullmatch(r"(.+?)[,;]\s*(?:нет|точнее|то есть)[,;]?\s*(.+)", text)
     if correction:
@@ -1072,7 +1079,7 @@ def normalize_exhibition_age(value: str) -> int | float | None:
     word = r"(?:[1-7]|один|одна|два|две|три|четыре|пять|шесть|семь)"
     unit = r"(?:год|года|лет|годик|годика|годиков)"
     match = re.fullmatch(
-        rf"(?:(?:мне(?: уже)?|я) )?({word})(?:([.,]5)|(?: {unit})? с половин(?:ой|кой))?(?: {unit})?", text)
+        rf"(?:(?:мне(?: (?:уже|исполнилось|сейчас))?|я) )?({word})(?:([.,]5)|(?: {unit})? с половин(?:ой|кой))?(?: {unit})?", text)
     if not match:
         return None
     raw = match[1]

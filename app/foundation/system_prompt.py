@@ -49,6 +49,21 @@ def greeting_response_kind(text, name=None):
     return "repeat" if re.match(r"(?:еще раз|снова)\b", tail) else "first"
 
 
+def strip_unsolicited_greeting(text: str, name=None) -> str | None:
+    """Strip a redundant leading greeting sentence when substantive content follows."""
+    raw = " ".join(str(text or "").split())
+    if not raw or greeting_response_kind(raw, name) is None:
+        return None
+    # Split after the first greeting sentence/clause (e.g. "Привет, Рома! У кота четыре лапы.")
+    m = re.match(r"^(?:[^.!?]{1,60}[.!?]\s+)(.+)$", raw)
+    if m is None:
+        return None
+    rest = m.group(1).strip()
+    if len(rest.split()) < 2:
+        return None
+    return rest
+
+
 def attention_request(text):
     """Only complete direct attention calls, never a name inside a content request."""
     value = " ".join(str(text or "").casefold().replace("ё", "е").split())

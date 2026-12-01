@@ -824,7 +824,10 @@ class SileroVADAdapter:
         if model is None: raise RuntimeError("Silero model failed to initialize")
         if self._capture_needs_reset:
             self._reset_model_state()
-        return float(model(samples, sample_rate))
+        prob = float(model(samples, sample_rate))
+        if not samples or max(abs(x) for x in samples) < 0.0025:
+            return 0.0
+        return prob
 
     def readiness(self) -> dict[str, Any]:
         package = importlib.util.find_spec("silero_vad") is not None
@@ -4013,7 +4016,7 @@ class BoundedConversationEngine:
         text=self.normalizer.normalize(text)
         turn_owner = getattr(context, "_owner", None)
         from .system_prompt import (attention_request, ATTENTION_CONTINUATION, greeting_request,
-                                    greeting_response_kind, GREETING_CONTINUATION)
+                                    greeting_response_kind, strip_unsolicited_greeting, GREETING_CONTINUATION)
         attention_turn = context.node_id == "bear_dialogue" and not getattr(context, "_game_id", None) and attention_request(text)
         greeting_scope = context.node_id == "bear_dialogue" and not getattr(context, "_game_id", None)
         greeting_turn = greeting_scope and greeting_request(text)
@@ -4450,7 +4453,11 @@ class BoundedConversationEngine:
                     raw_spoken += item.value
                     greeting_kind = greeting_response_kind(raw_spoken, context.profile.display_name) if greeting_scope else None
                     if greeting_kind and (not greeting_turn or (context.greeting_exchanged and greeting_kind != "repeat")):
-                        raise ResponseValidationError("dialogue_greeting_mismatch")
+                        stripped = strip_unsolicited_greeting(raw_spoken, context.profile.display_name) if spoken_chars == 0 else None
+                        if stripped is None:
+                            raise ResponseValidationError("dialogue_greeting_mismatch")
+                        raw_spoken = stripped
+                        item = dataclasses.replace(item, value=stripped) if dataclasses.is_dataclass(item) else item
                     # Validate the complete text seen so far as well as the
                     # fragment. This prevents a blocked phrase split across
                     # multiple LLM tokens from reaching TTS.
