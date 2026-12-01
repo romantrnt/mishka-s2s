@@ -4696,14 +4696,11 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         if not isinstance(s2s_audio, LocalS2SPipeline):
             return
         pipeline = s2s_audio.ingress.get(session_id)
-        if pipeline is None or pipeline.active or getattr(pipeline, "_vad_pending", None):
+        if pipeline is None or pipeline.active:
             return
         prior_owner = getattr(pipeline, "_canonical_private_owner", None)
         if prior_owner is not None and not prior_owner():
-            pipeline._pre_roll.clear()
-            pipeline._canonical_private_owner = None
-            pipeline._canonical_private_stale_samples = 0
-            pipeline._canonical_private_replacement_owner = None
+            pipeline.reset()
 
     @api.post("/stand/audio/wav")
     async def audio_wav(request:Request,session_id:str="stand"):
