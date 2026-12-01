@@ -148,7 +148,7 @@ class YandexWeatherProvider:
         self._city_cache_path = Path(city_cache_path) if city_cache_path is not None else (
             Path(__file__).resolve().parents[2] / 'runtime/cache/weather-city.json')
 
-    async def configured_city(self) -> str | None:
+    async def configured_city(self, *, allow_network: bool = True) -> str | None:
         """Resolve only this configured point, lazily; weather never depends on it."""
         endpoint = os.getenv('MISHKA_WEATHER_GEOCODER_URL', 'https://nominatim.openstreetmap.org/reverse')
         parsed = urlsplit(endpoint)
@@ -174,6 +174,8 @@ class YandexWeatherProvider:
             if (isinstance(cached, dict) and type(cached.get('until')) in (int, float)
                     and now < cached['until'] <= now + self.CITY_TTL_S):
                 return _city_name(cached.get('city'))
+            if not allow_network:
+                return _city_name(cached.get('city')) if isinstance(cached, dict) else None
             # One shared budget for all configured providers in this application.
             with self._city_request_lock:
                 monotonic = time.monotonic()
@@ -321,9 +323,12 @@ class YandexWeatherProvider:
         if not isinstance(payload, dict):
             return None
         forecasts = payload.get("forecasts")
-        if not isinstance(forecasts, list) or not forecasts:
-            return None
-        day_entry = forecasts[0]
+        day_entry = None
+        if isinstance(forecasts, list) and forecasts:
+            day_entry = forecasts[0]
+        elif isinstance(payload.get("forecast"), dict):
+            # Yandex /v2/informers returns a single "forecast" object instead of "forecasts[]".
+            day_entry = payload["forecast"]
         if not isinstance(day_entry, dict):
             return None
         raw_date = day_entry.get("date")
@@ -334,10 +339,20 @@ class YandexWeatherProvider:
         except ValueError:
             return None
         parts = day_entry.get("parts")
-        if not isinstance(parts, dict):
-            return None
-        part = next((parts.get(k) for k in ("day_short", "day", "day_night", "morning", "evening")
-                     if isinstance(parts.get(k), dict)), None)
+        part = None
+        if isinstance(parts, dict):
+            part = next((parts.get(k) for k in ("day_short", "day", "day_night", "morning", "evening")
+                         if isinstance(parts.get(k), dict)), None)
+        elif isinstance(parts, list):
+            by_name = {
+                str(item.get("part_name")): item
+                for item in parts
+                if isinstance(item, dict) and isinstance(item.get("part_name"), str)
+            }
+            part = next((by_name.get(k) for k in ("day_short", "day", "day_night", "morning", "evening")
+                         if isinstance(by_name.get(k), dict)), None)
+            if part is None:
+                part = next((item for item in parts if isinstance(item, dict)), None)
         if not isinstance(part, dict):
             return None
         condition = part.get("condition")
@@ -506,6 +521,10 @@ class WeatherCacheStore:
                         loaded["current"] = dict(raw["current"])
                     if isinstance(raw.get("forecast"), dict):
                         loaded["forecast"] = dict(raw["forecast"])
+                    if isinstance(raw.get("forecast_attempted_at"), str):
+                        loaded["forecast_attempted_at"] = raw["forecast_attempted_at"]
+                    if isinstance(raw.get("forecast_attempted_date"), str):
+                        loaded["forecast_attempted_date"] = raw["forecast_attempted_date"]
         except (OSError, ValueError):
             loaded = {}
         self._data = loaded
@@ -543,19 +562,27 @@ class WeatherCacheStore:
         if force:
             return True
         now = self._current_now(now_dt)
+        now_utc = now.astimezone(timezone.utc)
         data = self._load()
         current = data.get("current")
         forecast = data.get("forecast")
         cur_fetched = self._parse_iso(current.get("fetched_at") if isinstance(current, dict) else None)
-        if cur_fetched is None or (now.astimezone(timezone.utc) - cur_fetched.astimezone(timezone.utc)).total_seconds() >= self.current_refresh_s:
+        if cur_fetched is None or (now_utc - cur_fetched.astimezone(timezone.utc)).total_seconds() >= self.current_refresh_s:
             return True
+        today_iso = now.date().isoformat()
         fc_fetched = self._parse_iso(forecast.get("fetched_at") if isinstance(forecast, dict) else None)
-        if (not isinstance(forecast, dict)
-                or forecast.get("date") != now.date().isoformat()
-                or fc_fetched is None
-                or (now.astimezone(timezone.utc) - fc_fetched.astimezone(timezone.utc)).total_seconds() >= self.forecast_refresh_s):
-            return True
-        return False
+        fc_valid = (isinstance(forecast, dict) and forecast.get("date") == today_iso
+                    and fc_fetched is not None
+                    and (now_utc - fc_fetched.astimezone(timezone.utc)).total_seconds() < self.forecast_refresh_s)
+        if fc_valid:
+            return False
+        # Avoid hammering the API every minute when the endpoint omits forecast.
+        fc_attempted = self._parse_iso(data.get("forecast_attempted_at"))
+        if (fc_attempted is not None
+                and data.get("forecast_attempted_date") == today_iso
+                and (now_utc - fc_attempted.astimezone(timezone.utc)).total_seconds() < self.forecast_refresh_s):
+            return False
+        return True
 
     async def refresh_if_due(self, provider: YandexWeatherProvider, *, now_dt: datetime | None = None,
                              force: bool = False) -> bool:
@@ -572,15 +599,33 @@ class WeatherCacheStore:
             updated = False
             now_iso = now.astimezone(timezone.utc).isoformat()
             cur = bundle.get("current") if isinstance(bundle, dict) else None
-            if isinstance(cur, dict) and cur.get("summary"):
-                data["current"] = {**cur, "fetched_at": now_iso, "kind": "current"}
-                updated = True
             fc = bundle.get("forecast") if isinstance(bundle, dict) else None
-            if isinstance(fc, dict) and fc.get("summary") and fc.get("date"):
-                data["forecast"] = {**fc, "fetched_at": now_iso, "kind": "forecast"}
+            # Warm configured city in background so reply-time city checks never hit network.
+            city = (cur.get("city") if isinstance(cur, dict) else None) or (fc.get("city") if isinstance(fc, dict) else None)
+            if city is None:
+                resolver = getattr(provider, "configured_city", None)
+                if callable(resolver):
+                    try:
+                        city = await resolver()
+                    except Exception:
+                        city = None
+            if isinstance(cur, dict) and cur.get("summary"):
+                entry = {**cur, "fetched_at": now_iso, "kind": "current"}
+                if city and not entry.get("city"):
+                    entry["city"] = city
+                data["current"] = entry
                 updated = True
-            if updated:
+            if isinstance(fc, dict) and fc.get("summary") and fc.get("date"):
+                entry = {**fc, "fetched_at": now_iso, "kind": "forecast"}
+                if city and not entry.get("city"):
+                    entry["city"] = city
+                data["forecast"] = entry
+                updated = True
+            data["forecast_attempted_at"] = now_iso
+            data["forecast_attempted_date"] = now.date().isoformat()
+            if updated or "current" in data or "forecast" in data:
                 self._save(data)
+            if updated:
                 logger.info("weather_scheduled_refresh current=%s forecast=%s",
                             bool(cur), bool(fc))
             return updated
@@ -675,7 +720,13 @@ class ProductionScheduleWeatherService:
         city = weather.get('city')
         resolver = getattr(provider, 'configured_city', None)
         if city is None and callable(resolver):
-            city = await resolver()
+            if self.cache_store is not None:
+                try:
+                    city = await resolver(allow_network=False)
+                except TypeError:
+                    city = await resolver()
+            else:
+                city = await resolver()
         if provider is not self.weather_provider or point() != admitted:
             return None
         return weather if weather_city_matches(requested, city) else None

@@ -1435,6 +1435,67 @@ class CanonicalRuntime(SceneMenuMixin):
              "deadline_monotonic": state.welcome_deadline_monotonic},
         ], reason)
 
+    def _complete_deferred_handset_action(self, state: CanonicalState, monotonic_now: float) -> dict[str, Any] | None:
+        if state.mode == "schedule_weather" and state.pending_tool:
+            state.expected_inputs = ["button", "speech", "handset_down"]
+            return self._decision(state, [{"type": "capture_open"}, self._information_effect(state, state.pending_tool)],
+                                  "typed_info_after_handset", clear_audio=True)
+        if state.pending_mode == "personal_story_generating" and state.pending_story_theme:
+            theme, state.pending_mode = state.pending_story_theme, None
+            return self._request_personal_story(state, theme)
+        if state.pending_mode == "game_active" and state.pending_game_id:
+            gid = state.pending_game_id
+            state.pending_game_id = None
+            state.pending_mode = None
+            return self._start_game(state, gid, monotonic_now)
+        if state.pending_mode == "fixed_story_playing" and state.active_story_id:
+            story_id = state.active_story_id
+            verified = self.stories.get_verified(story_id) if self.stories else None
+            placeholder = self.stories.get_development_placeholder() if self.stories and self.allow_development_placeholders else None
+            state.pending_mode = None
+            state.mode = "fixed_story_playing"
+            state.expected_inputs = ["button_6", "button_7", "handset_down"]
+            story_wave = {"type": "lighting_wave_intent", "pattern": "story_playback_wave", "groups": "story_playback", "source": "canonical", "loop": True, "stage_ms": 620}
+            if verified is not None:
+                return self._decision(state, [story_wave, {"type": "play_fixed_story", "story_id": story_id, "asset": verified["audio_file"], "duration_ms": verified["duration_ms"]}], "fixed_story_started_after_handset", clear_audio=True)
+            if placeholder is not None:
+                return self._decision(state, [story_wave, {"type": "play_placeholder", "content_kind": "fixed_story", "story_id": story_id, "asset": placeholder["audio_file"], "development_only": True}], "fixed_story_placeholder_after_handset", clear_audio=True)
+        if state.pending_mode:
+            pending = state.pending_mode
+            state.pending_mode = None
+            state.mode = pending
+            if pending == "bear_dialogue":
+                state.substate = "dialogue_started"
+                state.expected_inputs = ["speech", "button_7", "handset_down"]
+                state.dialogue_memory.touch(self.now())
+                return self._decision(state, [
+                    {"type": "lighting_preset", "preset": "BEAR_DIALOGUE"},
+                    {"type": "capture_open"},
+                    self._dialogue_prompt("DIALOGUE_INTRO", "Давай поговорим. Чтобы вернуться в меню, нажми семь."),
+                ], "voice_open_pending_activity", clear_audio=True)
+            if pending == "wellbeing_check":
+                state.support_question_kind = state.support_question_kind or "pain_or_discomfort"
+                state.expected_inputs = ["button_1", "button_5", "button_7", "speech", "handset_down"]
+                return self._decision(state, [
+                    {"type": "capture_open"},
+                    {"type": "lighting_preset", "preset": "HELP"},
+                    {"type": "support_question", "question": state.support_question_kind},
+                ], "support_question_after_handset", clear_audio=True)
+            if pending == "schedule_weather":
+                state.expected_inputs = ["button", "speech", "handset_down"]
+                return self._decision(state, [
+                    {"type": "capture_open"},
+                    {"type": "lighting_preset", "preset": "SCHEDULE_WEATHER"},
+                    {"type": "typed_info_request", "kind": "menu"},
+                ], "typed_menu_after_handset", clear_audio=True)
+            preset = {"support_intake": "SUPPORT", "personal_story_theme": "PERSONAL_STORY"}.get(pending, "LISTENING")
+            if pending == "support_intake" and is_information_dialogue(state.mode, state.safety_severity):
+                return self._decision(state, [{"type": "lighting_preset", "preset": preset}]
+                    + self._support_entry_effects(state), "voice_open_pending_activity", clear_audio=True)
+            state.expected_inputs = ["button", "speech", "handset_down"]
+            return self._decision(state, [{"type": "capture_open"}, {"type": "lighting_preset", "preset": preset}], "voice_open_pending_activity", clear_audio=True)
+        return None
+
     def _start_silent_session(self, state: CanonicalState, monotonic_now: float, *, reason: str) -> dict[str, Any]:
         if (self.optional_identity and state.profile_status == "identified"
                 and state.identity_expires_monotonic is not None
@@ -1524,9 +1585,13 @@ class CanonicalRuntime(SceneMenuMixin):
     @staticmethod
     def _game_lighting(engine: GameState | None) -> dict[str, Any]:
         challenge = current_challenge(engine) if engine else None
-        return {"type": "lighting_preset", "preset": "GAME_OUTPUT",
-                "buttons": list(desired_buttons(engine)) if engine else [],
-                "display":getattr(challenge, 'display', 'digits') if challenge else 'colors'}
+        buttons = list(desired_buttons(engine)) if engine else []
+        effect = {"type": "lighting_preset", "preset": "GAME_OUTPUT",
+                  "buttons": buttons,
+                  "display":getattr(challenge, 'display', 'digits') if challenge else 'colors'}
+        if engine and engine.game_id == "press_together" and len(buttons) >= 2:
+            effect["pattern"] = "simultaneous"
+        return effect
 
     def _game_exit(self, state: CanonicalState, reason: str, *, preserve_output: bool = False) -> dict[str, Any]:
         engine = state.game_engine_state
@@ -2083,21 +2148,29 @@ class CanonicalRuntime(SceneMenuMixin):
                 effects.append({"type":"game_lighting", "animation":"ripple", "origin_button":outcome.wave_origin})
             elif success_wave:
                 ch = current_challenge(outcome.state)
-                effects.append({
+                nxt = list(desired_buttons(outcome.state) if engine.game_id in {"catch_light", "find_pair", "press_together"} else game_answer_buttons(outcome.state))
+                eff = {
                     "type": "game_lighting",
                     "animation": "success",
                     "origin_button": button_id,
-                    "next_buttons": list(desired_buttons(outcome.state) if engine.game_id in {"catch_light", "find_pair", "press_together"} else game_answer_buttons(outcome.state)),
+                    "next_buttons": nxt,
                     "display": getattr(ch, "display", "digits") if ch else "colors",
-                })
+                }
+                if engine.game_id == "press_together" and len(nxt) >= 2:
+                    eff["next_pattern"] = "simultaneous"
+                effects.append(eff)
             elif retry_blink:
-                effects.append({
+                nxt = list(desired_buttons(outcome.state))
+                eff = {
                     "type": "game_lighting",
                     "animation": "retry",
                     "wrong_button": button_id,
-                    "next_buttons": list(desired_buttons(outcome.state)),
+                    "next_buttons": nxt,
                     "display": "colors",
-                })
+                }
+                if engine.game_id == "press_together" and len(nxt) >= 2:
+                    eff["next_pattern"] = "simultaneous"
+                effects.append(eff)
             elif engine.game_id != 'free_lights' and not noop_release:
                 effects.append(self._game_lighting(outcome.state))
             if outcome.speech_text and state.audio_open:
@@ -2213,7 +2286,8 @@ class CanonicalRuntime(SceneMenuMixin):
         mode_changed = previous_mode is not None and previous_mode != state.mode
         if mode_changed:
             state._navigation_epoch = getattr(state, '_navigation_epoch', 0) + 1
-            state.pickup_ring_pending = False
+            if not any(e.get("content_id") == "WELCOME_RING" for e in effects):
+                state.pickup_ring_pending = False
         state._navigation_mode = state.mode
         if state.safety_severity != 'none':
             state.dialogue_memory.last_story = None
@@ -3558,6 +3632,9 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.pickup_ring_pending = False
                 state.audio_status = "finished" if event.event_type == "AudioCompleted" else "failed"
                 state.state_version += 1
+                deferred = self._complete_deferred_handset_action(state, monotonic_now)
+                if deferred is not None:
+                    return deferred
                 effects: list[dict[str, Any]] = []
                 if state.mode in {"game_menu", "fixed_story_menu", "personal_story_theme", "schedule_weather"}:
                     from .scene_menus import SCENE_AUDIO, section_prompt
@@ -3993,8 +4070,18 @@ class CanonicalRuntime(SceneMenuMixin):
                     {"type": "exhibition_reset"},
                     {"type": "standby_dark_started"},
                 ], "exhibition_reset", reset_session=True)
+            was_pickup_ring = bool(state.pickup_ring_pending)
             state.handset = "down"
             state.pickup_ring_pending = False
+            if was_pickup_ring and (state.pending_mode or (state.mode == "schedule_weather" and state.pending_tool)):
+                state.pending_mode = state.pending_game_id = state.pending_story_theme = state.pending_tool = None
+                state.active_story_id = None
+                state.handset_invitation = None
+                state.mode = "root_menu"
+                state.expected_inputs = ["button", "handset_up"]
+                state.state_version += 1
+                return self._decision(state, [{"type": "audio_stop"}, {"type": "capture_close"}],
+                                      "pickup_ring_cancelled", clear_audio=True)
             if state.mode == "voice_welcome" and state.welcome_status == "pending":
                 state.welcome_status = "cancelled"
                 state.mode, state.expected_inputs = "idle", ["handset_up"]
@@ -4032,6 +4119,8 @@ class CanonicalRuntime(SceneMenuMixin):
             state.state_version += 1
             return self._decision(state, effects, "handset_down")
         if event.event_type == "HandsetLifted":
+            if state.handset == "up" and state.pickup_ring_pending:
+                return self._session_action_noop(state, "handset_already_up")
             if state.silent_hold_active:
                 state.silent_hold_active = False
                 state.silent_hold_started_monotonic = None
@@ -4049,14 +4138,27 @@ class CanonicalRuntime(SceneMenuMixin):
             elif state.mode == "session_closed" and state.handset == "down" and state.substate == "soft_end":
                 state.mode = "idle"
                 state.substate = None
+            has_deferred = bool(
+                state.pending_mode
+                or state.handset_invitation
+                or (state.mode == "schedule_weather" and state.pending_tool)
+            )
+            if (state.handset == "down" and has_deferred):
+                state.handset = "up"
+                state.interaction_route = "handset"
+                state.pickup_ring_pending = True
+                state.expected_inputs = ["handset_down"]
+                state.state_version += 1
+                effects = [
+                    {"type": "audio_stop"},
+                    {"type": "capture_close"},
+                    {"type": "play_asset", "asset_id": "assets/sounds/welcome_ring.wav", "content_id": "WELCOME_RING"},
+                ]
+                return self._decision(state, effects, "pickup_ring_before_deferred_action")
             if (state.interaction_route == "panel"
                     and state.mode not in {"idle", "awaiting_handset"}
                     and not state.pending_mode):
                 state.handset = "up"
-                if state.mode == "schedule_weather" and state.pending_tool:
-                    state.state_version += 1
-                    return self._decision(state, [self._information_effect(state, state.pending_tool)],
-                                          "typed_info_after_handset")
                 state.pickup_ring_pending = True
                 state.state_version += 1
                 effects = [{"type": "play_asset", "asset_id": "assets/sounds/welcome_ring.wav", "content_id": "WELCOME_RING"}]
@@ -4065,14 +4167,6 @@ class CanonicalRuntime(SceneMenuMixin):
                 return self._decision(state, effects, "panel_handset_lifted")
             state.interaction_route = "handset"
             state.handset = "up"; state.state_version += 1
-            if state.pending_mode == "personal_story_generating" and state.pending_story_theme:
-                theme, state.pending_mode = state.pending_story_theme, None
-                return self._request_personal_story(state, theme)
-            if state.pending_mode == "game_active" and state.pending_game_id:
-                gid = state.pending_game_id
-                state.pending_game_id = None
-                state.pending_mode = None
-                return self._start_game(state, gid, monotonic_now)
             if state.mode == "idle":
                 return self._start_exhibition_welcome(state, monotonic_now,
                     reason="exhibition_handset_lifted", preserve_lighting=preserve_lighting)
@@ -4104,57 +4198,11 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.mode = "awaiting_handset"
                 state.expected_inputs = ["button", "speech", "handset_down"]
                 return self._decision(state, [{"type": "capture_open"}, {"type": "speak", "phrase_id": "PHRASE_002"}], "resume_offer")
-            if state.pending_mode == "fixed_story_playing" and state.active_story_id:
-                story_id = state.active_story_id
-                verified = self.stories.get_verified(story_id) if self.stories else None
-                placeholder = self.stories.get_development_placeholder() if self.stories and self.allow_development_placeholders else None
-                state.pending_mode = None
-                state.mode = "fixed_story_playing"
-                state.expected_inputs = ["button_6", "button_7", "handset_down"]
-                story_wave = {"type": "lighting_wave_intent", "pattern": "story_playback_wave", "groups": "story_playback", "source": "canonical", "loop": True, "stage_ms": 620}
-                if verified is not None:
-                    return self._decision(state, [story_wave, {"type": "play_fixed_story", "story_id": story_id, "asset": verified["audio_file"], "duration_ms": verified["duration_ms"]}], "fixed_story_started_after_handset")
-                if placeholder is not None:
-                    return self._decision(state, [story_wave, {"type": "play_placeholder", "content_kind": "fixed_story", "story_id": story_id, "asset": placeholder["audio_file"], "development_only": True}], "fixed_story_placeholder_after_handset")
             if state.mode in {"game_menu", "fixed_story_menu", "support_intake", "personal_story_theme", "wellbeing_check", "bear_dialogue", "schedule_weather"}:
                 state.expected_inputs = ["button", "speech", "handset_down"]
                 # The active menu owns its button affordances; microphone admission
                 # is not a navigation event and must preserve that lighting.
                 return self._decision(state, [{"type": "capture_open"}], "voice_open_activity")
-            if state.pending_mode:
-                pending = state.pending_mode
-                state.pending_mode = None
-                state.mode = pending
-                if pending == "bear_dialogue":
-                    state.substate = "dialogue_started"
-                    state.expected_inputs = ["speech", "button_7", "handset_down"]
-                    state.dialogue_memory.touch(now)
-                    return self._decision(state, [
-                        {"type": "lighting_preset", "preset": "BEAR_DIALOGUE"},
-                        {"type": "capture_open"},
-                        self._dialogue_prompt("DIALOGUE_INTRO", "Давай поговорим. Чтобы вернуться в меню, нажми семь."),
-                    ], "voice_open_pending_activity", clear_audio=True)
-                if pending == "wellbeing_check":
-                    state.support_question_kind = state.support_question_kind or "pain_or_discomfort"
-                    state.expected_inputs = ["button_1", "button_5", "button_7", "speech", "handset_down"]
-                    return self._decision(state, [
-                        {"type": "capture_open"},
-                        {"type": "lighting_preset", "preset": "HELP"},
-                        {"type": "support_question", "question": state.support_question_kind},
-                    ], "support_question_after_handset")
-                if pending == "schedule_weather":
-                    state.expected_inputs = ["button", "speech", "handset_down"]
-                    return self._decision(state, [
-                        {"type": "capture_open"},
-                        {"type": "lighting_preset", "preset": "SCHEDULE_WEATHER"},
-                        {"type": "typed_info_request", "kind": "menu"},
-                    ], "typed_menu_after_handset")
-                preset = {"support_intake": "SUPPORT", "personal_story_theme": "PERSONAL_STORY"}.get(pending, "LISTENING")
-                if pending == "support_intake" and is_information_dialogue(state.mode, state.safety_severity):
-                    return self._decision(state, [{"type": "lighting_preset", "preset": preset}]
-                        + self._support_entry_effects(state), "voice_open_pending_activity", clear_audio=True)
-                state.expected_inputs = ["button", "speech", "handset_down"]
-                return self._decision(state, [{"type": "capture_open"}, {"type": "lighting_preset", "preset": preset}], "voice_open_pending_activity")
             if state.profile_status == "identified":
                 state.mode = "root_menu"
                 state.expected_inputs = ["button", "speech", "handset_down"]

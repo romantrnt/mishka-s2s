@@ -2380,8 +2380,9 @@ def _ensure_sounddevice_ready(sd, device, kind: str, *, min_channels: int = 1) -
 class SoundDevicePlaybackController:
     """Lazy local speaker adapter with serialized, cancellation-safe PortAudio I/O."""
 
-    def __init__(self, device: str | int | None = None):
+    def __init__(self, device: str | int | None = None, *, leading_silence_ms: int = 0):
         self.device = device
+        self.leading_silence_ms = max(0, int(leading_silence_ms))
         self.active_token = 0
         self._stream = None
         self._generation = 0
@@ -2553,6 +2554,11 @@ class SoundDevicePlaybackController:
                 self.position_samples = offset
                 self.start_position_samples = 0
                 self.last_playback_completed = False
+                if offset == 0 and self.leading_silence_ms > 0:
+                    pad_count = int(round(audio.sample_rate * self.leading_silence_ms / 1000.0))
+                    if pad_count > 0:
+                        pad = np.zeros((pad_count, 1), dtype=np.float32)
+                        await self._run_io(lambda pad=pad: current() and (stream.write(pad) or True))
                 block = max(4096, int(audio.sample_rate) // 8)
                 for offset_in_audio in range(0, len(samples), block):
                     if not current():
@@ -2627,6 +2633,11 @@ class SoundDevicePlaybackController:
                         stream_started = bool(await self._run_io(guarded_start))
                         if not stream_started:
                             return PCMPlaybackResult(0, written, False, stream_started)
+                        if self.leading_silence_ms > 0:
+                            pad_count = int(round(sample_rate * self.leading_silence_ms / 1000.0))
+                            if pad_count > 0:
+                                pad = np.zeros((pad_count, 1), dtype=np.float32)
+                                await self._run_io(lambda pad=pad: current(first_token) and (stream.write(pad) or True))
                     last_sample = 0.0
                     samples = np.array(audio.samples, dtype=np.float32, copy=True).reshape(-1, 1)
                     samples, computed_gain = self._normalize_pcm(samples, np, gain_override=stream_gain)

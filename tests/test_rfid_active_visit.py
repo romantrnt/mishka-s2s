@@ -602,7 +602,8 @@ async def test_guest_pending_authored_choice_survives_card_then_real_handset_lif
     assert (await h.boundary.step())['reason'] == 'profile_adopted'
     assert h.state.personal_story_selection[0] == chosen
     assert h.state.pending_story_theme == chosen['id'] and h.state.handset_invitation
-    assert (await h.send('HandsetLifted'))['reason'] == 'personal_story_ready'
+    assert (await h.send('HandsetLifted'))['reason'] == 'pickup_ring_before_deferred_action'
+    assert (await h.complete())['reason'] == 'personal_story_ready'
     assert h.state.mode == 'personal_story_playing'
     assert h.app._personal_stories['software'].identity == (h.state.profile_ref, h.state.identity_request_id)
 

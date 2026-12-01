@@ -79,6 +79,8 @@ async def test_dialogue_direct_fuzzy_and_diminutive_game_launch_returns_with_con
     ("Мишка, расскажи айболитика", "fixed_aibolit_v1"),
     ("Послушаем сказку про белочку", "fixed_squirrel_v1"),
     ("Хочу послушать про белку", "fixed_squirrel_v1"),
+    ("Про бельчонка", "fixed_squirrel_v1"),
+    ("Хочу историю про белочку", "fixed_squirrel_v1"),
     ("Расскажи Лукоморье", "fixed_lukomorye_v1"),
     ("Включи кролика мягкие лапки", "fixed_soft_paws_star_v1"),
     ("Включи сказку Телефон", "fixed_neznayka_v1"),
@@ -138,6 +140,7 @@ async def test_mentions_ambiguities_and_bare_davai_without_offer_stay_in_dialogu
     ("game", "quiz", "game_active", "Давай"),
     ("game", "games", "game_menu", "Погнали"),
     ("story", "fixed_aibolit_v1", "fixed_story_playing", "Давай"),
+    ("story", "fixed_squirrel_v1", "fixed_story_playing", "Давай вот эту"),
     ("story", "stories", "fixed_story_menu", "Включай"),
 ])
 async def test_davai_executes_proposed_activity_in_same_turn(tmp_path, kind, target, expected_mode, consent_word):
@@ -200,5 +203,29 @@ async def test_menu_navigation_and_direct_launches_never_drop_into_dialogue(tmp_
         await h.send("SpeechReceived", text="Назад")
         assert h.state.mode in {"game_menu", "root_menu"}
         assert h.state.mode != "bear_dialogue"
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+async def test_contrast_switch_and_cancel_clear_before_bare_davai(tmp_path):
+    h = await _full_dialogue(tmp_path)
+    try:
+        assert named_game_candidate("Не квиз, а слова") == "word_game"
+        res_game = await h.send("SpeechReceived", text="Не квиз, а слова")
+        assert h.state.mode == "game_active" and h.state.active_game_id == "word_game"
+        assert res_game["reason"] == "game_started"
+        await h.send("SpeechReceived", text="Назад")
+        assert h.state.mode == "bear_dialogue"
+
+        # Propose a game, decline it, and verify bare "Давай" after cancellation does NOT launch.
+        model(h, proposal("game", "quiz", "Хочешь викторину?"), "<say>Хорошо, не будем играть.</say>", "<say>О чём поговорим?</say>")
+        await h.send("SpeechReceived", text="Мне скучно")
+        await h.terminal()
+        assert h.state.pending_initiative is not None and h.state.pending_initiative.ready
+        await h.send("SpeechReceived", text="Не хочу")
+        assert h.state.pending_initiative is None
+        await h.send("SpeechReceived", text="Давай")
+        assert h.state.mode == "bear_dialogue" and h.state.active_game_id is None
     finally:
         await h.close()

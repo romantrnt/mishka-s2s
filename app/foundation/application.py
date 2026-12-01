@@ -3394,10 +3394,19 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                             next_cmds = game_light_frame(effect.get("next_buttons", ()), effect.get("display", "digits"))
                         else:
                             next_cmds = ()
+                        kwargs = {"next_commands": next_cmds, "now": self.monotonic_now()}
+                        if effect.get("next_pattern") == "simultaneous":
+                            fill_elements = tuple(
+                                BUTTON_FILL_ELEMENTS[int(button)]
+                                for button in effect.get("next_buttons", ())
+                                if type(button) is int and button in BUTTON_FILL_ELEMENTS
+                            )
+                            if fill_elements:
+                                kwargs["final_breathing_elements"] = fill_elements
+                                kwargs["final_breathing_phase"] = "press_together"
                         effect["lighting_effect"] = start_success(
                             effect.get("origin_button"),
-                            next_commands=next_cmds,
-                            now=self.monotonic_now(),
+                            **kwargs,
                         )
                         effect["resolution"] = "game_success_wave_started"
                 elif effect.get("animation") == "retry":
@@ -3405,10 +3414,19 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     start_retry = getattr(effects_engine, "start_game_retry_blink", None)
                     if callable(start_retry):
                         next_cmds = game_light_frame(effect.get("next_buttons", ()), effect.get("display", "colors"))
+                        kwargs = {"next_commands": next_cmds, "now": self.monotonic_now()}
+                        if effect.get("next_pattern") == "simultaneous":
+                            fill_elements = tuple(
+                                BUTTON_FILL_ELEMENTS[int(button)]
+                                for button in effect.get("next_buttons", ())
+                                if type(button) is int and button in BUTTON_FILL_ELEMENTS
+                            )
+                            if fill_elements:
+                                kwargs["final_breathing_elements"] = fill_elements
+                                kwargs["final_breathing_phase"] = "press_together"
                         effect["lighting_effect"] = start_retry(
                             effect.get("wrong_button"),
-                            next_commands=next_cmds,
-                            now=self.monotonic_now(),
+                            **kwargs,
                         )
                         effect["resolution"] = "game_retry_blink_started"
             elif kind == "game_exit":
@@ -3494,6 +3512,20 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                 else:
                     commands = LED_PRESETS.get(preset, ())
                 if preset == "GAME_OUTPUT":
+                    if effect.get("pattern") == "simultaneous" and callable(getattr(self.led, "start_breathing", None)):
+                        fill_elements = tuple(
+                            BUTTON_FILL_ELEMENTS[int(button)]
+                            for button in effect.get("buttons", ())
+                            if type(button) is int and button in BUTTON_FILL_ELEMENTS
+                        )
+                        if fill_elements:
+                            effect["lighting_effect"] = self.led.start_breathing(
+                                now=self.monotonic_now(),
+                                elements=fill_elements,
+                                phase="press_together",
+                                preserve_current=False,
+                            )
+                            continue
                     commands = game_light_commands(effect.get("buttons", ()), effect.get("display", "digits"))
                 if preset == 'GAME_EXIT_HOLD':
                     commands = tuple((element, 1) for element in (14,13,10,9,6,3,1)[:int(effect['step'])])

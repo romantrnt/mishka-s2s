@@ -27,6 +27,8 @@ async def test_silent_root_and_story_selection_ring_then_play_exact_story(tmp_pa
   await h.edge(5);await h.edge(5,'release')
   assert h.app._active_audio['stand']['playback_id']==ring['playback_id']
   await h.simulator.action({'action':'handset','state':'up'})
+  assert h.app._active_audio['stand']['content_id']=='WELCOME_RING'
+  await h.done()
   assert h.state.mode=='fixed_story_playing' and h.state.active_story_id==selected
   assert h.app._active_audio['stand']['content_id']==selected
   await h.done(ring)
@@ -73,6 +75,8 @@ async def test_day_has_exact_three_stable_choices_and_rings_selected_date(tmp_pa
   await h.key(2)
   assert h.app._active_audio['stand']['content_id']=='RINGTONE' and h.state.pending_tool=='date'
   await h.simulator.action({'action':'handset','state':'up'})
+  assert h.app._active_audio['stand']['content_id']=='WELCOME_RING'
+  await h.done()
   assert h.state.mode=='schedule_weather' and h.app._active_audio['stand']['content_id']=='TYPED_DATE'
  finally:await h.close()
 
@@ -92,10 +96,35 @@ async def test_selected_voice_activity_starts_once_after_lift(tmp_path, button, 
   await h.done(ring)
   assert h.state.mode=='awaiting_handset' and not h.app._active_audio
   await h.simulator.action({'action':'handset','state':'up'})
+  assert h.app._active_audio['stand']['content_id']=='WELCOME_RING'
+  await h.done()
   assert h.state.mode in ({'personal_story_generating','personal_story_playing','personal_story_theme'} if button==3 else {target})
   assert (h.app._active_audio.get('stand') or {}).get('content_id')!='RINGTONE'
   await h.done(ring)
   assert h.state.handset=='up'
+ finally:await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['story', 'date', 'bear_dialogue'])
+async def test_hangup_during_pickup_ring_cancels_deferred_voice_action(tmp_path, kind):
+ h=PanelStand(tmp_path)
+ try:
+  await h.control('start')
+  if kind=='story':
+   await h.key(2);await h.key(1)
+  elif kind=='date':
+   await h.key(7);await h.key(2)
+  else:
+   await h.key(6)
+  assert h.app._active_audio['stand']['content_id']=='RINGTONE'
+  await h.simulator.action({'action':'handset','state':'up'})
+  ring=dict(h.app._active_audio['stand'])
+  assert ring['content_id']=='WELCOME_RING' and h.state.pickup_ring_pending
+  await h.simulator.action({'action':'handset','state':'down'})
+  await h.done(ring)
+  assert not h.app._active_audio
+  assert h.state is None or not h.state.pickup_ring_pending
  finally:await h.close()
 
 @pytest.mark.asyncio

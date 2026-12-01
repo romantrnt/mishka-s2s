@@ -22,7 +22,12 @@ _CATALOGUE_QUESTION = re.compile(
     r"\bкакие\b(?=[^.!?]{0,80}\b(?:игры|сказки|истории)\b)(?=[^.!?]{0,80}\b(?:есть|доступны|можно)\b)|"
     r"\bво что\s+(?:можно\s+)?поиграть\b|\bчто\s+можно\s+послушать\b", re.I)
 _RIDDLES = re.compile(r"\b(?:загад(?:к[а-яё]*|ок|очк[а-яё]*)|riddles?)\b", re.I)
-_AGREE_ATOM = r"(?:ну|да|ага|угу|конечно|хорошо|ладно|давай(?:те)?|погнали|включай|запускай|начинай|начн[её]м|(?:я\s+)?хочу|согласен|согласна|(?:я\s+)?не против|попробуем|идёт)"
+_AGREE_ATOM = (
+    r"(?:ну|да|ага|угу|конечно|хорошо|ладно|давай(?:те)?|погнали|включай|запускай|"
+    r"начинай|начн[её]м|(?:я\s+)?хочу|согласен|согласна|(?:я\s+)?не против|попробуем|идёт|"
+    r"(?:(?:давай(?:те)?|выбираю|беру|хочу)\s+)?(?:вот\s+)?(?:эт[уа]|этот|е[ёе]|его|ту)|"
+    r"давай(?:те)?\s+(?:вот\s+)?это)"
+)
 _BARE_AGREEMENT = re.compile(rf"{_AGREE_ATOM}(?:(?:\s*[,!]\s*|\s+){_AGREE_ATOM}){{0,3}}(?:,?\s+пожалуйста)?[.!?…]*", re.I)
 
 
@@ -243,10 +248,20 @@ def current_request_evidence(text, action):
     if not heads:
         from .voice_controls import command_text
         bare = command_text(text)
-        if action == "offer_game" and not _QUOTED.search(text) and any(
+        if action == "offer_game" and not _QUOTED.search(text) and bare and any(
                 bare == alias.casefold().replace("ё", "е") for game in IMMERSIVE_GAME_SPECS
                 for alias in (game.display_title, *GAME_ALIASES.get(game.game_id, ()))):
             return [text]
+        if (action == "play_story" and not _QUOTED.search(text) and bare
+                and not _NEGATIVE_OR_OPINION.search(bare)
+                and "?" not in str(text)
+                and re.fullmatch(r"(?:(?:сказк[уа]|истори[юя])\s+)?(?:про|о|об)\s+.+", bare)):
+            return [bare]
+        contrast = re.search(r"\bне\b[^,;.!?]{1,50}[,;]\s*(?:а|но|зато)\s+(.+)$", masked, re.I)
+        if contrast and not _REPORTED.search(masked[:contrast.start()]):
+            right = contrast.group(1).strip()
+            if right:
+                return [right]
         question = _CATALOGUE_QUESTION.search(masked) if action == "open_catalog" else None
         if question:
             prefix = masked[:question.start()]
@@ -356,6 +371,10 @@ def catalogue_request_candidate(text, context=None):
         return None
     from .voice_controls import navigation_intent
     intent = navigation_intent(text, mode='root_menu')
+    if intent is None:
+        contrast = re.search(r"\bне\b[^,;.!?]{1,50}[,;]\s*(?:а|но|зато)\s+(.+)$", str(text), re.I)
+        if contrast:
+            intent = navigation_intent(contrast.group(1).strip(), mode='root_menu')
     target = {'open_game_menu': 'games', 'open_fixed_story_menu': 'stories',
               'open_personal_story_theme': 'new_stories'}.get(intent)
     if target == 'new_stories' and getattr(context, 'authored_story_available', False) is not True:

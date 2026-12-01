@@ -124,7 +124,10 @@ def _build_s2s(settings: Settings, root: Path, playback_override: PlaybackContro
         raise RuntimeError(f"unsupported production LLM provider: {settings.llm_provider}")
     if settings.llm_provider in {"ollama", "vllm"}:
         llm=RetryingLLMProvider(llm, retries=1)
-    playback=playback_override or SoundDevicePlaybackController(settings.audio_output_device or None)
+    playback=playback_override or SoundDevicePlaybackController(
+        settings.audio_output_device or None,
+        leading_silence_ms=60 if settings.hardware_mode == "physical" else 0,
+    )
     def resolved(value: str) -> str:
         return _project_path(value, keep_bare_command=True)
     if settings.tts_provider in {"voxcpm765", "vox555"}:

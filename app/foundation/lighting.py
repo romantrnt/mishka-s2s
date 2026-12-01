@@ -318,6 +318,7 @@ class ExhibitionLightingEngine:
         self.wave_phase = "idle"
         self._wave_hold_on_complete = True
         self._wave_final_commands: tuple[LightingCommand, ...] | None = None
+        self._wave_final_breathing: tuple[tuple[int, ...], str] | None = None
         self._profile_ready = False
         self._profile_stage_at: float | None = None
 
@@ -439,6 +440,8 @@ class ExhibitionLightingEngine:
         self._follow_up_groups = None
         self.wave_phase = "idle"
         self._wave_hold_on_complete = True
+        self._wave_final_commands = None
+        self._wave_final_breathing = None
         self._wave_base_elements = frozenset()
         self._wave_loop = False
         self._wave_stage_ms = EXHIBITION_WAVE_STAGE_MS
@@ -533,6 +536,8 @@ class ExhibitionLightingEngine:
         origin_button: int | None = None,
         *,
         next_commands: tuple[LightingCommand, ...] = (),
+        final_breathing_elements: Sequence[int] = (),
+        final_breathing_phase: str = "press_together",
         now: float | None = None,
     ) -> dict[str, object]:
         """Run a fast celebratory burst on correct game answer, then land on next_commands."""
@@ -562,6 +567,8 @@ class ExhibitionLightingEngine:
         )
         self.wave_phase = "game_success"
         self._wave_final_commands = tuple(next_commands) if next_commands else None
+        elems = tuple(_element_id(int(eid)) for eid in final_breathing_elements)
+        self._wave_final_breathing = (elems, str(final_breathing_phase or "breathing")) if elems else None
         return self.snapshot()
 
     def start_game_retry_blink(
@@ -569,6 +576,8 @@ class ExhibitionLightingEngine:
         wrong_button: int | None = None,
         *,
         next_commands: tuple[LightingCommand, ...] = (),
+        final_breathing_elements: Sequence[int] = (),
+        final_breathing_phase: str = "press_together",
         now: float | None = None,
     ) -> dict[str, object]:
         """Flash a wrong button press briefly, then restore active target buttons."""
@@ -585,6 +594,8 @@ class ExhibitionLightingEngine:
         )
         self.wave_phase = "game_retry"
         self._wave_final_commands = tuple(next_commands) if next_commands else None
+        elems = tuple(_element_id(int(eid)) for eid in final_breathing_elements)
+        self._wave_final_breathing = (elems, str(final_breathing_phase or "breathing")) if elems else None
         return self.snapshot()
 
     def start_profile_ready(self, *, now: float | None = None) -> dict[str, object]:
@@ -624,6 +635,7 @@ class ExhibitionLightingEngine:
         self.wave_phase = "idle"
         self._wave_hold_on_complete = True
         self._wave_final_commands: tuple[LightingCommand, ...] | None = None
+        self._wave_final_breathing: tuple[tuple[int, ...], str] | None = None
         self._profile_ready = False
         self._profile_stage_at = None
         if clear:
@@ -749,6 +761,18 @@ class ExhibitionLightingEngine:
                     })
                 final_cmds = self._wave_final_commands
                 self._wave_final_commands = None
+                final_breathing = self._wave_final_breathing
+                self._wave_final_breathing = None
+                if final_breathing is not None:
+                    elements, phase = final_breathing
+                    self.effect = "breathing"
+                    self.breathing_phase = phase
+                    self._breathing_elements = frozenset(_element_id(int(eid)) for eid in elements)
+                    self._breathing_base_elements = frozenset()
+                    self.started_at_monotonic = now
+                    self.last_emit_key = None
+                    self._schedule(self.generation)
+                    return self.advance(now, force=True)
                 self.effect = "idle"
                 return self._emit(
                     final_cmds if final_cmds is not None else self._all_binary_commands(0),

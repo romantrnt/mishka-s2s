@@ -197,6 +197,12 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
         return current == "story_paused" and target == "fixed_story_playing"
     if event_type == "ExhibitionOnboardingComplete":
         return current == "exhibition_onboarding_complete" and target == "exhibition_menu_tutorial_buttons"
+    if event_type in {"AudioCompleted", "AudioFailed"} and current == "awaiting_handset":
+        return target in {
+            "fixed_story_playing", "personal_story_generating", "personal_story_playing",
+            "personal_story_theme", "bear_dialogue", "support_intake",
+            "wellbeing_check", "schedule_weather", "game_active", "root_menu",
+        }
     if event_type in {"AudioCompleted", "AudioFailed"} and current == "bear_dialogue" and target == "game_menu":
         return True
     if event_type in {"AudioCompleted", "AudioFailed"} and current == "voice_welcome" and target == "root_menu":
@@ -262,6 +268,7 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
         return (
             target == "idle"
             or (current == "voice_welcome" and target == "idle")
+            or (current == "awaiting_handset" and target == "root_menu")
             or (current == "game_active" and target == "root_menu")
             or (current == "fixed_story_playing" and target == "story_suspended_ram")
             or (current not in {"game_active", "safety_stop"} and target == "dialogue_suspended_ram")

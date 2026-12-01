@@ -137,3 +137,63 @@ async def test_startup_offline_without_cache_fails_honestly(tmp_path):
     assert await service.refresh_weather_cache() is False
     with pytest.raises(ScheduleWeatherProviderError, match="weather_cache_unavailable"):
         await TypedInfoRenderer(service, {}, None, now=lambda: now).render("weather", weather_scope="configured_point")
+
+
+@pytest.mark.asyncio
+async def test_informers_singular_forecast_and_missing_forecast_backoff(tmp_path):
+    tz = ZoneInfo("Europe/Moscow")
+    clock = [datetime(2026, 12, 1, 10, 0, tzinfo=tz)]
+    mode = ["informers"]
+    calls = [0]
+
+    class InformerProvider(YandexWeatherProvider):
+        async def _fetch_payload(self):
+            calls[0] += 1
+            if mode[0] == "informers":
+                return {
+                    "now": int(clock[0].timestamp()),
+                    "info": {"lat": 59.93, "lon": 30.33},
+                    "fact": {"obs_time": int(clock[0].timestamp()), "temp": 2.0, "condition": "overcast"},
+                    "forecast": {
+                        "date": clock[0].date().isoformat(),
+                        "parts": [{"part_name": "day", "temp_min": 0.0, "temp_max": 3.0, "condition": "snow"}],
+                    },
+                }
+            return {
+                "now": int(clock[0].timestamp()),
+                "info": {"lat": 59.93, "lon": 30.33},
+                "fact": {"obs_time": int(clock[0].timestamp()), "temp": 2.0, "condition": "overcast"},
+            }
+
+        async def configured_city(self, *, allow_network: bool = True):
+            return "Санкт-Петербург" if allow_network else None
+
+    store1 = WeatherCacheStore(tmp_path / "informer.json", now_fn=lambda: clock[0])
+    svc1 = ProductionScheduleWeatherService(
+        InformerProvider("k", 59.93, 30.33, city_cache_path=tmp_path / "city.json", now_fn=lambda: clock[0].timestamp()),
+        cache_store=store1,
+    )
+    assert await svc1.refresh_weather_cache() is True
+    data1 = store1.read_weather()
+    assert data1["city"] == "Санкт-Петербург"
+    # Restart with cache and verify city query succeeds offline even when configured_city refuses network
+    svc1_offline = ProductionScheduleWeatherService(
+        InformerProvider("k", 59.93, 30.33, city_cache_path=tmp_path / "city.json", now_fn=lambda: clock[0].timestamp()),
+        cache_store=WeatherCacheStore(tmp_path / "informer.json", now_fn=lambda: clock[0]),
+    )
+    res_city = await svc1_offline.weather_for_city("Санкт-Петербург", {}, "ref")
+    assert res_city is not None and "+2 °C" in res_city["summary"]
+
+    # When endpoint omits forecast completely, subsequent 1-minute polls must NOT hammer API
+    mode[0] = "no_forecast"
+    calls[0] = 0
+    store2 = WeatherCacheStore(tmp_path / "nofc.json", now_fn=lambda: clock[0])
+    svc2 = ProductionScheduleWeatherService(
+        InformerProvider("k", 59.93, 30.33, now_fn=lambda: clock[0].timestamp()),
+        cache_store=store2,
+    )
+    assert await svc2.refresh_weather_cache() is True
+    assert calls[0] == 1
+    clock[0] = clock[0] + timedelta(minutes=2)
+    assert await svc2.refresh_weather_cache() is False
+    assert calls[0] == 1

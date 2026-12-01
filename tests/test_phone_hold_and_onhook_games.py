@@ -32,12 +32,21 @@ async def test_onhook_games_are_playable_without_voice_and_survive_handset_edges
         assert h.state.scene_menu_descriptor['buttons']==[1,2,3,4,5,7]
         await h.key(button)
         assert h.state.active_game_id==game and h.state.game_audio_stage=='playing'
+        if game == 'press_together':
+            assert h.app.led.exhibition_effects.effect == 'breathing'
+            assert h.app.led.exhibition_effects.breathing_phase == 'press_together'
+        else:
+            assert h.app.led.exhibition_effects.effect != 'breathing'
         assert not h.app._active_audio and not h.state.audio_open
         before=h.state.game_engine_state
         targets=desired_buttons(before)
         if game=='press_together':
             for target in targets: await h.edge(target)
             for target in targets: await h.edge(target,'release')
+            h.harness.clock.advance(0.6)
+            h.app.led.exhibition_effects.advance(h.harness.clock.now(), force=True)
+            assert h.app.led.exhibition_effects.effect == 'breathing'
+            assert h.app.led.exhibition_effects.breathing_phase == 'press_together'
         else:
             for target in targets: await h.key(target)
         assert h.state.game_engine_state.round==before.round+1

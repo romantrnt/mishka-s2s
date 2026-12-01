@@ -155,10 +155,16 @@ def test_awaiting_handset_with_pending_mode_enters_activity_on_lift_without_seco
     state.pending_mode = "support_intake"
 
     lifted = runtime.handle(CanonicalEvent("HandsetLifted", sid, 3, state.state_version, "handset", {}, "h1", now + 2))
-    assert lifted["reason"] == "voice_open_pending_activity"
-    assert lifted["state"]["mode"] == "support_intake"
-    assert lifted["state"]["handset"] == "up"
-    assert lifted["state"]["profile_status"] == ("identified" if identified else "anonymous")
+    assert lifted["reason"] == "pickup_ring_before_deferred_action"
+    assert lifted["state"]["active_audio_id"] == "WELCOME_RING"
+    lease = lifted["state"]["playback_lease"]
+    done = runtime.handle(CanonicalEvent("AudioCompleted", sid, 4, lifted["state"]["state_version"], "audio", {
+        "response_id": "WELCOME_RING", "playback_lease": lease,
+    }, "a1", now + 3))
+    assert done["reason"] == "voice_open_pending_activity"
+    assert done["state"]["mode"] == "support_intake"
+    assert done["state"]["handset"] == "up"
+    assert done["state"]["profile_status"] == ("identified" if identified else "anonymous")
 
 
 def test_session_cancel_while_up_without_optional_identity_allows_handset_placed_and_reopen():

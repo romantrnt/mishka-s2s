@@ -113,3 +113,30 @@ async def test_explicit_result_checked_in_every_queue_path(path, outcome):
     assert queue.resource_snapshot()['pcm_bytes'] == 0
     if outcome in {'incomplete', 'cancelled'}:
         assert not any(e['event'] == 'playback_finished' for e in metrics.events)
+
+
+@pytest.mark.asyncio
+async def test_playback_controller_prepends_leading_silence_in_both_play_and_stream(monkeypatch):
+    writes = []
+    class Stream:
+        def __init__(self, **kwargs): self.samplerate = kwargs.get('samplerate', 8000)
+        def start(self): pass
+        def write(self, values): writes.append((len(values), values.reshape(-1).tolist()))
+        def stop(self): pass
+        def abort(self): pass
+        def close(self): pass
+    monkeypatch.setitem(sys.modules, 'sounddevice', types.SimpleNamespace(OutputStream=Stream))
+    monkeypatch.setattr(s, '_ensure_sounddevice_ready', lambda *args, **kwargs: None)
+    playback = s.SoundDevicePlaybackController(leading_silence_ms=60)
+    playback.active_token = 1
+    res_play = await playback.play(s.AudioChunk((0.5, -0.5), 1000, 1))
+    assert res_play.completed and writes[0][1] == [0.0] * 60
+    assert len(writes[1][1]) == 2 and writes[1][1][0] > 0.0 > writes[1][1][1]
+    writes.clear()
+    playback.active_token = 2
+    async def gen():
+        yield s.AudioChunk((0.25,), 1000, 2)
+        yield s.AudioChunk((-0.25,), 1000, 2)
+    res_stream = await playback.play_stream(gen())
+    assert res_stream.completed and writes[0][1] == [0.0] * 60
+    assert writes[1][1][0] > 0.0 and writes[2][1][0] < 0.0
