@@ -274,6 +274,16 @@ def create_app(application=None, *, include_test_routes: bool = False, admission
                 lifecycle.dependency_failed("runtime", "manager_unavailable")
             else:
                 await lifecycle.start(manager.warmup)
+                if (hardware_owner is not None
+                        and getattr(hardware_owner, "hardware_mode", None) == "physical"
+                        and getattr(hardware_owner, "_hid_status", {}).get("state") == "input_desynchronized"
+                        and hasattr(hardware_owner, "start_hardware")):
+                    await hardware_owner.start_hardware()
+                    if getattr(hardware_owner, "_hid_status", {}).get("state") == "active":
+                        if hasattr(hardware_owner, "reset"):
+                            await hardware_owner.reset()
+                        elif hasattr(application, "reset_session"):
+                            await application.reset_session("stand")
                 if hasattr(application, "start_idle_monitor"):
                     await application.start_idle_monitor()
                 if hasattr(application, "start_watchdog"):

@@ -352,11 +352,13 @@ def _match_case(template: str, replacement: str) -> str:
     if template.isupper() and len(template) > 1:
         # Preserve acronyms only when replacement isn't explicitly mixed-case phonetic.
         return replacement
+    idx = 1 if replacement.startswith("+") and len(replacement) > 1 else 0
     if template[0].isupper():
-        idx = 1 if replacement.startswith("+") and len(replacement) > 1 else 0
         if idx == 1:
             return "+" + replacement[1].upper() + replacement[2:]
         return replacement[0].upper() + replacement[1:]
+    if template[0].islower() and len(replacement) > idx:
+        return replacement[:idx] + replacement[idx].lower() + replacement[idx + 1:]
     return replacement
 
 

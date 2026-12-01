@@ -4719,7 +4719,12 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         _clear_stale_upload_preroll(session_id)
         return transport_response(await stand.inject_pcm(tuple(samples),sample_rate,session_id, _ingress_guard=guard))
     @api.post("/stand/reset")
-    async def reset_stand(payload:dict): return transport_response(await stand.reset(payload.get("session_id")))
+    async def reset_stand(payload:dict):
+        if payload.get("restart_hid") is True and stand.hardware_mode == "physical":
+            hid_state = str(getattr(stand, "_hid_status", {}).get("state") or "")
+            if hid_state in {"device_unavailable", "initial_level_unavailable", "device_disconnected", "input_desynchronized", "reader_exception", "dispatch_failure", "stopped"}:
+                await stand.start_hardware()
+        return transport_response(await stand.reset(payload.get("session_id")))
     @api.websocket("/stand/ws")
     async def stand_ws(websocket:WebSocket):
         supplied=websocket.headers.get("x-stand-token") or websocket.cookies.get("stand_token") or ""

@@ -85,3 +85,38 @@ async def test_held_cleanup_serializes_explicit_lifecycle_operations(monkeypatch
         release.set()
         await asyncio.gather(*tasks,return_exceptions=True)
         stand.hardware_mode='simulator';await stand.aclose()
+
+
+def test_lifespan_recovers_boot_time_input_desynchronized_once(tmp_path):
+    from fastapi.testclient import TestClient
+    from app.foundation import api as api_module
+    from app.foundation.config import Settings
+    from app.foundation.stand import HardwareIntegrationStand
+    stand = HardwareIntegrationStand(Settings(profile='mock'), background_scheduler=False)
+    stand.hardware_mode = 'physical'
+    calls = []
+    async def fake_start_hardware():
+        calls.append('start_hardware')
+        if len(calls) == 1:
+            stand._hid_status = {'state': 'input_desynchronized', 'generation': 1}
+        else:
+            stand._hid_status = {'state': 'active', 'generation': 2}
+    resets = []
+    async def fake_reset(session_id=None):
+        resets.append(session_id)
+        return {'reset': True, 'state': 'RESET'}
+    stand.start_hardware = fake_start_hardware
+    stand.reset = fake_reset
+    class FakeManager:
+        async def warmup(self): return {'ok': True}
+        async def close(self): return None
+    stand.application.runtime_manager = FakeManager()
+    app = api_module.create_app(stand.application)
+    app.state.stand = stand
+    try:
+        with TestClient(app):
+            assert calls == ['start_hardware', 'start_hardware']
+            assert resets == [None]
+    finally:
+        stand.hardware_mode = 'simulator'
+        asyncio.run(stand.aclose())

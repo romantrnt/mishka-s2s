@@ -104,6 +104,8 @@ def test_same_sentence_homographs_and_monosyllabic_yo_rules():
     assert "ёжик" in monosyllabic_yo and "тёплый" in monosyllabic_yo and "несёт" in monosyllabic_yo
     # Idempotency on pre-stressed input: no double '+' inside one word.
     assert apply_stress("молод+ец +атлас", style="silero") == "молод+ец +атлас"
+    # Lowercase source token must preserve lowercase even if dictionary entry starts capitalized.
+    assert apply_stress("по цепи кругом.", style="silero") == "по цепи круг+ом."
 
 
 def test_ruaccent_fallback_merges_without_overriding_manual_dict_or_protected_terms(monkeypatch):
