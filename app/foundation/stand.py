@@ -4690,11 +4690,27 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
     async def text(payload:dict): return transport_response(await stand.inject("text",{"text":str(payload.get("text",""))},payload.get("session_id")))
     @api.post("/stand/raw")
     async def raw(payload:dict): return transport_response(await stand.inject_raw(str(payload.get("frame","")).encode()))
+    def _clear_stale_upload_preroll(session_id: str) -> None:
+        from .s2s import LocalS2SPipeline
+        s2s_audio = getattr(stand.application, "s2s_audio", None)
+        if not isinstance(s2s_audio, LocalS2SPipeline):
+            return
+        pipeline = s2s_audio.ingress.get(session_id)
+        if pipeline is None or pipeline.active or getattr(pipeline, "_vad_pending", None):
+            return
+        prior_owner = getattr(pipeline, "_canonical_private_owner", None)
+        if prior_owner is not None and not prior_owner():
+            pipeline._pre_roll.clear()
+            pipeline._canonical_private_owner = None
+            pipeline._canonical_private_stale_samples = 0
+            pipeline._canonical_private_replacement_owner = None
+
     @api.post("/stand/audio/wav")
     async def audio_wav(request:Request,session_id:str="stand"):
         guard = stand._audio_owner_guard(session_id)
         raw = await read_bounded_audio_body(request, MAX_AUDIO_WAV_BYTES)
         samples,rate=await stand._offload_audio(decode_wav, raw)
+        _clear_stale_upload_preroll(session_id)
         return transport_response(await stand.inject_pcm(samples,rate,session_id, _ingress_guard=guard))
     @api.post("/stand/audio/pcm")
     async def audio_pcm(request:Request,session_id:str="stand",sample_rate:int=16000):
@@ -4703,6 +4719,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         if not raw or len(raw)%4: raise AudioInputError("invalid_format", "PCM body must be little-endian float32")
         if len(raw) > 4 * 16000 * MAX_AUDIO_SECONDS: raise AudioInputError("oversized_audio", "PCM exceeds 15 seconds")
         samples=struct.unpack("<"+"f"*(len(raw)//4),raw)
+        _clear_stale_upload_preroll(session_id)
         return transport_response(await stand.inject_pcm(tuple(samples),sample_rate,session_id, _ingress_guard=guard))
     @api.post("/stand/reset")
     async def reset_stand(payload:dict): return transport_response(await stand.reset(payload.get("session_id")))
