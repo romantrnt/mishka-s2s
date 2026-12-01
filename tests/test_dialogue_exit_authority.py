@@ -97,6 +97,8 @@ async def test_explicit_current_exit_works_without_model_authority(text):
             assert sum(x.get('content_id') == 'SECTION_ROOT' for x in result['outputs']) == 1
         else:
             assert any(x.get('fallback_reason') == 'dialogue_exit' for x in result['outputs'])
+        assert any(x.get('type') == 'lighting_preset' and x.get('preset') == 'ROOT_MENU'
+                   for x in result['outputs'])
     finally:
         await h.close()
 

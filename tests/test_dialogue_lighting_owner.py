@@ -164,3 +164,24 @@ async def test_actual_nested_activity_return_and_hangup_keep_current_wire_channe
         h.assert_lit(set())
     finally:
         await h.close()
+
+
+@pytest.mark.asyncio
+async def test_dialogue_exit_stops_processing_wave_and_sets_root_menu_lighting():
+    from app.foundation.domain import Event
+    h = Harness()
+    h.state.mode = 'bear_dialogue'
+    try:
+        await h.app._set_dialogue_lighting_phase(h.sid, 'processing')
+        assert h.led.exhibition_effects.effect == 'wave'
+        h.sequence += 1
+        result = await h.app.receive_async(
+            Event('SpeechReceived', h.sid, h.sequence, h.clock, 'audit', {}, str(h.sequence), h.clock),
+            'Пока.',
+        )
+        assert h.state.mode == 'root_menu'
+        assert h.led.exhibition_effects.effect != 'wave'
+        assert any(x.get('type') == 'lighting_preset' and x.get('preset') == 'ROOT_MENU'
+                   for x in result['outputs'])
+    finally:
+        await h.close()

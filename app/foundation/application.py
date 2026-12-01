@@ -4417,6 +4417,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             if result.get("reason") == "stale_session_generation":
                 return result
         else:
+            if barge_in and state.active_audio_id is None:
+                await self._set_dialogue_lighting_phase(session_id, "listening")
             result = self._result(record, [], "stt_busy")
         result["outputs"] = [*(result.get("outputs") or []), {"action": "audio_retry", "reason": "stt_busy"}]
         result.update(reason="audio_retry", audio_status="stt_busy", pending=False, barge_in=barge_in)

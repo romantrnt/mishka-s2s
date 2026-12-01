@@ -3135,6 +3135,12 @@ class CanonicalRuntime(SceneMenuMixin):
             if leaving:
                 state.mode = "root_menu"
                 state.expected_inputs = [f"button_{item}" for item in range(1, 8)] + ["handset_down"]
+                state.state_version += 1
+                return self._decision(state, [
+                    {"type": "audio_stop"},
+                    {"type": "lighting_preset", "preset": "ROOT_MENU"},
+                    {"type": "speak", "phrase_id": phrase_id},
+                ], "dialogue_fallback", clear_audio=True)
             state.state_version += 1
             return self._decision(state, [{"type": "speak", "phrase_id": phrase_id}],
                                   "dialogue_fallback", clear_audio=True)
