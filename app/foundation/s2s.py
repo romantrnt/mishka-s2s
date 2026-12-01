@@ -197,8 +197,8 @@ class S2SConfig:
     stt_beam_size: int = 3
 
     def validate(self) -> "S2SConfig":
-        if not 200 <= self.vad_silence_ms <= 250:
-            raise ValueError("VAD_SILENCE_MS must be 200..250 for the initial calibration profile")
+        if not 200 <= self.vad_silence_ms <= 1200:
+            raise ValueError("VAD_SILENCE_MS must be 200..1200")
         if self.audio_format != "float32" or self.channels != 1:
             raise ValueError("foundation audio contract is mono float32")
         if self.min_speech_ms >= self.max_speech_ms:
@@ -1047,6 +1047,12 @@ class FasterWhisperRecognizer:
                 vad_filter=False, condition_on_previous_text=False,
             )
             values=list(segments); text=" ".join(x.text.strip() for x in values).strip()
+            normalized_stt = re.sub(r"[^\w\sа-яёА-ЯЁ-]", "", text).strip().casefold().replace("ё", "е")
+            if normalized_stt in {
+                "продолжение следует", "субтитры", "редактор субтитров",
+                "спасибо за просмотр", "подписывайтесь на канал",
+            }:
+                return "", 0.0
             confidence=0.0
             if values:
                 no_speech=[getattr(x,"no_speech_prob",None) for x in values]

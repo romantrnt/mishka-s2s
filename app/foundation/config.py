@@ -436,7 +436,7 @@ class Settings:
             raise SettingsError("audio contract must be mono float32 with positive sample rate")
         if not 0 < self.vad_continue_threshold <= self.vad_threshold <= 1:
             raise SettingsError("VAD thresholds are invalid")
-        if not 200 <= self.vad_silence_ms <= 250 or self.min_speech_ms >= self.max_speech_ms:
+        if not 200 <= self.vad_silence_ms <= 1200 or self.min_speech_ms >= self.max_speech_ms:
             raise SettingsError("speech timing limits are invalid")
         numeric = (self.stt_timeout_s, self.llm_timeout_s, self.tts_timeout_s, self.rvc_timeout_s, self.rvc_startup_timeout_s,
                    self.playback_timeout_s, self.tts_queue_put_timeout_s, self.max_turn_seconds,
