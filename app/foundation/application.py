@@ -4439,7 +4439,12 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     await self._invoke_audio_update_hook(session_id, payload, generation=epoch, correlation_id=correlation_id)
                 return
             if audio_result.stt is None or not audio_result.stt.text.strip():
-                if audio_result.barge_in:
+                state_now = self.canonical_runtime.sessions.get(session_id)
+                if (audio_result.barge_in
+                        or (state_now is not None and state_now.mode == "bear_dialogue"
+                            and state_now.active_audio_id is None
+                            and self.bounded_s2s is not None
+                            and not self.bounded_s2s.is_active(session_id))):
                     await self._set_dialogue_lighting_phase(session_id, "listening")
                 return
             payload = await self._receive_canonical_event(
