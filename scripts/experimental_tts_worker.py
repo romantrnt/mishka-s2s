@@ -18,7 +18,24 @@ import time
 
 MAX_INIT_BYTES = 512 * 1024
 MAX_COMMAND_BYTES = 16 * 1024
-ROUTES = {"qwen765", "voxcpm765", "vox555"}
+_VOX_ROUTES = {"voxcpm765", "vox555", "shtorm_ru"}
+ROUTES = {"qwen765"} | _VOX_ROUTES
+
+
+def _vox_prompt_kwargs(config):
+    if config.get("prompt_wav") and config.get("prompt_text"):
+        kwargs = {
+            "prompt_wav_path": config["prompt_wav"],
+            "prompt_text": config["prompt_text"],
+        }
+        if config.get("reference_audio"):
+            kwargs["reference_wav_path"] = config["reference_audio"]
+        return kwargs
+    return {"reference_wav_path": config["reference_audio"]}
+
+
+def _vox_extra_kwargs(config):
+    return {"normalize": False} if config.get("route") == "shtorm_ru" else {}
 IDENTITY_FIELDS = ("model_sha256", "model_inventory_sha256", "adapter_sha256", "reference_sha256",
                    "source_inventory_sha256", "source_revision", "runtime_profile", "sample_rate")
 
@@ -91,9 +108,9 @@ def warm_native_model(config, model, np, torch):
     with torch.inference_mode(), torch.autocast(device_type="cuda", dtype=torch.bfloat16):
         for generated in tts.generate_streaming(
             target_text="Hello, this is the first test sentence.",
-            reference_wav_path=config["reference_audio"], max_len=10,
+            **_vox_prompt_kwargs(config), max_len=10,
             inference_timesteps=10, cfg_value=2.0, retry_badcase=False,
-            seed=42, streaming_prefix_len=4,
+            seed=42, streaming_prefix_len=4, **_vox_extra_kwargs(config),
         ):
             audio = np.asarray(generated.detach().cpu().float().numpy(), dtype=np.float32)
             if not np.isfinite(audio).all():
@@ -135,29 +152,34 @@ def load_model(config):
         )
         model.model.eval()
     else:
-        model = module.VoxCPM.from_pretrained(
-            config["model_root"], load_denoiser=False, local_files_only=True,
+        adapter_root = config.get("adapter_root")
+        from_pretrained_kwargs = {
+            "load_denoiser": False, "local_files_only": True,
             # Upstream optimize() checks the literal device string "cuda";
             # "cuda:0" silently disables compilation despite optimize=True.
-            optimize=True, device="cuda", lora_weights_path=config["adapter_root"],
-        )
-        # from_pretrained logs loaded/skipped but does not expose them. Repeat
-        # the same adapter load to enforce the real return-value contract used
-        # in the saved generate_comparison.py, before admitting any request.
-        loaded, skipped = model.load_lora(config["adapter_root"])
-        from safetensors import safe_open
-        with safe_open(str(Path(config["adapter_root"]) / "lora_weights.safetensors"),
-                       framework="pt", device="cpu") as stream:
-            expected_keys = set(stream.keys())
-        if not loaded or skipped or set(loaded) != expected_keys:
-            raise RuntimeError("incomplete LoRA load")
-        model.set_lora_enabled(True)
+            "optimize": True, "device": "cuda",
+        }
+        if adapter_root:
+            from_pretrained_kwargs["lora_weights_path"] = adapter_root
+        model = module.VoxCPM.from_pretrained(config["model_root"], **from_pretrained_kwargs)
+        if adapter_root:
+            # from_pretrained logs loaded/skipped but does not expose them. Repeat
+            # the same adapter load to enforce the real return-value contract used
+            # in the saved generate_comparison.py, before admitting any request.
+            loaded, skipped = model.load_lora(adapter_root)
+            from safetensors import safe_open
+            with safe_open(str(Path(adapter_root) / "lora_weights.safetensors"),
+                           framework="pt", device="cpu") as stream:
+                expected_keys = set(stream.keys())
+            if not loaded or skipped or set(loaded) != expected_keys:
+                raise RuntimeError("incomplete LoRA load")
+            model.set_lora_enabled(True)
+            loaded_count = len(loaded)
         model.tts_model.eval()
-        loaded_count = len(loaded)
         warm_native_model(config, model, np, torch)
         build_cache = getattr(model.tts_model, "build_prompt_cache", None)
         if callable(build_cache):
-            model._mishka_prompt_cache = build_cache(reference_wav_path=config["reference_audio"])
+            model._mishka_prompt_cache = build_cache(**_vox_prompt_kwargs(config))
     torch.cuda.synchronize()
     if config["route"] != "qwen765":
         release_cuda_cache(torch)
@@ -183,17 +205,18 @@ def synthesize(config, model, np, torch, text):
             # post-training comparison; no continuation prompt/normalizer.
             prompt_cache = getattr(model, "_mishka_prompt_cache", None)
             with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+                extra = _vox_extra_kwargs(config)
                 if prompt_cache is not None and callable(getattr(model.tts_model, "generate_with_prompt_cache", None)):
                     generated = model.tts_model.generate_with_prompt_cache(
                         target_text=text, prompt_cache=prompt_cache,
                         max_len=300, inference_timesteps=10, cfg_value=2.0,
-                        retry_badcase=False, seed=42,
+                        retry_badcase=False, seed=42, **extra,
                     )
                 else:
                     generated = model.tts_model.generate(
-                        target_text=text, reference_wav_path=config["reference_audio"],
+                        target_text=text, **_vox_prompt_kwargs(config),
                         max_len=300, inference_timesteps=10, cfg_value=2.0,
-                        retry_badcase=False, seed=42,
+                        retry_badcase=False, seed=42, **extra,
                     )
                 if isinstance(generated, tuple):
                     generated = generated[0]
@@ -212,7 +235,7 @@ def synthesize(config, model, np, torch, text):
 
 def synthesize_stream(config, model, np, torch, text, is_cancelled=None):
     """Yield Vox's incremental VAE output, never cumulative or padded audio."""
-    if config["route"] not in {"voxcpm765", "vox555"}:
+    if config["route"] not in _VOX_ROUTES:
         raise ValueError("native streaming unsupported")
     torch.manual_seed(42)
     np.random.seed(42)
@@ -224,18 +247,19 @@ def synthesize_stream(config, model, np, torch, text, is_cancelled=None):
     nonzero = False
     cancelled = False
     prompt_cache = getattr(model, "_mishka_prompt_cache", None)
+    extra = _vox_extra_kwargs(config)
     with torch.inference_mode(), torch.autocast(device_type="cuda", dtype=torch.bfloat16):
         if prompt_cache is not None and callable(getattr(model.tts_model, "generate_with_prompt_cache_streaming", None)):
             increments = model.tts_model.generate_with_prompt_cache_streaming(
                 target_text=text, prompt_cache=prompt_cache,
                 max_len=300, inference_timesteps=10, cfg_value=2.0,
-                retry_badcase=False, seed=42, streaming_prefix_len=4,
+                retry_badcase=False, seed=42, streaming_prefix_len=4, **extra,
             )
         else:
             increments = model.tts_model.generate_streaming(
-                target_text=text, reference_wav_path=config["reference_audio"],
+                target_text=text, **_vox_prompt_kwargs(config),
                 max_len=300, inference_timesteps=10, cfg_value=2.0,
-                retry_badcase=False, seed=42, streaming_prefix_len=4,
+                retry_badcase=False, seed=42, streaming_prefix_len=4, **extra,
             )
         it = iter(increments)
         try:
@@ -319,7 +343,7 @@ def main():
             **{key: config[key] for key in IDENTITY_FIELDS},
             "torch_version": torch.__version__, "transformers_version": transformers.__version__,
             "lora_loaded_tensors": loaded_count,
-            "native_streaming": config["route"] in {"voxcpm765", "vox555"},
+            "native_streaming": config["route"] in _VOX_ROUTES,
             "cooperative_cancel": True,
             **cuda_memory_metadata(torch)})
         cmd_queue: queue.Queue = queue.Queue()
@@ -369,7 +393,7 @@ def main():
                     send(protocol, {"op": "done", **identity, "frames": frames, "samples": total,
                         "inference_ms": elapsed, "native_first_chunk_ms": first_ms})
                 continue
-            if config["route"] in {"voxcpm765", "vox555"} and (
+            if config["route"] in _VOX_ROUTES and (
                 callable(getattr(model.tts_model, "generate_with_prompt_cache_streaming", None))
                 or callable(getattr(model.tts_model, "generate_streaming", None))
             ):

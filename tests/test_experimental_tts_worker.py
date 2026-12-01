@@ -222,3 +222,65 @@ def test_native_worker_aborts_stream_early_when_cancelled():
     assert list(stream) == []
     assert advanced == [0], "cancelled stream must stop without advancing remaining steps"
     assert releases == [(0,)]
+
+
+@pytest.mark.parametrize("mode", ["A", "B"])
+def test_shtorm_ru_supports_mode_a_and_b_with_normalize_false_and_optional_adapter(tmp_path, monkeypatch, mode):
+    config, model, torch, calls, advanced = setup_stream([[0.5, 0.25], [0.1]])
+    mark_compiled(model)
+    model.tts_model.eval = lambda: None
+    cache_calls = []
+    model.tts_model.build_prompt_cache = lambda **kwargs: (cache_calls.append(kwargs) or {"cache": True})
+    model.tts_model.generate_with_prompt_cache_streaming = lambda **kwargs: (
+        calls.append({"cached_stream": kwargs}),
+        iter([Tensor([0.5, 0.25])]),
+    )[1]
+    model.tts_model.generate = lambda **kwargs: (calls.append({"gen": kwargs}) or Tensor([0.2, -0.2]))
+    source = tmp_path / "source"
+    source.mkdir()
+    factory_calls = []
+    module = SimpleNamespace(
+        __file__=str(source / "__init__.py"),
+        VoxCPM=SimpleNamespace(from_pretrained=lambda path, **kwargs: (factory_calls.append((path, kwargs)) or model)),
+    )
+    torch.cuda.is_available = lambda: True
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(__version__="5.3.0"))
+    monkeypatch.setitem(sys.modules, "voxcpm", module)
+    config.update(
+        route="shtorm_ru",
+        files=[],
+        source_root=str(source),
+        model_root="/private/shtorm",
+        adapter_root=None,
+    )
+    if mode == "B":
+        config.update(prompt_wav="/private/prompt.wav", prompt_text="Привет, я Мишка.")
+    original_path = sys.path[:]
+    try:
+        loaded_model, _, _, _, loaded_count = worker.load_model(config)
+    finally:
+        sys.path[:] = original_path
+    assert loaded_count is None
+    assert "lora_weights_path" not in factory_calls[0][1]
+    expected_prompt = (
+        {"prompt_wav_path": "/private/prompt.wav", "prompt_text": "Привет, я Мишка.", "reference_wav_path": "/private/reference.wav"}
+        if mode == "B"
+        else {"reference_wav_path": "/private/reference.wav"}
+    )
+    assert cache_calls == [expected_prompt]
+    # Warmup call uses normalize=False and matching prompt kwargs.
+    assert calls[1]["normalize"] is False
+    for k, v in expected_prompt.items():
+        assert calls[1][k] == v
+
+    list(worker.synthesize_stream(config, loaded_model, np, torch, "молод+ец"))
+    assert calls[-1]["cached_stream"]["target_text"] == "молод+ец"
+    assert calls[-1]["cached_stream"]["normalize"] is False
+
+    loaded_model._mishka_prompt_cache = None
+    worker.synthesize(config, loaded_model, np, torch, "б+елки")
+    assert calls[-1]["gen"]["target_text"] == "б+елки"
+    assert calls[-1]["gen"]["normalize"] is False
+    for k, v in expected_prompt.items():
+        assert calls[-1]["gen"][k] == v

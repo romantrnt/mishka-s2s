@@ -897,7 +897,7 @@ class HardwareIntegrationStand:
             self.playback=BrowserPlaybackController(self.hub, self._browser_story_checkpoint_request)
             # Native Vox renders a full spoken menu before returning PCM.
             # Its configured budget applies only to this browser voice route.
-            trained_voice = self.settings.tts_provider in {"voxcpm765", "vox555"}
+            trained_voice = self.settings.tts_provider in {"voxcpm765", "vox555", "shtorm_ru"}
             self.audio_output = BrowserUARTAudioOutput(
                 self.adapter, self._browser_private_pcm_available, self._browser_pcm_play,
                 owned_render_timeout_s=(self.settings.tts_timeout_s + self.settings.rvc_timeout_s
@@ -3848,7 +3848,7 @@ class HardwareIntegrationStand:
         if isinstance(pipeline, dict):
             safe_pipeline = {}
             for field, allowed in (
-                ("tts_provider", {"silero", "vox555", "voxcpm765", "mock"}),
+                ("tts_provider", {"silero", "vox555", "voxcpm765", "shtorm_ru", "mock"}),
                 ("voice_conversion", {"rvc_v2", "off", "disabled"}),
             ):
                 item = pipeline.get(field)

@@ -22,9 +22,9 @@ from typing import Any, AsyncIterator, Callable
 import uuid
 
 from .s2s import AudioChunk
-from .voice_pipeline import normalize_text
+from .voice_pipeline import normalize_text, prepare_shtorm_text
 
-ROUTES = ("qwen765", "voxcpm765", "vox555")
+ROUTES = ("qwen765", "voxcpm765", "vox555", "shtorm_ru")
 _WORKER_SCRIPT = Path(__file__).resolve().parents[2] / "scripts/experimental_tts_worker.py"
 _MAX_MANIFEST_BYTES = 256 * 1024
 _HEADER_BYTES = 8192
@@ -37,6 +37,7 @@ _SOURCE_REVISIONS = {
     "qwen765": "022e286b98fbec7e1e916cb940cdf532cd9f488e",
     "voxcpm765": "300e4260b509066151d623dc9c0aa922cf82232b",
     "vox555": "300e4260b509066151d623dc9c0aa922cf82232b",
+    "shtorm_ru": "300e4260b509066151d623dc9c0aa922cf82232b",
 }
 # Immutable identities from MODEL_MANIFEST.json; a different checkpoint is a
 # different research candidate and must never be served under these route IDs.
@@ -108,6 +109,8 @@ def _load_route(route: str, manifest_path: str | Path) -> dict[str, Any]:
         spec = data["routes"][route]
         allowed = {"python", "model_root", "source_root", "source_revision", "files",
                    "adapter_root", "reference_audio", "limits"}
+        if route == "shtorm_ru":
+            allowed = allowed | {"prompt_wav", "prompt_text"}
         if not isinstance(spec, dict) or set(spec) - allowed:
             raise ValueError("unknown route settings")
         python = _absolute(spec["python"], preserve_symlink=True)
@@ -118,10 +121,27 @@ def _load_route(route: str, manifest_path: str | Path) -> dict[str, Any]:
         if spec["source_revision"] != _SOURCE_REVISIONS[route]:
             raise ValueError("wrong source revision")
         is_qwen = route == "qwen765"
+        has_prompt_cfg = False
+        prompt_path = None
+        prompt_text = None
         if not is_qwen:
-            roots["adapter"] = _absolute(spec["adapter_root"], directory=True)
+            adapter_raw = spec.get("adapter_root")
+            if adapter_raw is not None or route != "shtorm_ru":
+                roots["adapter"] = _absolute(adapter_raw, directory=True)
             reference = _absolute(spec["reference_audio"])
             roots["reference"] = reference.parent
+            if route == "shtorm_ru" and (spec.get("prompt_wav") is not None or spec.get("prompt_text") is not None):
+                has_prompt_cfg = True
+                prompt_path = _absolute(spec.get("prompt_wav"))
+                prompt_text_raw = spec.get("prompt_text")
+                if (not isinstance(prompt_text_raw, str) or not prompt_text_raw.strip()
+                        or len(prompt_text_raw) > 1000 or "+" in prompt_text_raw or "\u0301" in prompt_text_raw):
+                    raise ValueError("invalid shtorm prompt text")
+                prompt_text = prompt_text_raw.strip()
+                if isinstance(spec.get("files"), list) and any(
+                    isinstance(item, dict) and item.get("root") == "prompt" for item in spec["files"]
+                ):
+                    roots["prompt"] = prompt_path.parent
         elif "adapter_root" in spec or "reference_audio" in spec:
             raise ValueError("Qwen export has no runtime reference or adapter")
         files = spec["files"]
@@ -156,11 +176,13 @@ def _load_route(route: str, manifest_path: str | Path) -> dict[str, Any]:
             raise ValueError("incomplete model")
         # Every model/adapter file is inventoried: configs may execute local
         # tokenizer code, and unlisted alternate weights must not be selected.
-        for root in ("model",) if is_qwen else ("model", "adapter"):
+        checked_roots = ("model",) if "adapter" not in roots else ("model", "adapter")
+        for root in checked_roots:
             actual = {str(p.relative_to(roots[root])) for p in roots[root].rglob("*") if p.is_file()}
             if actual != identities[root].keys():
                 raise ValueError("unlisted model files")
-        if identities["model"]["model.safetensors"] != _MODEL_HASHES[route]:
+        expected_model_hash = _MODEL_HASHES.get(route)
+        if expected_model_hash is not None and identities["model"]["model.safetensors"] != expected_model_hash:
             raise ValueError("wrong model")
         package = "qwen_tts" if is_qwen else "voxcpm"
         source_files = {str(p.relative_to(roots["source"]))
@@ -170,11 +192,31 @@ def _load_route(route: str, manifest_path: str | Path) -> dict[str, Any]:
             raise ValueError("source package not fully pinned")
         if not is_qwen:
             ref_digest = identities["reference"].get(reference.name)
-            ref_ok = (ref_digest == _REFERENCE_HASH
-                      or (route == "vox555" and ref_digest in _APPROVED_VOX555_REFERENCE_HASHES))
-            if (set(identities["adapter"]) != {"lora_config.json", "lora_weights.safetensors"}
-                    or identities["adapter"]["lora_weights.safetensors"] != _ADAPTER_HASHES[route]
-                    or not ref_ok):
+            if route == "shtorm_ru":
+                ref_ok = bool(ref_digest)
+                if "adapter" in roots:
+                    expected_adapter_hash = _ADAPTER_HASHES.get(route)
+                    adapter_ok = (
+                        set(identities["adapter"]) == {"lora_config.json", "lora_weights.safetensors"}
+                        and (expected_adapter_hash is None
+                             or identities["adapter"]["lora_weights.safetensors"] == expected_adapter_hash)
+                    )
+                else:
+                    adapter_ok = True
+                if has_prompt_cfg:
+                    prompt_digest = (
+                        identities["prompt"].get(prompt_path.name)
+                        if "prompt" in roots
+                        else identities["reference"].get(prompt_path.name)
+                    )
+                    if not prompt_digest:
+                        raise ValueError("missing prompt wav digest")
+            else:
+                ref_ok = (ref_digest == _REFERENCE_HASH
+                          or (route == "vox555" and ref_digest in _APPROVED_VOX555_REFERENCE_HASHES))
+                adapter_ok = (set(identities["adapter"]) == {"lora_config.json", "lora_weights.safetensors"}
+                              and identities["adapter"]["lora_weights.safetensors"] == _ADAPTER_HASHES[route])
+            if not adapter_ok or not ref_ok:
                 raise ValueError("wrong adapter or reference")
         supplied_limits = spec.get("limits", {})
         if not isinstance(supplied_limits, dict) or set(supplied_limits) - {
@@ -195,10 +237,12 @@ def _load_route(route: str, manifest_path: str | Path) -> dict[str, Any]:
             "sample_rate": 24000 if is_qwen else 48000,
             "model_sha256": identities["model"]["model.safetensors"],
             "model_inventory_sha256": digest("model"), "source_inventory_sha256": digest("source"),
-            "adapter_sha256": None if is_qwen else identities["adapter"]["lora_weights.safetensors"],
+            "adapter_sha256": identities["adapter"]["lora_weights.safetensors"] if "adapter" in roots else None,
             "reference_sha256": None if is_qwen else ref_digest,
-            "adapter_root": None if is_qwen else str(roots["adapter"]),
+            "adapter_root": str(roots["adapter"]) if "adapter" in roots else None,
             "reference_audio": None if is_qwen else str(reference),
+            "prompt_wav": str(prompt_path) if has_prompt_cfg else None,
+            "prompt_text": prompt_text if has_prompt_cfg else None,
             "files": validated, "limits": limits,
         }
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
@@ -491,7 +535,7 @@ class ExperimentalTTSProvider:
         if not isinstance(text, str) or not text.strip() or len(text) > limit:
             raise ExperimentalVoiceUnavailable("experimental_voice_text_limit")
         try:
-            spoken = normalize_text(text)
+            spoken = prepare_shtorm_text(text) if self.provider_name == "shtorm_ru" else normalize_text(text)
             valid = len(spoken) <= limit and len(spoken.encode("utf-8")) <= 8192
         except (UnicodeError, ValueError, OverflowError):
             valid = False
@@ -631,10 +675,11 @@ class ExperimentalTTSProvider:
                 self._active_stream_exchange = exchange_task
                 pending = array.array("f")
                 emitted = 0
-                first_block_s = _VOX555_FIRST_BLOCK_SECONDS if self.provider_name == "vox555" else _NATIVE_FIRST_BLOCK_SECONDS
-                later_block_s = _VOX555_LATER_BLOCK_SECONDS if self.provider_name == "vox555" else _NATIVE_LATER_BLOCK_SECONDS
+                vox_fast = self.provider_name in {"vox555", "shtorm_ru"}
+                first_block_s = _VOX555_FIRST_BLOCK_SECONDS if vox_fast else _NATIVE_FIRST_BLOCK_SECONDS
+                later_block_s = _VOX555_LATER_BLOCK_SECONDS if vox_fast else _NATIVE_LATER_BLOCK_SECONDS
                 target = max(1, int(self._config["sample_rate"] * (
-                    first_block_s if (first_chunk or self.provider_name == "vox555") else later_block_s)))
+                    first_block_s if (first_chunk or vox_fast) else later_block_s)))
                 while True:
                     remaining = deadline - asyncio.get_running_loop().time()
                     if remaining <= 0:

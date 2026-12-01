@@ -230,10 +230,8 @@ class GamePresentationMixin:
                 if not pending_tts:
                     return True
                 joined = " ".join(item[0] for item in pending_tts)
-                tts_text = joined
-                if getattr(tts, "provider_name", None) == "vox555":
-                    from .voice_pipeline import prepare_vox_text
-                    tts_text = prepare_vox_text(joined)
+                from .s2s import prepare_provider_tts_text
+                tts_text = prepare_provider_tts_text(getattr(tts, "provider_name", None), joined)
                 stage = "synthesis"
                 from .experimental_voice import ExperimentalVoiceUnavailable
                 busy_deadline = asyncio.get_running_loop().time() + 12.0
@@ -655,10 +653,8 @@ class GamePresentationMixin:
                             or getattr(getattr(self.canonical_runtime.sessions.get(session_id), "game_engine_state", None), "run_id", None) != run_id
                         )
                         raw_tts = s2s.tts.delegate if hasattr(s2s.tts, "delegate") else s2s.tts
-                        tts_norm = norm
-                        if getattr(raw_tts, "provider_name", None) == "vox555":
-                            from .voice_pipeline import prepare_vox_text
-                            tts_norm = prepare_vox_text(norm)
+                        from .s2s import prepare_provider_tts_text
+                        tts_norm = prepare_provider_tts_text(getattr(raw_tts, "provider_name", None), norm)
                         audio = await s2s.tts.synthesize(tts_norm, 0, prewarm_cancelled)
                         chunk = await self._to_24k_chunk(audio, 0, lambda: True, pad_s=0.05)
                         if chunk is not None:
@@ -822,10 +818,8 @@ class GamePresentationMixin:
                     continue
                 if can_stream_tts:
                     from .experimental_voice import ExperimentalVoiceUnavailable
-                    tts_text = text
-                    if getattr(tts, "provider_name", None) == "vox555":
-                        from .voice_pipeline import prepare_vox_text
-                        tts_text = prepare_vox_text(text)
+                    from .s2s import prepare_provider_tts_text
+                    tts_text = prepare_provider_tts_text(getattr(tts, "provider_name", None), text)
                     deadline = asyncio.get_running_loop().time() + 12.0
                     while True:
                         first_sub = True

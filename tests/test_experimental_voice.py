@@ -790,3 +790,60 @@ def test_private_story_synthesis_waits_for_cancelled_menu_drain(configured, canc
         finally:
             await provider.close()
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("with_prompt", [False, True])
+def test_shtorm_ru_route_accepts_optional_adapter_and_sends_plus_stress_without_ssml(tmp_path, monkeypatch, with_prompt):
+    base = tmp_path / "shtorm"
+    base.mkdir()
+    roots = {"model": base / "model", "source": base / "source", "reference": base / "refs"}
+    for root in roots.values():
+        root.mkdir()
+    entries = []
+    def asset(root, name, content=b"fixture"):
+        path = roots[root] / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        digest = hashlib.sha256(content).hexdigest()
+        entries.append({"root": root, "path": name, "bytes": len(content), "sha256": digest})
+        return digest
+    for name in sorted(voice._VOX_FILES):
+        asset("model", name)
+    asset("source", "voxcpm/__init__.py")
+    asset("reference", "ref.wav", b"wav-ref")
+    spec = {
+        "python": str(Path(sys.executable).resolve()),
+        "model_root": str(roots["model"]),
+        "source_root": str(roots["source"]),
+        "source_revision": voice._SOURCE_REVISIONS["shtorm_ru"],
+        "reference_audio": str(roots["reference"] / "ref.wav"),
+        "adapter_root": None,
+        "files": entries,
+        "limits": {"startup_timeout_s": 2, "inference_timeout_s": 1},
+    }
+    if with_prompt:
+        spec["prompt_wav"] = str(roots["reference"] / "ref.wav")
+        spec["prompt_text"] = "Ровный голос диктора."
+    manifest = base / "manifest.json"
+    manifest.write_text(json.dumps({"schema_version": 1, "routes": {"shtorm_ru": spec}}))
+    worker_file = base / "protocol_fixture.py"
+    worker_file.write_text(FAKE_WORKER)
+    monkeypatch.setattr(voice, "_WORKER_SCRIPT", worker_file)
+
+    provider = voice.create_experimental_tts_provider("shtorm_ru", manifest)
+    async def scenario():
+        try:
+            audio = await provider.synthesize("В парке бегают белки, каб. № 5.", 1, lambda: False)
+            assert audio.sample_rate == 48000
+            cmd = worker_file.with_suffix(".active").read_text().split(":", 1)[1]
+            assert "+" in cmd and "б+елки" in cmd and "<speak>" not in cmd and "\u0301" not in cmd
+            assert "кабинет номер пять" in cmd
+        finally:
+            await provider.close()
+    asyncio.run(scenario())
+
+    if with_prompt:
+        spec["prompt_text"] = "Некорр+ектный текст."
+        manifest.write_text(json.dumps({"schema_version": 1, "routes": {"shtorm_ru": spec}}))
+        with pytest.raises(voice.ExperimentalVoiceUnavailable):
+            voice.create_experimental_tts_provider("shtorm_ru", manifest)

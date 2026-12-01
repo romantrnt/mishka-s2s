@@ -8,17 +8,26 @@ common Russian homographs using sentence context (< 1 ms per utterance).
 from __future__ import annotations
 
 from functools import lru_cache
+import os
 from pathlib import Path
 import re
+import threading
 
 _DEFAULT_DICT_PATH = Path(__file__).resolve().parents[2] / "content/tts/replace-rus.txt"
+_DEFAULT_RUACCENT_CACHE_DIR = Path(__file__).resolve().parents[2] / "runtime/cache/ruaccent"
 _ENTRY_RE = re.compile(r'^(\^?)"([^"]*)"\s+"([^"]*)"\s*$')
 _ACUTE = "\u0301"
+_CYR_VOWELS = frozenset("аеёиоуыэюяАЕЁИОУЫЭЮЯ")
 _CYR_VOWEL_ACUTE_RE = re.compile(r"([аеиоуыэюяАЕИОУЫЭЮЯ])\u0301")
 _PLUS_CYR_VOWEL_RE = re.compile(r"\+([аеёиоуыэюяАЕЁИОУЫЭЮЯ])")
 _YO_ACUTE_RE = re.compile(r"([ёЁ])\u0301")
-_WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё0-9]+(?:-[A-Za-zА-Яа-яЁё0-9]+)*")
+_WORD_RE = re.compile(
+    r"(?:\+(?=[А-Яа-яЁё]))?[A-Za-zА-Яа-яЁё0-9\u0301]+(?:(?:\+(?=[А-Яа-яЁё])|-)[A-Za-zА-Яа-яЁё0-9\u0301]+)*"
+)
 _MULTIWORD_SPLIT_RE = re.compile(r"[A-Za-zА-Яа-яЁё0-9-]+")
+_RUACCENT_LOCK = threading.Lock()
+_ruaccent_instance: object | None = None
+_ruaccent_load_failed = False
 
 # Project-verified overrides from voice_pipeline must never be degraded by
 # external dictionary entries (e.g. RHVoice phonetic respellings like "тваё́м").
@@ -195,6 +204,148 @@ def silero_plus_to_acute(text: str) -> str:
     )
 
 
+def _has_yo(word: str) -> bool:
+    return "ё" in word or "Ё" in word
+
+
+def _cyrillic_vowel_count(word: str) -> int:
+    return sum(1 for ch in word if ch in _CYR_VOWELS)
+
+
+def _is_russian_polysyllable(word: str) -> bool:
+    clean = word.replace("+", "").replace(_ACUTE, "")
+    if not clean or _has_yo(clean):
+        return False
+    has_cyr = any("а" <= ch <= "я" or "А" <= ch <= "Я" for ch in clean)
+    has_lat = any("a" <= ch <= "z" or "A" <= ch <= "Z" for ch in clean)
+    return has_cyr and not has_lat and _cyrillic_vowel_count(clean) >= 2
+
+
+def _strip_stress_marks(text: str) -> str:
+    return text.replace("+", "").replace(_ACUTE, "")
+
+
+def _sanitize_word_stress(word: str) -> str:
+    """Never place '+' or combining acute on monosyllabic words or words with 'ё'."""
+    if not word or ("+" not in word and _ACUTE not in word):
+        return word
+    parts = word.split("-")
+    cleaned: list[str] = []
+    for part in parts:
+        if _has_yo(part) or _cyrillic_vowel_count(part) <= 1:
+            cleaned.append(_strip_stress_marks(part))
+        else:
+            cleaned.append(part)
+    return "-".join(cleaned)
+
+
+def ruaccent_cache_dir() -> Path:
+    configured = os.environ.get("MISHKA_RUACCENT_CACHE_DIR", "").strip()
+    return Path(configured).expanduser() if configured else _DEFAULT_RUACCENT_CACHE_DIR
+
+
+def _ruaccent_enabled() -> bool:
+    return os.environ.get("MISHKA_RUACCENT_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _has_cached_ruaccent_files(cache_dir: Path) -> bool:
+    try:
+        return cache_dir.is_dir() and any(cache_dir.iterdir())
+    except OSError:
+        return False
+
+
+def prewarm_ruaccent(
+    *,
+    cache_dir: str | Path | None = None,
+    allow_download: bool = True,
+    omograph_model_size: str = "turbo3.1",
+    use_dictionary: bool = True,
+    device: str = "CPU",
+) -> bool:
+    """Load RUAccent into memory; offline-safe by default unless allow_download=True."""
+    global _ruaccent_instance, _ruaccent_load_failed
+    if not _ruaccent_enabled():
+        return False
+    target = Path(cache_dir).expanduser() if cache_dir is not None else ruaccent_cache_dir()
+    with _RUACCENT_LOCK:
+        if _ruaccent_instance is not None:
+            return True
+        if not allow_download and not _has_cached_ruaccent_files(target):
+            return False
+        try:
+            from ruaccent import RUAccent
+            if allow_download:
+                target.mkdir(parents=True, exist_ok=True)
+            accentizer = RUAccent()
+            try:
+                accentizer.load(
+                    omograph_model_size=omograph_model_size,
+                    use_dictionary=use_dictionary,
+                    workdir=str(target),
+                    device=device,
+                )
+            except TypeError:
+                accentizer.load(
+                    omograph_model_size=omograph_model_size,
+                    use_dictionary=use_dictionary,
+                    workdir=str(target),
+                )
+            _ruaccent_instance = accentizer
+            _ruaccent_load_failed = False
+            return True
+        except Exception:
+            if not allow_download:
+                _ruaccent_load_failed = True
+            return False
+
+
+def _get_ruaccent() -> object | None:
+    if _ruaccent_instance is not None:
+        return _ruaccent_instance
+    if _ruaccent_load_failed or not _ruaccent_enabled():
+        return None
+    if prewarm_ruaccent(allow_download=False):
+        return _ruaccent_instance
+    return None
+
+
+def ruaccent_available() -> bool:
+    return _get_ruaccent() is not None
+
+
+@lru_cache(maxsize=2048)
+def _ruaccent_process_cached(accentizer: object, plain_text: str) -> str:
+    return str(accentizer.process_all(plain_text))
+
+
+def _ruaccent_token_map(text: str, raw_tokens: list[str]) -> dict[int, str]:
+    accentizer = _get_ruaccent()
+    if accentizer is None:
+        return {}
+    plain = _strip_stress_marks(text)
+    try:
+        stressed = _ruaccent_process_cached(accentizer, plain)
+    except TypeError:
+        try:
+            stressed = str(accentizer.process_all(plain))
+        except Exception:
+            return {}
+    except Exception:
+        return {}
+    ru_tokens = _WORD_RE.findall(stressed)
+    if len(ru_tokens) != len(raw_tokens):
+        return {}
+    result: dict[int, str] = {}
+    for idx, (orig, cand) in enumerate(zip(raw_tokens, ru_tokens)):
+        orig_clean = _strip_stress_marks(orig)
+        cand_clean = _strip_stress_marks(cand)
+        if orig_clean.lower().replace("ё", "е") != cand_clean.lower().replace("ё", "е"):
+            continue
+        result[idx] = _sanitize_word_stress(cand)
+    return result
+
+
 def _match_case(template: str, replacement: str) -> str:
     if not template or "+" in template:
         return replacement
@@ -325,12 +476,24 @@ def _disambiguate_homograph(
     return _match_case(token, chosen)
 
 
-def apply_stress(text: str, dict_path: str | Path = _DEFAULT_DICT_PATH, *, style: str = "acute") -> str:
-    """Apply contextual homograph stress and curated Roman dictionary stresses.
+def apply_stress(
+    text: str,
+    dict_path: str | Path = _DEFAULT_DICT_PATH,
+    *,
+    style: str = "acute",
+    use_ruaccent: bool | None = None,
+) -> str:
+    """Apply contextual homograph stress, curated Roman dictionary, and optional RUAccent.
 
-    ``style='acute'`` emits Unicode combining acute (``бе́лки``, safe for
-    VoxCPM2 and standard text); ``style='silero'`` emits Silero ``+vowel``
-    markers (``б+елки``).
+    Merge precedence:
+    1. Contextual homograph rules
+    2. Multi-word curated dictionary phrases
+    3. Single-word curated dictionary & project-protected terms
+    4. Optional RUAccent on remaining unresolved polysyllabic non-'ё' Russian words
+
+    ``style='acute'`` emits Unicode combining acute (``бе́лки``);
+    ``style='silero'`` emits ``+vowel`` markers before the stressed vowel (``б+елки``).
+    Monosyllabic words and words containing ``ё``/``Ё`` never receive stress marks.
     """
     if style not in {"acute", "silero"}:
         raise ValueError(f"unsupported stress style: {style}")
@@ -345,7 +508,11 @@ def apply_stress(text: str, dict_path: str | Path = _DEFAULT_DICT_PATH, *, style
     if not matches:
         return text
 
-    fmt = silero_plus_to_acute if style == "acute" else (lambda s: s)
+    def fmt(word: str) -> str:
+        silero_form = acute_to_silero_plus(word) if _ACUTE in word else word
+        clean = _sanitize_word_stress(silero_form)
+        return silero_plus_to_acute(clean) if style == "acute" else clean
+
     raw_tokens = [m.group(0) for m in matches]
     sent_bounds = _sentence_token_bounds(text, matches)
     resolved: dict[int, str] = {}
@@ -387,7 +554,8 @@ def apply_stress(text: str, dict_path: str | Path = _DEFAULT_DICT_PATH, *, style
                 else:
                     eq = all(raw_tokens[idx + k].lower() == pat_tokens[k].lower() for k in range(plen))
                 if eq:
-                    phrase_spans[idx] = (matches[idx + plen - 1].end(), fmt(dst_phrase))
+                    sanitized_phrase = " ".join(_sanitize_word_stress(p) for p in dst_phrase.split(" "))
+                    phrase_spans[idx] = (matches[idx + plen - 1].end(), fmt(sanitized_phrase))
                     for k in range(idx, idx + plen):
                         occupied.add(k)
                     idx += plen
@@ -396,7 +564,32 @@ def apply_stress(text: str, dict_path: str | Path = _DEFAULT_DICT_PATH, *, style
         if not matched:
             idx += 1
 
-    # 3. Single-word dictionary lookup for remaining tokens + stitch output.
+    # 3. Single-word lookup table check to see whether RUAccent is needed at all.
+    single_dict_resolved: dict[int, str] = {}
+    needs_ruaccent = False
+    for idx, m in enumerate(matches):
+        if idx in resolved or idx in occupied:
+            continue
+        tok = m.group(0)
+        if "+" in tok or _ACUTE in tok or (m.start() > 0 and text[m.start() - 1] == "+"):
+            continue
+        if tok in cs_words:
+            single_dict_resolved[idx] = fmt(cs_words[tok])
+            continue
+        repl = ci_words.get(tok.lower())
+        if repl is not None:
+            single_dict_resolved[idx] = _match_case(tok, fmt(repl))
+            continue
+        if tok.lower().replace("ё", "е") in _PROTECTED_TERMS:
+            continue
+        if _is_russian_polysyllable(tok):
+            needs_ruaccent = True
+
+    # 4. Optional RUAccent pass only on remaining unresolved polysyllabic Russian words.
+    ru_map: dict[int, str] = {}
+    if needs_ruaccent and use_ruaccent is not False:
+        ru_map = _ruaccent_token_map(text, raw_tokens)
+
     out: list[str] = []
     cursor = 0
     idx = 0
@@ -417,12 +610,13 @@ def apply_stress(text: str, dict_path: str | Path = _DEFAULT_DICT_PATH, *, style
         if idx in resolved:
             out.append(resolved[idx])
         elif "+" in tok or _ACUTE in tok or (m.start() > 0 and text[m.start() - 1] == "+"):
-            out.append(tok)
-        elif tok in cs_words:
-            out.append(fmt(cs_words[tok]))
+            out.append(fmt(tok))
+        elif idx in single_dict_resolved:
+            out.append(single_dict_resolved[idx])
+        elif idx in ru_map and tok.lower().replace("ё", "е") not in _PROTECTED_TERMS and _is_russian_polysyllable(tok):
+            out.append(_match_case(tok, fmt(ru_map[idx])))
         else:
-            repl = ci_words.get(tok.lower())
-            out.append(_match_case(tok, fmt(repl)) if repl is not None else tok)
+            out.append(_sanitize_word_stress(tok))
         cursor = m.end()
         idx += 1
     out.append(text[cursor:])

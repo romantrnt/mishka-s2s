@@ -161,10 +161,10 @@ async def _remote_session(*, max_source: Path | None = None, max_bundle: Path | 
     if profile not in {"mock", "local_gpu"} or (max_source is None) == (max_bundle is None):
         raise RemoteLaunchError("remote_explicit_profile_and_max_source_required")
     rvc_trained = voice_route in {"voxcpm765_rvc100", "silero_rvc100"}
-    vox_clean = voice_route == "vox555"
-    experimental = voice_route in {"voxcpm765_rvc100", "vox555"}
+    vox_clean = voice_route in {"vox555", "shtorm_ru"}
+    experimental = voice_route in {"voxcpm765_rvc100", "vox555", "shtorm_ru"}
     trained = rvc_trained or vox_clean
-    if voice_route not in {"baseline_silero", "voxcpm765_rvc100", "silero_rvc100", "vox555"}:
+    if voice_route not in {"baseline_silero", "voxcpm765_rvc100", "silero_rvc100", "vox555", "shtorm_ru"}:
         raise RemoteLaunchError("remote_voice_route_unsupported")
     if rvc_trained and (profile != "local_gpu" or not all((rvc_root, rvc_python, rvc_model, rvc_index)) or (experimental and not voice_manifest)):
         raise RemoteLaunchError("remote_trained_voice_requires_explicit_assets")
@@ -208,7 +208,7 @@ async def _remote_session(*, max_source: Path | None = None, max_bundle: Path | 
     owned = api = None
     manifest = {"event": "starting", "pid": os.getpid(), "profile": profile, "hardware_mode": "simulator",
                 "synthetic_data": True, "production_ready": False, "voice_conversion": expected_voice,
-                "voice_route": voice_route, "tts_provider": ("vox555" if vox_clean else "voxcpm765" if experimental else "silero"),
+                "voice_route": voice_route, "tts_provider": (voice_route if vox_clean else "voxcpm765" if experimental else "silero"),
                 "min_available_vram_gb": minimum_free_vram_gb if minimum_free_vram_gb is not None else Settings().min_available_vram_gb,
                 "whisper_model": model_reference, "whisper_local_assets": whisper_model is not None,
                 "started_at": datetime.now(timezone.utc).isoformat(), "host": host, "port": port,
@@ -234,7 +234,7 @@ async def _remote_session(*, max_source: Path | None = None, max_bundle: Path | 
         if trained:
             from dataclasses import replace
             trained_kwargs = {
-                "tts_provider": ("vox555" if vox_clean else "voxcpm765" if experimental else "silero"),
+                "tts_provider": (voice_route if vox_clean else "voxcpm765" if experimental else "silero"),
                 "experimental_voice_manifest": str(voice_manifest.expanduser().absolute()) if experimental else "",
                 "tts_timeout_s": 180, "e2e_stage_timeout_s": 600, "e2e_warmup_timeout_s": 600,
                 "watchdog_stale_after_s": max(settings.watchdog_stale_after_s,
@@ -327,7 +327,7 @@ def parser():
     result.add_argument("--external-origin", action="append", required=True, help="Exact allowed browser origin; repeat explicitly for localhost")
     result.add_argument("--max-port", type=int, default=0, help="Owned loopback Max HTTPS listener; 0 allocates a fresh port")
     result.add_argument("--whisper-model", type=Path, help="Existing pinned faster-whisper model directory; avoids mutable model lookup")
-    result.add_argument("--voice-route", choices=("baseline_silero", "voxcpm765_rvc100", "silero_rvc100", "vox555"), default="baseline_silero")
+    result.add_argument("--voice-route", choices=("baseline_silero", "voxcpm765_rvc100", "silero_rvc100", "vox555", "shtorm_ru"), default="baseline_silero")
     result.add_argument("--voice-manifest", type=Path)
     result.add_argument("--rvc-root", type=Path)
     result.add_argument("--rvc-python", type=Path)

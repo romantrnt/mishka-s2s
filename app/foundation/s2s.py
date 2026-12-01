@@ -50,7 +50,19 @@ def _project_path(value: str | Path) -> Path:
 
 from .config import public_model_reference
 from app.metrics.latency import VoiceTurnTrace
-from app.foundation.voice_pipeline import RVC_SAMPLE_RATE, normalize_text, peak_normalize, prepare_vox_text, prepend_pre_roll, resample_mono
+from app.foundation.voice_pipeline import (
+    RVC_SAMPLE_RATE, normalize_text, peak_normalize, prepare_shtorm_text,
+    prepare_vox_text, prepend_pre_roll, resample_mono,
+)
+
+
+def prepare_provider_tts_text(provider: str | None, text: str) -> str:
+    """Apply provider-specific TTS text normalization without mutating UI text."""
+    if provider == "shtorm_ru":
+        return prepare_shtorm_text(text)
+    if provider == "vox555":
+        return prepare_vox_text(text)
+    return text
 
 
 @dataclass
@@ -335,10 +347,10 @@ class PipelineMetrics:
         self.pipeline = {
             "label": "Silero v5.5 + RVC" if tts_provider == "silero" and voice_conversion == "rvc_v2" else f"{tts_provider} + {voice_conversion}",
             "tts_provider": tts_provider,
-            "tts_model": getattr(settings, "silero_model", "v5_5_ru") if tts_provider == "silero" else ("VoxCPM2-step555" if tts_provider == "vox555" else "VoxCPM2-step765" if tts_provider == "voxcpm765" else "mock"),
-            "tts_language": getattr(settings, "silero_language", "ru") if tts_provider == "silero" else ("ru" if tts_provider in {"vox555", "voxcpm765"} else "mock"),
-            "tts_speaker": getattr(settings, "silero_speaker", "aidar") if tts_provider == "silero" else ("trained_narrator" if tts_provider in {"vox555", "voxcpm765"} else "mock"),
-            "tts_sample_rate": getattr(settings, "silero_sample_rate", 48000) if tts_provider == "silero" else (48000 if tts_provider in {"vox555", "voxcpm765"} else 24000),
+            "tts_model": getattr(settings, "silero_model", "v5_5_ru") if tts_provider == "silero" else ("Shtorm-VoxCPM2-RU" if tts_provider == "shtorm_ru" else "VoxCPM2-step555" if tts_provider == "vox555" else "VoxCPM2-step765" if tts_provider == "voxcpm765" else "mock"),
+            "tts_language": getattr(settings, "silero_language", "ru") if tts_provider == "silero" else ("ru" if tts_provider in {"vox555", "voxcpm765", "shtorm_ru"} else "mock"),
+            "tts_speaker": getattr(settings, "silero_speaker", "aidar") if tts_provider == "silero" else ("trained_narrator" if tts_provider in {"vox555", "voxcpm765", "shtorm_ru"} else "mock"),
+            "tts_sample_rate": getattr(settings, "silero_sample_rate", 48000) if tts_provider == "silero" else (48000 if tts_provider in {"vox555", "voxcpm765", "shtorm_ru"} else 24000),
             "voice_conversion": voice_conversion,
             "stream_preroll_ms": getattr(settings, "silero_leading_silence_ms", 150) if tts_provider == "silero" else 0,
         }
@@ -3176,8 +3188,7 @@ class AudioSynthesisQueue:
         # The currently playing chunk is the only additional PCM owner.
         slots = asyncio.Semaphore(2)
         cancelled = lambda: self.cancel.cancelled(session_id, token)
-        if provider == "vox555":
-            text = prepare_vox_text(text)
+        text = prepare_provider_tts_text(provider, text)
         iterator = stream_method(text, token, cancelled, first_chunk=(chunk_index == 0)).__aiter__()
         rate = None
         seconds = 0.0
@@ -4342,8 +4353,7 @@ class BoundedConversationEngine:
                 raw_tts = turn_tts
                 while isinstance(raw_tts, CachedTTSProvider):
                     raw_tts = raw_tts.delegate
-                if getattr(raw_tts, "provider_name", None) == "vox555":
-                    first_text = prepare_vox_text(first_text)
+                first_text = prepare_provider_tts_text(getattr(raw_tts, "provider_name", None), first_text)
                 cancelled_fn = lambda: self.cancel.cancelled(context.session_id, token)
                 try:
                     native_fn = _native_audio_stream_method(raw_tts)

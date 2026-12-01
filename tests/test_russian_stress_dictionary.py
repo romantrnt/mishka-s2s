@@ -4,8 +4,9 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
+from app.foundation import russian_stress
 from app.foundation.russian_stress import apply_stress, load_stress_tables
-from app.foundation.voice_pipeline import normalize_text, plan_prosody
+from app.foundation.voice_pipeline import normalize_text, plan_prosody, prepare_shtorm_text
 
 
 def test_dictionary_loads_cleanly_and_preserves_existing_project_rules():
@@ -81,3 +82,52 @@ def test_stress_preprocessing_is_sub_millisecond():
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     per_utterance_ms = elapsed_ms / len(samples)
     assert per_utterance_ms < 1.0, f"Too slow: {per_utterance_ms:.3f} ms/utterance"
+
+
+def test_prepare_shtorm_text_expands_numbers_dates_units_abbreviations_before_stress():
+    out = prepare_shtorm_text("Приём 01.12.2026 в 14:30, каб. № 5, тепло +15°C и 10 мин ожидания")
+    assert "<speak>" not in out and "\u0301" not in out
+    assert not any(ch.isdigit() for ch in out)
+    assert "кабинет номер пять" in out and "тепл+о" in out
+    assert "градусов по Цельсию" in out and "десять минут" in out
+    assert out.endswith(".")
+
+
+def test_same_sentence_homographs_and_monosyllabic_yo_rules():
+    same_sentence = prepare_shtorm_text("В лесу бегают белки, а в яйцах есть белки.")
+    assert "б+елки" in same_sentence and "белк+и" in same_sentence
+    monosyllabic_yo = prepare_shtorm_text("Кто тут ежик и теплый мед в дом несет")
+    for forbidden in ("+ё", "ё\u0301", "кт+о", "т+ут", "д+ом", "м+ёд"):
+        assert forbidden not in monosyllabic_yo
+    assert "ёжик" in monosyllabic_yo and "тёплый" in monosyllabic_yo and "несёт" in monosyllabic_yo
+    # Idempotency on pre-stressed input: no double '+' inside one word.
+    assert apply_stress("молод+ец +атлас", style="silero") == "молод+ец +атлас"
+
+
+def test_ruaccent_fallback_merges_without_overriding_manual_dict_or_protected_terms(monkeypatch):
+    class FakeRUAccent:
+        def process_all(self, text: str) -> str:
+            # Simulates RUAccent suggesting stresses (including bad ones that must be blocked)
+            return "молод+ец АВВАК+УМ API тв+оем хрупк+ая кт+о м+ёд кабин+ет"
+    monkeypatch.setattr(russian_stress, "_get_ruaccent", lambda: FakeRUAccent())
+    out = apply_stress(
+        "молодец АВВАКУМ API твоем хрупкая кто мёд кабинет",
+        style="silero",
+    )
+    # _PROTECTED_TERMS ('api', 'твоем') & dict words keep manual/project behavior;
+    # monosyllabic 'кто' & 'ё' word 'мёд' never keep '+' marks; unknown words use RUAccent.
+    assert "Аввак+ум" in out
+    assert "хрупк+ая" in out and "кабин+ет" in out
+    assert "кт+о" not in out and "кто" in out
+    assert "м+ёд" not in out and "мёд" in out
+    assert "тв+оем" not in out
+
+
+def test_prepare_provider_tts_text_preserves_route_formatting():
+    from app.foundation.s2s import prepare_provider_tts_text
+    raw = "В парке бегают белки."
+    shtorm = prepare_provider_tts_text("shtorm_ru", raw)
+    vox = prepare_provider_tts_text("vox555", raw)
+    assert "б+елки" in shtorm and "\u0301" not in shtorm
+    assert "бе\u0301лки" in vox and "+" not in vox
+    assert raw == "В парке бегают белки."

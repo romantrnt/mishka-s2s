@@ -39,6 +39,26 @@ _PRONUNCIATION_REPLACEMENTS = (
     (re.compile(r"\bAPI\b", re.IGNORECASE), "эй-пи-ай"),
     (re.compile(r"\bLangGraph\b", re.IGNORECASE), "лэнг-граф"),
     (re.compile(r"\bQwen\b", re.IGNORECASE), "куэн"),
+    (re.compile(r"\bWi-?Fi\b", re.IGNORECASE), "вай-фай"),
+    (re.compile(r"\bUSB\b", re.IGNORECASE), "ю-эс-би"),
+    (re.compile(r"\b(?:SMS|СМС)\b", re.IGNORECASE), "эс-эм-эс"),
+    (re.compile(r"\bМРТ\b"), "эм-эр-тэ"),
+    (re.compile(r"\bЭКГ\b"), "э-ка-гэ"),
+    (re.compile(r"\bОРВИ\b"), "о-эр-ви"),
+    (re.compile(r"\bУЗИ\b"), "узи"),
+)
+
+_ABBREVIATION_REPLACEMENTS = (
+    (re.compile(r"№\s*"), "номер "),
+    (re.compile(r"\bи\s+т\.\s*д\.", re.IGNORECASE), "и так далее"),
+    (re.compile(r"\bи\s+т\.\s*п\.", re.IGNORECASE), "и тому подобное"),
+    (re.compile(r"\bт\.\s*е\.", re.IGNORECASE), "то есть"),
+    (re.compile(r"\bт\.\s*к\.", re.IGNORECASE), "так как"),
+    (re.compile(r"\bи\s+др\.", re.IGNORECASE), "и другие"),
+    (re.compile(r"\bнапр\.", re.IGNORECASE), "например"),
+    (re.compile(r"\bкаб\.\s*", re.IGNORECASE), "кабинет "),
+    (re.compile(r"\bул\.\s*", re.IGNORECASE), "улица "),
+    (re.compile(r"\bкв\.\s*", re.IGNORECASE), "квартира "),
 )
 
 # Silero's automatic accentor is good, but these high-frequency product
@@ -48,7 +68,7 @@ _YO_REPLACEMENTS = {
     "идет": "идёт", "пойдет": "пойдёт", "придет": "придёт", "найдет": "найдёт",
     "пройдет": "пройдёт", "уйдет": "уйдёт", "ждет": "ждёт", "поет": "поёт",
     "живет": "живёт", "зовет": "зовёт", "берет": "берёт", "дает": "даёт",
-    "ведет": "ведёт", "везет": "везёт", "плывет": "плывёт", "цветет": "цветёт",
+    "ведет": "ведёт", "везет": "везёт", "плывет": "плывёт", "цветет": "цветёт", "несет": "несёт",
     "растет": "растёт", "теплый": "тёплый", "теплая": "тёплая", "теплое": "тёплое",
     "веселый": "весёлый", "веселая": "весёлая", "легкий": "лёгкий", "зеленый": "зелёный",
     "желтый": "жёлтый", "черный": "чёрный", "темный": "тёмный", "звездочка": "звёздочка",
@@ -63,19 +83,16 @@ _YO_REPLACEMENTS = {
 }
 
 
-def normalize_text(text: str) -> str:
-    """Normalize Russian text for stock Silero inference.
-
-    Digits, temperature, and percentages are expanded with num2words,
-    high-frequency 'ё' forms are restored, and emphatic runs are collapsed
-    without flattening natural exclamation or question intonation.
-    """
+def _prepare_clean_text(text: str) -> str:
+    """Expand abbreviations, numbers/dates/units, and 'ё' before accentuation."""
     value = re.sub(r"\s+", " ", str(text)).strip()
     if not value:
         raise ValueError("Silero cannot synthesize empty text")
     value = re.sub(r"!+", "!", value)
     value = re.sub(r"\?+", "?", value)
 
+    for pattern, replacement in _ABBREVIATION_REPLACEMENTS:
+        value = pattern.sub(replacement, value)
     value = normalize_spoken_numbers(value)
     for pattern, replacement in _PRONUNCIATION_REPLACEMENTS:
         value = pattern.sub(replacement, value)
@@ -86,14 +103,27 @@ def normalize_text(text: str) -> str:
         return target.capitalize() if word[0].isupper() else target
 
     yo_pattern = re.compile(r"\b(" + "|".join(map(re.escape, _YO_REPLACEMENTS)) + r")\b", re.IGNORECASE)
-    value = yo_pattern.sub(restore_yo, value)
-    value = apply_stress(value, style="acute")
+    return yo_pattern.sub(restore_yo, value)
+
+
+def normalize_text(text: str) -> str:
+    """Normalize Russian text for stock Silero and acute-stress inference."""
+    value = apply_stress(_prepare_clean_text(text), style="acute")
     return re.sub(r"\s+", " ", value).strip()
 
 
 def prepare_vox_text(text: str) -> str:
     """Normalize Russian text for VoxCPM2 and ensure clean terminal punctuation."""
     value = normalize_text(text)
+    if value and value[-1] not in ".!?…:;":
+        value += "."
+    return value
+
+
+def prepare_shtorm_text(text: str) -> str:
+    """Prepare Russian text for Shtorm-VoxCPM2-RU: expanded words + '+' before vowel, no SSML."""
+    value = apply_stress(_prepare_clean_text(text), style="silero")
+    value = re.sub(r"\s+", " ", value).strip()
     if value and value[-1] not in ".!?…:;":
         value += "."
     return value
