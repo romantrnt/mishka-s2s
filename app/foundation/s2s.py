@@ -625,6 +625,7 @@ class DialogueResponseContract:
     initiatives: bool = False
     authored_stories: bool = False
     game_offer_only: bool = False
+    inline_execution_kind: str | None = None
 
     @classmethod
     def from_context(cls, context):
@@ -665,6 +666,18 @@ class DialogueResponseContract:
             targets = [spec.game_id for spec in IMMERSIVE_GAME_SPECS if spec.available]
             return {"oneOf": [branch("say_initiative", text=text, kind=enum(("game",)),
                 target=enum((*targets, "games") if targets else ()), phase=enum(("offer",)), answer=enum(("",)))]}
+        if self.inline_execution_kind in {"riddle", "joke", "wordplay"} and self.initiatives:
+            answer_rule = (
+                {"type": "string", "pattern": r"^[А-Яа-яЁё][А-Яа-яЁё -]{0,99}$"}
+                if self.inline_execution_kind == "riddle"
+                else {"type": "string", "pattern": r"^[А-Яа-яЁё -]{0,100}$"}
+            )
+            phase_values = ("active",) if self.inline_execution_kind == "riddle" else ("active", "complete")
+            return {"oneOf": [branch("say_initiative", text=text,
+                kind=enum((self.inline_execution_kind,)),
+                target=enum((self.inline_execution_kind,)),
+                phase=enum(phase_values),
+                answer=answer_rule)]}
         branches = [branch("say", text=text),
                     branch("say_led", text=dict(text), pattern=enum(("calm","attention","off")))]
         initiative_branch = branch("say_initiative", text=dict(text),
@@ -4162,8 +4175,16 @@ class BoundedConversationEngine:
         if not activities_allowed:
             response_contract = DialogueResponseContract(response_contract.max_words, response_contract.young,
                                                          False, response_contract.story_ids, speech_only=True, allow_return=False)
+        elif ((attention_turn or (greeting_turn and len(text.split()) <= 3
+                and not re.search(r"игр|сказк|квиз|погод|врем|расписан|врач|загад|шутк", text, re.I)))
+                and not game_offer_repair
+                and not (execution_required and execution_kind in {"riddle", "joke", "wordplay"})
+                and not return_allowed):
+            response_contract = replace(response_contract, catalogue=False, speech_only=True, allow_return=False)
         if game_offer_repair and structured and activities_allowed and response_contract.initiatives:
             response_contract = replace(response_contract, game_offer_only=True)
+        elif execution_required and execution_kind in {"riddle", "joke", "wordplay"} and not game_offer_repair and structured and response_contract.initiatives:
+            response_contract = replace(response_contract, inline_execution_kind=execution_kind)
         topic_instruction = ("Open developer dialogue: accept any topic unless it violates the safety rules. "
                              if "__all__" in context.allowed_topics else
                              "Allowed topics: "+", ".join(context.allowed_topics)+". ")
@@ -4734,6 +4755,10 @@ class BoundedConversationEngine:
                                    "dialogue_json_invalid", "dialogue_json_prefix_mismatch",
                                    "dialogue_invalid_provider_frame", "dialogue_invalid_provider_content",
                                    "dialogue_incomplete_terminal",
+                                   "invalid_initiative_metadata", "initiative_offer_not_one_current_question",
+                                   "initiative_execution_unrequested", "initiative_second_promise",
+                                   "initiative_answer_missing", "initiative_answer_changed",
+                                   "initiative_content_required",
                                } else "validation_exception"), source="stream_parser")
             await queue.abort(context.session_id, invalidate=False)
             self.metrics.finish_voice_turn(context.session_id, "provider_or_validation_failure", generation_id=trace_generation_id)
