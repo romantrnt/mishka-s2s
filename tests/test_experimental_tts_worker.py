@@ -284,3 +284,27 @@ def test_shtorm_ru_supports_mode_a_and_b_with_normalize_false_and_optional_adapt
     assert calls[-1]["gen"]["normalize"] is False
     for k, v in expected_prompt.items():
         assert calls[-1]["gen"][k] == v
+
+
+def test_shtorm_ru_omits_normalize_when_underlying_tts_model_forbids_it():
+    class StrictVoxCPM2:
+        def _generate(self, target_text, reference_wav_path="", max_len=300,
+                      inference_timesteps=10, cfg_value=2.0, retry_badcase=False,
+                      streaming=False, streaming_prefix_len=4, seed=None):
+            yield Tensor([0.25, -0.25])
+        def generate(self, *args, **kwargs):
+            return next(self._generate(*args, streaming=False, **kwargs))
+        def generate_streaming(self, *args, **kwargs):
+            return self._generate(*args, streaming=True, **kwargs)
+    model = SimpleNamespace(tts_model=StrictVoxCPM2())
+    torch = SimpleNamespace(
+        manual_seed=lambda seed: None,
+        cuda=SimpleNamespace(synchronize=lambda: None),
+        inference_mode=contextlib.nullcontext,
+        autocast=lambda **kwargs: contextlib.nullcontext(), bfloat16="bfloat16",
+    )
+    cfg = {"route": "shtorm_ru", "sample_rate": 4, "reference_audio": "/r.wav", "limits": {"max_audio_seconds": 5}}
+    raw, samples, _ = worker.synthesize(cfg, model, np, torch, "молод+ец")
+    assert samples == 2 and raw
+    frames = list(worker.synthesize_stream(cfg, model, np, torch, "молод+ец"))
+    assert len(frames) == 1

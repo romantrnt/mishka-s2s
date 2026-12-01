@@ -463,7 +463,7 @@ def _disambiguate_homograph(
                 continue
             low = context_tokens[j].lower()
             dist = abs(j - index)
-            weight = 3 if dist <= 2 else 2 if dist <= 5 else 1
+            weight = 5 if dist == 1 else 3 if dist <= 2 else 2 if dist <= 5 else 1
             if any(low.startswith(cue) for cue in cues):
                 best += weight
         return best

@@ -34,8 +34,24 @@ def _vox_prompt_kwargs(config):
     return {"reference_wav_path": config["reference_audio"]}
 
 
-def _vox_extra_kwargs(config):
-    return {"normalize": False} if config.get("route") == "shtorm_ru" else {}
+def _supports_kwarg(method, underlying_name, kwarg):
+    import inspect
+    owner = getattr(method, "__self__", None)
+    target = getattr(owner, underlying_name, None) if owner is not None else None
+    fn = target if callable(target) else method
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return kwarg in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _vox_extra_kwargs(config, method=None, *, underlying_name="_generate"):
+    if config.get("route") != "shtorm_ru":
+        return {}
+    if method is not None and not _supports_kwarg(method, underlying_name, "normalize"):
+        return {}
+    return {"normalize": False}
 IDENTITY_FIELDS = ("model_sha256", "model_inventory_sha256", "adapter_sha256", "reference_sha256",
                    "source_inventory_sha256", "source_revision", "runtime_profile", "sample_rate")
 
@@ -106,11 +122,12 @@ def warm_native_model(config, model, np, torch):
     np.random.seed(42)
     nonzero = False
     with torch.inference_mode(), torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+        extra = _vox_extra_kwargs(config, tts.generate_streaming)
         for generated in tts.generate_streaming(
             target_text="Hello, this is the first test sentence.",
             **_vox_prompt_kwargs(config), max_len=10,
             inference_timesteps=10, cfg_value=2.0, retry_badcase=False,
-            seed=42, streaming_prefix_len=4, **_vox_extra_kwargs(config),
+            seed=42, streaming_prefix_len=4, **extra,
         ):
             audio = np.asarray(generated.detach().cpu().float().numpy(), dtype=np.float32)
             if not np.isfinite(audio).all():
@@ -205,14 +222,16 @@ def synthesize(config, model, np, torch, text):
             # post-training comparison; no continuation prompt/normalizer.
             prompt_cache = getattr(model, "_mishka_prompt_cache", None)
             with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
-                extra = _vox_extra_kwargs(config)
-                if prompt_cache is not None and callable(getattr(model.tts_model, "generate_with_prompt_cache", None)):
-                    generated = model.tts_model.generate_with_prompt_cache(
+                cached_fn = getattr(model.tts_model, "generate_with_prompt_cache", None)
+                if prompt_cache is not None and callable(cached_fn):
+                    extra = _vox_extra_kwargs(config, cached_fn, underlying_name="_generate_with_prompt_cache")
+                    generated = cached_fn(
                         target_text=text, prompt_cache=prompt_cache,
                         max_len=300, inference_timesteps=10, cfg_value=2.0,
                         retry_badcase=False, seed=42, **extra,
                     )
                 else:
+                    extra = _vox_extra_kwargs(config, model.tts_model.generate)
                     generated = model.tts_model.generate(
                         target_text=text, **_vox_prompt_kwargs(config),
                         max_len=300, inference_timesteps=10, cfg_value=2.0,
@@ -247,15 +266,17 @@ def synthesize_stream(config, model, np, torch, text, is_cancelled=None):
     nonzero = False
     cancelled = False
     prompt_cache = getattr(model, "_mishka_prompt_cache", None)
-    extra = _vox_extra_kwargs(config)
     with torch.inference_mode(), torch.autocast(device_type="cuda", dtype=torch.bfloat16):
-        if prompt_cache is not None and callable(getattr(model.tts_model, "generate_with_prompt_cache_streaming", None)):
-            increments = model.tts_model.generate_with_prompt_cache_streaming(
+        cached_fn = getattr(model.tts_model, "generate_with_prompt_cache_streaming", None)
+        if prompt_cache is not None and callable(cached_fn):
+            extra = _vox_extra_kwargs(config, cached_fn, underlying_name="_generate_with_prompt_cache")
+            increments = cached_fn(
                 target_text=text, prompt_cache=prompt_cache,
                 max_len=300, inference_timesteps=10, cfg_value=2.0,
                 retry_badcase=False, seed=42, streaming_prefix_len=4, **extra,
             )
         else:
+            extra = _vox_extra_kwargs(config, model.tts_model.generate_streaming)
             increments = model.tts_model.generate_streaming(
                 target_text=text, **_vox_prompt_kwargs(config),
                 max_len=300, inference_timesteps=10, cfg_value=2.0,

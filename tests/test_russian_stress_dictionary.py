@@ -96,6 +96,8 @@ def test_prepare_shtorm_text_expands_numbers_dates_units_abbreviations_before_st
 def test_same_sentence_homographs_and_monosyllabic_yo_rules():
     same_sentence = prepare_shtorm_text("В лесу бегают белки, а в яйцах есть белки.")
     assert "б+елки" in same_sentence and "белк+и" in same_sentence
+    two_locks = prepare_shtorm_text("Замок открыли ключом, а старинный замок стоял на горе.")
+    assert "Зам+ок" in two_locks and "з+амок" in two_locks
     monosyllabic_yo = prepare_shtorm_text("Кто тут ежик и теплый мед в дом несет")
     for forbidden in ("+ё", "ё\u0301", "кт+о", "т+ут", "д+ом", "м+ёд"):
         assert forbidden not in monosyllabic_yo
