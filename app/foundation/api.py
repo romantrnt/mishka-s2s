@@ -266,6 +266,7 @@ def create_app(application=None, *, include_test_routes: bool = False, admission
         hardware_owner = getattr(_api.state, "stand", None)
         if hardware_owner is None and hasattr(application, "start_hardware"):
             hardware_owner = application
+        boot_hid_recovery_task = None
         try:
             await prepared_content_report()
             if hardware_owner is not None and hasattr(hardware_owner, "start_hardware"):
@@ -274,16 +275,29 @@ def create_app(application=None, *, include_test_routes: bool = False, admission
                 lifecycle.dependency_failed("runtime", "manager_unavailable")
             else:
                 await lifecycle.start(manager.warmup)
-                if (hardware_owner is not None
-                        and getattr(hardware_owner, "hardware_mode", None) == "physical"
-                        and getattr(hardware_owner, "_hid_status", {}).get("state") == "input_desynchronized"
-                        and hasattr(hardware_owner, "start_hardware")):
-                    await hardware_owner.start_hardware()
-                    if getattr(hardware_owner, "_hid_status", {}).get("state") == "active":
-                        if hasattr(hardware_owner, "reset"):
-                            await hardware_owner.reset()
-                        elif hasattr(application, "reset_session"):
-                            await application.reset_session("stand")
+                if hardware_owner is not None:
+                    warmup_task = getattr(lifecycle, "_warmup", None)
+                    async def _recover_boot_hid_after_warmup():
+                        if warmup_task is not None:
+                            try:
+                                await asyncio.shield(warmup_task)
+                            except BaseException:
+                                return
+                        if getattr(lifecycle, "_stopping", False):
+                            return
+                        if (getattr(hardware_owner, "hardware_mode", None) == "physical"
+                                and getattr(hardware_owner, "_hid_status", {}).get("state") == "input_desynchronized"
+                                and hasattr(hardware_owner, "start_hardware")):
+                            await hardware_owner.start_hardware()
+                            if getattr(hardware_owner, "_hid_status", {}).get("state") == "active":
+                                if hasattr(hardware_owner, "reset"):
+                                    await hardware_owner.reset()
+                                elif hasattr(application, "reset_session"):
+                                    await application.reset_session("stand")
+                    boot_hid_recovery_task = asyncio.create_task(
+                        _recover_boot_hid_after_warmup(),
+                        name="mishka-boot-hid-recovery",
+                    )
                 if hasattr(application, "start_idle_monitor"):
                     await application.start_idle_monitor()
                 if hasattr(application, "start_watchdog"):
@@ -299,6 +313,15 @@ def create_app(application=None, *, include_test_routes: bool = False, admission
         finally:
             lifecycle.begin_shutdown()
             cleanup_errors = []
+            if boot_hid_recovery_task is not None and not boot_hid_recovery_task.done():
+                boot_hid_recovery_task.cancel()
+            if boot_hid_recovery_task is not None:
+                try:
+                    await boot_hid_recovery_task
+                except asyncio.CancelledError:
+                    pass
+                except BaseException as error:
+                    cleanup_errors.append(error)
             weather_service = getattr(application, "schedule_weather", None)
             if hasattr(weather_service, "stop_background_refresh"):
                 try:

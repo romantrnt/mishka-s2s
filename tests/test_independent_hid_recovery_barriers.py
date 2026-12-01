@@ -87,7 +87,7 @@ async def test_held_cleanup_serializes_explicit_lifecycle_operations(monkeypatch
         stand.hardware_mode='simulator';await stand.aclose()
 
 
-def test_lifespan_recovers_boot_time_input_desynchronized_once(tmp_path):
+def test_lifespan_recovers_boot_time_input_desynchronized_after_async_warmup(tmp_path):
     from fastapi.testclient import TestClient
     from app.foundation import api as api_module
     from app.foundation.config import Settings
@@ -98,7 +98,7 @@ def test_lifespan_recovers_boot_time_input_desynchronized_once(tmp_path):
     async def fake_start_hardware():
         calls.append('start_hardware')
         if len(calls) == 1:
-            stand._hid_status = {'state': 'input_desynchronized', 'generation': 1}
+            stand._hid_status = {'state': 'active', 'generation': 1}
         else:
             stand._hid_status = {'state': 'active', 'generation': 2}
     resets = []
@@ -108,15 +108,29 @@ def test_lifespan_recovers_boot_time_input_desynchronized_once(tmp_path):
     stand.start_hardware = fake_start_hardware
     stand.reset = fake_reset
     class FakeManager:
-        async def warmup(self): return {'ok': True}
+        async def warmup(self):
+            await asyncio.sleep(0.01)
+            # Simulate SYN_DROPPED occurring during CPU/GIL warmup load.
+            stand._hid_status = {'state': 'input_desynchronized', 'generation': 1}
+            return {'ok': True}
         async def close(self): return None
     stand.application.runtime_manager = FakeManager()
     app = api_module.create_app(stand.application)
     app.state.stand = stand
     try:
-        with TestClient(app):
+        with TestClient(app) as client:
+            for _ in range(100):
+                if len(calls) >= 2 and resets:
+                    break
+                client.portal.call(asyncio.sleep, 0.01)
             assert calls == ['start_hardware', 'start_hardware']
             assert resets == [None]
+            assert stand._hid_status == {'state': 'active', 'generation': 2}
+            # Post-warmup runtime SYN_DROPPED must stay fail-closed and not auto-restart.
+            stand._hid_status = {'state': 'input_desynchronized', 'generation': 2}
+            client.portal.call(asyncio.sleep, 0.02)
+            assert calls == ['start_hardware', 'start_hardware']
+            assert stand._hid_status['state'] == 'input_desynchronized'
     finally:
         stand.hardware_mode = 'simulator'
         asyncio.run(stand.aclose())
