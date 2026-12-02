@@ -1,10 +1,12 @@
 """Numeric native observations, never a playback policy or an audio recorder."""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from importlib.machinery import ModuleSpec
 import logging
 import math
 import re
 import sys
+import threading
 from types import SimpleNamespace
 
 import numpy as np
@@ -39,6 +41,76 @@ def native(monkeypatch):
 
 async def one_frame(token=1):
     yield s2s.AudioChunk((.05,) * 256 + (0.,) * 256, 8000, token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('outcome',['completed','failed','cancelled'])
+async def test_native_io_timing_separates_executor_operation_and_loop_resume(monkeypatch,outcome):
+    loop=asyncio.get_running_loop();clock=[10.]
+    monkeypatch.setattr(s2s,'time',SimpleNamespace(perf_counter=lambda:clock[0]))
+    pool=ThreadPoolExecutor(max_workers=1)
+    queued=asyncio.Event();started=asyncio.Event()
+    worker_occupied=threading.Event();release_worker=threading.Event()
+    release_operation=threading.Event();worker_done=threading.Event()
+    def occupy():
+        worker_occupied.set();assert release_worker.wait(2)
+    blocker=pool.submit(occupy)
+    assert worker_occupied.wait(2)
+    async def to_thread(operation):
+        def run():
+            try:return operation()
+            finally:worker_done.set()
+        future=loop.run_in_executor(pool,run)
+        queued.set()
+        return await future
+    monkeypatch.setattr(asyncio,'to_thread',to_thread)
+    def operation():
+        loop.call_soon_threadsafe(started.set)
+        assert release_operation.wait(2)
+        if outcome=='failed':raise RuntimeError('synthetic native failure')
+        return 7
+    stats={'io_dispatch_max_ms':0.,'io_operation_max_ms':0.,'io_resume_max_ms':0.}
+    c=s2s.SoundDevicePlaybackController()
+    task=asyncio.create_task(c._run_io(operation,stream_stats=stats))
+    try:
+        await asyncio.wait_for(queued.wait(),1)
+        clock[0]=10.025;release_worker.set()
+        await asyncio.wait_for(started.wait(),1)
+        if outcome=='cancelled':
+            task.cancel();await asyncio.sleep(0)
+            assert not task.done()  # Still owns native work through cancellation.
+        clock[0]=10.075;release_operation.set()
+        # Intentionally hold this loop until the worker has finished its timestamp.
+        assert worker_done.wait(2)
+        clock[0]=10.115
+        if outcome=='cancelled':
+            with pytest.raises(asyncio.CancelledError):await task
+        elif outcome=='failed':
+            with pytest.raises(RuntimeError,match='synthetic native failure'):await task
+        else:assert await task==7
+        assert stats==pytest.approx({'io_dispatch_max_ms':25.,'io_operation_max_ms':50.,'io_resume_max_ms':40.})
+        assert c._io_future is None
+    finally:
+        release_worker.set();release_operation.set()
+        if not task.done():task.cancel()
+        await asyncio.gather(task,return_exceptions=True)
+        blocker.result(timeout=2);pool.shutdown(wait=True)
+
+
+@pytest.mark.asyncio
+async def test_native_stream_io_maxima_are_numeric_and_fresh_without_instrumenting_plain_io(native,monkeypatch):
+    clock=[10.]
+    def tick():clock[0]+=.001;return clock[0]
+    monkeypatch.setattr(s2s,'time',SimpleNamespace(perf_counter=tick))
+    c=s2s.SoundDevicePlaybackController();c.active_token=1
+    assert (await c.play_stream(one_frame())).completed
+    assert all(c.last_stream_stats[key]>0 for key in ('io_dispatch_max_ms','io_operation_max_ms','io_resume_max_ms'))
+    assert not (await c.play_stream(one_frame(),owner_current=lambda:False)).completed
+    assert all(c.last_stream_stats[key]==0 for key in ('io_dispatch_max_ms','io_operation_max_ms','io_resume_max_ms'))
+    snapshot=dict(c.last_stream_stats)
+    def forbidden():raise AssertionError('plain IO must not collect stream timing')
+    monkeypatch.setattr(s2s,'time',SimpleNamespace(perf_counter=forbidden))
+    assert await c._run_io(lambda:7)==7 and c.last_stream_stats==snapshot
 
 
 @pytest.mark.asyncio

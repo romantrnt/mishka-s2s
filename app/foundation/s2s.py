@@ -2455,9 +2455,19 @@ class SoundDevicePlaybackController:
             return {"ready": False, "provider": "sounddevice", "package": True,
                     "device": self.device, "reason": f"{type(exc).__name__}: {str(exc)[:180]}", **stream_stats}
 
-    async def _run_io(self, operation) -> Any:
+    async def _run_io(self, operation, *, stream_stats=None) -> Any:
         # Cancelling asyncio.to_thread() does not stop the native PortAudio call.
         # Keep the inner task alive and wait for it before any stream close.
+        if stream_stats is not None:
+            submitted_at = time.perf_counter()
+            timestamps = [None, None]
+            native_operation = operation
+            def operation():
+                timestamps[0] = time.perf_counter()
+                try:
+                    return native_operation()
+                finally:
+                    timestamps[1] = time.perf_counter()
         future = asyncio.create_task(asyncio.to_thread(operation))
         self._io_future = future
         try:
@@ -2467,6 +2477,16 @@ class SoundDevicePlaybackController:
                 await asyncio.shield(future)
             raise
         finally:
+            if stream_stats is not None:
+                resumed_at = time.perf_counter()
+                started_at, ended_at = timestamps
+                for key, start, end in (
+                        ("io_dispatch_max_ms", submitted_at, started_at),
+                        ("io_operation_max_ms", started_at, ended_at),
+                        ("io_resume_max_ms", ended_at, resumed_at)):
+                    if start is not None and end is not None:
+                        stream_stats[key] = max(stream_stats.get(key, 0.0),
+                            min(86_400_000.0, max(0.0, (end - start) * 1000)))
             if self._io_future is future:
                 self._io_future = None
 
@@ -2651,7 +2671,8 @@ class SoundDevicePlaybackController:
                      "stream_started": 0, "chunks_written": 0, "pcm_written_samples": 0,
                      "device_written_samples": 0, "underflow_writes": 0,
                      "producer_wait_max_ms": 0.0, "stream_elapsed_ms": 0.0, "completed": 0,
-                     "requested_latency_ms": 100.0 if requested_latency else 0.0, "actual_latency_ms": 0.0}
+                     "requested_latency_ms": 100.0 if requested_latency else 0.0, "actual_latency_ms": 0.0,
+                     "io_dispatch_max_ms": 0.0, "io_operation_max_ms": 0.0, "io_resume_max_ms": 0.0}
             self.last_stream_stats = stats
             stream = None
             completed = False
@@ -2714,7 +2735,7 @@ class SoundDevicePlaybackController:
                                 return False
                             stream.start()
                             return True
-                        stream_started = bool(await self._run_io(guarded_start))
+                        stream_started = bool(await self._run_io(guarded_start, stream_stats=stats))
                         stats["stream_started"] = int(stream_started)
                         if stream_started:
                             stream_started_at = time.perf_counter()
@@ -2724,7 +2745,7 @@ class SoundDevicePlaybackController:
                             pad_count = int(round(sample_rate * self.leading_silence_ms / 1000.0))
                             if pad_count > 0:
                                 pad = np.zeros((pad_count, 1), dtype=np.float32)
-                                await self._run_io(lambda pad=pad: current(first_token) and (write(pad) or True))
+                                await self._run_io(lambda pad=pad: current(first_token) and (write(pad) or True), stream_stats=stats)
                     last_sample = 0.0
                     samples = np.array(audio.samples, dtype=np.float32, copy=True).reshape(-1, 1)
                     samples, computed_gain = self._normalize_pcm(samples, np, gain_override=stream_gain)
@@ -2746,7 +2767,7 @@ class SoundDevicePlaybackController:
                                 return False
                             write(part)
                             return True
-                        if not await self._run_io(guarded_write):
+                        if not await self._run_io(guarded_write, stream_stats=stats):
                             return PCMPlaybackResult(0, written, False, stream_started)
                         written += len(part)
                         stats["pcm_written_samples"] = written
@@ -2755,14 +2776,14 @@ class SoundDevicePlaybackController:
                 if first_token is not None and current(first_token) and abs(last_sample) > 0.002:
                     fade_len = max(2, int(sample_rate * 0.003))
                     tail = np.linspace(last_sample, 0.0, fade_len, dtype=np.float32).reshape(-1, 1)
-                    if await self._run_io(lambda tail=tail: current(first_token) and (write(tail) or True)):
+                    if await self._run_io(lambda tail=tail: current(first_token) and (write(tail) or True), stream_stats=stats):
                         written += len(tail)
                 completed = first_token is not None and current(first_token)
                 if completed and self.trailing_silence_ms > 0:
                     tail_count = int(round(sample_rate * self.trailing_silence_ms / 1000.0))
                     if tail_count > 0:
                         tail_pad = np.zeros((tail_count, 1), dtype=np.float32)
-                        if not await self._run_io(lambda tail_pad=tail_pad: current(first_token) and (write(tail_pad) or True)):
+                        if not await self._run_io(lambda tail_pad=tail_pad: current(first_token) and (write(tail_pad) or True), stream_stats=stats):
                             completed = False
                 self.last_playback_completed = completed
                 return PCMPlaybackResult(0, written, bool(completed), stream_started)
@@ -2785,12 +2806,14 @@ class SoundDevicePlaybackController:
                             "pcm_written_samples", "device_written_samples", "underflow_writes", "completed"))
                         durations = tuple(min(86_400_000.0, max(0.0, value)) if math.isfinite(value) else 0.0
                             for value in (stats["producer_wait_max_ms"], stats["stream_elapsed_ms"],
-                                          stats["requested_latency_ms"], stats["actual_latency_ms"]))
+                                          stats["requested_latency_ms"], stats["actual_latency_ms"],
+                                          stats["io_dispatch_max_ms"], stats["io_operation_max_ms"], stats["io_resume_max_ms"]))
                         logger.info("playback_stream_diagnostics stream_index=%d sample_rate_hz=%d "
                             "stream_started=%d chunks_written=%d pcm_written_samples=%d "
                             "device_written_samples=%d underflow_writes=%d completed=%d "
                             "producer_wait_max_ms=%.3f stream_elapsed_ms=%.3f "
-                            "requested_latency_ms=%.3f actual_latency_ms=%.3f", *counts, *durations)
+                            "requested_latency_ms=%.3f actual_latency_ms=%.3f "
+                            "io_dispatch_max_ms=%.3f io_operation_max_ms=%.3f io_resume_max_ms=%.3f", *counts, *durations)
 
     async def stop(self):
         self._generation += 1
