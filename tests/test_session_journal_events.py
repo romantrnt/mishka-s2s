@@ -412,7 +412,7 @@ async def test_quiz_seven_is_an_answer_only_when_its_short_release_actually_cons
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("personalized", [False, True])
-async def test_typed_initiative_offer_uses_the_same_conservative_private_provenance_rule(tmp_path, personalized):
+async def test_typed_initiative_offer_keeps_ordinary_text_with_or_without_a_name(tmp_path, personalized):
     h = Harness(tmp_path / "absent", "session")
     try:
         h.app._journal_visit(h.sid)
@@ -424,10 +424,53 @@ async def test_typed_initiative_offer_uses_the_same_conservative_private_provena
         h.app._play_typed_audio(h.sid, AudioChunk((.01,) * 100, 1000, 1),
             {"content_id": "INITIATIVE_OFFER", "playback_lease": "initiative-lease"}, 1, journal_text=text)
         output = next(e for e in h.app._journal_snapshot(h.sid)["events"] if e["kind"] == "output")
-        if personalized:
-            assert "text" not in output and "Личная" in output["label"]
+        assert output["text"] == text
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response_id", ["PERSONAL_WELCOME", "NAME_CONFIRMATION", "NAME_ANSWER", "AGE_ACCEPTED"])
+async def test_known_approved_ordinary_name_text_is_visible_but_unknown_text_is_never_invented(tmp_path, response_id):
+    h = Harness(tmp_path / "absent", "session")
+    try:
+        h.app._journal_visit(h.sid)
+        h.app.canonical_runtime.sessions[h.sid].display_name = "Синтетик"
+        text = "Синтетик, привет!"
+        known = h.app._journal_audio_plan(h.sid, response_id, text, "generated")
+        unknown = h.app._journal_audio_plan(h.sid, response_id, None, "generated")
+        private = h.app._journal_audio_plan(h.sid, response_id, "PRIVATE_SOURCE_CANARY", "generated", private=True)
+        rows = {e["response_id"]: e for e in h.app._journal_snapshot(h.sid)["events"] if e["kind"] == "output"}
+        assert rows[known["response_id"]]["text"] == text
+        assert "text" not in rows[unknown["response_id"]] and "недоступен" in rows[unknown["response_id"]]["label"]
+        assert "text" not in rows[private["response_id"]] and "PRIVATE_SOURCE_CANARY" not in repr(rows)
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response_id,public", [("TYPED_CARD_DOCTORS", False),
+    ("TYPED_SCHEDULE", False), ("TYPED_SCHEDULE", True)])
+async def test_typed_clinical_provenance_keeps_values_hidden_without_tainting_the_visit(tmp_path, response_id, public):
+    h = Harness(tmp_path / "absent", "session")
+    try:
+        h.app._journal_visit(h.sid)
+        state = h.app.canonical_runtime.sessions[h.sid]
+        state.display_name = "Синтетик"
+        state.active_audio_id, state.playback_lease = response_id, "typed-provenance"
+        h.app.audio.play_pcm_owned = lambda handle, audio: None
+        text = "Точного плана у меня пока нет." if public else "PRIVATE_CLINICAL_CANARY"
+        h.app._play_typed_audio(h.sid, AudioChunk((.01,) * 100, 1000, 1),
+            {"content_id": response_id, "playback_lease": state.playback_lease, "_schedule_public": public},
+            1, journal_text=text)
+        output = next(e for e in h.app._journal_snapshot(h.sid)["events"] if e["kind"] == "output")
+        if public:
+            assert output["text"] == text and h.app._journal_private_output(h.sid) is False
         else:
-            assert output["text"] == text
+            assert "text" not in output and "PRIVATE_CLINICAL_CANARY" not in repr(output)
+            assert h.app._journal_private_output(h.sid) is True
+        h.app._invalidate_audio_lease(h.sid)
+        assert h.app._journal_private_output(h.sid) is False and state.display_name
     finally:
         await h.close()
 

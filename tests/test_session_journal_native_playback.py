@@ -24,8 +24,8 @@ async def test_native_journal_dispatch_terminal_no_unproven_start(tmp_path, outc
         states = [r['state']for r in rows if r['kind']=='playback']
         assert states == ['dispatch_started',terminal]
         assert 'journal' not in app._active_audio[handle.session_id]
-        assert all('Привет из вымышленного разговора.' not in r.get('text','')for r in rows)
-        assert any('Личная реплика' in r.get('label','')for r in rows)
+        assert any(r['kind']=='output' and r.get('text')=='Привет из вымышленного разговора.' for r in rows)
+        assert not any('Личная реплика' in r.get('label','')for r in rows)
         assert 'Привет из вымышленного разговора.' not in repr((stand.commands,stand.errors,stand.diags,stand.events))
         assert journal_handle['response_id'] in [r.get('response_id') for r in rows]
     finally:

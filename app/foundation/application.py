@@ -3566,6 +3566,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 self._register_audio_lease(event.session_id, handle.response_id, handle.token,
                     handle.playback_id, handle.playback_lease,
                     duration_ms=int(len(audio.samples) * 1000 / audio.sample_rate))
+                self._journal_audio_plan(event.session_id, handle.response_id, owner.journal_text, "generated")
+                owner.journal_text = None
                 effect.update(playback_id=handle.playback_id, generation=handle.generation,
                               session_id=handle.session_id)
                 try:

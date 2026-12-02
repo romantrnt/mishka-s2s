@@ -1,5 +1,6 @@
 """Owned playback of authored local stories through the configured voice."""
 from dataclasses import replace
+import asyncio
 import hashlib
 import re
 import time
@@ -36,7 +37,7 @@ def capable(engine):
                 and callable(getattr(getattr(engine, "response_validator", None), "validate_trusted", None)))
 
 
-async def render(engine, entry, profile, token, current, registry=None, *, on_chunk=None, observe=None):
+async def render(engine, entry, profile, token, current, registry=None, *, on_chunk=None, observe=None, on_text=None):
     started = time.monotonic()
     def mark(stage, **fields):
         if callable(observe):
@@ -95,11 +96,16 @@ async def render(engine, entry, profile, token, current, registry=None, *, on_ch
         if not sentence:
             continue
         if "{name}" in sentence:
-            audio, _ = await render_phrase_with_name(
+            audio, realization = await render_phrase_with_name(
                 sentence, name, synthesize_fn=synth, registry=registry,
                 neutral_fallback=sentence.replace("{name}", "друг"))
+            text = (sentence.replace('{name}', name.strip())
+                    if realization in {'recorded_name_spliced', 'tts_full_phrase'} and name
+                    else sentence.replace('{name}', 'друг')
+                    if realization in {'neutral_fallback', 'no_slot_neutral'} else None)
         else:
             audio = await synth(sentence)
+            text = sentence
         if not current() or not valid_pcm(audio):
             return None
         if audio.token != token:
@@ -113,6 +119,11 @@ async def render(engine, entry, profile, token, current, registry=None, *, on_ch
         if count > rate * 180:
             return None
         chunks.extend(samples)
+        if text is not None and callable(on_text):
+            try:
+                on_text(text)
+            except (Exception, asyncio.CancelledError):
+                pass  # An optional journal cannot change accepted story playback.
         if callable(on_chunk):
             on_chunk(replace(audio, samples=tuple(samples), sample_rate=rate))
         mark('part_ready', samples=len(samples), rate=rate)

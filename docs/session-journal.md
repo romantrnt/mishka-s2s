@@ -2,6 +2,8 @@
 
 `SESSION_JOURNAL_MODE` is the only collection setting. It defaults to `off` in code and `.env.example`. The old `DIALOGUE_JOURNAL_ENABLED` environment variable is ignored, even when `true` or malformed. Its deprecated settings field remains for source compatibility; application collection must never consult it. Existing deployments are not enabled or modified by this change. `NO_VOICE_RECORDING=true` remains mandatory.
 
+`MISHKA_LOG_LEVEL=info` selects the operational log level; it does not enable journal collection or expose response text in technical/child panels. The private journal is a separate authenticated operator view. Set `SESSION_JOURNAL_MODE=session` for active-visit RAM or `SESSION_JOURNAL_MODE=file` for RAM plus private JSONL only when collection is explicitly authorized. `off` returns no events and clears the operator journal display; ordinary technical logs and child WebSocket messages remain text-redacted independently of this setting.
+
 | Mode | Active-visit RAM | Files |
 | --- | --- | --- |
 | `off` | No retained events, text or visit state | No journal filesystem operations or jobs |
@@ -44,9 +46,11 @@ Application game rounds are displayed from **1**. An answer/result belongs to th
 
 The 102 approved catalogue PHRASE entries have exact manifest transcripts eligible only for a matching verified asset; native dispatch additionally checks the rendered WAV hash. The five long recorded stories have no approved exact transcript: their journal records contain the verified title and “точный текст записи недоступен”. Full verbatim coverage of those recordings remains unavailable.
 
-Pending confirmation of personalized-text policy, name/profile-derived output keeps the current conservative labels and playback phases with its text omitted, including typed initiative offers. This restriction does not redact explicitly opted-in verbatim ASR hypotheses or authorize inventing transcripts.
+Ordinary validated response text is visible verbatim in both `session` and `file`, whether the visit is guest or named. A name/profile alone does not hide a reply or typed initiative offer. Known approved ordinary name/age speech can be recorded when its rendering caller supplies the exact validated text; a missing transcript is never reconstructed from a profile or guessed.
 
-Text fields preserve approved text verbatim, including whitespace. There is no regex redaction or inferred clinical summary. The trusted caller may omit output text and retain label/source/state for private or unknown provenance, including personalized/card/clinical facts. The journal must never receive profile blobs, RFID UIDs, credentials, raw audio, raw model output or exception bodies. Identifier fields (`code`, `stage`, `reaction`, actions, modes, response/game IDs) accept only 1–128 ASCII letters/digits/`_.:-`; callers supply fixed application codes, never encoded private data or exception strings. Labels and game names are limited to 256 characters; other text fields to 16,000. Text over a limit is rejected, never silently truncated.
+Clinical protection follows the actual source: card-doctor and private-schedule rendering keeps explicit private provenance, labels and playback phases without its medical text. A current owned clinical output is also a conservative per-output guard; it ends with that owner and does not mark the whole named visit private. The ordinary model receives bounded name/age/interests/accessibility context, while clinical typed receipts and completed-delivery history contain only `private_values=withheld` and status labels. Doctor/appointment values from the card are not passed to its prompt/history. The journal does not classify doctor names with regexes or copy profile/card blobs. Explicitly opted-in ASR hypotheses remain verbatim.
+
+Text fields preserve approved text verbatim, including whitespace. There is no regex redaction or inferred clinical summary. The trusted caller may omit output text and retain label/source/state for actual private/clinical provenance or an unknown transcript. The journal must never receive profile blobs, RFID UIDs, credentials, raw audio, raw model output or exception bodies. Identifier fields (`code`, `stage`, `reaction`, actions, modes, response/game IDs) accept only 1–128 ASCII letters/digits/`_.:-`; callers supply fixed application codes, never encoded private data or exception strings. Labels and game names are limited to 256 characters; other text fields to 16,000. Text over a limit is rejected, never silently truncated.
 
 ## Limits and file failures
 

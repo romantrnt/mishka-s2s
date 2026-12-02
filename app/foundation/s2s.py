@@ -2392,7 +2392,10 @@ def _ensure_sounddevice_ready(sd, device, kind: str, *, min_channels: int = 1) -
 class SoundDevicePlaybackController:
     """Lazy local speaker adapter with serialized, cancellation-safe PortAudio I/O."""
 
-    def __init__(self, device: str | int | None = None, *, leading_silence_ms: int = 0, trailing_silence_ms: int = 0):
+    # Exact float32 coefficient used by the approved C21 -4.5 dB listening copy.
+    C21_GENERATED_GAIN = float(np.float32(10.0 ** (-4.5 / 20.0)))
+
+    def __init__(self, device: str | int | None = None, *, leading_silence_ms: int = 0, trailing_silence_ms: int = 0, generated_gain: float | None = None):
         self.device = device
         self.leading_silence_ms = max(0, int(leading_silence_ms))
         self.trailing_silence_ms = max(0, int(trailing_silence_ms))
@@ -2406,6 +2409,22 @@ class SoundDevicePlaybackController:
         self.position_samples = 0
         self.start_position_samples = 0
         self.last_playback_completed = True
+        self.last_stream_stats = None
+        self._stream_stats_sequence = 0
+        self.configure_generated_gain(generated_gain)
+
+    def configure_generated_gain(self, value: float | None) -> None:
+        """Bind the validated voice recipe before playback, never mid-stream."""
+        if self._stream is not None or self._play_lock.locked():
+            raise RuntimeError("playback gain cannot change during playback")
+        if value is not None:
+            if (isinstance(value, bool) or not isinstance(value, (int, float, np.floating))
+                    or not 0 < value <= 1 or not math.isfinite(value)):
+                raise ValueError("generated gain must be finite and in (0, 1]")
+            value = float(np.float32(value))
+            if value <= 0:
+                raise ValueError("generated gain is below float32 precision")
+        self.generated_gain = value
 
     def _device_arg(self):
         value = self.device
@@ -2420,19 +2439,21 @@ class SoundDevicePlaybackController:
         return value
 
     def readiness(self) -> dict[str, Any]:
+        stream_stats = ({"last_stream_stats": dict(self.last_stream_stats)}
+                        if self.last_stream_stats is not None else {})
         package = importlib.util.find_spec("sounddevice") is not None
         if not package:
             return {"ready": False, "provider": "sounddevice", "package": False,
-                    "device": self.device}
+                    "device": self.device, **stream_stats}
         try:
             import sounddevice as sd
             info = sd.query_devices(self._device_arg(), "output")
             channels = int(info.get("max_output_channels", 0))
             return {"ready": channels > 0, "provider": "sounddevice", "package": True,
-                    "device": self.device, "max_output_channels": channels}
+                    "device": self.device, "max_output_channels": channels, **stream_stats}
         except Exception as exc:
             return {"ready": False, "provider": "sounddevice", "package": True,
-                    "device": self.device, "reason": f"{type(exc).__name__}: {str(exc)[:180]}"}
+                    "device": self.device, "reason": f"{type(exc).__name__}: {str(exc)[:180]}", **stream_stats}
 
     async def _run_io(self, operation) -> Any:
         # Cancelling asyncio.to_thread() does not stop the native PortAudio call.
@@ -2486,6 +2507,15 @@ class SoundDevicePlaybackController:
             options["on_started"] = on_started
         return await self._play_guarded(audio, owner_current, **options)
 
+    async def play_recorded_pcm(self, audio, owner_current, *, start_position_samples=None, on_started=None):
+        if (start_position_samples is not None
+                and (type(start_position_samples) is not int or start_position_samples < 0)):
+            raise ValueError("invalid playback offset")
+        options = {"start_position_samples": start_position_samples, "_recorded": True}
+        if on_started is not None:
+            options["on_started"] = on_started
+        return await self._play_guarded(audio, owner_current, **options)
+
     @staticmethod
     def _normalize_pcm(samples, np, *, gain_override=None, target_dbfs=-17.5):
         if not len(samples):
@@ -2506,7 +2536,7 @@ class SoundDevicePlaybackController:
             scaled = scaled * (0.89 / peak)
         return scaled, gain
 
-    async def _play_guarded(self, audio, owner_current=None, *, start_position_samples=None, on_started=None):
+    async def _play_guarded(self, audio, owner_current=None, *, start_position_samples=None, on_started=None, _recorded=False):
         generation = self._generation
         task = asyncio.current_task()
         offset = int(start_position_samples or 0)
@@ -2557,7 +2587,8 @@ class SoundDevicePlaybackController:
                 if not current():
                     return outcome()
                 samples = np.array(audio.samples, dtype=np.float32, copy=True).reshape(-1, 1)
-                samples, _ = self._normalize_pcm(samples, np)
+                samples, _ = self._normalize_pcm(samples, np,
+                    gain_override=None if _recorded else self.generated_gain)
                 fade_len = min(len(samples) // 4, max(1, int(audio.sample_rate * 0.003)))
                 if len(samples) >= 2 * fade_len and fade_len > 1:
                     if abs(float(samples[0, 0])) > 0.002:
@@ -2614,21 +2645,47 @@ class SoundDevicePlaybackController:
         async with self._play_lock:
             generation = self._generation
             self.last_playback_completed = False
+            self._stream_stats_sequence += 1
+            stats = {"stream_index": self._stream_stats_sequence, "sample_rate_hz": 0,
+                     "stream_started": 0, "chunks_written": 0, "pcm_written_samples": 0,
+                     "device_written_samples": 0, "underflow_writes": 0,
+                     "producer_wait_max_ms": 0.0, "stream_elapsed_ms": 0.0, "completed": 0}
+            self.last_stream_stats = stats
             stream = None
             completed = False
             first_token = None
             sample_rate = None
             written = 0
             stream_started = False
+            stream_started_at = None
+            def write(values):
+                underflowed = stream.write(values)
+                stats["device_written_samples"] += len(values)
+                stats["underflow_writes"] += int(underflowed is True)
             try:
                 import numpy as np
                 import sounddevice as sd
                 chunk_idx = 0
-                stream_gain = None
-                async for audio in chunk_aiter:
+                stream_gain = self.generated_gain
+                iterator = chunk_aiter.__aiter__()
+                while True:
+                    waiting = time.perf_counter()
+                    eof = False
+                    try:
+                        audio = await anext(iterator)
+                    except StopAsyncIteration:
+                        eof = True
+                        break
+                    finally:
+                        # Waiting may consume buffered PCM; it is not proof of an audible gap.
+                        # First audio and the final EOF wait do not separate played chunks.
+                        if stream_started and not eof:
+                            stats["producer_wait_max_ms"] = max(stats["producer_wait_max_ms"],
+                                (time.perf_counter() - waiting) * 1000)
                     if first_token is None:
                         first_token = audio.token
                         sample_rate = audio.sample_rate
+                        stats["sample_rate_hz"] = sample_rate
                     if not current(first_token):
                         return PCMPlaybackResult(0, written, False, stream_started)
                     if on_chunk is not None:
@@ -2650,13 +2707,16 @@ class SoundDevicePlaybackController:
                             stream.start()
                             return True
                         stream_started = bool(await self._run_io(guarded_start))
+                        stats["stream_started"] = int(stream_started)
+                        if stream_started:
+                            stream_started_at = time.perf_counter()
                         if not stream_started:
                             return PCMPlaybackResult(0, written, False, stream_started)
                         if self.leading_silence_ms > 0:
                             pad_count = int(round(sample_rate * self.leading_silence_ms / 1000.0))
                             if pad_count > 0:
                                 pad = np.zeros((pad_count, 1), dtype=np.float32)
-                                await self._run_io(lambda pad=pad: current(first_token) and (stream.write(pad) or True))
+                                await self._run_io(lambda pad=pad: current(first_token) and (write(pad) or True))
                     last_sample = 0.0
                     samples = np.array(audio.samples, dtype=np.float32, copy=True).reshape(-1, 1)
                     samples, computed_gain = self._normalize_pcm(samples, np, gain_override=stream_gain)
@@ -2676,23 +2736,25 @@ class SoundDevicePlaybackController:
                         def guarded_write(part=part):
                             if not current(first_token):
                                 return False
-                            stream.write(part)
+                            write(part)
                             return True
                         if not await self._run_io(guarded_write):
                             return PCMPlaybackResult(0, written, False, stream_started)
                         written += len(part)
+                        stats["pcm_written_samples"] = written
                     chunk_idx += 1
+                    stats["chunks_written"] = chunk_idx
                 if first_token is not None and current(first_token) and abs(last_sample) > 0.002:
                     fade_len = max(2, int(sample_rate * 0.003))
                     tail = np.linspace(last_sample, 0.0, fade_len, dtype=np.float32).reshape(-1, 1)
-                    if await self._run_io(lambda tail=tail: current(first_token) and (stream.write(tail) or True)):
+                    if await self._run_io(lambda tail=tail: current(first_token) and (write(tail) or True)):
                         written += len(tail)
                 completed = first_token is not None and current(first_token)
                 if completed and self.trailing_silence_ms > 0:
                     tail_count = int(round(sample_rate * self.trailing_silence_ms / 1000.0))
                     if tail_count > 0:
                         tail_pad = np.zeros((tail_count, 1), dtype=np.float32)
-                        if not await self._run_io(lambda tail_pad=tail_pad: current(first_token) and (stream.write(tail_pad) or True)):
+                        if not await self._run_io(lambda tail_pad=tail_pad: current(first_token) and (write(tail_pad) or True)):
                             completed = False
                 self.last_playback_completed = completed
                 return PCMPlaybackResult(0, written, bool(completed), stream_started)
@@ -2701,8 +2763,24 @@ class SoundDevicePlaybackController:
             except Exception as exc:
                 raise RuntimeError("local playback unavailable") from exc
             finally:
-                if stream is not None:
-                    await self._close_stream(stream, drain=completed and first_token is not None and current(first_token))
+                try:
+                    if stream is not None:
+                        await self._close_stream(stream, drain=completed and first_token is not None and current(first_token))
+                finally:
+                    stats["pcm_written_samples"] = written
+                    stats["completed"] = int(self.last_playback_completed)
+                    if stream_started_at is not None:
+                        stats["stream_elapsed_ms"] = (time.perf_counter() - stream_started_at) * 1000
+                    with contextlib.suppress(Exception):
+                        counts = tuple(min(2**63 - 1, max(0, int(stats[key]))) for key in (
+                            "stream_index", "sample_rate_hz", "stream_started", "chunks_written",
+                            "pcm_written_samples", "device_written_samples", "underflow_writes", "completed"))
+                        durations = tuple(min(86_400_000.0, max(0.0, value)) if math.isfinite(value) else 0.0
+                            for value in (stats["producer_wait_max_ms"], stats["stream_elapsed_ms"]))
+                        logger.info("playback_stream_diagnostics stream_index=%d sample_rate_hz=%d "
+                            "stream_started=%d chunks_written=%d pcm_written_samples=%d "
+                            "device_written_samples=%d underflow_writes=%d completed=%d "
+                            "producer_wait_max_ms=%.3f stream_elapsed_ms=%.3f", *counts, *durations)
 
     async def stop(self):
         self._generation += 1

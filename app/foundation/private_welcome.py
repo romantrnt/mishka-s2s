@@ -39,6 +39,7 @@ class WelcomePreparation:
     state_owner: object = field(repr=False)
     task: object = field(default=None, repr=False)
     audio: object = field(default=None, repr=False)
+    journal_text: str | None = field(default=None, repr=False)
     status: str = 'preparing'
     closed: bool = False
     chosen: bool = False
@@ -46,6 +47,7 @@ class WelcomePreparation:
     def discard(self):
         self.closed = True
         self.audio = None
+        self.journal_text = None
         if self.task is not None and not self.task.done():
             self.task.cancel()
 
@@ -130,7 +132,6 @@ class PrivateWelcomeMixin:
                 )
                 if audio is None and not cancelled():
                     audio = await _synth_part(phrase)
-                phrase = None
                 if cancelled():
                     return
                 if not valid_pcm(audio):
@@ -139,6 +140,9 @@ class PrivateWelcomeMixin:
                 # Trusted TTS is already usable. RVC may improve it before the
                 # deadline, but must never gate an authorized personal welcome.
                 owner.audio, owner.status = audio, 'personal_welcome_tts_fallback'
+                if getattr(self, '_dialogue_journal', None) is not None:
+                    owner.journal_text = phrase
+                phrase = None
                 voice = engine.voice
                 if isinstance(voice, ResilientVoiceProvider):
                     voice = voice.primary

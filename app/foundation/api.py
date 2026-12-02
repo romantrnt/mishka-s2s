@@ -108,6 +108,9 @@ def _build_s2s(settings: Settings, root: Path, playback_override: PlaybackContro
     if settings.profile=="mock":
         from .s2s import MockLLMProvider, MockPlaybackController, MockSpeechRecognizer, MockTTSProvider
         playback=playback_override or MockPlaybackController()
+        configure_gain = getattr(playback, "configure_generated_gain", None)
+        if callable(configure_gain):
+            configure_gain(None)
         llm=MockLLMProvider(); tts=MockTTSProvider(); voice=RVCProvider()
         engine=BoundedConversationEngine(llm,CachedTTSProvider(tts),voice,playback,config,allow_quick_replies=True,profile=settings.profile,settings=settings)
         vad=EnergyVADAdapter(); stt=MockSpeechRecognizer()
@@ -136,6 +139,21 @@ def _build_s2s(settings: Settings, root: Path, playback_override: PlaybackContro
         tts = create_experimental_tts_provider(settings.tts_provider, settings.experimental_voice_manifest)
     else:
         tts=SileroTTSProvider(SileroTTSEngine(language=settings.silero_language, model_name=settings.silero_model, speaker=settings.silero_speaker, sample_rate=settings.silero_sample_rate, cache_path=settings.silero_cache_path, leading_silence_ms=settings.silero_leading_silence_ms))
+    generated_gain = None
+    if settings.tts_provider == "shtorm_ru" and settings.voice_conversion in {"off", "disabled"}:
+        identity = tts.configuration_readiness()
+        c21 = {
+            "model_sha256": "5c61cb1e9090a852c0f282a6bdd1be31f0c79ad94849f6376f8e6ea312f8d3b1",
+            "adapter_sha256": "1dd0515481e8ce75c1c4587bf0dd28935090669878556d1e354f9f0c080021db",
+            "reference_sha256": "e643e4de97ee1f01160505b97760ae53b604098cda18f422cd04f9c16ffdff2c",
+        }
+        if (identity.get("configuration_ready") is True
+                and identity.get("provider") == identity.get("requested_route") == "shtorm_ru"
+                and all(identity.get(key) == value for key, value in c21.items())):
+            generated_gain = SoundDevicePlaybackController.C21_GENERATED_GAIN
+    configure_gain = getattr(playback, "configure_generated_gain", None)
+    if callable(configure_gain):
+        configure_gain(generated_gain)
     voice_mode = settings.voice_conversion
     if voice_mode in {"off", "disabled"}:
         voice = PassthroughVoiceProvider()

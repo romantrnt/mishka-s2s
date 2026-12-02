@@ -277,3 +277,19 @@ URLs/SHA256, separate headless requirements, a private-manifest builder and
 `BOOTSTRAP.md`. Its prepared commands target only the authorized new research
 pod; they are not evidence that installation, model loading or service activation
 has already occurred. GPU and browser acceptance remain separate.
+
+## Pinned C21 playback recipe
+
+For the verified `shtorm_ru` C21 identity (model `5c61cb1e…`, adapter
+`1dd05154…`, reference `e643e4de…`) with voice conversion off, generated
+PCM uses the archived float32 −4.5 dB listening coefficient instead of
+independently normalizing each semantic block. Existing ownership checks,
+finite PCM/rate checks and edge fades remain. Recorded assets retain their
+previous normalization. Other voices/references retain their existing gain;
+this does not change model conditioning, pronunciation, microphone or ALSA gain.
+
+`/ready` → `dependencies.s2s.components.playback.last_stream_stats` reports
+numeric diagnostics for the latest native output stream. `underflow_writes`
+counts actual PortAudio underflow indications; `producer_wait_max_ms` measures
+waiting for a subsequent PCM chunk and is not itself proof of an audible gap.
+A complete sample write does not prove gap-free playback or listening approval.

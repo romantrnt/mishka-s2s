@@ -596,6 +596,7 @@ class StoryOwner:
     def close(self):
         self.closed=True;self.audio=None
         self.__dict__.pop('journal_text', None)
+        self.__dict__.pop('journal_handle', None)
         self.parts.clear();self.changed.set()
         self.offset_ms=0;self.checkpoint_ms=None
         task,self.task=self.task,None
@@ -678,14 +679,20 @@ class PersonalStoryMixin:
             owner.changed.set()
         if local:
             from .demo_story_audio import render
+            remember_part = None
             if getattr(self, '_dialogue_journal', None) is not None:
-                visit_profile = state.visit_profile(self._canonical_profiles.get(sid))
-                owner.journal_private = bool(visit_profile.get('display_name'))
-                if not owner.journal_private:
-                    owner.journal_text = entry['text'].replace('{name}', 'друг')
+                owner.journal_source = 'authored'
+                def remember_part(text):
+                    if not current():return
+                    owner.journal_text = ' '.join(filter(None, (getattr(owner, 'journal_text', None), text)))
+                    handle = getattr(owner, 'journal_handle', None)
+                    if handle is not None:
+                        self._journal_emit(sid, {'kind': 'output', 'source': 'authored', 'state': 'planned',
+                            'response_id': handle['response_id'], 'text': text,
+                            'label': 'Подготовлен фрагмент сказки'}, visit=handle['visit'])
             coroutine = render(e, entry, state.visit_profile(self._canonical_profiles.get(sid)),
                                token, current, getattr(self, 'name_audio_registry', None),
-                               on_chunk=part_ready if owner.streaming else None, observe=observe)
+                               on_chunk=part_ready if owner.streaming else None, observe=observe, on_text=remember_part)
         else:
             effective_topic = custom_topic or (sanitize_story_hint(entry.get('title')) if entry is not None else None)
             session_context = (list(brief.get('session_context') or state.dialogue_memory.story_context_notes or ())
@@ -693,12 +700,11 @@ class PersonalStoryMixin:
             visit_profile = state.visit_profile(self._canonical_profiles.get(sid))
             profile_hints = sanitize_profile_story_hints(visit_profile)
             if getattr(self, '_dialogue_journal', None) is not None:
-                owner.journal_private = bool(profile_hints)
-                if not owner.journal_private:
-                    def remember_text(text):
-                        if current():
-                            owner.journal_text = text
-                    service.validated_text_observer = remember_text
+                owner.journal_source = 'generated'
+                def remember_text(text):
+                    if current():
+                        owner.journal_text = text
+                service.validated_text_observer = remember_text
             coroutine = service.render(theme,band,brief.get('content_constraints',()),token,current,
                                        custom_topic=effective_topic,session_context=session_context,
                                        profile_hints=profile_hints)
@@ -802,9 +808,11 @@ class PersonalStoryMixin:
             duration_ms=max(1,(180000 if owner.streaming and not owner.complete else duration_ms)-offset_ms))
         journal = getattr(self, '_journal_audio_plan', None)
         if callable(journal):
-            journal(sid, STORY_ID, getattr(owner, 'journal_text', None),
-                    'authored' if owner.streaming else 'generated',
-                    private=bool(getattr(owner, 'journal_private', False)))
+            journal_handle = journal(sid, STORY_ID, getattr(owner, 'journal_text', None) if not offset_ms else None,
+                    getattr(owner, 'journal_source', 'generated'),
+                    label='Продолжение сказки с сохранённой позиции' if offset_ms else None)
+            if journal_handle is not None:
+                owner.journal_handle = journal_handle
         effect.update(playback_id=handle.playback_id,generation=handle.generation,session_id=sid)
         owner.checkpoint_ms=None
         if checkpoint and offset_ms==duration_ms and (not owner.streaming or owner.complete):

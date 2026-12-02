@@ -66,6 +66,107 @@ def outputs(events):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["session", "file"])
+@pytest.mark.parametrize("named", [False, True])
+async def test_same_ordinary_reply_is_visible_for_guest_and_named_profile_in_both_modes(tmp_path, mode, named, caplog):
+    h = Harness(tmp_path / "journal", mode)
+    reply = "Синтетический ответ о деревьях."
+    if named:
+        state = h.app.canonical_runtime.sessions[h.sid]
+        state.profile_status, state.profile_ref, state.display_name = "identified", "synthetic-profile", "Синтетик"
+        h.app._canonical_profiles[h.sid] = {"display_name": "Синтетик", "profile_ref": "synthetic-profile",
+            "card_doctor_names": ["PRIVATE_DOCTOR_CANARY"], "diagnosis": "PRIVATE_DIAGNOSIS_CANARY",
+            "schedule_ref": "PRIVATE_SCHEDULE_CANARY"}
+    caplog.set_level(logging.INFO)
+    try:
+        await h.turn()
+        events = await h.events()
+        assert outputs(events) == [reply]
+        assert {e["state"] for e in events if e["kind"] == "playback"} == {"dispatch_started", "completed"}
+        assert not any("Личная реплика" in e.get("label", "") for e in events)
+        if mode == "file":
+            assert logs(h.root)[0][0] == events
+        else:
+            assert not h.root.exists() and not h.app._journal_jobs
+        context = repr(h.app.bounded_s2s.llm.calls)
+        assert all(canary not in context + repr(events) for canary in
+            ("PRIVATE_DOCTOR_CANARY", "PRIVATE_DIAGNOSIS_CANARY", "PRIVATE_SCHEDULE_CANARY"))
+        assert reply not in caplog.text + repr(h.app.publisher.events) + repr(h.app.audio_runtime_diagnostics)
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("named", [False, True])
+async def test_info_log_level_does_not_enable_journal_and_off_snapshot_stays_empty(tmp_path, named, monkeypatch, caplog):
+    h = Harness(tmp_path / "absent", "off")
+    if named:
+        h.app.canonical_runtime.sessions[h.sid].display_name = "Синтетик"
+    def forbidden(*args, **kwargs):
+        raise AssertionError("OFF journal work")
+    monkeypatch.setattr(h.app, "_journal_io", forbidden)
+    caplog.set_level(logging.INFO)
+    try:
+        await h.turn()
+        assert h.app._journal_snapshot(h.sid) == {"mode": "off", "events": [], "error": None,
+                                                  "unsaved": False, "visit_id": None}
+        assert h.app._dialogue_journal is None and not h.app._journal_visits and not h.app._journal_jobs
+        assert not h.root.exists() and "Синтетический ответ о деревьях." not in caplog.text
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["session", "file"])
+async def test_real_card_doctor_route_keeps_medical_values_private_then_allows_named_ordinary_reply(tmp_path, mode, caplog):
+    from dataclasses import replace
+    from test_profile_onboarding import Harness as ProfileHarness
+    from test_card_doctors_profile import doctor_card, NAME
+    h = ProfileHarness(doctor_card())
+    h.app._init_session_journal(replace(h.app.settings, session_journal_mode=mode, dialogue_journal_dir=str(tmp_path / "journal")))
+    reply = "Синтетический ответ о деревьях."
+    model = Model('<say>' + reply + '</say>')
+    h.app.bounded_s2s.llm = model
+    spoken = []
+    synthesize = h.app.bounded_s2s.tts.delegate.synthesize
+    async def observe_render(text, *args):
+        spoken.append(text)
+        return await synthesize(text, *args)
+    h.app.bounded_s2s.tts.delegate.synthesize = observe_render
+    caplog.set_level(logging.INFO)
+    try:
+        await h.ready()
+        h.state.mode, h.state.handset = "bear_dialogue", "up"
+        sid = h.boundary.session_id
+        h.sequence += 1
+        await h.app.receive_async(Event("SpeechReceived", sid, h.sequence, 1., "test", {},
+            f"clinical:{h.sequence}", h.clock[0]), "Кто мой врач?")
+        assert h.state.active_audio_id == "TYPED_CARD_DOCTORS" and NAME in spoken[-1]
+        assert h.app._journal_private_output(sid) is True and not model.calls
+        await asyncio.gather(*(asyncio.shield(task) for task in tuple(h.app._journal_jobs)))
+        clinical = h.app._journal_snapshot(sid)["events"]
+        assert NAME not in repr(clinical) and any("Личная" in e.get("label", "") for e in clinical)
+        await h.complete()
+        assert h.app._journal_private_output(sid) is False and h.state.display_name
+        facts = h.app._approved_information_facts(sid)["card_doctors"]
+        assert facts["private_values"] == "withheld" and not {"text", "question", "source"} & facts.keys()
+        assert NAME not in h.app._canonical_audio_context(sid).system_prompt
+        h.sequence += 1
+        await h.app.receive_async(Event("SpeechReceived", sid, h.sequence, 1., "test", {},
+            f"ordinary:{h.sequence}", h.clock[0]), "Поговорим про облака")
+        await asyncio.gather(*(asyncio.shield(task) for task in tuple(h.app._journal_jobs)))
+        events = h.app._journal_snapshot(sid)["events"]
+        assert reply in outputs(events)
+        assert NAME not in repr(events) + repr(model.calls) + repr(h.app.publisher.events) + caplog.text
+        if mode == "file":
+            assert logs(tmp_path / "journal")[0][0] == events
+        else:
+            assert not (tmp_path / "journal").exists()
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["session", "file"])
 async def test_detailed_events_record_input_decision_and_validated_chunk_phases(mode, tmp_path):
     h = Harness(tmp_path / "journal", mode)
     try:

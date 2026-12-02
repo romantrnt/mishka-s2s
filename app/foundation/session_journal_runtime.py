@@ -299,8 +299,15 @@ class SessionJournalMixin:
         return self._journal_audio_plan(session_id, response_id, text, "recorded", label=label)
 
     def _journal_private_output(self, sid):
+        """Use current clinical output provenance, never name/profile visit taint."""
         state = self.canonical_runtime.sessions.get(sid)
-        return bool(state and (state.profile_ref or state.display_name or state.pending_name))
+        owner = self._active_audio.get(sid) or {}
+        if (state is None or owner.get("content_id") != state.active_audio_id
+                or owner.get("playback_lease") != state.playback_lease
+                or owner.get("generation") != self._session_epochs.get(sid, 0)):
+            return False
+        return state.active_audio_id == "TYPED_CARD_DOCTORS" or (
+            state.active_audio_id == "TYPED_SCHEDULE" and owner.get("_schedule_public") is not True)
 
     def _journal_output_observer(self, sid, visit, current):
         if self._dialogue_journal is None or visit is None:
@@ -335,7 +342,6 @@ class SessionJournalMixin:
         visit = visit or self._journal_visits.get(session_id)
         if visit is None or visit["closed"]:
             return None
-        private = private or response_id in {"PERSONAL_WELCOME", "NAME_CONFIRMATION", "NAME_ANSWER", "AGE_ACCEPTED"}
         if response_id == "INITIATIVE_OFFER":
             private = private or self._journal_private_output(session_id)
         handle = {"session_id": session_id, "visit": visit, "response_id": uuid.uuid4().hex, "states": set()}

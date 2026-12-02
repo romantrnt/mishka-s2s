@@ -711,10 +711,12 @@ class _HeadlessTurnTakingPlaybackController(SoundDevicePlaybackController):
         self._output_started = output_started
         self._output_finished = output_finished
 
-    async def _play_guarded(self, audio, owner_current=None, *, start_position_samples=None, on_started=None):
+    async def _play_guarded(self, audio, owner_current=None, *, start_position_samples=None, on_started=None, _recorded=False):
         owner = self._output_started(audio.session_id)
         try:
             options = {"start_position_samples": start_position_samples}
+            if _recorded:
+                options["_recorded"] = True
             if on_started is not None:
                 options["on_started"] = on_started
             return await super()._play_guarded(audio, owner_current, **options)
@@ -2324,7 +2326,9 @@ class HardwareIntegrationStand:
                 recorder("audio_playback_started", session_id=session_id, response_id=response_id,
                          content_id=response_id, asset_ref=str(path), playback_id=f"{session_id}:{response_id}:{token}")
             audio = AudioChunk(samples[start_sample:], rate, int(token), session_id)
-            guarded_play = getattr(self.playback, "play_owned_pcm", None)
+            guarded_play = getattr(self.playback, "play_recorded_pcm", None)
+            if not callable(guarded_play):
+                guarded_play = getattr(self.playback, "play_owned_pcm", None)
             from .s2s import PCMPlaybackResult
             result = None
             if callable(guarded_play):
