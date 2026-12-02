@@ -67,6 +67,80 @@ def current_menu_page(application, session_id, text):
     return page
 
 
+def _file_identity(path):
+    """Invalidation evidence only: this never authorizes an asset's contents."""
+    def fields(stat):
+        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns,
+                stat.st_ctime_ns, stat.st_mode)
+    try:
+        return str(path), fields(path.lstat()), fields(path.stat())
+    except OSError:
+        return str(path), None
+
+
+def _fixed_menu_source(application):
+    runtime = application.canonical_runtime
+    stories = runtime.stories
+    root = Path(stories.root)
+    files = tuple(_file_identity(root / item[field])
+        for item in stories.stories.values() if isinstance(item, dict)
+        for field in ('audio_file', 'exact_text_file') if isinstance(item.get(field), str))
+    return (stories, stories.get_verified, runtime._menu_page,
+            str(root), _file_identity(Path(stories.path)),
+            json.dumps([stories.document, stories.stories], sort_keys=True, ensure_ascii=False), files)
+
+
+class MenuPageReceipt:
+    """One fully verified page, with cheap fixed-story stream invalidation.
+
+    A changed source revokes this receipt permanently. Its single full recheck
+    cannot authorize the old PCM; a new request must validate its own page.
+    """
+    def __init__(self, application, session_id, text, page, state, source):
+        self.application, self.session_id, self.text = application, session_id, text
+        self.page, self.state, self.source = page, state, source
+        self.scope = self._scope(state)
+        self.descriptor = page.as_dict()
+        self.revoked = False
+
+    @staticmethod
+    def _scope(state):
+        return (state.mode, state.age_band, state.handset,
+                state.scene_menu_pages.get(state.mode, 0), state.scene_menu_generation)
+
+    def current(self):
+        if self.revoked:
+            return False
+        if self.source is None:
+            return current_menu_page(self.application, self.session_id, self.text) == self.page
+        state = self.application.canonical_runtime.sessions.get(self.session_id)
+        if (state is not self.state or self._scope(state) != self.scope
+                or state.scene_menu_descriptor != self.descriptor):
+            self.revoked = True
+            return False
+        try:
+            if _fixed_menu_source(self.application) == self.source:
+                return True
+            self.revoked = True
+            current_menu_page(self.application, self.session_id, self.text)
+        except (OSError, TypeError, ValueError, AttributeError):
+            self.revoked = True
+        return False
+
+
+def bind_menu_page(application, session_id, text):
+    """Full hash verification at admission, never a stat-only catalogue cache."""
+    state = application.canonical_runtime.sessions.get(session_id)
+    try:
+        source = _fixed_menu_source(application) if state and state.mode == 'fixed_story_menu' else None
+        page = current_menu_page(application, session_id, text)
+        if page is None or (source is not None and _fixed_menu_source(application) != source):
+            return None
+        return MenuPageReceipt(application, session_id, text, page, state, source)
+    except (OSError, TypeError, ValueError, AttributeError):
+        return None
+
+
 def current_section_cue(application, session_id, content_id, text, playback_lease):
     state = application.canonical_runtime.sessions.get(session_id)
     return bool(state is not None and state.interaction_open

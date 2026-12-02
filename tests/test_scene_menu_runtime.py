@@ -134,10 +134,23 @@ async def test_repeat_yes_reads_once_and_does_not_ask_again():
 async def test_onhook_menu_is_silent_until_lift():
     h=Harness();h.state.handset='down';h.state.mode='fixed_story_menu'
     try:
+        h.app.canonical_runtime._prepare_scene_menu(h.state,[], 'test_current_chooser')
         await h.release(2)
         assert not h.played and h.state.scene_menu_seen==[]
+        page=dict(h.state.scene_menu_descriptor)
+        generation=h.state.scene_menu_generation
         await h.send('HandsetLifted')
-        assert h.played and h.state.scene_menu_phase=='narrating'
+        assert h.state.mode=='fixed_story_menu' and h.state.handset=='up'
+        assert h.state.scene_menu_descriptor==page and h.state.scene_menu_generation==generation
+        assert h.state.scene_menu_phase=='orienting'
+        assert [handle.response_id for handle in h.played]==['SECTION_FIXED_STORY']
+        assert h.render.texts==[SECTION_TEXTS['SECTION_FIXED_STORY']]
+        await h.complete()
+        assert h.state.scene_menu_phase=='ready' and h.state.active_audio_id is None
+        await h.narrate()
+        assert h.state.scene_menu_phase=='narrating'
+        assert h.played[-1].response_id=='MENU_FIXED_STORY'
+        assert h.render.texts[-1]==page['spoken_text']
     finally:await h.close()
 
 

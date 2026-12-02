@@ -75,7 +75,7 @@ class SceneMenuMixin:
         action = page.action_for(button)
         return action[1] if action and action[0] == 'select' else None
 
-    def _prepare_scene_menu(self, state, effects, reason):
+    def _prepare_scene_menu(self, state, effects, reason, *, listing_requested=False):
         if (state.scene_menu_active in SCENE_AUDIO and
                 (state.mode != state.scene_menu_active or reason in {
                     'typed_info_requested', 'schedule_requires_profile', 'typed_information_unavailable'})):
@@ -150,7 +150,8 @@ class SceneMenuMixin:
                     'game_prompt', 'dialogue_prompt'} for e in effects)
                 and (entering or changed or reason in {'voice_open_activity','typed_menu_after_handset','scene_menu_page','scene_menu_refresh','personal_story_failure_finished','panel_audio_enabled','panel_handset_lifted'})):
             narrate = (
-                (entering and state.mode not in state.scene_menu_seen)
+                listing_requested
+                or (entering and state.mode not in state.scene_menu_seen and reason != 'voice_open_activity')
                 or (changed and reason not in {'panel_handset_lifted', 'voice_open_activity', 'typed_menu_after_handset'})
                 or reason in {'scene_menu_page', 'scene_menu_refresh'}
             )

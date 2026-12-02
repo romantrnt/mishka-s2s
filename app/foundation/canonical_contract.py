@@ -2286,7 +2286,8 @@ class CanonicalRuntime(SceneMenuMixin):
                 "guards": {"expected_state_version": state.state_version}, "reset_session": False}
 
     def _decision(self, state: CanonicalState, effects: list[dict[str, Any]], reason: str, *,
-                  reset_session: bool = False, clear_audio: bool = False) -> dict[str, Any]:
+                  reset_session: bool = False, clear_audio: bool = False,
+                  _scene_menu_listing: bool = False) -> dict[str, Any]:
         if (self.exhibition_mode and state.mode in {"exhibition_name_question", "exhibition_name_capture"}
                 and state.safety_severity == "none"):
             state.expected_inputs = [*(f"button_{b}" for b in range(1, 8)),
@@ -2375,7 +2376,7 @@ class CanonicalRuntime(SceneMenuMixin):
             state.pending_story_theme = None
         if state.mode != "schedule_weather":
             state.pending_tool = None
-        effects = self._prepare_scene_menu(state, effects, reason)
+        effects = self._prepare_scene_menu(state, effects, reason, listing_requested=_scene_menu_listing)
         if not state.audio_open:
             effects = [effect for effect in effects if effect.get("type") != "capture_open"]
             state.expected_inputs = [item for item in state.expected_inputs if item != "speech"]
@@ -3245,7 +3246,8 @@ class CanonicalRuntime(SceneMenuMixin):
                     state.mode = {'games': 'game_menu', 'stories': 'fixed_story_menu',
                                   'new_stories': 'personal_story_theme'}[target]
                     state.state_version += 1
-                    return self._decision(state, [{'type':'audio_stop'}, {'type':'capture_close'}], 'voice_open_activity', clear_audio=True)
+                    return self._decision(state, [{'type':'audio_stop'}, {'type':'capture_close'}], 'voice_open_activity',
+                        clear_audio=True, _scene_menu_listing=event.payload.get('listing_requested') is True)
                 if action == 'play_story':
                     state.activity_return_mode = 'bear_dialogue'
                     return self._start_fixed_story(state, target)

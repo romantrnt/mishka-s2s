@@ -3856,9 +3856,11 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                     if notice_code == "riddles_unavailable":
                                         turn_context._pending_activity_notice = {"receipt": receipt, "action": request,
                                             "state": state_owner, "epoch": self._session_epochs.get(event.session_id, 0)}
+                                    from .voice_controls import menu_help_requested
                                     followup = await self._receive_canonical_event(self._internal_followup(event,
                                         'DialogueFallback', 'bounded_catalogue', {'reason':'catalogue_request',
-                                            'action':action, 'target':target, 'notice_code':notice_code}, 'catalogue-request'),
+                                            'action':action, 'target':target, 'notice_code':notice_code,
+                                            'listing_requested':action == 'open_catalog' and menu_help_requested(transient_text)}, 'catalogue-request'),
                                         dialogue_fallback_authorized=True,
                                         _weather_scope=weather_scope if action == 'request_information' and target == 'weather' else None,
                                         _weather_query=transient_text if action == 'request_information' and target == 'weather' else None,

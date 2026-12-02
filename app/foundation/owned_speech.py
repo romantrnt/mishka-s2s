@@ -50,7 +50,7 @@ class OwnedSpeechMixin:
     async def _stream_menu_audio(self, session_id, text, effect, token, current):
         """None means unsupported; False forbids replay, True means queued."""
         from .experimental_voice import ExperimentalTTSProvider
-        from .public_menu_audio import PublicMenuAudioCache, current_menu_page, providers
+        from .public_menu_audio import PublicMenuAudioCache, bind_menu_page, menu_validation_text, providers
         from .s2s import AudioChunk, PassthroughVoiceProvider
         engine = self.bounded_s2s
         public_intro = (effect.get('content_id') == 'DIALOGUE_INTRO'
@@ -77,7 +77,7 @@ class OwnedSpeechMixin:
         lifetime = min(60., float(getattr(self.settings, 'playback_timeout_s', 60.)))
         queue, changed = asyncio.Queue(maxsize=2), asyncio.Event()
         status = {'aborted': False, 'complete': False, 'cached': None}
-        page = key = cache = None
+        page = receipt = key = cache = None
         normalizer, validator = engine.normalizer, engine.response_validator
 
         def live():
@@ -86,7 +86,7 @@ class OwnedSpeechMixin:
                 and self.bounded_s2s is engine and engine.normalizer is normalizer
                 and engine.response_validator is validator
                 and all(a is b for a, b in zip(providers(self), (tts, voice)))
-                and (page is None or current_menu_page(self, session_id, text) == page)
+                and (receipt is None or receipt.current())
                 and (cache is None or cache.key(self, page, text) == key))
 
         def abort():
@@ -96,7 +96,7 @@ class OwnedSpeechMixin:
                 producer.cancel()
 
         async def generate():
-            nonlocal page, key, cache, generation_budget
+            nonlocal page, receipt, key, cache, generation_budget
             iterator = None
             # Provider generation excludes queue backpressure and real-time playback.
             async def bounded(awaitable):
@@ -116,10 +116,13 @@ class OwnedSpeechMixin:
                     # This one authored literal has no session facts or catalogue data.
                     validation_text = text
                 else:
-                    page = current_menu_page(self, session_id, text)
-                    if page is None or MENU_PCM_MODES[effect['content_id']] != page.scene:
+                    receipt = bind_menu_page(self, session_id, text)
+                    if receipt is None:
                         return
-                    validation_text = await bounded(self._menu_validation_text(session_id, text))
+                    page = receipt.page
+                    if MENU_PCM_MODES[effect['content_id']] != page.scene:
+                        return
+                    validation_text = await bounded(menu_validation_text(self, page, text))
                 if validation_text is None or not live():
                     return
                 validation = await bounded(validator.validate_trusted(validation_text))
