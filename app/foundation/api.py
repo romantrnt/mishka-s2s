@@ -142,20 +142,25 @@ def _build_s2s(settings: Settings, root: Path, playback_override: PlaybackContro
     generated_gain = None
     if settings.tts_provider == "shtorm_ru":
         identity = tts.configuration_readiness()
-        # An uncalibrated recipe must not inherit either C21 gain or RMS fallback.
-        if identity.get("conditioning_mode") == "continuation_only":
-            raise RuntimeError("conditioning_recipe_calibration_required")
-    if settings.tts_provider == "shtorm_ru" and settings.voice_conversion in {"off", "disabled"}:
+        recipes = {
+            "combined": "547b2ca1f4ad57c7407448918a4270fa9fbd99bed7e2dfbd9a4223761366a5f9",
+            "continuation_only": "8770ad9ba44dc4e5538acbae7a5c23405558bdb74ea86b1eb91375e2437b0847",
+        }
         c21 = {
             "model_sha256": "5c61cb1e9090a852c0f282a6bdd1be31f0c79ad94849f6376f8e6ea312f8d3b1",
             "adapter_sha256": "1dd0515481e8ce75c1c4587bf0dd28935090669878556d1e354f9f0c080021db",
             "reference_sha256": "e643e4de97ee1f01160505b97760ae53b604098cda18f422cd04f9c16ffdff2c",
-            "conditioning_mode": "combined",
-            "recipe_sha256": "547b2ca1f4ad57c7407448918a4270fa9fbd99bed7e2dfbd9a4223761366a5f9",
         }
-        if (identity.get("configuration_ready") is True
+        mode, recipe = identity.get("conditioning_mode"), identity.get("recipe_sha256")
+        approved = (identity.get("configuration_ready") is True
                 and identity.get("provider") == identity.get("requested_route") == "shtorm_ru"
-                and all(identity.get(key) == value for key, value in c21.items())):
+                and settings.voice_conversion in {"off", "disabled"}
+                and type(mode) is str and mode in recipes and recipe == recipes[mode]
+                and all(identity.get(key) == value for key, value in c21.items()))
+        # Never normalize an unknown continuation recipe or a mislabeled accepted one.
+        if (mode == "continuation_only" or recipe == recipes["continuation_only"]) and not approved:
+            raise RuntimeError("conditioning_recipe_calibration_required")
+        if approved:
             generated_gain = SoundDevicePlaybackController.C21_GENERATED_GAIN
     configure_gain = getattr(playback, "configure_generated_gain", None)
     if callable(configure_gain):

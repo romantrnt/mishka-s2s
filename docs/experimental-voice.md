@@ -302,13 +302,24 @@ A complete sample write does not prove gap-free playback or listening approval.
 ## Shtorm conditioning identity
 
 The private `routes.shtorm_ru` manifest may explicitly set
-`"conditioning_mode": "continuation_only"` for isolated diagnosis. Omitting it
+`"conditioning_mode": "continuation_only"` for the verified continuation path. Omitting it
 preserves the existing paired reference+prompt behavior. Continuation requires
 the verified prompt WAV and transcript; it retains the existing reference-only
 path for prepared requests with fewer than eight alphanumeric characters.
-Other routes reject this setting. The application rejects an uncalibrated
-continuation recipe with `conditioning_recipe_calibration_required`; selecting
-this diagnostic mode is not a production activation procedure.
+Other routes reject this setting. The application rejects unknown or malformed
+continuation identities with `conditioning_recipe_calibration_required`, including
+voice conversion being enabled; it never falls back to RMS normalization for them.
+
+On 2026-12-03 Roman approved the connected full-menu and story listening samples
+for continuation recipe
+`8770ad9ba44dc4e5538acbae7a5c23405558bdb74ea86b1eb91375e2437b0847`
+with the same C21 model, adapter and reference pins listed above and the same
+constant float32 −4.5 dB coefficient. The gain allowlist requires this exact recipe,
+its `continuation_only` label, all three artifact pins, configuration readiness,
+matching `shtorm_ru` routes and voice conversion off. The legacy combined recipe
+remains accepted unchanged. Listening approval of these samples does not establish
+physical-phone playback, every utterance, or new-worker PCM parity; deployment and
+native parity are checked separately.
 
 `recipe_sha256` binds model/source identities, prompt WAV/transcript hashes,
 conditioning mode and fixed inference/short-request policies. It contains no

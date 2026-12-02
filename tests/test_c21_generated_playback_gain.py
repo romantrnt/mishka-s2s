@@ -181,3 +181,43 @@ async def test_recorded_asset_dispatch_uses_explicit_bypass_or_legacy_backend(tm
         await stand._play_asset_audio(handle.session_id, response_id, str(path), handle.token, handle=handle)
         assert calls == ['legacy' if legacy else 'recorded']
     finally: await stand.aclose()
+
+
+@pytest.mark.parametrize('change', [None, 'model_sha256', 'adapter_sha256', 'reference_sha256',
+    'recipe_sha256', 'conditioning_mode', 'configuration_ready', 'provider', 'requested_route',
+    'missing_recipe', 'missing_mode', 'malformed_recipe', 'malformed_mode', 'truthy_ready', 'conversion'])
+@pytest.mark.parametrize('override', [False, True])
+def test_approved_continuation_uses_exact_gain_and_bad_identity_never_normalizes(monkeypatch, change, override):
+    from app.foundation import experimental_voice
+    monkeypatch.delenv('MISHKA_VOICE_CONVERSION', raising=False)
+    monkeypatch.setitem(sys.modules, 'torch', SimpleNamespace())
+    identity = dict(C21, conditioning_mode='continuation_only',
+        recipe_sha256='8770ad9ba44dc4e5538acbae7a5c23405558bdb74ea86b1eb91375e2437b0847')
+    if change == 'configuration_ready':
+        identity[change] = False
+    elif change == 'malformed_recipe':
+        identity['recipe_sha256'] = ['untrusted']
+    elif change == 'malformed_mode':
+        identity['conditioning_mode'] = ['untrusted']
+    elif change == 'truthy_ready':
+        identity['configuration_ready'] = 1
+    elif change == 'missing_recipe':
+        identity.pop('recipe_sha256')
+    elif change == 'missing_mode':
+        identity.pop('conditioning_mode')
+    elif change and change != 'conversion':
+        identity[change] = 'different'
+    monkeypatch.setattr(experimental_voice, 'create_experimental_tts_provider',
+                        lambda *args: SimpleNamespace(configuration_readiness=lambda: identity))
+    settings = Settings(profile='production_qwen_rvc', llm_provider='ollama', validation_provider='ollama',
+        tts_provider='shtorm_ru', voice_conversion='rvc_v2' if change == 'conversion' else 'off')
+    playback = (_HeadlessTurnTakingPlaybackController(None, lambda sid: None, lambda owner: None)
+                if override else None)
+    if change is not None:
+        with pytest.raises(RuntimeError, match='conditioning_recipe_calibration_required'):
+            api._build_s2s(settings, Path('.'), playback_override=playback)
+    else:
+        engine, _, _ = api._build_s2s(settings, Path('.'), playback_override=playback)
+        assert engine.playback.generated_gain == GAIN
+        if override:
+            assert engine.playback is playback
