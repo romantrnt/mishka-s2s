@@ -852,6 +852,8 @@ class HardwareIntegrationStand:
         # Serialize only the short PCM ingress/VAD section per session. The
         # expensive recognition and response work is detached afterwards.
         self._audio_ingress_locks: dict[str, asyncio.Lock] = {}
+        self._audio_collection_leases: dict[str, dict[str, Any]] = {}
+        self._audio_collection_epochs: dict[str, int] = {}
         self.raw_frames: deque[dict[str,Any]]=deque(maxlen=500); self.commands: deque[dict[str,Any]]=deque(maxlen=300)
         self.operator = OperatorMonitor()
         self.results: deque[dict[str,Any]]=deque(maxlen=200)
@@ -1224,7 +1226,33 @@ class HardwareIntegrationStand:
         if catalogue_scope is not None:
             import copy
             phase_current.catalogue_descriptor = copy.deepcopy(state.scene_menu_descriptor)
-        return sid, phase_current
+        return sid, self._audio_capture_guard(sid, phase_current)
+
+    def _audio_capture_guard(self, sid, original, *, collection=None):
+        epochs = self.__dict__.setdefault('_audio_collection_epochs', {})
+        leases = self.__dict__.setdefault('_audio_collection_leases', {})
+        epoch = epochs.get(sid, 0)
+        admitted = collection is not None or sid not in leases
+        def current():
+            return original() and (collection is not None or (admitted and epochs.get(sid, 0) == epoch))
+        current.lifecycle_current = getattr(original, 'lifecycle_current', original)
+        current.initiative_scope = getattr(original, 'initiative_scope', None)
+        for name in ('accept_interruption', 'release_interruption', 'catalogue_descriptor'):
+            if hasattr(original, name):
+                setattr(current, name, getattr(original, name))
+        current.collection_epoch = epoch
+        current.collection_owner = collection
+        return current
+
+    def _release_audio_collection(self, sid, owned, *, abort=False):
+        leases = self.__dict__.setdefault('_audio_collection_leases', {})
+        if owned is None or leases.get(sid) is not owned:
+            return
+        leases.pop(sid, None)
+        pipeline = getattr(getattr(self, 'application', None), 's2s_audio', None)
+        ingress = getattr(pipeline, 'ingress', {}).get(sid)
+        if abort and ingress is not None and ingress is owned['ingress']:
+            ingress.reset()
 
     def _enqueue_headless_audio_frame(self, values: Any, owner=None) -> None:
         queue = self._headless_audio_queue
@@ -3040,6 +3068,9 @@ class HardwareIntegrationStand:
                 if hasattr(prior_guard, "accept_interruption"):
                     _ingress_guard.accept_interruption = prior_guard.accept_interruption
                     _ingress_guard.release_interruption = prior_guard.release_interruption
+                for name in ('collection_epoch', 'collection_owner'):
+                    if hasattr(prior_guard, name):
+                        setattr(_ingress_guard, name, getattr(prior_guard, name))
                 lifecycle_guard = getattr(prior_guard, "lifecycle_current", prior_guard)
                 _ingress_guard.lifecycle_current = lambda: (remote.epoch == remote_epoch and remote.connected
                     and (lifecycle_guard is None or lifecycle_guard()))
@@ -3207,12 +3238,36 @@ class HardwareIntegrationStand:
         samples=struct.unpack("<"+"f"*(len(raw)//4),raw)
         if not all(math.isfinite(value) and -1.0<=value<=1.0 for value in samples): raise ValueError("audio samples must be finite -1..1")
         lock = self._audio_ingress_locks.setdefault(sid, asyncio.Lock())
-        async with lock:
-            return await self.application.receive_audio_async(sid,tuple(samples),frame.sequence,wait_for_turn=wait_for_turn, _ingress_guard=_ingress_guard)
+        await lock.acquire()
+        held = True
+        collection = getattr(_ingress_guard, 'collection_owner', None)
+        def release_frame():
+            nonlocal held
+            if held:
+                held = False
+                lock.release()
+        def on_ingress_end():
+            self._release_audio_collection(sid, collection)
+            release_frame()
+        try:
+            if not _ingress_guard():
+                return {'reason': 'stale_session_generation', 'outputs': []}
+            active = self._audio_collection_leases.get(sid)
+            if active is not None and active is not collection:
+                return {'reason': 'audio_capture_busy', 'outputs': [], 'pending': False}
+            if collection is not None and collection['task'] is not asyncio.current_task():
+                return {'reason': 'stale_session_generation', 'outputs': []}
+            return await self.application.receive_audio_async(sid,tuple(samples),frame.sequence,
+                wait_for_turn=wait_for_turn, _ingress_guard=_ingress_guard, _on_ingress_end=on_ingress_end)
+        finally:
+            release_frame()
 
-    async def inject_pcm(self, samples: tuple[float,...], sample_rate: int, session_id: str | None = None, flush_silence: bool = True, *, wait_for_turn: bool = True, _ingress_guard=None):
+    async def inject_pcm(self, samples: tuple[float,...], sample_rate: int, session_id: str | None = None, flush_silence: bool = True, *, wait_for_turn: bool = True, _ingress_guard=None, _finished_upload: bool | None = None):
         sid = session_id or self.active_session_id
         _ingress_guard = _ingress_guard or self._audio_owner_guard(sid)
+        finished = flush_silence if _finished_upload is None else _finished_upload
+        if not finished and not hasattr(_ingress_guard, 'collection_epoch'):
+            _ingress_guard = self._audio_capture_guard(sid, _ingress_guard)
         if sample_rate not in AUDIO_SAMPLE_RATES:
             raise AudioInputError("unsupported_format", "sample rate is not supported")
         if not samples:
@@ -3232,47 +3287,45 @@ class HardwareIntegrationStand:
         if sample_rate!=16000:
             samples=await self._offload_audio(resample, tuple(float(value) for value in values), sample_rate, 16000)
             sample_rate=16000
-        result=None
-        turn_completed=False
-        attention_result = None
-        for offset in range(0,len(samples),512):
-            if attention_result is not None and attention_owner() != admitted_attention_owner:
-                return {"reason": "stale_session_generation", "outputs": []}
-            chunk=samples[offset:offset+512]; raw=struct.pack("<"+"f"*len(chunk),*chunk)
-            result=await self.inject("audio_pcm",{"encoding":"f32le","sample_rate":sample_rate,"channels":1,
-                                     "data_b64":base64.b64encode(raw).decode()},sid,wait_for_audio=wait_for_turn, _ingress_guard=_ingress_guard)
-            if not _ingress_guard():
-                return {"reason": "stale_session_generation", "outputs": []}
-            if (isinstance(result, dict) and result.get('reason') == 'voice_attention_ignored'
-                    and result.get('audio_status') == 'speech_end' and not result.get('pending')):
-                if admitted_attention_owner is None or attention_owner() != admitted_attention_owner:
-                    return {"reason": "stale_session_generation", "outputs": []}
-                attention_result = result
-                continue
-            if attention_result is not None and (not isinstance(result, dict) or result.get('pending')
-                    or result.get('reason') not in {'collecting', 'too_short'}):
-                turn_completed = True
-                break
-            # A completed turn changes the scenario node. Stop feeding the
-            # remainder of the same upload so it cannot be mistaken for a new
-            # turn or overwrite the useful result with a stale tail frame.
-            if isinstance(result,dict) and (result.get("audio_status") == "speech_end"
-                    or result.get("reason") in {"bounded_s2s_audio", "quick_reply_audio", "audio_retry"}):
-                turn_completed=True
-                break
-        if flush_silence and not turn_completed:
-            silence=tuple(0.0 for _ in range(320))
-            config=getattr(getattr(getattr(self,"application",None),"s2s_audio",None),"config",None)
-            silence_ms=min(1200,max(200,getattr(config,"vad_silence_ms",250)))
-            # A mixed residual window and frame rounding cannot consume the
-            # configured all-silent VAD hangover of this finished upload.
-            flush_samples=math.ceil(silence_ms*16)+2*512
-            for _ in range(math.ceil(flush_samples/len(silence))):
+        collection = None
+        original_guard = _ingress_guard
+        leases = self.__dict__.setdefault('_audio_collection_leases', {})
+        epochs = self.__dict__.setdefault('_audio_collection_epochs', {})
+        locks = self.__dict__.setdefault('_audio_ingress_locks', {})
+        repository = getattr(getattr(self, 'application', None), 'sessions', None)
+        collect_file = finished and (repository is None or repository.get(sid) is not None)
+        async def feed(chunk):
+            nonlocal collection, _ingress_guard
+            if collect_file and (collection is None or leases.get(sid) is not collection):
+                async with locks.setdefault(sid, asyncio.Lock()):
+                    if not original_guard():
+                        return {'reason': 'stale_session_generation', 'outputs': []}
+                    from .s2s import AudioIngressPipeline, LocalS2SPipeline
+                    pipeline = getattr(getattr(self, 'application', None), 's2s_audio', None)
+                    ingress = (pipeline.ingress.setdefault(sid, AudioIngressPipeline(pipeline.vad, pipeline.config))
+                               if isinstance(pipeline, LocalS2SPipeline) else None)
+                    if sid in leases or (ingress is not None and ingress.active):
+                        return {'reason': 'audio_capture_busy', 'outputs': [], 'pending': False}
+                    if ingress is not None:
+                        ingress.reset()
+                    collection = {'token': object(), 'task': asyncio.current_task(), 'ingress': ingress}
+                    leases[sid] = collection
+                    epochs[sid] = epochs.get(sid, 0) + 1
+                    _ingress_guard = self._audio_capture_guard(sid, original_guard, collection=collection)
+            raw=struct.pack("<"+"f"*len(chunk),*chunk)
+            return await self.inject("audio_pcm",{"encoding":"f32le","sample_rate":16000,"channels":1,
+                "data_b64":base64.b64encode(raw).decode()},sid,wait_for_audio=wait_for_turn, _ingress_guard=_ingress_guard)
+        try:
+            result=None
+            turn_completed=False
+            attention_result = None
+            for offset in range(0,len(samples),512):
                 if attention_result is not None and attention_owner() != admitted_attention_owner:
                     return {"reason": "stale_session_generation", "outputs": []}
-                raw=struct.pack("<"+"f"*len(silence),*silence)
-                result=await self.inject("audio_pcm",{"encoding":"f32le","sample_rate":16000,"channels":1,
-                                         "data_b64":base64.b64encode(raw).decode()},sid,wait_for_audio=wait_for_turn, _ingress_guard=_ingress_guard)
+                chunk=samples[offset:offset+512]
+                result=await feed(chunk)
+                if isinstance(result, dict) and result.get('reason') == 'audio_capture_busy':
+                    return result
                 if not _ingress_guard():
                     return {"reason": "stale_session_generation", "outputs": []}
                 if (isinstance(result, dict) and result.get('reason') == 'voice_attention_ignored'
@@ -3285,15 +3338,49 @@ class HardwareIntegrationStand:
                         or result.get('reason') not in {'collecting', 'too_short'}):
                     turn_completed = True
                     break
-                if isinstance(result,dict) and (result.get("audio_status") == "speech_end"
-                        or result.get("reason") in {"bounded_s2s_audio","quick_reply_audio","s2s_return", "audio_retry"}):
+                # A completed turn changes the scenario node. Stop feeding the
+                # remainder of the same upload so it cannot be mistaken for a new
+                # turn or overwrite the useful result with a stale tail frame.
+                if isinstance(result,dict) and (result.get('pending') or result.get("audio_status") == "speech_end"
+                        or result.get("reason") in {"bounded_s2s_audio", "quick_reply_audio", "audio_retry"}):
                     turn_completed=True
                     break
-        if wait_for_turn and isinstance(result, dict) and result.get("reason") == "audio_retry":
-            await self._publish_audio_completion(sid, result)
-        if attention_result is not None and not turn_completed and attention_owner() != admitted_attention_owner:
-            return {"reason": "stale_session_generation", "outputs": []}
-        return attention_result if attention_result is not None and not turn_completed else result
+            if flush_silence and not turn_completed:
+                silence=tuple(0.0 for _ in range(320))
+                config=getattr(getattr(getattr(self,"application",None),"s2s_audio",None),"config",None)
+                silence_ms=min(1200,max(200,getattr(config,"vad_silence_ms",250)))
+                # A mixed residual window and frame rounding cannot consume the
+                # configured all-silent VAD hangover of this finished upload.
+                flush_samples=math.ceil(silence_ms*16)+2*512
+                for _ in range(math.ceil(flush_samples/len(silence))):
+                    if attention_result is not None and attention_owner() != admitted_attention_owner:
+                        return {"reason": "stale_session_generation", "outputs": []}
+                    result=await feed(silence)
+                    if isinstance(result, dict) and result.get('reason') == 'audio_capture_busy':
+                        return result
+                    if not _ingress_guard():
+                        return {"reason": "stale_session_generation", "outputs": []}
+                    if (isinstance(result, dict) and result.get('reason') == 'voice_attention_ignored'
+                            and result.get('audio_status') == 'speech_end' and not result.get('pending')):
+                        if admitted_attention_owner is None or attention_owner() != admitted_attention_owner:
+                            return {"reason": "stale_session_generation", "outputs": []}
+                        attention_result = result
+                        continue
+                    if attention_result is not None and (not isinstance(result, dict) or result.get('pending')
+                            or result.get('reason') not in {'collecting', 'too_short'}):
+                        turn_completed = True
+                        break
+                    if isinstance(result,dict) and (result.get('pending') or result.get("audio_status") == "speech_end"
+                            or result.get("reason") in {"bounded_s2s_audio","quick_reply_audio","s2s_return", "audio_retry"}):
+                        turn_completed=True
+                        break
+            if wait_for_turn and isinstance(result, dict) and result.get("reason") == "audio_retry":
+                await self._publish_audio_completion(sid, result)
+            if attention_result is not None and not turn_completed and attention_owner() != admitted_attention_owner:
+                return {"reason": "stale_session_generation", "outputs": []}
+            return attention_result if attention_result is not None and not turn_completed else result
+        finally:
+            self._release_audio_collection(sid, collection, abort=True)
 
     def _collect_events(self):
         remote = getattr(self, "remote_devices", None)
@@ -4005,7 +4092,12 @@ class HardwareIntegrationStand:
                     or titles.get(item["id"]) != item["title"]):
                 return None
             safe.append({"slot": item["slot"], "title": item["title"]})
-        return {"scene": mode, "items": safe, "buttons": list(buttons)}
+        public = {"scene": mode, "items": safe, "buttons": list(buttons)}
+        if (mode == 'personal_story_theme' and type(page.get('page')) is int
+                and page['page'] in (0, 1) and type(page.get('page_count')) is int
+                and page['page_count'] == 2):
+            public.update(page=page['page'], page_count=2)
+        return public
 
     def panel_snapshot(self) -> dict[str, Any]:
         """Bounded/redacted state projection for WebPanel observers."""
@@ -4699,24 +4791,11 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
     async def text(payload:dict): return transport_response(await stand.inject("text",{"text":str(payload.get("text",""))},payload.get("session_id")))
     @api.post("/stand/raw")
     async def raw(payload:dict): return transport_response(await stand.inject_raw(str(payload.get("frame","")).encode()))
-    def _clear_stale_upload_preroll(session_id: str) -> None:
-        from .s2s import LocalS2SPipeline
-        s2s_audio = getattr(stand.application, "s2s_audio", None)
-        if not isinstance(s2s_audio, LocalS2SPipeline):
-            return
-        pipeline = s2s_audio.ingress.get(session_id)
-        if pipeline is None or pipeline.active:
-            return
-        prior_owner = getattr(pipeline, "_canonical_private_owner", None)
-        if prior_owner is not None and not prior_owner():
-            pipeline.reset()
-
     @api.post("/stand/audio/wav")
     async def audio_wav(request:Request,session_id:str="stand"):
         guard = stand._audio_owner_guard(session_id)
         raw = await read_bounded_audio_body(request, MAX_AUDIO_WAV_BYTES)
         samples,rate=await stand._offload_audio(decode_wav, raw)
-        _clear_stale_upload_preroll(session_id)
         return transport_response(await stand.inject_pcm(samples,rate,session_id, _ingress_guard=guard))
     @api.post("/stand/audio/pcm")
     async def audio_pcm(request:Request,session_id:str="stand",sample_rate:int=16000):
@@ -4725,7 +4804,6 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         if not raw or len(raw)%4: raise AudioInputError("invalid_format", "PCM body must be little-endian float32")
         if len(raw) > 4 * 16000 * MAX_AUDIO_SECONDS: raise AudioInputError("oversized_audio", "PCM exceeds 15 seconds")
         samples=struct.unpack("<"+"f"*(len(raw)//4),raw)
-        _clear_stale_upload_preroll(session_id)
         return transport_response(await stand.inject_pcm(tuple(samples),sample_rate,session_id, _ingress_guard=guard))
     @api.post("/stand/reset")
     async def reset_stand(payload:dict):
@@ -4850,11 +4928,13 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
                 capture_owners[sid] = owned
             def current():
                 return capture_current(sid, owned) and stand.hub.owner_binding_current(binding)
-            current.lifecycle_current = current
+            current.lifecycle_current = lambda: (stand._browser_capture_owners.get(sid) is owned
+                and stand.hub.owner_binding_current(binding)
+                and getattr(session_guard, 'lifecycle_current', session_guard)())
             current.initiative_scope = getattr(session_guard, "initiative_scope", None)
             if current():
                 return await stand.inject_pcm(samples, sample_rate, sid, flush_silence,
-                                              wait_for_turn=False, _ingress_guard=current)
+                                              wait_for_turn=False, _ingress_guard=current, _finished_upload=False)
 
         def forget_audio_task(task: asyncio.Task[Any]) -> None:
             audio_tasks.discard(task)
@@ -4932,13 +5012,13 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
                         if not all(math.isfinite(value) and -1.0<=value<=1.0 for value in samples):
                             raise ValueError("audio samples must be finite -1..1")
                         schedule_audio(browser_audio(tuple(samples), sample_rate, sid, False,
-                                                     stand.hub.owner_binding(), stand._audio_owner_guard(sid)))
+                                                     stand.hub.owner_binding(), stand._audio_capture_guard(sid, stand._audio_owner_guard(sid))))
                     elif kind=="flush_audio":
                         # Flush the VAD boundary with one bounded silence frame;
                         # empty payloads remain invalid for the PCM contract.
                         sid = str(session_id or stand.active_session_id)
                         schedule_audio(browser_audio(tuple(0.0 for _ in range(320)), 16000, sid, True,
-                                                     stand.hub.owner_binding(), stand._audio_owner_guard(sid)))
+                                                     stand.hub.owner_binding(), stand._audio_capture_guard(sid, stand._audio_owner_guard(sid))))
                     elif kind == "simulator_action":
                         cancel_preparation = (stand._preparing_story_cancel(kind, message)
                             and (priority_control is None or priority_control.done()))

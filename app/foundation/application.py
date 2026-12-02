@@ -4651,7 +4651,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                 or not math.isfinite(stt.confidence) or not threshold <= stt.confidence <= 1
                 or result.ingress_status in {"stt_unknown", "stt_low_confidence", "stt_failure"})
 
-    async def _receive_canonical_audio(self, session_id: str, samples: tuple[float, ...], sequence: int, *, wait_for_turn: bool, _ingress_guard=None) -> dict[str, Any]:
+    async def _receive_canonical_audio(self, session_id: str, samples: tuple[float, ...], sequence: int, *, wait_for_turn: bool, _ingress_guard=None, _on_ingress_end=None) -> dict[str, Any]:
         await self.expire_engagement_sessions()
         if self._profile_replacing(session_id):
             return {'session_id':session_id, 'reason':'profile_replacing', 'outputs':[], 'pending':False}
@@ -4728,7 +4728,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     await self._set_dialogue_lighting_phase(session_id, "listening")
             return accepted
         with self._game_audio_wait(session_id, pipeline, utterance_guard) as audio_wait:
-            kwargs = {"_speech_started": speech_started} if isinstance(self.s2s_audio, LocalS2SPipeline) else {}
+            kwargs = {"_speech_started": speech_started, "_on_ingress_end": _on_ingress_end} if isinstance(self.s2s_audio, LocalS2SPipeline) else {}
             audio_result = await self.s2s_audio.feed_audio(session_id, samples, context, wait_for_turn=wait_for_turn, turn_handler=no_llm_turn, **kwargs)
             if (isinstance(self.s2s_audio, LocalS2SPipeline)
                     and getattr(pipeline, "_canonical_private_owner", None) is utterance_guard
@@ -4801,7 +4801,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             return {**self._result(session, barge_outputs, audio_result.ingress_status), "audio_status": audio_result.ingress_status, "pending": False, "barge_in": audio_result.barge_in}
 
     @_runtime_ingress_guard
-    async def receive_audio_async(self, session_id: str, samples: tuple[float, ...], sequence: int, *, wait_for_turn: bool = True, _ingress_guard=None) -> dict[str, Any]:
+    async def receive_audio_async(self, session_id: str, samples: tuple[float, ...], sequence: int, *, wait_for_turn: bool = True, _ingress_guard=None, _on_ingress_end=None) -> dict[str, Any]:
         if _ingress_guard is None:
             record = self.sessions.get(session_id)
             epoch = self._session_epochs.get(session_id, 0)
@@ -4894,7 +4894,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             phase_guard.wellbeing_question = wellbeing_question
         if catalogue_scope is not None:
             phase_guard.catalogue_descriptor = copy.deepcopy(getattr(transport_guard, 'catalogue_descriptor', state.scene_menu_descriptor))
-        return await self._receive_canonical_audio(session_id, samples, sequence, wait_for_turn=wait_for_turn, _ingress_guard=phase_guard)
+        return await self._receive_canonical_audio(session_id, samples, sequence, wait_for_turn=wait_for_turn, _ingress_guard=phase_guard, _on_ingress_end=_on_ingress_end)
 
     @staticmethod
     def _bounded_diagnostic_reason(value: Any) -> str | None:

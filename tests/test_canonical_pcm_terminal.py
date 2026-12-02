@@ -1,5 +1,6 @@
 """One PCM upload stops at its canonical utterance result, before any tail."""
 import base64
+import asyncio
 import struct
 import math
 from types import SimpleNamespace
@@ -89,6 +90,95 @@ async def test_closed_file_owner_does_not_feed_another_flush_frame():
     assert result['reason']=='stale_session_generation'
     assert sum(not any(frame) for frame in received)==1 and not completed
     assert ingress._capture_closed
+
+
+@pytest.mark.asyncio
+async def test_finished_upload_owns_endpoint_but_releases_capture_before_recognition(tmp_path):
+    h=PanelStand(tmp_path)
+    class RecordingRecognizer(DelayedRecognizer):
+        async def transcribe(self,audio,cancelled):
+            self.samples=audio.samples
+            return await super().transcribe(audio,cancelled)
+    recognizer=RecordingRecognizer('Где находится кабинет врача?')
+    file_task=None;inserted=False;microphone_results=[];during_upload_owner=None
+    class AnyVoicedSample:
+        def speech_probability(self,samples,sample_rate):return float(any(samples))
+    try:
+        await dialogue(h)
+        h.app.s2s_audio.vad=AnyVoicedSample()
+        h.app.s2s_audio.ingress.clear()
+        h.app.s2s_audio.recognizer=recognizer
+        sid,queued_microphone_owner=h.stand._headless_frame_owner()
+        assert sid=='stand' and queued_microphone_owner()
+        buffered=await h.stand.inject_pcm((.5,)*1024,16000,sid,flush_silence=False,
+            wait_for_turn=False,_ingress_guard=queued_microphone_owner)
+        assert buffered['reason']=='collecting' and not recognizer.calls
+        ingress=h.app.s2s_audio.ingress[sid]
+        prior=ingress.buffer.chunk(0).samples
+        busy=await h.stand.inject_pcm((.25,)*4097,16000,sid)
+        assert busy['reason']=='audio_capture_busy' and ingress.active
+        assert ingress.buffer.chunk(0).samples==prior and not recognizer.calls
+        ingress.reset()
+        # A standalone file may replace only inactive microphone pre-roll.
+        ingress._pre_roll.extend((.5,)*512)
+        original=h.stand.inject
+        async def interleave(kind,payload,*args,**kwargs):
+            nonlocal inserted,during_upload_owner
+            result=await original(kind,payload,*args,**kwargs)
+            if (asyncio.current_task() is file_task and kind=='audio_pcm'
+                    and len(base64.b64decode(payload['data_b64']))==4 and not inserted):
+                inserted=True
+                _,during_upload_owner=h.stand._headless_frame_owner()
+                duplicate=await h.stand.inject_pcm((.75,)*4097,16000,sid)
+                assert duplicate['reason']=='audio_capture_busy'
+                microphone=asyncio.create_task(h.stand.inject_pcm((0.,)*(512*9),16000,sid,
+                    flush_silence=False,wait_for_turn=False,_ingress_guard=queued_microphone_owner))
+                microphone_results.append(await microphone)
+            return result
+        h.stand.inject=interleave
+        file_task=asyncio.create_task(h.stand.inject_pcm((.25,)*4097,16000,sid))
+        await asyncio.wait_for(recognizer.entered.wait(),2)
+        await asyncio.sleep(0)
+        assert inserted and not file_task.done(), 'A competing microphone consumed the file endpoint'
+        assert not any(result.get('pending') for result in microphone_results)
+        assert recognizer.samples[:4097]==(.25,)*4097, 'A standalone file must discard prior microphone PCM'
+        assert not queued_microphone_owner() and not during_upload_owner()
+        stale=await h.stand.inject_pcm((0.,)*512,16000,sid,flush_silence=False,
+            wait_for_turn=False,_ingress_guard=during_upload_owner)
+        assert stale['reason']=='stale_session_generation'
+        _,fresh_microphone_owner=h.stand._headless_frame_owner()
+        assert fresh_microphone_owner(), 'Finished collection must release capture before slow STT'
+        fresh=await h.stand.inject_pcm((0.,)*512,16000,sid,flush_silence=False,
+            wait_for_turn=False,_ingress_guard=fresh_microphone_owner)
+        assert fresh['reason']=='collecting' and recognizer.calls==1
+        recognizer.release.set()
+        result=await asyncio.wait_for(file_task,5)
+        assert result['reason']=='typed_info_requested' and result['audio_status']=='speech_end'
+        assert any(effect.get('type')=='typed_info_request' for effect in result['outputs'])
+        assert recognizer.calls==1 and h.state.mode=='bear_dialogue'
+        collecting=asyncio.Event()
+        async def hold_collection(kind,payload,*args,**kwargs):
+            result=await original(kind,payload,*args,**kwargs)
+            if asyncio.current_task() is file_task and kind=='audio_pcm':
+                collecting.set()
+                await asyncio.Event().wait()
+            return result
+        h.stand.inject=hold_collection
+        file_task=asyncio.create_task(h.stand.inject_pcm((.25,)*4097,16000,sid))
+        await asyncio.wait_for(collecting.wait(),2)
+        file_task.cancel()
+        await asyncio.gather(file_task,return_exceptions=True)
+        assert not h.stand._audio_collection_leases and not ingress.active
+        assert not ingress._vad_pending and not h.stand._audio_ingress_locks[sid].locked()
+        _,after_cancel=h.stand._headless_frame_owner()
+        assert after_cancel()
+        fresh=await h.stand.inject_pcm((0.,)*512,16000,sid,flush_silence=False,
+            wait_for_turn=False,_ingress_guard=after_cancel)
+        assert fresh['reason']=='collecting' and recognizer.calls==1
+    finally:
+        recognizer.release.set()
+        if file_task is not None and not file_task.done():file_task.cancel()
+        await h.close()
 
 
 @pytest.mark.asyncio

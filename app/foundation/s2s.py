@@ -3739,7 +3739,7 @@ class LocalS2SPipeline:
 
         task.add_done_callback(forget)
 
-    async def feed_audio(self, session_id: str, samples: tuple[float, ...], context: ConversationContext, *, wait_for_turn: bool = True, turn_handler=None, _speech_started=None) -> AudioTurnResult:
+    async def feed_audio(self, session_id: str, samples: tuple[float, ...], context: ConversationContext, *, wait_for_turn: bool = True, turn_handler=None, _speech_started=None, _on_ingress_end=None) -> AudioTurnResult:
         generation = self.generations.get(session_id, 0)
         self.conversation.metrics.begin_voice_turn(session_id, generation_id=generation)
         self.conversation.metrics.mark_voice(session_id, "ingress", generation_id=generation)
@@ -3787,6 +3787,8 @@ class LocalS2SPipeline:
         self.conversation.metrics.mark_voice(session_id, "vad_decision", generation_id=generation)
         task = asyncio.create_task(self._recognize_turn(session_id, audio, context, generation, status, barge_in, turn_handler), name=f"s2s-turn-{session_id}")
         self._remember_pending(session_id, task)
+        if _on_ingress_end is not None:
+            _on_ingress_end()
         if not wait_for_turn:
             return AudioTurnResult(status, barge_in=barge_in, pending=task)
         try:
