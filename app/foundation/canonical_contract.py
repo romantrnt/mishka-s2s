@@ -5126,7 +5126,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.pending_initiative = None
                 pending_activity_notice = state.activity_notice_target is not None
                 state.activity_notice_target = None
-                support_intro = state.mode == "support_intake" and state.active_audio_id == "DIALOGUE_INTRO"
+                dialogue_entry = state.active_audio_id in {"DIALOGUE_INTRO", "DIALOGUE_RETURN"}
                 state.dialogue_information_kind = None
                 if state.mode == "bear_dialogue":
                     state.dialogue_memory.bounded_turns.append({"intent": intent})
@@ -5142,10 +5142,10 @@ class CanonicalRuntime(SceneMenuMixin):
                 if information:
                     return self._decision(state, [{'type':'audio_stop'}, {'type':'capture_close'},
                         self._information_effect(state, information)], 'typed_info_requested', clear_audio=True)
-                return self._decision(state, ([{'type':'audio_stop'}, {'type':'capture_close'}] if pending_information or support_intro or pending_activity_notice or pending_initiative else [])
+                return self._decision(state, ([{'type':'audio_stop'}, {'type':'capture_close'}] if pending_information or dialogue_entry or pending_activity_notice or pending_initiative else [])
                     + [{"type": "bounded_dialogue_turn", "intent": intent}],
                     "support_dialogue_turn" if state.mode == "support_intake" else "dialogue_turn",
-                    clear_audio=pending_information or support_intro or pending_activity_notice or pending_initiative)
+                    clear_audio=pending_information or dialogue_entry or pending_activity_notice or pending_initiative)
             if state.mode == "schedule_weather":
                 from .canonical_services import day_information_intent
                 information = day_information_intent(transient_text or "")

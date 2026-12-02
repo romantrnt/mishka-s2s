@@ -15,6 +15,105 @@ from test_panel_interaction_route import dialogue
 from test_panel_session_actions import PanelStand
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('entry,text',[
+    ('bear_intro','Хочу поиграть'),('bear_intro','Давай'),
+    ('bear_return','Давай'),('support_intro','Давай'),
+])
+async def test_accepted_file_speech_revokes_old_dialogue_entry_before_its_failure(tmp_path,entry,text):
+    from dataclasses import replace
+    from app.foundation.activity_requests import ActivityRequestGate
+    from app.foundation.domain import Event
+    from app.foundation.s2s import AudioChunk, PCMPlaybackResult, PassthroughVoiceProvider
+    from test_owned_menu_native_stream import Native
+    from test_scene_menu_runtime import Render
+    h=PanelStand(tmp_path)
+    started,settled,turn_entered=asyncio.Event(),asyncio.Event(),asyncio.Event()
+    full_pcm=[]
+    class EntryNative(Native):
+        async def synthesize_audio_stream(self,text,token,cancelled,*,first_chunk):
+            if text!='Давай поговорим. Чтобы вернуться в меню, нажми семь.':
+                yield AudioChunk((.1,.2),16000,token)
+                return
+            async for audio in super().synthesize_audio_stream(text,token,cancelled,first_chunk=first_chunk):
+                yield audio
+    class AnyVoiced:
+        def speech_probability(self,samples,sample_rate):return float(any(samples))
+    class Approval:
+        async def classify(self,*args):
+            turn_entered.set()
+            await settled.wait()
+            native.release.set()
+            return True
+    class Reply(Model):
+        async def stream(self,*args):
+            turn_entered.set()
+            await settled.wait()
+            native.release.set()
+            async for chunk in super().stream(*args):yield chunk
+    native=EntryNative();old_failure=None
+    async def play_stream(chunks,**kwargs):
+        try:
+            async for _audio in chunks:started.set()
+            return PCMPlaybackResult(True,2,16000)
+        finally:settled.set()
+    def play_full(handle,audio):
+        if handle.response_id in {'DIALOGUE_INTRO','DIALOGUE_RETURN'}:
+            full_pcm.append(handle)
+            started.set()
+    try:
+        if entry=='bear_return':
+            await dialogue(h)
+            h.app.bounded_s2s.llm=Model('<action type="open_catalog" catalog="games"/>')
+            await h.stand.inject('text',{'text':'Хочу поиграть'},'stand')
+            assert h.state.mode=='game_menu'
+            while h.state.active_audio_id:await h.done()
+        else:
+            await h.control('start');await h.menu()
+            await h.stand.inject('handset',{'state':'up'},'stand')
+            while h.state.active_audio_id:await h.done()
+        h.app.settings=replace(h.app.settings,voice_conversion='off')
+        h.app.bounded_s2s.tts=Render() if entry=='bear_return' else native
+        h.app.bounded_s2s.voice=PassthroughVoiceProvider()
+        h.app.audio._private_stream_play=h.stand._headless_pcm_stream_play
+        h.app.audio.play_pcm_owned=play_full
+        h.stand.playback.play_stream=play_stream
+        h.app.bounded_s2s.activity_request_gate=ActivityRequestGate(Approval())
+        h.app.bounded_s2s.llm=Reply('<say>Продолжим разговор.</say>')
+        await h.key(7 if entry=='bear_return' else 4 if entry=='support_intro' else 6)
+        assert h.state.active_audio_id==('DIALOGUE_RETURN' if entry=='bear_return' else 'DIALOGUE_INTRO'), (
+            h.state.mode,h.state.active_audio_id,h.app.last_canonical_effects)
+        if entry!='bear_return':await asyncio.wait_for(started.wait(),2)
+        old=dict(h.app._active_audio['stand'])
+        assert old['content_id']==('DIALOGUE_RETURN' if entry=='bear_return' else 'DIALOGUE_INTRO')
+        if entry=='bear_return' or full_pcm:
+            async def fail_old_return():
+                try:
+                    await turn_entered.wait()
+                    await h.app.receive_async(Event('AudioFailed','stand',4000,1.,'old_return_pcm',
+                        {**old,'response_id':old['content_id'],'error_code':'synthetic_old_failure'},'old-return-failure'))
+                finally:settled.set()
+            old_failure=asyncio.create_task(fail_old_return())
+        h.app.s2s_audio.vad=AnyVoiced();h.app.s2s_audio.ingress.clear()
+        recognizer=DelayedRecognizer(text);recognizer.release.set()
+        h.app.s2s_audio.recognizer=recognizer
+        # Speech span reaches ASR while voiced samples remain below onset confirmation.
+        speech=(.25,)*512+((0.,)*1536+(.25,)*512)*3
+        result=await asyncio.wait_for(h.stand.inject_pcm(speech+SILENCE,16000,'stand'),5)
+        assert result['reason']!='stale_session_generation' and result['audio_status']=='speech_end'
+        assert recognizer.calls==1 and not result['barge_in']
+        assert h.state.mode==('game_menu' if text=='Хочу поиграть' else
+            'support_intake' if entry=='support_intro' else 'bear_dialogue')
+        before=(h.state.mode,h.state.state_version,h.app._session_revisions['stand'])
+        await h.app.receive_async(Event('AudioFailed','stand',5000,1.,'late_old_pcm',
+            {**old,'response_id':old['content_id'],'error_code':'synthetic_old_failure'},'old-pcm-failure'))
+        assert before==(h.state.mode,h.state.state_version,h.app._session_revisions['stand'])
+    finally:
+        native.release.set();turn_entered.set();settled.set()
+        if old_failure is not None:await asyncio.gather(old_failure,return_exceptions=True)
+        await h.close()
+
+
 def file_ingress(silence_ms):
     class AnyVoicedSample:
         def speech_probability(self,samples,sample_rate):
