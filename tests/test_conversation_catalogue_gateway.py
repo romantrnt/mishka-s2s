@@ -3,12 +3,14 @@ import asyncio
 import pytest
 
 from app.foundation.s2s import MockSpeechRecognizer
+from app.foundation.activity_requests import ActivityRequestGate
 from app.foundation.menu_content import STORY_TITLES, GAME_ALIASES
 from test_contextual_game_flow import Harness
 from test_game_audio_reminder_race import SPEECH, SILENCE
 from test_game_audio_reminder_race import DelayedRecognizer
 from app.foundation.s2s import ResponseTagParser
 from app.foundation.domain import Event
+from app.foundation.scene_menus import SECTION_TEXTS
 from test_scene_menu_runtime import Render
 from story_catalogue_fixtures import tiny_stories
 
@@ -17,6 +19,27 @@ def quick_public_audio(h):
     render = Render()
     h.app.bounded_s2s.tts = h.app.bounded_s2s.voice = render
     return render
+
+
+def track_bound_requests(h):
+    calls=[]
+    class ApprovedRequests:
+        async def classify(self,text,action,target):
+            calls.append((text,action,target[0]))
+            return True
+    h.app.bounded_s2s.activity_request_gate=ActivityRequestGate(ApprovedRequests())
+    return calls
+
+
+def owned_pause_checkpoint(h,offset_ms=1000):
+    """Synthetic playback port reports progress only for its exact current lease."""
+    lease=dict(h.app._active_audio[h.state.session_id])
+    assert lease['content_id']==h.state.active_story_id
+    def pause():
+        assert h.app._active_audio[h.state.session_id]==lease
+        return {'story_id':lease['content_id'],'offset_ms':offset_ms}
+    h.app.audio.pause=pause
+    return lease
 
 
 @pytest.mark.asyncio
@@ -59,7 +82,6 @@ async def test_ambiguous_choice_during_first_catalogue_is_not_consent_to_repeat_
     quick_public_audio(h)
     try:
         await h.key(2)
-        await h.done()
         assert h.state.scene_menu_phase == 'narrating'
         assert h.state.active_audio_id == 'MENU_FIXED_STORY'
         result = await h.send('SpeechReceived', text='Хочу Айболита или Телефон')
@@ -79,14 +101,20 @@ async def test_ambiguous_choice_during_first_catalogue_is_not_consent_to_repeat_
 @pytest.mark.parametrize('catalogue,text', [('stories', 'Не хочу сказку'), ('games', 'Не хочу играть'),
     ('stories', 'Ничего не хочу')])
 async def test_complete_catalogue_decline_returns_to_saved_caller_without_clarification(catalogue, text):
-    h = Harness(f'<action type="open_catalog" catalog="{catalogue}"/>')
+    h = Harness()
     quick_public_audio(h)
+    requests=track_bound_requests(h)
     try:
-        await h.send('SpeechReceived', text='Хочу '+('сказку' if catalogue == 'stories' else 'поиграть'))
+        text_request='Хочу '+('сказку' if catalogue == 'stories' else 'поиграть')
+        await h.send('SpeechReceived', text=text_request)
         assert h.app._game_callers
+        caller=h.app._game_callers[h.state.session_id]['context']
+        assert requests==[(text_request,'open_catalog',catalogue)]
         await h.send('SpeechReceived', text=text)
         assert h.state.mode == 'bear_dialogue' and h.state.active_audio_id == 'DIALOGUE_RETURN'
-        assert not h.app._game_callers and len(h.model.calls) == 1
+        assert not h.app._game_callers and not h.model.calls
+        assert h.app.conversation_contexts[h.state.session_id] is caller
+        assert h.app._active_audio[h.state.session_id]['content_id']=='DIALOGUE_RETURN'
     finally:
         await h.close()
 
@@ -103,6 +131,7 @@ async def test_ready_catalogue_repeats_only_for_a_current_explicit_request(answe
         await h.key(2)
         await h.done()
         await h.done()
+        await h.send('SpeechReceived',text='Нет')  # Decline the actual PHRASE_009 repeat question.
         assert h.state.scene_menu_phase == 'ready' and h.state.active_audio_id is None
         rendered = len(h.app.bounded_s2s.tts.texts)
         result = await h.send('SpeechReceived', text=answer)
@@ -249,26 +278,39 @@ def test_catalogue_action_parser_stays_closed(action):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('catalogue,target', [('games', 'game_menu'), ('stories', 'fixed_story_menu')])
-async def test_actual_model_general_request_opens_owned_catalogue(catalogue, target):
-    h = Harness(f'<action type="open_catalog" catalog="{catalogue}"/>')
+async def test_bound_general_request_opens_short_owned_catalogue_without_main_model(catalogue, target):
+    h = Harness()
+    render=quick_public_audio(h)
+    requests=track_bound_requests(h)
     try:
-        await h.send('SpeechReceived', text='Хочу поиграть' if catalogue == 'games' else 'Хочу сказку')
+        text='Хочу поиграть' if catalogue == 'games' else 'Хочу сказку'
+        result=await h.send('SpeechReceived', text=text)
         assert h.state.mode == target
-        assert len(h.model.calls) == 1 and h.app._game_callers
+        assert not h.model.calls and h.app._game_callers
+        assert requests==[(text,'open_catalog',catalogue)]
         assert h.state.scene_menu_descriptor['items']
+        section='SECTION_GAME' if catalogue=='games' else 'SECTION_FIXED_STORY'
+        assert h.state.active_audio_id==section and h.state.scene_menu_phase=='orienting'
+        assert render.texts==[SECTION_TEXTS[section]]
+        assert h.app._active_audio[h.state.session_id]['content_id']==section
+        assert not any(e.get('type')=='narrate_scene_menu' for e in result['outputs'])
     finally:
         await h.close()
 
 
 @pytest.mark.asyncio
-async def test_actual_model_named_story_uses_existing_recording_without_full_menu():
-    h = Harness('<action type="play_story" story_id="fixed_aibolit_v1"/>')
+async def test_bound_named_story_uses_existing_recording_without_full_menu_or_main_model():
+    h = Harness()
+    requests=track_bound_requests(h)
     try:
         result = await h.send('SpeechReceived', text='Хочу послушать Айболита')
         assert h.state.mode == 'fixed_story_playing' and h.state.active_story_id == 'fixed_aibolit_v1'
         effect = next(effect for effect in result['outputs'] if effect.get('type') == 'play_fixed_story')
         assert effect['asset'] == 'assets/stories/01_Айболит_prepared.wav'
-        assert len(h.model.calls) == 1 and h.app._game_callers
+        assert not h.model.calls and h.app._game_callers
+        assert requests==[('Хочу послушать Айболита','play_story','fixed_aibolit_v1')]
+        assert h.app._active_audio[h.state.session_id]['content_id']=='fixed_aibolit_v1'
+        assert not any(e.get('type')=='narrate_scene_menu' for e in result['outputs'])
     finally:
         await h.close()
 
@@ -276,9 +318,9 @@ async def test_actual_model_named_story_uses_existing_recording_without_full_men
 @pytest.mark.asyncio
 async def test_actual_vad_stt_named_game_interrupts_current_catalogue_narration():
     h = Harness(mode='root_menu')
+    quick_public_audio(h)
     try:
         await h.key(1)
-        await h.done()  # Actual recorded invitation -> owned catalogue PCM.
         assert h.state.scene_menu_phase == 'narrating' and h.state.active_audio_id == 'MENU_GAME'
         h.app.s2s_audio.recognizer = MockSpeechRecognizer('Хочу игру в слова', .99)
         h.seq += 1
@@ -293,12 +335,28 @@ async def test_actual_vad_stt_named_game_interrupts_current_catalogue_narration(
 @pytest.mark.asyncio
 async def test_explicit_stop_while_recorded_story_paused_leaves_playback():
     h = Harness(mode='root_menu')
+    quick_public_audio(h)
     try:
         await h.key(2)
         await h.key(1)
+        first=owned_pause_checkpoint(h)
         await h.key(6)
+        assert h.state.active_audio_id=='PHRASE_062' and h.state.story_checkpoint_confirmed
         await h.done()
         assert h.state.mode == 'story_paused'
+        assert h.state.dialogue_memory.story_checkpoint=={'story_id':first['content_id'],'offset_ms':1000}
+        await h.send('SpeechReceived',text='Продолжи сказку')
+        assert h.app._active_audio[h.state.session_id]['content_id']=='PHRASE_064'
+        await h.done()
+        resumed=dict(h.app._active_audio[h.state.session_id])
+        assert h.state.mode=='fixed_story_playing' and resumed['playback_lease']!=first['playback_lease']
+        assert h.app.audio.commands[-1]['offset_ms']==1000
+        await h.send('AudioCompleted',{**first,'response_id':first['content_id']})
+        assert h.app._active_audio[h.state.session_id]==resumed
+        owned_pause_checkpoint(h,2000)
+        await h.key(6)
+        await h.done()
+        assert h.state.mode=='story_paused' and h.state.story_checkpoint_confirmed
         await h.send('SpeechReceived', text='Останови сказку')
         assert h.state.mode == 'root_menu'
     finally:
@@ -310,34 +368,61 @@ async def test_explicit_stop_while_recorded_story_paused_leaves_playback():
 @pytest.mark.parametrize('ending', ['natural','button','paused_stop'])
 async def test_every_named_recording_preserves_caller_across_its_owned_lifecycle(story_id, ending):
     title = STORY_TITLES[story_id][0]
-    h = Harness('<say>Я слушаю тебя.</say>', f'<action type="play_story" story_id="{story_id}"/>')
+    h = Harness('<say>Я слушаю тебя.</say>', '<say>Поговорим про облака.</say>')
+    quick_public_audio(h)
+    requests=track_bound_requests(h)
     try:
         await h.send('SpeechReceived', text='Хочу рассказать про своего кота')
         history = list(h.app.conversation_contexts[h.state.session_id].history)
-        result = await h.send('SpeechReceived', text='Хочу послушать '+title)
+        assert len(h.model.calls)==1
+        request_text='Хочу послушать '+title
+        result = await h.send('SpeechReceived', text=request_text)
         assert h.state.mode == 'fixed_story_playing' and h.state.active_story_id == story_id
         expected = h.app.canonical_runtime.stories.get_verified(story_id)
         effect = next(e for e in result['outputs'] if e.get('type') == 'play_fixed_story')
         assert effect['asset'] == expected['audio_file'] and effect['duration_ms'] == expected['duration_ms']
+        assert len(h.model.calls)==1 and requests==[('Хочу послушать '+title,'play_story',story_id)]
+        parked=h.app._game_callers[h.state.session_id]
+        caller=parked['context']  # Activity suspension deliberately snapshots committed history.
+        expected_history=history+[(request_text,'')]  # A bound control turn has no main-model speech.
+        assert caller.history==expected_history
+        started=caller.started_at
+        suspended_at=parked['suspended_at']
         old = dict(h.app._active_audio[h.state.session_id])
         if ending == 'natural':
             h.clock += 300
+            returned_at=h.clock
             await h.done()
         elif ending == 'button':
+            returned_at=h.clock
             await h.key(7)
         else:
+            owned_pause_checkpoint(h)
             await h.key(6)
+            assert h.state.active_audio_id=='PHRASE_062' and h.state.story_checkpoint_confirmed
             await h.done()
             assert h.state.mode == 'story_paused'
+            returned_at=h.clock
             await h.send('SpeechReceived', text='Останови сказку')
         assert h.state.mode == 'bear_dialogue' and h.state.active_audio_id == 'DIALOGUE_RETURN'
         restored = h.app.conversation_contexts[h.state.session_id]
-        assert restored.history[:1] == history and not h.app._game_callers
+        assert restored is caller and restored.history==expected_history and not h.app._game_callers
+        assert restored.started_at==pytest.approx(started+max(0,returned_at-suspended_at))
+        memory=dict(h.state.dialogue_memory.last_story)
+        assert memory['story_id']==story_id and memory['kind']=='recorded' and memory['caller']=='bear_dialogue'
+        assert memory['outcome']==('completed' if ending=='natural' else 'cancelled')
+        assert not memory['playback_completed']  # RecordingAudio never reports actual playback onset.
+        returned=dict(h.app._active_audio[h.state.session_id])
         await h.send('AudioCompleted', {**old, 'response_id':story_id})
         assert h.state.mode == 'bear_dialogue' and h.state.active_audio_id == 'DIALOGUE_RETURN'
+        assert h.app._active_audio[h.state.session_id]==returned
+        assert h.state.dialogue_memory.last_story==memory
         await h.done()
         await h.send('SpeechReceived', text='А теперь про облака')
-        assert h.state.mode == 'bear_dialogue' and len(h.model.calls) == 3
+        assert h.state.mode == 'bear_dialogue' and len(h.model.calls) == 2
+        current=h.app.conversation_contexts[h.state.session_id]
+        assert current.history==expected_history+[('А теперь про облака','Поговорим про облака.')]
+        assert current.started_at==restored.started_at
     finally:
         await h.close()
 
@@ -509,21 +594,24 @@ async def test_vad_capture_and_semantic_owner_survive_only_catalogue_narration_b
     from app.foundation.config import Settings
     from app.foundation.stand import HardwareIntegrationStand
     h = Harness(mode='root_menu')
+    quick_public_audio(h)
     stand = HardwareIntegrationStand(settings=Settings(profile='mock'), background_scheduler=False)
     original_app = stand.application
     try:
         stand.application = h.app
         stand.active_session_id = h.state.session_id
-        await h.key(2)
-        assert not stand._headless_audio_accepting()  # Section output cannot hear its own cue.
-        await h.done()  # SECTION -> full first catalogue; simulator can listen while it plays.
+        await h.send('SpeechReceived',text='Мишка, открой меню сказок')
+        assert h.state.active_audio_id=='SECTION_FIXED_STORY' and stand._headless_audio_accepting()
+        await h.done()
+        await h.send('SpeechReceived',text='Какие тут сказки?')
+        assert h.state.active_audio_id=='MENU_FIXED_STORY' and h.state.scene_menu_phase=='narrating'
         assert stand._headless_audio_accepting()  # Actual source of simulator microphone.eligible.
         sid, capture = stand._headless_frame_owner()
         assert capture()
         h.app.s2s_audio.recognizer = MockSpeechRecognizer('Хочу Айболита', .99)
         h.seq += 1
         assert (await h.app.receive_audio_async(sid, SPEECH, h.seq, _ingress_guard=capture))['reason'] == 'collecting'
-        await h.done()  # MENU_FIXED_STORY -> ready, different revision/lease.
+        await h.done()  # MENU_FIXED_STORY -> repeat question, a different revision/lease.
         assert capture() and stand._headless_audio_accepting()
         h.seq += 1
         result = await h.app.receive_audio_async(sid, SILENCE, h.seq, _ingress_guard=capture)
