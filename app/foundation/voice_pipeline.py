@@ -132,17 +132,22 @@ def normalize_text(text: str) -> str:
 def prepare_vox_text(text: str) -> str:
     """Normalize Russian text for VoxCPM2 and ensure clean terminal punctuation."""
     value = normalize_text(text)
+    if value.endswith(","):
+        value = value[:-1].rstrip()
     if value and value[-1] not in ".!?…:;":
         value += "."
     return value
 
 
-def prepare_shtorm_text(text: str) -> str:
+def prepare_shtorm_text(text: str, *, ensure_terminal_period: bool = True) -> str:
     """Prepare Russian text for Shtorm-VoxCPM2-RU: expanded words + '+' before vowel, no SSML."""
     value = apply_stress(_prepare_clean_text(text), style="silero")
     value = re.sub(r"\s+", " ", value).strip()
-    if value and value[-1] not in ".!?…:;":
-        value += "."
+    if ensure_terminal_period:
+        if value.endswith(","):
+            value = value[:-1].rstrip()
+        if value and value[-1] not in ".!?…:;":
+            value += "."
     return value
 
 

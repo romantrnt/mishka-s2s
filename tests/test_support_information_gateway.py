@@ -277,3 +277,85 @@ async def test_root4_model_cannot_grant_information_or_activity_actions(action):
         assert not any(e.get('type')=='typed_info_request' for e in result['outputs'])
         assert h.state.active_audio_id=='PHRASE_104'
     finally:await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text,kind', [
+    ('Куда идти?', 'where_now'),
+    ('Где пятый кабинет?', 'where_now'),
+    ('Какой кабинет?', 'where_now'),
+    ('Как пройти в кабинет?', 'where_now'),
+    ('К какому врачу идти?', 'where_now'),
+    ('Когда приём?', 'what_next'),
+    ('Во сколько приём?', 'what_next'),
+    ('Кто врач?', 'card_doctors'),
+])
+async def test_root4_pronounless_clinical_questions_route_without_llm(text, kind):
+    h = support()
+    try:
+        await h.key(4)
+        result = await h.send('SpeechReceived', text=text)
+        assert not h.model.calls
+        req = next(e for e in result['outputs'] if e.get('type') == 'typed_info_request')
+        assert req['kind'] == kind
+        assert h.state.mode == 'support_intake'
+        assert h.state.active_audio_id == 'PHRASE_101'
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+async def test_root4_unified_conversation_flow_preserves_personal_story_across_clinic_and_clarification():
+    h = support()
+    h.model.answers = [
+        '<say>Я рядом и слушаю тебя. Расскажи, что тебя волнует.</say>',
+        '<say>Понимаю, кот правда умеет успокоить! А что он любит больше всего?</say>',
+    ]
+    try:
+        await h.key(4)
+        assert h.state.mode == 'support_intake'
+        r1 = await h.send('SpeechReceived', text='Я немного волнуюсь перед осмотром')
+        assert r1['reason'] == 'support_dialogue_turn' and len(h.model.calls) == 1
+        ctx = h.app.conversation_contexts[h.state.session_id]
+        assert ctx.node_id == 'support_intake'
+
+        r2 = await h.send('SpeechReceived', text='Где пятый кабинет?')
+        assert len(h.model.calls) == 1
+        assert any(e.get('type') == 'typed_info_request' and e.get('kind') == 'where_now' for e in r2['outputs'])
+        assert h.state.active_audio_id == 'PHRASE_101'
+        await h.done()
+
+        r3 = await h.send('SpeechReceived', text='А во сколько?')
+        assert len(h.model.calls) == 1
+        assert any(e.get('type') == 'typed_info_request' and e.get('kind') == 'what_next' for e in r3['outputs'])
+        assert h.state.active_audio_id == 'PHRASE_101'
+        await h.done()
+
+        r4 = await h.send('SpeechReceived', text='Я ещё хотел рассказать про нашего рыжего кота')
+        assert r4['reason'] == 'support_dialogue_turn' and len(h.model.calls) == 2
+        assert h.state.mode == 'support_intake'
+        final_ctx = h.app.conversation_contexts[h.state.session_id]
+        assert final_ctx.node_id == 'support_intake' and final_ctx.turns == 2
+        assert any('волнуюсь' in turn[0] for turn in final_ctx.history)
+        assert any('кота' in turn[0] for turn in final_ctx.history)
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+async def test_root4_on_hook_blocks_voice_loop_and_preserves_safety_rules(tmp_path):
+    from test_panel_session_actions import PanelStand
+    from test_contextual_game_flow import Model
+    h = PanelStand(tmp_path, identity=False)
+    model = Model('<say>Не должно вызываться без трубки.</say>')
+    h.app.bounded_s2s.llm = model
+    try:
+        await h.control('start')
+        await h.menu()
+        await h.key(4)
+        assert h.state.mode == 'awaiting_handset' and not h.state.audio_open
+        blocked = await h.stand.inject('text', {'text': 'Я хочу рассказать про себя'}, 'stand', wait_for_audio=False)
+        assert not model.calls
+        assert (blocked.get('reason') or h.state.mode) in {'voice_handset_required', 'awaiting_handset'}
+    finally:
+        await h.close()

@@ -257,10 +257,14 @@ def conversational_information_intent(text: str) -> str | None:
     lesson = bool(re.search(r'\b(?:со? мной|с нами)\b.{0,48}\bзанима(?:ется|ются|ться)\b|'
                            r'\bзанима(?:ется|ются|ться)\b.{0,48}\b(?:со? мной|с нами)\b', value))
     appointment = clinical_noun or ((receiving or lesson) and not re.search(r'\bгост\w*\b', value))
-    if child and re.search(r'куда\s+(?:мне|нам)\s+(?:сейчас\s+)?идти', value):
+    if re.search(r'\bкуда\s+(?:(?:мне|нам)\s+)?(?:(?:сейчас|дальше|теперь)\s+)?идти\b', value):
         return 'where_now'
     request = bool(re.search(r'\b(?:кто|кого|кому|кем|какой|какие|какая|какое|каком|какому|каким|какого|какую|каких|когда|куда|где|как|сколько|что|чего|чему|чем|покажи|скажи|расскажи|узнать)\b', value))
-    if child and appointment and request:
+    general_clinical = bool(re.search(
+        r'\b(?:что\s+дела(?:ет|ют)|кто\s+так(?:ой|ая|ие)|какие\s+бывают|зачем\s+нуж|как\s+(?:работа(?:ет|ют)|леч(?:ат|ит)))\b',
+        value,
+    ))
+    if appointment and request and (child or (clinical_noun and not general_clinical)):
         if re.search(r'расписани', value) and not re.search(r'следующ|потом|дальше|после|когда|во сколько|через сколько|завтра|вчера', value):
             return 'schedule'
         if re.search(r'следующ|потом|дальше|после|расписани|когда|во сколько|через сколько', value):

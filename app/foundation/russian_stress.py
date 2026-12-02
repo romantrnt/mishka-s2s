@@ -80,10 +80,10 @@ _HOMOGRAPH_RULES: tuple[tuple[dict[str, tuple[str, str]], tuple[str, ...], tuple
          "белку": ("б+елку", "белк+у"), "белков": ("б+елков", "белк+ов"),
          "белок": ("б+елок", "бел+ок")},
         ("парк", "лес", "дерев", "ветк", "сосн", "елк", "ёлк", "орех", "орешк", "дупл",
-         "бега", "прыга", "скач", "пушист", "рыж", "хвост", "звер", "животн", "грыз", "белоч"),
+         "бега", "прыга", "скач", "пушист", "рыж", "хвост", "звер", "животн", "грыз", "белоч", "метелк", "метёлк", "ели"),
         ("яйц", "яиц", "яич", "желт", "пищ", "продукт", "мяс", "рыб", "молок", "творог",
          "сыр", "пита", "мышц", "организм", "витамин", "углевод", "жир", "глаз", "взгляд",
-         "содерж", "состо", "богат"),
+         "содерж", "состо", "богат", "полез", "много", "фасол", "горох"),
     ),
     (
         {"замок": ("з+амок", "зам+ок"), "замка": ("з+амка", "замк+а"),
@@ -91,7 +91,8 @@ _HOMOGRAPH_RULES: tuple[tuple[dict[str, tuple[str, str]], tuple[str, ...], tuple
          "замке": ("з+амке", "замк+е"), "замком": ("з+амком", "замк+ом"),
          "замков": ("з+амков", "замк+ов")},
         ("рыцар", "корол", "принц", "принцес", "дракон", "башн", "крепост", "старин",
-         "средневек", "сказочн", "дворец", "песча", "песк", "воздушн", "высок"),
+         "средневек", "сказочн", "дворец", "песча", "песк", "воздушн", "высок",
+         "рек", "речк", "гор", "холм", "озер", "озёр", "мост", "стен"),
         ("двер", "ключ", "откры", "закры", "запер", "взлом", "слом", "почин",
          "висяч", "навесн", "велосипед", "чемодан", "молн", "скважин", "щелч", "щелк", "защел"),
     ),
@@ -426,14 +427,15 @@ def load_stress_tables(dict_path: str | Path = _DEFAULT_DICT_PATH) -> dict[str, 
     }
 
 
-def _sentence_token_bounds(text: str, matches: list[re.Match[str]]) -> list[tuple[int, int]]:
-    """Map each token index to [start_idx, end_idx) within its sentence boundary."""
+def _sentence_token_bounds(text: str, matches: list[re.Match[str]], *, split_clauses: bool = False) -> list[tuple[int, int]]:
+    """Map each token index to [start_idx, end_idx) within its sentence or clause boundary."""
     n = len(matches)
     bounds: list[tuple[int, int]] = [(0, n)] * n
     seg_start = 0
+    seps = ".!?;…,:—" if split_clauses else ".!?;…"
     for i in range(n - 1):
         between = text[matches[i].end():matches[i + 1].start()]
-        if any(ch in ".!?;…" for ch in between):
+        if any(ch in seps for ch in between) or (split_clauses and " - " in between):
             span = (seg_start, i + 1)
             for k in range(seg_start, i + 1):
                 bounds[k] = span
@@ -449,29 +451,64 @@ def _disambiguate_homograph(
     context_tokens: list[str],
     index: int,
     span: tuple[int, int],
+    sentence_span: tuple[int, int] | None = None,
 ) -> str | None:
+    if "-" in token and token.lower() not in _HOMOGRAPH_INDEX:
+        parts = token.split("-")
+        changed = False
+        rebuilt: list[str] = []
+        for part_idx, part in enumerate(parts):
+            siblings = [p for j, p in enumerate(parts) if j != part_idx]
+            extended = list(context_tokens) + siblings
+            sib_span = (span[0], len(extended))
+            sib_sent = (sentence_span[0], len(extended)) if sentence_span is not None else None
+            # Only search siblings when scoring the part, without shifting original index.
+            resolved_part = _disambiguate_homograph(
+                part,
+                context_tokens[:span[1]] + siblings + context_tokens[span[1]:],
+                index,
+                (span[0], span[1] + len(siblings)),
+                (sentence_span[0], sentence_span[1] + len(siblings)) if sentence_span is not None else None,
+            )
+            if resolved_part is not None:
+                rebuilt.append(resolved_part)
+                changed = True
+            else:
+                rebuilt.append(part)
+        return "-".join(rebuilt) if changed else None
     key = token.lower()
     rule = _HOMOGRAPH_INDEX.get(key)
     if rule is None:
         return None
     variants, cues_a, cues_b = rule
     stressed_a, stressed_b = variants[key]
-    start_idx, end_idx = span
 
-    def score_cues(cues: tuple[str, ...]) -> int:
-        best = 0
-        for j in range(start_idx, end_idx):
-            if j == index:
-                continue
-            low = context_tokens[j].lower()
-            dist = abs(j - index)
-            weight = 5 if dist == 1 else 3 if dist <= 2 else 2 if dist <= 5 else 1
-            if any(low.startswith(cue) for cue in cues):
-                best += weight
-        return best
+    def score_in_span(active_span: tuple[int, int]) -> tuple[int, int]:
+        start_idx, end_idx = active_span
+        clause_lows = [context_tokens[j].lower() for j in range(start_idx, end_idx) if j != index]
+        has_nature = any(any(w.startswith(c) for c in ("парк", "лес", "дерев", "ветк", "дупл", "звер", "животн")) for w in clause_lows)
 
-    sa = score_cues(cues_a)
-    sb = score_cues(cues_b)
+        def score_cues(cues: tuple[str, ...], *, is_b: bool = False) -> int:
+            best = 0
+            for j in range(start_idx, end_idx):
+                if j == index:
+                    continue
+                low = context_tokens[j].lower()
+                dist = abs(j - index)
+                weight = 5 if dist == 1 else 3 if dist <= 2 else 2 if dist <= 5 else 1
+                if is_b and key.startswith("белк") and low == "есть" and not has_nature:
+                    # "в орешках есть белки" / "в яйцах есть белки": presence of protein, not eating squirrels.
+                    best += weight * 2 if dist <= 2 else weight
+                    continue
+                if any(low.startswith(cue) for cue in cues):
+                    best += weight
+            return best
+
+        return score_cues(cues_a), score_cues(cues_b, is_b=True)
+
+    sa, sb = score_in_span(span)
+    if sa == sb and sentence_span is not None and sentence_span != span:
+        sa, sb = score_in_span(sentence_span)
     if sa == sb:
         return None
     chosen = stressed_a if sa > sb else stressed_b
@@ -517,13 +554,14 @@ def apply_stress(
 
     raw_tokens = [m.group(0) for m in matches]
     sent_bounds = _sentence_token_bounds(text, matches)
+    clause_bounds = _sentence_token_bounds(text, matches, split_clauses=True)
     resolved: dict[int, str] = {}
 
-    # 1. Contextual homograph pass scoped within sentence boundaries.
+    # 1. Contextual homograph pass scoped within clause boundaries (falling back to sentence).
     for idx, tok in enumerate(raw_tokens):
         if "+" in tok or _ACUTE in tok:
             continue
-        stress_word = _disambiguate_homograph(tok, raw_tokens, idx, sent_bounds[idx])
+        stress_word = _disambiguate_homograph(tok, raw_tokens, idx, clause_bounds[idx], sent_bounds[idx])
         if stress_word is not None:
             resolved[idx] = fmt(stress_word)
 

@@ -210,7 +210,13 @@ def load_model(config):
         warm_native_model(config, model, np, torch)
         build_cache = getattr(model.tts_model, "build_prompt_cache", None)
         if callable(build_cache):
-            model._mishka_prompt_cache = build_cache(**_vox_prompt_kwargs(config))
+            cache = build_cache(**_vox_prompt_kwargs(config))
+            if isinstance(cache, dict) and isinstance(cache.get("prompt_text"), str) and cache["prompt_text"].strip():
+                pt = cache["prompt_text"].strip()
+                if pt[-1] not in ".!?…:;":
+                    pt += "."
+                cache["prompt_text"] = pt + " "
+            model._mishka_prompt_cache = cache
             if config.get("prompt_wav") and config.get("prompt_text") and config.get("reference_audio"):
                 model._mishka_short_prompt_cache = build_cache(reference_wav_path=config["reference_audio"])
     torch.cuda.synchronize()

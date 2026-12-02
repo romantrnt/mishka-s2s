@@ -121,8 +121,16 @@ class DialogueMemoryMixin:
             return None
         repeated = re.fullmatch(r"(?:пожалуйста[, ]+)?(?:повтори(?:[, ]+пожалуйста)?(?: (?:ответ|это|еще раз))?|"
                                r"что ты (?:сказал|ответил)|я не (?:услышал|расслышал)а?)", value)
-        private_name = kind == "card_doctors" and re.fullmatch(r"(?:а )?(?:как (?:его|ее|их) зовут|какие имена)", value)
-        return kind if repeated or private_name else None
+        if repeated:
+            return kind
+        if kind == "card_doctors" and re.fullmatch(r"(?:а )?(?:как (?:его|ее|их) зовут|какие имена)", value):
+            return kind
+        if kind in {"card_doctors", "schedule", "where_now", "what_next"}:
+            if re.fullmatch(r"(?:а )?(?:во сколько|когда)(?: (?:прием|это|все|идти))?", value):
+                return "what_next"
+            if re.fullmatch(r"(?:а )?(?:где|куда|куда идти|в каком кабинете|какой кабинет)", value):
+                return "where_now"
+        return None
 
     def _drop_dialogue_context(self, session_id: str) -> None:
         self.conversation_contexts.pop(session_id, None)

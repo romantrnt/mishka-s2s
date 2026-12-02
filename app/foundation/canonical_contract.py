@@ -232,6 +232,7 @@ class DialogueMemory:
     last_game: dict[str, Any] | None = field(default=None, repr=False)
     last_story: dict[str, Any] | None = field(default=None, repr=False)
     greeting_exchanged: bool = field(default=False, repr=False)
+    story_context_notes: list[str] = field(default_factory=list, repr=False)
 
     def suspend(self, now: float) -> None:
         self.status, self.last_valid_interaction_at = "suspended", now
@@ -248,6 +249,7 @@ class DialogueMemory:
         self.status, self.bounded_turns, self.story_checkpoint = "expired", [], None
         self.last_game = None
         self.last_story = None
+        self.story_context_notes.clear()
         self.greeting_exchanged = False
         self.last_valid_interaction_at = self.expires_at = None
 
@@ -855,6 +857,9 @@ def validate_generated_story(candidate: Mapping[str, Any], brief: Mapping[str, A
     theme = str(brief.get("theme") or brief.get("theme_id") or "")
     if theme and theme.casefold() not in {value.casefold() for value in ALLOWED_STORY_THEMES}:
         return False, "unsupported_theme"
+    custom_topic = brief.get("custom_topic")
+    if isinstance(custom_topic, str) and (STORY_FORBIDDEN.search(custom_topic) or PERSONA_FORBIDDEN.search(custom_topic)):
+        return False, "forbidden_content"
     constraints = {str(item) for item in brief.get("content_constraints", ())}
     if "avoid_parent_assumptions" in constraints and re.search(r"\b(мама|папа|родител\w*)\b", text, re.I):
         return False, "trigger_parent_assumption"
@@ -1819,10 +1824,10 @@ class CanonicalRuntime(SceneMenuMixin):
             state.dialogue_information_kind = kind
         return {'type':'typed_info_request', 'kind':kind}
 
-    def _request_personal_story(self, state, theme, *, button=None, reason="personal_story_requested"):
+    def _request_personal_story(self, state, theme, *, button=None, reason="personal_story_requested", custom_topic=None):
         selected = next((item for item in state.personal_story_selection if item['id'] == theme), None)
         self._begin_story_memory(state, 'PERSONAL_STORY', 'authored',
-                                 selected.get('title') if selected else None)
+                                 custom_topic or (selected.get('title') if selected else None))
         state.state_version += 1
         if not state.audio_open:
             state.pending_story_theme = theme
@@ -1830,8 +1835,12 @@ class CanonicalRuntime(SceneMenuMixin):
             state.expected_inputs = ["handset_up", "button_7"]
             return self._decision(state, [{"type": "visual", "view": "lift_handset"}], "story_audio_required")
         state.mode = "personal_story_generating"
+        session_notes = (list(state.dialogue_memory.story_context_notes)
+                         if state.dialogue_memory.status != "expired" else [])
         brief = {"age_band": state.age_band, "theme": theme,
             "catalogue_story_id": theme if any(item["id"] == theme for item in state.personal_story_selection) else None,
+            "custom_topic": custom_topic,
+            "session_context": session_notes,
             "forbidden_topics": ["diagnosis", "treatment", "real_schedule", "secrets"],
             "content_constraints": list(state.accessibility_policy.get("content_constraints", ()))}
         return self._decision(state, [
@@ -5021,6 +5030,16 @@ class CanonicalRuntime(SceneMenuMixin):
             if state.mode == "automatic_mood_check" and intent in {"mood", "free_speech"}:
                 state.mode, state.state_version = "root_menu", state.state_version + 1
                 return self._decision(state, [{"type": "mood_report", "value": intent}, {"type": "speak", "phrase_id": "PHRASE_017"}], "mood_report")
+            if state.mode in {"personal_story_generating", "personal_story_validating", "personal_story_playing"} and intent == "__switch_story__":
+                custom_topic = event.payload.get("custom_story_topic")
+                if not custom_topic or state.safety_severity != "none":
+                    return self._decision(state, [], "story_choice_unrecognized")
+                mapped_theme = str(event.payload.get("custom_story_theme") or "лес")
+                self._finish_story_memory(state, 'cancelled')
+                decision = self._request_personal_story(state, mapped_theme, reason="personal_story_theme_switched",
+                                                        custom_topic=str(custom_topic))
+                decision["effects"] = [{"type": "audio_stop"}, *decision["effects"]]
+                return decision
             if state.mode in {"personal_story_generating", "personal_story_validating"} and intent in {"generated","validated","validation_failed"}:
                 return self._decision(state, [], "personal_story_result_untrusted")
             if self.exhibition_mode and state.mode == "exhibition_name_capture":
@@ -5069,10 +5088,19 @@ class CanonicalRuntime(SceneMenuMixin):
             if state.mode == "personal_story_theme":
                 if state.scene_menu_phase != "ready" or not getattr(self, 'personal_story_capable', False):
                     return self._decision(state, [], "story_theme_not_accepting")
+                if intent == "__custom_story__" and event.payload.get("custom_story_topic"):
+                    mapped_theme = str(event.payload.get("custom_story_theme") or "лес")
+                    return self._request_personal_story(state, mapped_theme, custom_topic=str(event.payload["custom_story_topic"]))
                 selected = next((item for item in state.personal_story_selection if item['id'] == intent), None)
                 if selected is None:
                     return self._decision(state, [{"type": "speak", "phrase_id": "PHRASE_075"}], "story_choice_unrecognized")
                 return self._request_personal_story(state, intent)
+            if state.mode == "bear_dialogue" and intent == "__invent_story__" and event.payload.get("custom_story_topic"):
+                if not getattr(self, 'personal_story_capable', False):
+                    return self._decision(state, [{"type": "audio_stop"}, {"type": "speak", "phrase_id": "PHRASE_080"}], "personal_story_unavailable", clear_audio=True)
+                state.activity_return_mode = "bear_dialogue"
+                mapped_theme = str(event.payload.get("custom_story_theme") or "лес")
+                return self._request_personal_story(state, mapped_theme, custom_topic=str(event.payload["custom_story_topic"]))
             if is_information_dialogue(state.mode, state.safety_severity):
                 pending_information = state.dialogue_information_kind is not None
                 pending_initiative = state.pending_initiative is not None

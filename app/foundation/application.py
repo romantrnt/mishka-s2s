@@ -31,7 +31,10 @@ from .canonical_contract import CanonicalEvent, CanonicalRuntime, FixedStoryMani
 from .system_prompt import build_system_prompt
 from .private_welcome import PrivateWelcomeMixin
 from .owned_speech import OwnedSpeechMixin, TYPED_AUDIO_IDS, MENU_AUDIO_IDS
-from .personal_story import PersonalStoryMixin, STORY_MODES, STORY_ID, story_theme
+from .personal_story import (
+    PersonalStoryMixin, PersonalStoryService, STORY_MODES, STORY_ID,
+    parse_story_topic_request, record_story_context_hint, story_theme,
+)
 from .dialogue_memory import DialogueMemoryMixin
 from .game_presentation import GamePresentationMixin, game_light_commands, game_light_frame
 from app.scenarios.canonical_graph import CanonicalLangGraphAuthorizer
@@ -2389,13 +2392,43 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             if (not self._personal_story_scope(event.session_id, owner, checkpoint=True)
                     or owner.checkpoint_ms is None or not current.story_checkpoint_confirmed):
                 return self._identity_result(event.session_id, "personal_story_checkpoint_pending")
-        if (current is not None and current.mode == "personal_story_theme" and transient_text
+        if (current is not None and transient_text
                 and payload.get("safety_severity") == "none" and personal_welcome_answer_verified
-                and payload.get("intent") != "help_request"
-                and not str(payload.get("intent", "")).startswith(("menu_", "open_"))):
-            from .menu_content import catalogue_choice
-            payload["intent"] = catalogue_choice(transient_text, 'personal_story_theme', current.age_band,
-                descriptor=current.scene_menu_descriptor) or "unsupported_story_theme"
+                and payload.get("intent") != "help_request"):
+            if (current.mode == "personal_story_theme"
+                    and not str(payload.get("intent", "")).startswith(("menu_", "open_"))):
+                from .menu_content import catalogue_choice
+                matched = catalogue_choice(transient_text, 'personal_story_theme', current.age_band,
+                    descriptor=current.scene_menu_descriptor)
+                if matched:
+                    payload["intent"] = matched
+                else:
+                    custom = parse_story_topic_request(transient_text, allow_bare=True) if PersonalStoryService(self.bounded_s2s).capable() else None
+                    if custom:
+                        bucket, topic = custom
+                        payload["intent"] = "__custom_story__"
+                        payload["custom_story_theme"] = bucket
+                        payload["custom_story_topic"] = topic
+                        record_story_context_hint(current, transient_text)
+                    else:
+                        payload["intent"] = "unsupported_story_theme"
+            elif current.mode in {"personal_story_generating", "personal_story_validating", "personal_story_playing"}:
+                switched = parse_story_topic_request(transient_text, require_switch=True)
+                if switched and PersonalStoryService(self.bounded_s2s).capable():
+                    self._discard_personal_story(event.session_id)
+                    bucket, topic = switched
+                    payload["intent"] = "__switch_story__"
+                    payload["custom_story_theme"] = bucket
+                    payload["custom_story_topic"] = topic
+                    record_story_context_hint(current, transient_text)
+            elif current.mode == "bear_dialogue":
+                invented = parse_story_topic_request(transient_text, require_invent=True)
+                if invented and PersonalStoryService(self.bounded_s2s).capable():
+                    bucket, topic = invented
+                    payload["intent"] = "__invent_story__"
+                    payload["custom_story_theme"] = bucket
+                    payload["custom_story_topic"] = topic
+                    record_story_context_hint(current, transient_text)
         # Transport-supplied timestamps cannot make the real welcome clock due.
         if (event.event_type == "WelcomeTimerFired" and current is not None
                 and current.welcome_deadline_monotonic is not None
@@ -3845,6 +3878,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                             state_owner.dialogue_memory.greeting_exchanged = bool(
                                 state_owner.dialogue_memory.greeting_exchanged
                                 or getattr(turn_context, "greeting_exchanged", False))
+                            if state_owner.safety_severity == "none":
+                                record_story_context_hint(state_owner, transient_text)
                         offers = [item for item in turn.actions if item.value == "offer_game"]
                         requests = [item for item in turn.actions if item.value in {'open_catalog','play_story','request_information'}]
                         if fallback_reason is None and snapshot.get('mode') == 'bear_dialogue' and len(requests) == 1 and not turn.chunks:
