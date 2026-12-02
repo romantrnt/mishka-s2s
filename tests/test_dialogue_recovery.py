@@ -9,9 +9,11 @@ from test_scene_menu_runtime import Harness
 async def dialogue(mode='bear_dialogue'):
     h = Harness()
     game_voice(h)
-    await h.button(6 if mode == 'bear_dialogue' else 4)
-    await h.release(6 if mode == 'bear_dialogue' else 4)
+    await h.button(6)
+    await h.release(6)
     await h.complete()
+    # The legacy information-dialogue state still shares recovery; root4 now has a chooser.
+    if mode == 'support_intake': h.state.mode = mode
     assert h.state.mode == mode and h.state.safety_severity == 'none'
     return h
 
@@ -58,7 +60,7 @@ async def test_consecutive_failed_turns_speak_once_then_help_once_then_listen(mo
         assert len(calls) == 4 and h.state.mode == mode
         assert h.state.dialogue_recovery_count == 3
         assert 'speech' in h.state.expected_inputs
-        assert any('семь' in text.lower() for text in h.render.texts)
+        assert any('стрелочку' in text.lower() for text in h.render.texts)
     finally:
         await h.close()
 
@@ -99,7 +101,7 @@ async def test_second_failure_gives_contextual_help_without_repeating_generic_fa
         text = h.render.texts[-1]
         assert 'Сейчас не получилось' not in text
         assert ('другую тему' in text) == (reason in {'blocked_input', 'unknown_topic'})
-        assert 'Семь' in text and h.state.active_audio_id is None
+        assert 'стрелочку' in text and h.state.active_audio_id is None
     finally:
         await h.close()
 
@@ -407,7 +409,7 @@ async def test_youngest_recovery_is_short_and_names_the_button_exit():
         await h.send('SpeechReceived', text='Мне нравится рисовать')
         assert h.state.active_audio_id == 'DIALOGUE_RECOVERY'
         assert len(h.render.texts[-1].split()) <= 8
-        assert 'Семь' in h.render.texts[-1] and 'меню' in h.render.texts[-1]
+        assert 'стрелочку' in h.render.texts[-1] and 'меню' in h.render.texts[-1]
         await h.complete()
         await h.button(7)
         assert h.state.mode == 'root_menu'

@@ -14,6 +14,7 @@ from .private_welcome import valid_pcm
 from .domain import Event, PlaybackHandle
 
 STORY_ID = 'PERSONAL_STORY'
+STORY_PROGRESS_AFTER_S = 15.0
 STORY_MODES = {'personal_story_generating', 'personal_story_playing', 'story_pause_announcement', 'story_paused', 'story_resume_announcement'}
 DURATION_BOUNDS = {'1-3': (45,70), '3-5': (60,100), '4-5': (60,100), '5-7': (90,150), '6-7': (90,150)}
 THEMES = {'dinosaurs':'динозавры', 'космос':'космос', 'лес':'лес', 'дружелюбные машины':'дружелюбные машины', 'море':'море'}
@@ -386,9 +387,11 @@ class PersonalStoryService:
         minimum=14*lower;target=7*(lower+upper)
         # A measured retry may lower total volume, never the four paragraph floors.
         paragraph_minimum=minimum//8
-        # One measured drafting repair shares the owner's existing deadline.
+        # One structure repair and one measured rewrite share the owner's deadline.
         # Only actual PCM below can establish the age-specific duration.
-        for attempt in range(2):
+        structure_repairs=duration_repairs=0
+        target_upper=target+target//8
+        for attempt in range(3):
             if not current():return self._reject('generation','owner_stale')
             self._diagnostic('generation','begin',band=band)
             raw=''
@@ -425,7 +428,7 @@ class PersonalStoryService:
             # JSON stays bounded at8000; the spoken body separately at6000.
             if len(candidate['text'])>6000:return self._reject('structure','body_limit')
             contract_ok, contract_reason = validate_generated_story(candidate, brief)
-            if not contract_ok and (attempt or contract_reason not in {'name_overuse', 'duration'}):
+            if not contract_ok and (structure_repairs or contract_reason not in {'name_overuse', 'duration'}):
                 return self._reject('structure', 'contract_rejected',contract_reason=contract_reason)
             text=candidate['text']; sentences=[v for v in re.split(r'[.!?]+',text) if v.strip()]
             max_words=max((len(v.split()) for v in sentences),default=0)
@@ -439,10 +442,12 @@ class PersonalStoryService:
             long=max_words>POLICIES[band].max_words
             if contract_ok and not long and volume>=minimum and not short:
                 audio,projection=await self._render_pcm(candidate,band,token,current,
-                    allow_duration_repair=not attempt)
+                    allow_duration_repair=not duration_repairs)
                 if projection is None:return audio
+                duration_repairs+=1
                 minimum=min(minimum,max(4*paragraph_minimum,math.ceil(volume*lower/projection)))
-                desired=max(minimum,math.floor(volume*((lower+upper)/2)/projection))
+                target=max(minimum,math.floor(volume*((lower+upper)/2)/projection))
+                target_upper=max(target,min(volume-1,math.ceil(volume*(upper-(upper-lower)*.25)/projection)))
                 feedback={'revision_request':
                     'Create a fresh COMPLETE four-part story from the original Brief for the measured voice budget. '
                     'The listener has not heard any draft. Keep the same theme and preferences, but invent '
@@ -453,18 +458,19 @@ class PersonalStoryService:
                     'desired_spoken_duration_sec':(lower+upper)/2,
                     'required_minimum':minimum,'paragraph_minimum':paragraph_minimum,
                     'allowed_sentence_words':POLICIES[band].max_words,
-                    'desired_volume':[desired,min(volume-1,math.ceil(desired*1.04))]}
+                    'desired_volume':[target,target_upper]}
                 messages=story_messages(theme,band,constraints,custom_topic=clean_topic,
                     session_context=session_context,profile_hints=clean_profile,
                     volume_bounds=feedback['desired_volume'],minimum_volume=minimum)+[
                         {'role':'user','content':json.dumps(feedback,ensure_ascii=False)}]
                 continue
-            if attempt:
+            if structure_repairs:
                 if not contract_ok:
                     return self._reject('structure', 'contract_rejected',contract_reason=contract_reason)
                 return self._reject('structure','sentence_limit' if long else 'volume_rejected',
                     spoken_characters=volume,minimum_characters=minimum,short_paragraphs=short,
                     sentences=len(sentences),max_sentence_words=max_words)
+            structure_repairs+=1
             self._diagnostic('structure',
                 'contract_rejected' if not contract_ok else ('sentence_long' if long else 'volume_short'),
                 contract_reason=contract_reason,
@@ -487,7 +493,7 @@ class PersonalStoryService:
                 'max_sentence_words':max_words,'allowed_sentence_words':POLICIES[band].max_words,
                 'desired_sentence_words':max(4,POLICIES[band].max_words//2),
                 'additional_sentences_per_part':additions,
-                'desired_volume':[target,target+target//8]}
+                'desired_volume':[target,target_upper]}
             if contract_reason == 'name_overuse':
                 feedback['name_limit_instruction'] = (
                     'The child listener display_name appeared too many times. Replace repeated occurrences with an animal or fairy-tale protagonist name so display_name appears at most once in the entire joined plot and not in the title.'
@@ -556,13 +562,18 @@ class PersonalStoryService:
             if audio.sample_rate!=sample_rate:return self._reject('pcm','sample_rate_changed'),None
             sample_count+=len(audio.samples)
             measured_characters+=len(' '.join(re.findall(r'[а-яё]+',block,re.I)))+bool(chunks)
-            if allow_duration_repair and measured_characters:
+            if (allow_duration_repair and len(chunks) >= 1
+                    and measured_characters >= planned_characters / 4):
                 projection=sample_count/sample_rate*planned_characters/measured_characters
-                if projection>upper:
+                # First-block prosody is not a reliable estimate of a whole story.
+                if projection>upper*1.1:
                     self._diagnostic('pcm','duration_projection',projected_duration_sec=projection,
                         samples=sample_count,rate=sample_rate)
                     return None,projection
-            if sample_count>upper*sample_rate:return self._reject('pcm','duration_ceiling',samples=sample_count,rate=sample_rate),None
+            if sample_count>upper*sample_rate:
+                if allow_duration_repair:
+                    return None,sample_count/sample_rate*planned_characters/measured_characters
+                return self._reject('pcm','duration_ceiling',samples=sample_count,rate=sample_rate),None
             chunks.append(audio.samples)
         if not chunks or not lower<=sample_count/sample_rate<=upper:
             return self._reject('pcm','duration_rejected',samples=sample_count,rate=sample_rate),None
@@ -630,7 +641,7 @@ class PersonalStoryMixin:
         from .demo_story_audio import capable
         return capable(self.bounded_s2s)
 
-    async def _prepare_personal_story(self,sid,brief,token):
+    async def _prepare_personal_story(self,sid,brief,token,*,progress=None):
         self._discard_personal_story(sid)
         state=self.canonical_runtime.sessions[sid]
         custom_topic = sanitize_story_hint(brief.get('custom_topic'))
@@ -732,7 +743,11 @@ class PersonalStoryMixin:
                 finally:
                     first.cancel()
                     await asyncio.gather(first, return_exceptions=True)
-            done,_=await asyncio.wait({task},timeout=budget)
+            if not local and callable(progress):
+                done,_=await asyncio.wait({task},timeout=min(STORY_PROGRESS_AFTER_S,budget))
+                if not done and current():
+                    await progress(owner)
+            done,_=await asyncio.wait({task},timeout=max(0,owner.deadline-self.monotonic_now()))
             if not done or task.cancelled() or not current():
                 reason='job_timeout' if not done else 'job_cancelled' if task.cancelled() else 'owner_stale'
                 live=self.canonical_runtime.sessions.get(sid)

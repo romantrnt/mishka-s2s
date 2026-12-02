@@ -2318,9 +2318,11 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 payload["mic_unavailable"] = True
             payload.update({"intent": intent, "safety_severity": safety.severity,
                             "safety_reason": safety.reason})
-        if event.event_type == "PersonalStoryReady":
+        if event.event_type in {"PersonalStoryReady", "PersonalStoryProgress"}:
             owner = self._personal_stories.get(event.session_id)
-            personal_story_authorized = bool(personal_story_authorized and owner and owner.audio is not None
+            ready = bool(owner and (owner.audio is not None if event.event_type == 'PersonalStoryReady'
+                         else owner.task is not None and not owner.task.done()))
+            personal_story_authorized = bool(personal_story_authorized and ready
                 and event.payload.get("request_id") == owner.request_id
                 and self._personal_story_scope(event.session_id, owner))
         if (event.event_type == "StoryPositionUpdated" and event.source == "browser_audio_checkpoint"
@@ -2485,7 +2487,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         # replacing its ingress revision.
         child_ack = (
             (event.event_type == "StoryPositionUpdated" and event.source == "audio_pause")
-            or (event.event_type in {"PersonalStoryReady", "AudioCompleted"} and personal_story_authorized)
+            or (event.event_type in {"PersonalStoryReady", "PersonalStoryProgress", "AudioCompleted"} and personal_story_authorized)
             or (event.event_type == "DialogueFallback" and dialogue_fallback_authorized)
             or (speech_interrupted and previous_state is not None
                 and previous_state.mode == snapshot.get('mode') == 'personal_story_generating'
@@ -3970,7 +3972,15 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         logger.error("personal story state update hook failed type=%s", type(exc).__name__)
                 if not still_current():
                     return stale_result()
-                owner = await self._prepare_personal_story(event.session_id, effect.get("brief") or {}, record.cancellation_token)
+                async def story_progress(owner):
+                    if not still_current():
+                        return
+                    feedback = await self._receive_canonical_event(self._internal_followup(
+                        event, 'PersonalStoryProgress', 'internal_personal_story',
+                        {'request_id': owner.request_id}, 'story-progress'), personal_story_authorized=True)
+                    deferred_effects.extend(feedback.get('outputs') or [])
+                owner = await self._prepare_personal_story(event.session_id, effect.get("brief") or {},
+                    record.cancellation_token, progress=story_progress)
                 if not still_current():
                     return stale_result()
                 if owner is not None:

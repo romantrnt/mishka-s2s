@@ -1812,7 +1812,7 @@ function interactionGuide(state, media) {
         : media.microphoneAccepting
           ? 'Расскажи Мишке что-нибудь или задай вопрос. Можно написать в «Инструментах».'
           : 'Дослушай Мишку. Потом расскажи что-нибудь или задай вопрос. Можно написать в «Инструментах».';
-    return ['Поговорим', (media.audioRetry ? audioRetryText(media.audioRetryReason) + ' ' : '') + text + ' Чтобы вернуться в меню, удерживай стрелочку.'];
+    return ['Поговорим', (media.audioRetry ? audioRetryText(media.audioRetryReason) + ' ' : '') + text + ' Чтобы вернуться в меню, нажми стрелочку.'];
   }
   if (node === 'exhibition_name_capture') {
     return ['Как тебя зовут?', 'Назови имя или ответь Мишке. Любая кнопка пропустит имя.'];

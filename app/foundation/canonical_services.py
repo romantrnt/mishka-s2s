@@ -46,6 +46,7 @@ LED_PRESETS = {
     "STORY_MENU": tuple((BUTTON_DIGIT_ELEMENTS[button][1], 1) for button in range(1, 8)),
     "STORY_PLAYBACK": ((14, 1),),
     "SUPPORT": ((2, 1), (14, 1), (BUTTON_DIGIT_ELEMENTS[7][1], 1)),
+    "CONCERN": _button_lights(5, 7),
     "PERSONAL_STORY": ((3, 1), (14, 1), (BUTTON_DIGIT_ELEMENTS[7][1], 1)),
     "BEAR_DIALOGUE": ((14, 1),),
     "GAME_OFFER": _button_lights(1, digits=True) + ((BUTTON_DIGIT_ELEMENTS[7][1], 1),),

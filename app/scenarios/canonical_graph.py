@@ -109,6 +109,8 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
     if event_type == 'SpeechStarted' and safety_level == 'none':
         return current == 'exhibition_name_question' and target == 'exhibition_name_capture'
     if event_type == 'VoiceIntentReady' and safety_level == 'none':
+        if current == 'support_intake' and intent == 'return_to_menu' and target == 'root_menu':
+            return True
         if (intent == 'open_root_menu' and target == 'root_menu' and current in {
                 'game_menu', 'game_active', 'fixed_story_menu', 'fixed_story_playing', 'story_speech_analysis',
                 'personal_story_theme', 'personal_story_generating', 'personal_story_validating', 'personal_story_playing',
@@ -386,7 +388,7 @@ def _session_guard(state: AuthorizationState) -> AuthorizationState:
         "AnonymousStart", "HandsetLifted", "HandsetPlaced",
         "ButtonPressed", "ButtonReleased", "ButtonHeld", "ButtonLongHeld", "SilentHoldTick", "SpeechStarted",
         "SpeechEnded", "VoiceIntentReady", "AudioStarted", "AudioCompleted", "AudioFailed",
-        "PersonalStoryReady", "StoryPositionUpdated", "DialogueFallback", "TimeoutFired", "WelcomeTimerFired", "GameTimer", "HardwareDisconnected",
+        "PersonalStoryReady", "PersonalStoryProgress", "StoryPositionUpdated", "DialogueFallback", "TimeoutFired", "WelcomeTimerFired", "GameTimer", "HardwareDisconnected",
         "HardwareReconnected", "SessionStarted", "SessionAudioEnabled", "InterviewSkipped", "SessionCancel", "SessionReset", "InteractionIdleExpired",
         "ExhibitionOnboardingComplete", "ExhibitionMenuWaveComplete",
         "StoryChoiceWaveComplete", "MenuTutorialStep",

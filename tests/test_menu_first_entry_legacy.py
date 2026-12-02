@@ -20,7 +20,7 @@ async def test_first_entry_full_narration_then_repeat_prompt_handles_yes_no_and_
         assert h.state.mode == "game_menu"
         assert h.state.active_audio_id == "MENU_GAME"
         assert h.state.scene_menu_phase == "narrating"
-        assert "game_menu" not in h.state.scene_menu_seen  # Not seen until finished!
+        assert "game_menu" in h.state.scene_menu_seen  # A deliberate interruption still counts as a visit.
         spoken = h.state.scene_menu_descriptor["spoken_text"]
         assert h.render.texts[-1] == spoken
         assert all(item["title"] in spoken for item in h.state.scene_menu_descriptor["items"])
@@ -77,13 +77,13 @@ async def test_first_entry_full_narration_then_repeat_prompt_handles_yes_no_and_
         await h.button(2); await h.release(2)
         assert h.state.mode == "fixed_story_menu"
         assert h.state.active_audio_id == "MENU_FIXED_STORY"
-        assert "fixed_story_menu" not in h.state.scene_menu_seen
+        assert "fixed_story_menu" in h.state.scene_menu_seen
     finally:
         await h.close()
 
 
 @pytest.mark.asyncio
-async def test_early_interruption_does_not_mark_menu_seen_and_rapid_exit_blocks_stale_repeat(tmp_path):
+async def test_early_interruption_keeps_visit_memory_and_rapid_exit_blocks_stale_repeat(tmp_path):
     h = Harness()
     h.app.canonical_runtime.stories = tiny_stories(tmp_path)
     try:
@@ -93,29 +93,35 @@ async def test_early_interruption_does_not_mark_menu_seen_and_rapid_exit_blocks_
         assert first_lease["content_id"] == "MENU_GAME"
         await h.button(7); await h.release(7)
         assert h.state.mode == "root_menu"
-        assert "game_menu" not in h.state.scene_menu_seen
+        assert "game_menu" in h.state.scene_menu_seen
 
         # Late completion of interrupted MENU_GAME must NOT emit PHRASE_009 in root_menu.
         stale = await h.send("AudioCompleted", {**first_lease, "response_id": "MENU_GAME"})
         assert stale["reason"] in {"stale_exhibition_audio_completion", "stale_audio_callback", "scene_menu_stale_audio"}
         assert (h.app._active_audio.get(h.sid) or {}).get("content_id") != "PHRASE_009"
 
-        # Re-entering game_menu still narrates MENU_GAME in full and asks PHRASE_009 on completion.
+        # Re-entry is short; an explicit request still reads the full menu.
         await h.button(1); await h.release(1)
-        assert h.state.active_audio_id == "MENU_GAME"
+        assert h.state.active_audio_id == "SECTION_GAME"
+        await h.complete()
+        await h.narrate()
+        res_q = await h.complete()
+        assert res_q["reason"] == "scene_menu_finished"
+        await h.button(7); await h.release(7)
+        await h.button(2); await h.release(2)
         res_q = await h.complete()
         assert res_q["reason"] == "scene_menu_repeat_question"
         assert h.state.active_audio_id == "PHRASE_009" and "game_menu" in h.state.scene_menu_seen
 
-        # Rapidly navigate to fixed_story_menu while PHRASE_009 is queued -> stale PHRASE_009 cannot carry over.
+        # Rapidly leave the fresh menu while PHRASE_009 is queued.
         p9_lease = dict(h.app._active_audio[h.sid])
         await h.button(7); await h.release(7)
-        await h.button(2); await h.release(2)
-        assert h.state.mode == "fixed_story_menu"
-        assert h.state.active_audio_id == "MENU_FIXED_STORY"
+        await h.button(1); await h.release(1)
+        assert h.state.mode == "game_menu"
+        assert h.state.active_audio_id == "SECTION_GAME"
         stale_p9 = await h.send("AudioCompleted", {**p9_lease, "response_id": "PHRASE_009"})
         assert stale_p9["reason"] in {"stale_exhibition_audio_completion", "stale_audio_callback", "scene_menu_stale_audio"}
-        assert h.state.mode == "fixed_story_menu" and h.state.active_audio_id == "MENU_FIXED_STORY"
+        assert h.state.mode == "game_menu" and h.state.active_audio_id == "SECTION_GAME"
     finally:
         await h.close()
 

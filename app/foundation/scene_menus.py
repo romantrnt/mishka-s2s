@@ -154,11 +154,14 @@ class SceneMenuMixin:
                 and (entering or changed or reason in {'voice_open_activity','typed_menu_after_handset','scene_menu_page','scene_menu_refresh','personal_story_failure_finished','panel_audio_enabled','panel_handset_lifted'})):
             narrate = (
                 listing_requested
-                or (entering and state.mode not in state.scene_menu_seen and reason != 'voice_open_activity')
+                or (entering and state.mode not in state.scene_menu_seen)
                 or (changed and reason not in {'panel_handset_lifted', 'voice_open_activity', 'typed_menu_after_handset'})
                 or reason in {'scene_menu_page', 'scene_menu_refresh'}
             )
             state.scene_menu_phase = 'narrating' if narrate else 'orienting'
+            # Choosing or leaving during the first listing must not restart it on every visit.
+            if narrate and state.mode not in state.scene_menu_seen:
+                state.scene_menu_seen.append(state.mode)
             effects.extend([{'type':'capture_open' if (state.mode in {'game_menu','fixed_story_menu','support_menu'} or story_voice_ready) else 'capture_close'},
                 {'type':'narrate_scene_menu', 'content_id':SCENE_AUDIO[state.mode], 'scene':state.mode}
                 if narrate else section_prompt(state.mode)])

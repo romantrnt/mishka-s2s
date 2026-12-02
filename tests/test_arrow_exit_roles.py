@@ -43,13 +43,24 @@ async def test_dialogue_arrow_keeps_bear_feedback_and_tap_back():
     h=Harness();hardware_lighting(h)
     try:
         await h.button(6);await h.release(6)
-        assert h.state.mode=='bear_dialogue' and 'удерживай стрелочку' in h.render.texts[-1]
+        assert h.state.mode=='bear_dialogue' and 'нажми стрелочку' in h.render.texts[-1]
         assert frame(h)['0']==0 and frame(h)['4']==1
         await h.complete()
         assert frame(h)['0']==0 and frame(h)['4']==1
         await h.button(7)
         assert h.state.mode=='root_menu'
     finally:await h.close()
+
+
+def test_conversation_after_game_describes_actual_tap_back():
+    from test_game_conversation_memory import Flow
+    h=Flow().start();h.round()
+    result=h.exit()
+    assert h.state.mode=='bear_dialogue'
+    prompt=next(e['text'] for e in result['effects'] if e['type']=='dialogue_prompt')
+    assert prompt=='Как тебе игра? Чтобы вернуться в меню, нажми стрелочку.'
+    h.send('ButtonPressed', {'button_id':7})
+    assert h.state.mode=='root_menu'
 
 
 @pytest.mark.asyncio

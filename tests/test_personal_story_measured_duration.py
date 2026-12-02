@@ -30,6 +30,7 @@ async def test_measured_retry_calibrates_volume_floor_but_actual_pcm_still_decid
     async def measured_pcm(text, token, cancelled):
         e.tts.calls.append(text)
         if len(e.llm.calls) == 1:
+            e.probe_calls += 1
             observed = len(' '.join(re.findall(r'[а-яё]+', text, re.I)))
             return AudioChunk((.01,) * round(104.398 * observed / volume * 1000), 1000, token)
         # A self-reported 80 seconds remains unchanged for all three actual PCM outcomes.
@@ -46,7 +47,7 @@ async def test_measured_retry_calibrates_volume_floor_but_actual_pcm_still_decid
     assert f"never below {feedback['required_minimum']}" in e.llm.calls[1][0]['content']
     if duration == 80:
         assert audio and audio.duration_ms == 80000
-        assert ' '.join(e.tts.calls[1:]) == ' '.join(plots[1].values())
+        assert ' '.join(e.tts.calls[e.probe_calls:]) == ' '.join(plots[1].values())
     else:
         assert audio is None, 'only complete measured PCM inside the age bounds is playable'
 
@@ -68,7 +69,7 @@ async def test_measured_retry_keeps_original_minimum_for_each_plot_part():
     plots[1] = {key: ' '.join(part[:count]) for key, part, count in zip(
         plots[1], PLOT_SENTENCES, (1, 5, 5, 5))}
     assert await PersonalStoryService(e).render('лес', '3-5', (), 1, lambda: True) is None
-    assert len(e.llm.calls) == 2 and len(checked) == len(e.tts.calls) == 1
+    assert len(e.llm.calls) == 3 and len(checked) == 1 and len(e.tts.calls) == e.probe_calls
     feedback = json.loads(e.llm.calls[1][-1]['content'])
     assert feedback['required_minimum'] < 840 and feedback['paragraph_minimum'] == 105
 
@@ -97,6 +98,7 @@ def test_measured_system_total_floor_preserves_original_paragraph_and_age_bounds
 
 def measured_engine():
     e = engine()
+    e.probe_calls = 0
     plots = [{key: ' '.join(part[:count]) for key, part in zip(
         ('setting', 'problem', 'attempt', 'resolution'), PLOT_SENTENCES)} for count in (7, 5)]
     checked = []
@@ -109,6 +111,7 @@ def measured_engine():
 
     async def synthesize(text, token, cancelled):
         e.tts.calls.append(text)
+        if len(e.llm.calls) == 1: e.probe_calls += 1
         return AudioChunk((.01,) * (len(text) * 100), 1000, token)
 
     validate = e.response_validator.validate_story
@@ -136,8 +139,8 @@ async def test_measured_slow_voice_requests_one_complete_plot_repair_and_keeps_r
     assert feedback['desired_volume'][1] < len(' '.join(plots[0].values()))
     assert 'draft' not in feedback
     assert checked == ['Цветок. ' + ' '.join(plot.values()) for plot in plots]
-    assert ' '.join(e.tts.calls[1:]) == ' '.join(plots[1].values())
-    assert len(audio.samples) == sum(len(text) * 100 for text in e.tts.calls[1:])
+    assert ' '.join(e.tts.calls[e.probe_calls:]) == ' '.join(plots[1].values())
+    assert len(audio.samples) == sum(len(text) * 100 for text in e.tts.calls[e.probe_calls:])
 
 
 @pytest.mark.asyncio
@@ -165,7 +168,7 @@ async def test_duration_retry_does_not_anchor_a_fresh_story_to_the_unheard_faile
     assert ' '.join(plots[0].values()) not in json.dumps(second,ensure_ascii=False)
     assert all(value not in json.dumps(second,ensure_ascii=False) for value in ('PRIVATE_CARD_MARKER','болит рука'))
     assert checked==['Цветок. '+' '.join(plot.values()) for plot in plots]
-    assert ' '.join(e.tts.calls[1:])==' '.join(plots[1].values())
+    assert ' '.join(e.tts.calls[e.probe_calls:])==' '.join(plots[1].values())
 
 
 @pytest.mark.asyncio
@@ -173,7 +176,7 @@ async def test_retry_replaces_conflicting_system_targets_for_a_system_budget_fol
     e, _, checked = measured_engine()
     plots = [{key: ' '.join(part[:count]) for key, part, count in zip(
         ('setting', 'problem', 'attempt', 'resolution'), PLOT_SENTENCES, counts)}
-        for counts in ((6, 6, 6, 6), (5, 4, 4, 4))]
+        for counts in ((6, 6, 6, 6), (5, 4, 4, 5))]
 
     async def obey_system(messages, request_id, cancelled):
         e.llm.calls.append(messages)
@@ -203,7 +206,7 @@ async def test_retry_replaces_conflicting_system_targets_for_a_system_budget_fol
         '6-8 distinct short sentences', 'do not shorten the plot'))
     assert json.loads(first.split('Brief: ', 1)[1]) == json.loads(second.split('Brief: ', 1)[1])
     assert 'сову' in second and 'болит' not in second
-    assert ' '.join(e.tts.calls[1:]) == ' '.join(plots[1].values())
+    assert ' '.join(e.tts.calls[e.probe_calls:]) == ' '.join(plots[1].values())
 
 
 @pytest.mark.parametrize('budget', [(839, 874), (840, 839), (True, 874), (840, 6001), '840-874'])
@@ -263,14 +266,14 @@ async def test_measured_voice_that_fits_does_not_redraft_or_drop_content():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('first_needs_structure_repair', [False, True])
-async def test_second_overlong_draft_cannot_request_a_third_generation(first_needs_structure_repair):
+async def test_each_repair_kind_is_bounded_even_when_the_next_draft_is_overlong(first_needs_structure_repair):
     e, plots, checked = measured_engine()
     plots[1] = dict(plots[0])
     if first_needs_structure_repair:
         plots[0]['setting'] = ' '.join(['Зайчик'] * 19) + '. ' + plots[0]['setting']
     assert await PersonalStoryService(e).render('лес', '3-5', (), 1, lambda: True) is None
-    assert len(e.llm.calls) == 2
-    assert len(checked) == (1 if first_needs_structure_repair else 2)
+    assert len(e.llm.calls) == (3 if first_needs_structure_repair else 2)
+    assert len(checked) == 2
     assert ('draft' in json.loads(e.llm.calls[1][-1]['content'])) is first_needs_structure_repair
 
 
@@ -304,7 +307,7 @@ async def test_rewritten_full_plot_must_pass_semantic_safety_before_more_tts():
 
     e.response_validator.validate_story = block_second
     assert await PersonalStoryService(e).render('лес', '3-5', (), 1, lambda: True) is None
-    assert len(e.llm.calls) == len(calls) == 2 and len(e.tts.calls) == 1
+    assert len(e.llm.calls) == len(calls) == 2 and len(e.tts.calls) == e.probe_calls
 
 
 @pytest.mark.asyncio
@@ -338,7 +341,7 @@ async def test_actual_app_redraft_retains_owner_deadline_and_never_plays_probe(c
         await asyncio.wait_for(entered.wait(), 2)
         owner = app._personal_stories['story-ctx']
         deadline = owner.deadline
-        assert owner.audio is None and len(e.tts.calls) == 1
+        assert owner.audio is None and len(e.tts.calls) == e.probe_calls
         assert not any(c.get('response_id') == STORY_ID for c in app.audio.commands)
         if cancel:
             await send('HandsetPlaced')

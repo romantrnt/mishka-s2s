@@ -97,7 +97,7 @@ def test_concern_is_nonterminal_local_support(mode):
     assert result["state"]["mode"] == "support_intake"
     assert result["state"]["safety_severity"] == "concern"
     assert [effect["type"] for effect in result["effects"]] == ["audio_stop", "lighting_preset", "support_response"]
-    assert result["effects"][1]["preset"] == "SUPPORT"
+    assert result["effects"][1]["preset"] == "CONCERN"
     assert result["effects"][-1]["phrase_id"] == "PHRASE_071"
 
 
@@ -220,7 +220,7 @@ async def test_concern_cancels_story_wave_before_support_recording():
         assert led.effect_snapshot()["generation"] > old_generation
         assert at_support_play, "the concern response remains available"
         expected_frame = {str(element): 0 for element in range(18)}
-        expected_frame.update({str(element): value for element, value in LED_PRESETS["SUPPORT"]})
+        expected_frame.update({str(element): value for element, value in LED_PRESETS["CONCERN"]})
         assert at_support_play[0][0]["active"] is False
         assert at_support_play[0][1] == expected_frame
         current = app.canonical_runtime.sessions[sid]

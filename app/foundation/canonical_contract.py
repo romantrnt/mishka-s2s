@@ -98,7 +98,7 @@ ALLOWED_EVENTS = frozenset({
     "AnonymousStart", "HandsetLifted", "HandsetPlaced",
     "ButtonPressed", "ButtonReleased", "ButtonHeld", "ButtonLongHeld", "SilentHoldTick", "SpeechStarted",
     "SpeechEnded", "VoiceIntentReady", "AudioStarted", "AudioCompleted", "AudioFailed",
-    "PersonalStoryReady", "StoryPositionUpdated", "DialogueFallback", "TimeoutFired", "WelcomeTimerFired", "GameTimer", "HardwareDisconnected", "HardwareReconnected",
+    "PersonalStoryReady", "PersonalStoryProgress", "StoryPositionUpdated", "DialogueFallback", "TimeoutFired", "WelcomeTimerFired", "GameTimer", "HardwareDisconnected", "HardwareReconnected",
     "SessionStarted", "SessionAudioEnabled", "InterviewSkipped", "SessionCancel", "SessionReset", "InteractionIdleExpired",
     "ExhibitionOnboardingComplete", "ExhibitionMenuWaveComplete", "StoryChoiceWaveComplete", "MenuTutorialStep",
 })
@@ -341,6 +341,7 @@ class CanonicalState:
     welcome_deadline_monotonic: float | None = None
     welcome_status: str = "idle"
     safety_severity: str = "none"
+    concern_guidance_given: bool = False
     support_alert_kind: str | None = None
     active_story_id: str | None = None
     story_checkpoint_confirmed: bool = False
@@ -1638,7 +1639,7 @@ class CanonicalRuntime(SceneMenuMixin):
                    {"type":"lighting_preset","preset":preset}]
         if returning and not preserve_output:
             effects.append(self._dialogue_prompt("DIALOGUE_RETURN",
-                "Как тебе игра? Чтобы вернуться в меню, удерживай стрелочку." if ask_about_game
+                "Как тебе игра? Чтобы вернуться в меню, нажми стрелочку." if ask_about_game
                 else DEFAULT_DIALOGUE_RETURN))
         elif returning and preserve_output:
             effects.append({"type": "capture_open"})
@@ -1682,7 +1683,9 @@ class CanonicalRuntime(SceneMenuMixin):
                 text = 'Попробуй задать короткий вопрос. Можно выбрать другое занятие кнопкой.'
             if state.age_band == '1-3':
                 text = 'Скажи коротко.' if unclear_input else 'Попробуем другой вопрос.'
-            effects.append(self._dialogue_prompt('DIALOGUE_RECOVERY', text + f' Семь — {back}.'))
+            guide = ('В меню — нажми стрелочку.' if state.age_band == '1-3'
+                     else f'Нажми стрелочку, чтобы вернуться {back}.')
+            effects.append(self._dialogue_prompt('DIALOGUE_RECOVERY', text + ' ' + guide))
             result = 'dialogue_recovery_prompt'
         else:
             result = 'dialogue_recovery_listening'
@@ -1694,7 +1697,7 @@ class CanonicalRuntime(SceneMenuMixin):
         state.expected_inputs = ["speech", "button_5", "button_7", "handset_down"]
         back = "назад" if state.activity_return_mode == "bear_dialogue" else "в меню"
         return [{"type": "audio_stop"}, {"type": "capture_close"}, {"type": "capture_open"},
-            self._dialogue_prompt("DIALOGUE_INTRO", f"Давай поговорим. Чтобы вернуться {back}, удерживай стрелочку.")]
+            self._dialogue_prompt("DIALOGUE_INTRO", f"Давай поговорим. Чтобы вернуться {back}, нажми стрелочку.")]
 
     def _start_support_conversation(self, state, choice, *, current_question=None):
         from .clinic_content import ASK_INTRO, CLINIC_INTRO, TELL_INTRO
@@ -2321,6 +2324,11 @@ class CanonicalRuntime(SceneMenuMixin):
     def _decision(self, state: CanonicalState, effects: list[dict[str, Any]], reason: str, *,
                   reset_session: bool = False, clear_audio: bool = False,
                   _scene_menu_listing: bool = False) -> dict[str, Any]:
+        # A nonterminal concern belongs to its support episode, never the next activity.
+        if state.safety_severity == 'concern' and state.mode in {'root_menu', 'menu_ready', 'bear_dialogue'}:
+            state.safety_severity = 'none'
+            state.concern_guidance_given = False
+            state.support_question_kind = None
         if (self.exhibition_mode and state.mode in {"exhibition_name_question", "exhibition_name_capture"}
                 and state.safety_severity == "none"):
             state.expected_inputs = [*(f"button_{b}" for b in range(1, 8)),
@@ -2548,7 +2556,7 @@ class CanonicalRuntime(SceneMenuMixin):
             return self._decision(state, [], "interaction_idle_untrusted")
         if event.event_type == "GameTimer" and not game_timer_authorized:
             return self._decision(state, [], "game_timer_untrusted")
-        if event.event_type == "PersonalStoryReady" and not personal_story_authorized:
+        if event.event_type in {"PersonalStoryReady", "PersonalStoryProgress"} and not personal_story_authorized:
             return self._decision(state, [], "personal_story_result_untrusted")
         if event.event_type == "DialogueFallback" and not dialogue_fallback_authorized:
             return self._decision(state, [], "dialogue_fallback_untrusted")
@@ -3221,6 +3229,11 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.state_version += 1
                 return self._decision(state, [{"type": "audio_stop"}, {"type": "clear_private_display"}], "ram_ttl_expired")
             return self._decision(state, [], "timeout_not_due")
+        if event.event_type == 'PersonalStoryProgress':
+            if state.mode != 'personal_story_generating' or not state.audio_open or state.active_audio_id:
+                return self._session_action_noop(state, 'personal_story_progress_skipped')
+            return self._decision(state, [{'type': 'speak', 'phrase_id': 'PHRASE_079'}],
+                'personal_story_progress')
         if event.event_type == "PersonalStoryReady":
             if state.mode != "personal_story_generating" or not state.interaction_open:
                 return self._decision(state, [], "personal_story_result_stale")
@@ -3631,6 +3644,18 @@ class CanonicalRuntime(SceneMenuMixin):
                             'preset': 'HELP' if question else 'ROOT_MENU'}] if failed else [])
                 return self._decision(state, effects + [{'type': 'capture_open'}],
                     'wellbeing_audio_failed' if failed else 'wellbeing_audio_finished', clear_audio=True)
+            if (response_id in {'PHRASE_071', 'CONCERN_GUIDE'}
+                    and state.mode == 'support_intake' and state.safety_severity == 'concern'):
+                if (state.active_audio_id != response_id or not state.playback_lease
+                        or event.payload.get('playback_lease') != state.playback_lease):
+                    return self._session_action_noop(state, 'concern_stale_audio')
+                failed = event.event_type == 'AudioFailed'
+                state.audio_status = 'failed' if failed else 'finished'
+                state.expected_inputs = ['speech', 'button_5', 'button_7', 'handset_down']
+                state.state_version += 1
+                return self._decision(state, [{'type': 'capture_open'},
+                    {'type': 'lighting_preset', 'preset': 'CONCERN'}],
+                    'concern_audio_failed' if failed else 'concern_audio_finished', clear_audio=True)
             if (response_id in {'PHRASE_104', 'PHRASE_074', 'DIALOGUE_RECOVERY'}
                     and is_information_dialogue(state.mode, state.safety_severity)):
                 if (state.active_audio_id != response_id or not state.playback_lease
@@ -4751,6 +4776,8 @@ class CanonicalRuntime(SceneMenuMixin):
             if transient_text:
                 state.stt_busy_notified = False
             if intent == "input_retry":
+                if state.mode == 'support_intake' and state.safety_severity == 'concern':
+                    return self._session_action_noop(state, 'concern_listening')
                 if state.scene_menu_phase == "repeat_listen":
                     repeat_silence = self._scene_menu_repeat_silence(state)
                     if repeat_silence is not None:
@@ -4803,6 +4830,8 @@ class CanonicalRuntime(SceneMenuMixin):
             if intent == "help_request" or (state.mode == "wellbeing_check" and intent == "yes"):
                 return self._enter_local_safety(state, severity="concern", reason="help_requested")
             if severity == "concern":
+                if state.mode == 'support_intake' and state.safety_severity == 'concern':
+                    return self._session_action_noop(state, 'concern_listening')
                 # A disclosure is never consumed as a name, age, story theme
                 # or ordinary scene command, even during onboarding.
                 state.pending_name = None
@@ -4811,6 +4840,9 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.dialogue_memory.last_game = None
                 state.dialogue_memory.last_story = None
                 state.mode, state.safety_severity = "support_intake", "concern"
+                state.concern_guidance_given = False
+                state.activity_return_mode = state.game_return_mode = None
+                state.dialogue_memory.clear()
                 state.pending_tool = state.pending_mode = None
                 state.support_question_kind = None
                 state.active_story_id = state.active_game_id = None
@@ -4826,9 +4858,31 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.state_version += 1
                 return self._decision(state, [
                     {"type": "audio_stop"},
-                    {"type": "lighting_preset", "preset": "SUPPORT"},
+                    {"type": "lighting_preset", "preset": "CONCERN"},
                     {"type": "support_response", "kind": "concern"},
                 ], "concern_support", clear_audio=True)
+            if state.mode == 'support_intake' and state.safety_severity == 'concern':
+                from .voice_controls import command_text
+                from .s2s import dialogue_exit_requested
+                value = command_text(transient_text)
+                if personal_welcome_answer_verified and dialogue_exit_requested(transient_text or ''):
+                    return self._activity_back(state, 'concern_back')
+                if (personal_welcome_answer_verified and value is not None and re.fullmatch(
+                        r'(?:давай(?:те)?\s+)?(?:(?:поговорим|поболтаем)\s+(?:о\s+другом|(?:про|о|об)\s+.+)|о\s+другом)', value)):
+                    state.mode = 'bear_dialogue'
+                    state.state_version += 1
+                    state.expected_inputs = ['speech', 'button_7', 'handset_down']
+                    return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_close'},
+                        {'type': 'lighting_preset', 'preset': 'BEAR_DIALOGUE'},
+                        self._dialogue_prompt('DIALOGUE_INTRO', DEFAULT_DIALOGUE_INTRO)],
+                        'concern_new_conversation', clear_audio=True)
+                if not personal_welcome_answer_verified or state.concern_guidance_given:
+                    return self._session_action_noop(state, 'concern_listening')
+                from .clinic_content import CONCERN_GUIDE
+                state.concern_guidance_given = True
+                state.state_version += 1
+                return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_close'},
+                    self._dialogue_prompt('CONCERN_GUIDE', CONCERN_GUIDE)], 'concern_guidance', clear_audio=True)
             if state.mode == "wellbeing_check" and intent == "no":
                 return self._support_no(state)
             if (state.mode in {'root_menu', 'menu_ready', 'game_menu', 'fixed_story_menu',
