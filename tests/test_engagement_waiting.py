@@ -223,6 +223,8 @@ async def test_cancellation_resistant_old_story_job_cannot_keep_new_game_awake(m
     from app.foundation import demo_story_audio
     stand,send,complete,_,_=await setup(monkeypatch)
     app,sid=stand.application,stand.active_session_id
+    await send('ButtonPressed',{'button_id':6});await send('ButtonReleased',{'button_id':6})
+    assert app.canonical_runtime.sessions[sid].scene_menu_descriptor['page']==1
     clock=[app.monotonic_now()];app.monotonic_now=lambda:clock[0];app.now=lambda:clock[0]
     entered,release=asyncio.Event(),asyncio.Event()
     async def resistant(*args,**kwargs):
@@ -271,6 +273,9 @@ async def test_cancel_resistant_menu_tts_same_sid_old_epoch_is_not_busy():
         await app.session_action('old-menu','start',ownership_guard=lambda:True)
         await send('HandsetLifted')
         assert app.canonical_runtime.sessions['old-menu'].handset=='up'
+        pickup_cue=dict(app._active_audio['old-menu'])
+        assert pickup_cue['content_id']=='WELCOME_RING'
+        await send('AudioCompleted',payload={**pickup_cue,'response_id':pickup_cue['content_id']})
         root_cue=dict(app._active_audio['old-menu'])
         assert root_cue['content_id']=='SECTION_ROOT'
         await send('AudioCompleted',payload={**root_cue,'response_id':root_cue['content_id']})

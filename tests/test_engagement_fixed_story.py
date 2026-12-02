@@ -21,8 +21,14 @@ async def test_fixed_story_pause_idle_and_stale_completion_after_reentry():
 
     try:
         await h.button(2); await h.release(2)
-        assert h.state.active_audio_id == 'SECTION_FIXED_STORY'
-        await h.button(1); await h.release(1)  # One fresh choice interrupts the section cue.
+        assert h.state.active_audio_id == 'MENU_FIXED_STORY'
+        await h.complete()
+        assert h.state.active_audio_id == 'PHRASE_009'
+        await h.complete()
+        assert h.state.scene_menu_phase == 'repeat_listen' and h.state.active_audio_id is None
+        await h.send('SpeechReceived', text='Нет')
+        assert h.state.scene_menu_phase == 'ready' and h.state.mode == 'fixed_story_menu'
+        await h.button(1); await h.release(1)
         assert h.state.mode == 'fixed_story_playing'
         assert h.state.active_story_id == 'fixed_aibolit_v1'
         old_story = dict(h.app._active_audio[sid])
@@ -55,6 +61,7 @@ async def test_fixed_story_pause_idle_and_stale_completion_after_reentry():
 
         await h.button(2); await h.release(2)
         assert h.state.mode == 'fixed_story_menu' and not h.state.interaction_idle
+        assert h.state.active_audio_id == 'SECTION_FIXED_STORY'
         before = ownership_snapshot()
         result = await h.send('AudioCompleted', old_completion)
         assert result['reason'] == 'stale_exhibition_audio_completion'

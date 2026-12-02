@@ -185,18 +185,21 @@ async def test_reset_visit_and_urgent_safety_remain_separate_from_recovery_budge
 
 
 def real_stand_for(h):
+    from types import SimpleNamespace
     from app.foundation.config import Settings
     from app.foundation.stand import HardwareIntegrationStand
     stand = HardwareIntegrationStand(Settings(profile='mock', hardware_mode='simulator'),
         background_scheduler=False)
     original = stand.application, stand.active_session_id
     stand.application, stand.active_session_id = h.app, h.sid
+    stand.native_echo = SimpleNamespace(ready=True)
     return stand, original
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', ['bear_dialogue', 'support_intake'])
 async def test_actual_stand_recovery_pcm_owner_and_microphone_follow_the_current_lease(mode):
+    import asyncio
     from dataclasses import replace
     h = await dialogue(mode)
     stand, original = real_stand_for(h)
@@ -209,7 +212,12 @@ async def test_actual_stand_recovery_pcm_owner_and_microphone_follow_the_current
         handle = h.played[-1]
         assert handle.response_id == 'DIALOGUE_RECOVERY'
         assert stand._pcm_owner_current(handle, None)
-        assert not stand._interaction_audio_accepting()
+        assert stand._interaction_audio_accepting()
+        stand._headless_audio_queue = asyncio.Queue()
+        capture = stand._headless_frame_owner()
+        assert capture[1]() and capture[1].lifecycle_current()
+        stand._enqueue_headless_audio_frame((.1, .2), capture)
+        assert stand._headless_audio_queue.get_nowait()[:2] == ((.1, .2), h.sid)
         assert not stand._pcm_owner_current(replace(handle, playback_lease='old-lease'), None)
         h.state.mode = 'root_menu'
         assert not stand._pcm_owner_current(handle, None)
@@ -218,9 +226,15 @@ async def test_actual_stand_recovery_pcm_owner_and_microphone_follow_the_current
         assert not stand._pcm_owner_current(handle, None)
         h.state.safety_severity = 'none'
         await h.send('AudioCompleted', {**old, 'response_id': old['content_id']})
-        assert not stand._interaction_audio_accepting() and stand._pcm_owner_current(handle, None)
+        assert stand._interaction_audio_accepting() and stand._pcm_owner_current(handle, None)
+        assert h.state.dialogue_recovery_count == 2
         await h.complete()
         assert stand._interaction_audio_accepting() and not stand._pcm_owner_current(handle, None)
+        await h.send('HandsetPlaced')
+        assert not capture[1]() and not capture[1].lifecycle_current()
+        stand._enqueue_headless_audio_frame((.1, .2), capture)
+        stand._enqueue_headless_audio_frame((.1, .2), stand._headless_frame_owner())
+        assert stand._headless_audio_queue.empty()
     finally:
         stand.application, stand.active_session_id = original
         await stand.aclose()
@@ -228,7 +242,7 @@ async def test_actual_stand_recovery_pcm_owner_and_microphone_follow_the_current
 
 
 @pytest.mark.asyncio
-async def test_actual_stand_closes_microphone_during_recovery_synthesis_and_rejects_after_hangup():
+async def test_actual_stand_admits_guarded_duplex_during_recovery_synthesis_and_rejects_after_hangup():
     import asyncio
     h = await dialogue()
     stand, original = real_stand_for(h)
@@ -241,13 +255,24 @@ async def test_actual_stand_closes_microphone_during_recovery_synthesis_and_reje
         pending = asyncio.create_task(h.send('SpeechReceived', text='Мне нравится рисовать'))
         await asyncio.wait_for(h.render.entered.wait(), 2)
         assert h.state.active_audio_id == 'DIALOGUE_RECOVERY'
-        assert not stand._interaction_audio_accepting()
+        assert stand._interaction_audio_accepting()
+        capture = stand._headless_frame_owner()
+        assert capture[1]() and capture[1].lifecycle_current()
+        lease = h.state.playback_lease
+        untrusted = await h.send('SpeechStarted', {'playback_lease': lease})
+        assert untrusted['reason'] == 'unsupported_event'
+        assert h.state.playback_lease == lease and h.state.dialogue_recovery_count == 2
         h.render.block.set()
         await pending
         handle = h.played[-1]
         assert stand._pcm_owner_current(handle, None)
         await h.send('HandsetPlaced')
         assert not stand._interaction_audio_accepting() and not stand._pcm_owner_current(handle, None)
+        stand._headless_audio_queue = asyncio.Queue()
+        stand._enqueue_headless_audio_frame((.1, .2), capture)
+        stand._enqueue_headless_audio_frame((.1, .2), stand._headless_frame_owner())
+        assert not capture[1]() and not capture[1].lifecycle_current()
+        assert stand._headless_audio_queue.empty()
     finally:
         if pending is not None:
             h.render.block.set()
