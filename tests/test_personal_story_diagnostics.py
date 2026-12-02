@@ -27,9 +27,37 @@ def diagnostics(caplog):
 def test_logger_whitelist_drops_unknown_keys_and_arbitrary_strings(caplog):
     service=PersonalStoryService(engine())
     service._diagnostic(PRIVATE,PRIVATE,band=PRIVATE,error=PRIVATE,code=PRIVATE,
-                        session_id=PRIVATE,token=999,private_number=999,characters=12)
+                        contract_reason=PRIVATE,session_id=PRIVATE,token=999,private_number=999,characters=12)
     value=diagnostics(caplog)[0]
     assert value=={'attempt':value['attempt'],'stage':'unknown','reason':'unknown','characters':12}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure,expected,attempts',[
+    ('age','schema_or_age_band',1),('tags','schema_safety_tags',1),
+    ('ending','unsafe_ending',1),('parent','trigger_parent_assumption',1),
+    ('name','name_overuse',2),('duration','duration',2),
+])
+async def test_contract_diagnostics_retain_only_known_codes_without_changing_repairs(caplog,failure,expected,attempts):
+    e=engine();generate=e.llm.stream_story
+    async def invalid(*args):
+        async for raw in generate(*args):
+            value=json.loads(raw)
+            if failure=='age':value['age_band']='1-3'
+            if failure=='tags':value['safety_tags']=[{'private':PRIVATE}]
+            if failure=='ending':value['ending_state']='unresolved'
+            if failure=='parent':value['plot']['setting']='Мама вернулась. '+value['plot']['setting']
+            if failure=='name':value['plot']['setting']='Тестик Тестик Тестик. '+value['plot']['setting']
+            if failure=='duration':value['estimated_duration_sec']=101
+            yield json.dumps(value,ensure_ascii=False)
+    e.llm.stream_story=invalid
+    assert await PersonalStoryService(e).render('лес','3-5',('avoid_parent_assumptions',),1,
+        lambda:True,profile_hints={'display_name':'Тестик'}) is None
+    values=diagnostics(caplog)
+    rejected=[v for v in values if v['reason']=='contract_rejected']
+    assert [v['contract_reason'] for v in rejected]==[expected]*attempts
+    assert len(e.llm.calls)==attempts and not e.tts.calls
+    assert all(v['stage'] not in {'semantic','tts'} for v in values)
 
 
 @pytest.mark.asyncio

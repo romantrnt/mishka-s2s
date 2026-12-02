@@ -26,6 +26,9 @@ _ERROR_CODES={'story_backend_unverified','story_backend_changed','story_backend_
               'experimental_voice_idle_timeout','experimental_voice_closed','experimental_voice_text_limit',
               'experimental_voice_inference_failed','experimental_voice_timeout','experimental_voice_start_failed',
               'experimental_voice_recovery_failed'}
+_CONTRACT_REASONS={'schema_or_age_band','schema_or_empty_text','schema_safety_tags',
+    'forbidden_content','unsupported_theme','trigger_parent_assumption','trigger_body_assumption',
+    'unsafe_ending','forbidden_topic','name_overuse','duration'}
 _DIAGNOSTIC_STAGES={'admission','prepare','generation','structure','semantic','tts','voice','pcm'}
 _DIAGNOSTIC_REASONS={'begin','render_unavailable','owner_stale','invalid_part','wire_limit','invalid_json',
     'invalid_keys','invalid_plot','invalid_paragraph','duplicate_paragraph','body_limit','contract_rejected',
@@ -308,7 +311,8 @@ class PersonalStoryService:
                         or (type(value) is float and math.isfinite(value))))
                     or (type(value) is str and ((key=='band' and value in POLICIES)
                         or (key=='error' and value in _ERROR_CLASSES)
-                        or (key=='code' and value in _ERROR_CODES)))):
+                        or (key=='code' and value in _ERROR_CODES)
+                        or (key=='contract_reason' and value in _CONTRACT_REASONS)))):
                 safe[key]=value
         _logger.warning('personal_story %s',json.dumps(safe,sort_keys=True))
 
@@ -410,7 +414,7 @@ class PersonalStoryService:
             if len(candidate['text'])>6000:return self._reject('structure','body_limit')
             contract_ok, contract_reason = validate_generated_story(candidate, brief)
             if not contract_ok and (attempt or contract_reason not in {'name_overuse', 'duration'}):
-                return self._reject('structure', 'contract_rejected')
+                return self._reject('structure', 'contract_rejected',contract_reason=contract_reason)
             text=candidate['text']; sentences=[v for v in re.split(r'[.!?]+',text) if v.strip()]
             max_words=max((len(v.split()) for v in sentences),default=0)
             if not sentences:return self._reject('structure','sentence_limit',sentences=0,max_sentence_words=0)
@@ -445,12 +449,13 @@ class PersonalStoryService:
                 continue
             if attempt:
                 if not contract_ok:
-                    return self._reject('structure', 'contract_rejected')
+                    return self._reject('structure', 'contract_rejected',contract_reason=contract_reason)
                 return self._reject('structure','sentence_limit' if long else 'volume_rejected',
                     spoken_characters=volume,minimum_characters=minimum,short_paragraphs=short,
                     sentences=len(sentences),max_sentence_words=max_words)
             self._diagnostic('structure',
                 'contract_rejected' if not contract_ok else ('sentence_long' if long else 'volume_short'),
+                contract_reason=contract_reason,
                 spoken_characters=volume,minimum_characters=minimum,short_paragraphs=short,
                 sentences=len(sentences),max_sentence_words=max_words)
             additional=0
