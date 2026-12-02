@@ -224,3 +224,46 @@ async def test_verified_llm_generation_failure_speaks_honest_fallback():
         assert any(c.get("response_id") == "PHRASE_080" for c in app.audio.commands)
     finally:
         await app.shutdown_identity()
+
+
+@pytest.mark.asyncio
+async def test_exhibition_button3_accepts_custom_story_during_narrating_and_repeat_listen():
+    for wait_repeat in (False, True):
+        app, send, captured, _, _ = await _make_verified_app()
+        try:
+            app.settings = replace(app.settings, runtime_mode="exhibition")
+            app.canonical_runtime.runtime_mode = "exhibition"
+            app.canonical_runtime.menu_voice_capable = True
+            app._owned_menu_voice_capable = lambda: True
+
+            await send("HandsetLifted")
+            state = app.canonical_runtime.sessions["story-ctx"]
+            state.mode = "root_menu"
+            state.onboarding_complete = True
+            state.expected_inputs = [f"button_{b}" for b in range(1, 8)] + ["speech", "handset_down"]
+
+            await send("ButtonPressed", {"button_id": 3})
+            await send("ButtonReleased", {"button_id": 3})
+            assert state.mode == "personal_story_theme"
+            assert "speech" in state.expected_inputs
+
+            if wait_repeat:
+                for _ in range(3):
+                    lease = app._active_audio.get("story-ctx")
+                    if not lease:
+                        break
+                    await send("AudioCompleted", {
+                        **{k: lease[k] for k in ("token", "generation", "playback_lease", "playback_id")},
+                        "response_id": lease["content_id"],
+                    })
+                assert state.scene_menu_phase == "repeat_listen"
+            else:
+                assert state.scene_menu_phase == "narrating"
+
+            res = await send("SpeechReceived", {}, "Придумай сказку про серебристую ракету")
+            assert res["reason"] == "personal_story_ready", f"wait_repeat={wait_repeat}: {res}"
+            assert state.mode == "personal_story_playing"
+            assert len(captured) == 1
+            assert "серебристую ракету" in captured[0][0]["content"]
+        finally:
+            await app.shutdown_identity()

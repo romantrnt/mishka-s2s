@@ -123,8 +123,17 @@ class SceneMenuMixin:
                 frame['transition_ms'] = 180
             effects.append(frame)
         state.expected_inputs = ['button_'+str(b) for b in page.buttons] + ['handset_down']
-        if (state.mode in {'game_menu','fixed_story_menu'} and page.items) or state.scene_menu_phase == 'repeat_listen' or (state.mode in {'personal_story_theme','schedule_weather'}
-                and state.scene_menu_phase=='ready' and page.items): state.expected_inputs.append('speech')
+        story_voice_ready = (
+            state.mode == 'personal_story_theme'
+            and getattr(self, 'personal_story_capable', False)
+            and bool(page.items)
+        )
+        if ((state.mode in {'game_menu','fixed_story_menu'} and page.items)
+                or story_voice_ready
+                or state.scene_menu_phase == 'repeat_listen'
+                or (state.mode in {'personal_story_theme','schedule_weather'}
+                    and state.scene_menu_phase=='ready' and page.items)):
+            state.expected_inputs.append('speech')
         if (state.audio_open and getattr(self,'menu_voice_capable',False)
                 and not any(e.get('type') in {'speak', 'play_asset', 'play_fixed_story', 'resume_fixed_story',
                     'play_placeholder', 'story_audio_resume', 'speak_dynamic', 'support_question', 'support_response',
@@ -137,7 +146,7 @@ class SceneMenuMixin:
                 or reason in {'scene_menu_page', 'scene_menu_refresh'}
             )
             state.scene_menu_phase = 'narrating' if narrate else 'orienting'
-            effects.extend([{'type':'capture_open' if state.mode in {'game_menu','fixed_story_menu'} else 'capture_close'},
+            effects.extend([{'type':'capture_open' if (state.mode in {'game_menu','fixed_story_menu'} or story_voice_ready) else 'capture_close'},
                 {'type':'narrate_scene_menu', 'content_id':SCENE_AUDIO[state.mode], 'scene':state.mode}
                 if narrate else section_prompt(state.mode)])
         return effects
@@ -326,6 +335,13 @@ class SceneMenuMixin:
                 return self._decision(state, [{'type':'audio_stop'}, {'type':'capture_close'}, {'type':'capture_open'},
                     self._dialogue_prompt(CATALOGUE_CLARIFY, CATALOGUE_CLARIFY_TEXT)],
                     'scene_menu_choice_clarification', clear_audio=True)
+        if (state.mode == 'personal_story_theme' and verified and not state.scene_menu_refresh_required
+                and getattr(self, 'personal_story_capable', False)
+                and (intent == '__custom_story__' or any(item['id'] == intent for item in state.personal_story_selection))):
+            state.scene_menu_answers[state.mode] = 'skipped'
+            state.scene_menu_phase = 'ready'
+            state.state_version += 1
+            return None
         if state.scene_menu_phase in {'narrating','repeat_prompt'}:
             return self._decision(state,[],'scene_menu_not_listening')
         if state.scene_menu_refresh_required:
