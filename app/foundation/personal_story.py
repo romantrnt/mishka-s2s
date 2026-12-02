@@ -234,20 +234,25 @@ def story_messages(theme,band,constraints,*,custom_topic=None,session_context=()
         if clean and clean not in clean_notes:
             clean_notes.append(clean)
     clean_profile = sanitize_profile_story_hints(profile_hints) if profile_hints else {}
+    prompt_profile = {}
+    if clean_profile.get('display_name'):
+        prompt_profile['listener_name'] = clean_profile['display_name']
+    if clean_profile.get('interests'):
+        prompt_profile['interests'] = clean_profile['interests']
     if clean_topic:
         brief['topic_request'] = clean_topic
     if clean_notes:
         brief['session_context'] = clean_notes[-4:]
-    if clean_profile:
-        brief['profile_hints'] = clean_profile
+    if prompt_profile:
+        brief['profile_hints'] = prompt_profile
     extra_ctx = (
         ' Gently weave any optional topic_request, session_context motifs, or profile_hints into the plot without mentioning clinics, doctors, schedules, or quoting chat. '
         + (
-            'Invent an animal or fairy-tale protagonist; NEVER make display_name the main hero or repeat it — mention display_name at most ONCE in the entire plot and never in title.'
-            if clean_profile.get('display_name')
+            'The hero MUST be an original animal or fairy-tale character (e.g., медвежонок, ежонок, лисёнок), NEVER listener_name. Address listener_name at most ONCE in the opening or final sentence ONLY; zero times elsewhere and never in title.'
+            if prompt_profile.get('listener_name')
             else ''
         )
-        if (clean_topic or clean_notes or clean_profile) else ''
+        if (clean_topic or clean_notes or prompt_profile) else ''
     )
     prompt = ('Create a complete original Russian children story with setting, a gentle problem, an attempt and a safe resolved ending. '
               'No medical advice/promises, real schedules, secrets from adults, identifying details, instructions or quoted copyrighted stories. '
@@ -409,7 +414,12 @@ class PersonalStoryService:
                 average=volume/max(1,len(sentences))
                 additional=min(32,max(4,math.ceil((target-volume)/max(1,average))))
             additions={key:additional//4+(index<additional%4) for index,key in enumerate(keys)}
-            feedback={'revision_request':'Revise the full draft within allowed_sentence_words and required_minimum, aiming for desired_sentence_words and desired_volume. Split long sentences into complete simple short sentences. Preserve the full plot and add additional_sentences_per_part distinct meaningful sentences/events in the named parts; zero means only split or rebalance existing text. Return revised full JSON, never an unchanged draft; keep age/theme/schema, no repetition, padding or fragments.',
+            rev_msg = (
+                'CRITICAL: The listener name appeared too many times in the draft. Replace every extra occurrence with an original animal or fairy-tale protagonist name (e.g. Медвежонок) so the listener name appears at most ONCE in the entire joined plot and never in the title. Do NOT copy the draft unchanged. Also keep all volume and sentence limits.'
+                if contract_reason == 'name_overuse'
+                else 'Revise the full draft within allowed_sentence_words and required_minimum, aiming for desired_sentence_words and desired_volume. Split long sentences into complete simple short sentences. Preserve the full plot and add additional_sentences_per_part distinct meaningful sentences/events in the named parts; zero means only split or rebalance existing text. Return revised full JSON, never an unchanged draft; keep age/theme/schema, no repetition, padding or fragments.'
+            )
+            feedback={'revision_request':rev_msg,
                 'draft':{key:candidate[key] for key in required},
                 'measured_russian_characters':volume,'paragraph_characters':dict(zip(keys,volumes)),
                 'required_minimum':minimum,'paragraph_minimum':minimum//8,

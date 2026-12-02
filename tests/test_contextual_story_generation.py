@@ -317,7 +317,7 @@ async def test_name_overuse_on_first_draft_recovers_via_revision_loop():
         assert res["reason"] == "personal_story_ready", res
         assert state.mode == "personal_story_playing"
         assert calls == 2
-        assert "NEVER make display_name the main hero" in captured[0][0]["content"]
+        assert "NEVER listener_name" in captured[0][0]["content"]
         assert "name_limit_instruction" in captured[1][-1]["content"]
     finally:
         await app.shutdown_identity()
