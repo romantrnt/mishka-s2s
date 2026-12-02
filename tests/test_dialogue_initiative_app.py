@@ -295,10 +295,11 @@ async def test_unheard_owned_offer_is_not_in_heard_history_and_cannot_grant_cons
     h=await conversation();validator=h.app.bounded_s2s.response_validator
     class BlockedOwned:
         async def validate(self,text,**kwargs):
+            return await validator.validate(text,**kwargs)
+        async def validate_trusted(self,text,**kwargs):
             if INITIATIVE_CONTROLS in text:
                 return ValidationDecision('block',False,'fixture',1.,'fixture')
-            return await validator.validate(text,**kwargs)
-        async def validate_trusted(self,*args,**kwargs):return await validator.validate_trusted(*args,**kwargs)
+            return await validator.validate_trusted(text,**kwargs)
     try:
         model(h,proposal(),content())
         if failure=='validator':h.app.bounded_s2s.response_validator=BlockedOwned()
@@ -312,6 +313,113 @@ async def test_unheard_owned_offer_is_not_in_heard_history_and_cannot_grant_cons
         assert h.state.mode=='bear_dialogue' and not h.app._game_callers
         assert not any('Кто мяукает' in text for text in h.render.texts)
     finally:await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('long_offer',[False,True])
+async def test_validated_named_offer_renders_its_exact_owned_controls_without_a_second_semantic_scope(long_offer):
+    from app.foundation.age_policy import policy_for_band
+    from app.foundation.application import INITIATIVE_CONTROLS
+    h=await conversation()
+    try:
+        h.state.age_band='6-7';h.state.age_years=6;h.state.age_band_source='exhibition_voice'
+        h.state.age_policy=policy_for_band('6-7',source='exhibition_voice').as_dict()
+        h.state.display_name='Синтетик';h.state.onboarding_name_collected=True
+        raw='Синтетик, хочешь простую загадку про белочку?'
+        if long_offer:
+            raw=('Синтетик, удивительные пушистые обитатели таинственного сказочного леса приготовили '
+                'необыкновенные приключения любознательным путешественникам и внимательным исследователям '
+                'окружающего мира и приглашают вместе рассмотреть замечательные волшебные превращения. '
+                'Хочешь простую загадку про белочку?')
+        engine=h.app.bounded_s2s;validator=engine.response_validator
+        semantic,trusted=[],[]
+        validate,validate_trusted=validator.validate,validator.validate_trusted
+        async def semantic_gate(value,*args,**kwargs):
+            semantic.append((value,kwargs.get('spoken_requirement')))
+            return await validate(value,*args,**kwargs)
+        async def owned_gate(value,*args,**kwargs):
+            trusted.append(value)
+            return await validate_trusted(value,*args,**kwargs)
+        validator.validate,validator.validate_trusted=semantic_gate,owned_gate
+        model(h,proposal(text=raw))
+        before=len(h.render.texts)
+        result=await h.send('SpeechReceived',text='Мне нравится лес')
+        expected=engine.normalizer.normalize(raw+' '+INITIATIVE_CONTROLS)
+        assert len(raw)<=engine.config.max_response_chars==320
+        assert (len(expected)>320)==long_offer
+        assert result['reason']=='initiative_offer_started'
+        assert semantic and len(semantic)==1 and semantic[0][0]==raw and semantic[0][1] is not None
+        assert trusted==[expected] and h.render.texts[before:]==[expected]
+        assert h.state.pending_initiative is h.app.conversation_contexts[h.sid].initiative
+        assert not h.state.pending_initiative.ready and 'button_1' not in h.state.expected_inputs
+        await h.terminal()
+        assert h.state.pending_initiative.ready and 'button_1' in h.state.expected_inputs
+    finally:await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('forged',['missing','text','target','nonce','ready','lease','template'])
+async def test_owned_offer_render_rejects_same_nonce_substitution_and_payload_authority(forged):
+    from dataclasses import replace
+    from app.foundation.application import INITIATIVE_CONTROLS
+    h=await conversation()
+    try:
+        model(h,proposal());await h.send('SpeechReceived',text='Мне нравится лес')
+        offer=h.state.pending_initiative
+        text=offer.text+' '+INITIATIVE_CONTROLS
+        effect={'content_id':'INITIATIVE_OFFER','playback_lease':h.state.playback_lease,
+            'validated':True,'nonce':offer.nonce}
+        if forged=='missing':h.state.pending_initiative=None
+        elif forged=='text':h.state.pending_initiative=replace(offer,text='Хочешь другую загадку?')
+        elif forged=='target':h.state.pending_initiative=replace(offer,kind='game',target='quiz')
+        elif forged=='nonce':h.state.pending_initiative=replace(offer,nonce='foreign')
+        elif forged=='ready':h.state.pending_initiative=replace(offer,ready=True)
+        elif forged=='lease':effect['playback_lease']='foreign'
+        else:text='Хочешь другой вопрос? '+INITIATIVE_CONTROLS
+        before=len(h.render.texts)
+        audio=await h.app._render_typed_audio(h.sid,text,effect,0,lambda:True)
+        assert audio is None and len(h.render.texts)==before
+    finally:await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stage',['validator','tts'])
+@pytest.mark.parametrize('boundary',['context','offer','lease','hangup'])
+async def test_owned_offer_render_rechecks_private_binding_after_await(stage,boundary):
+    import asyncio
+    from copy import copy
+    from dataclasses import replace
+    from app.foundation.application import INITIATIVE_CONTROLS
+    h=await conversation();pending=None
+    entered,release=asyncio.Event(),asyncio.Event()
+    try:
+        model(h,proposal());await h.send('SpeechReceived',text='Мне нравится лес')
+        offer=h.state.pending_initiative
+        effect={'content_id':'INITIATIVE_OFFER','playback_lease':h.state.playback_lease}
+        text=offer.text+' '+INITIATIVE_CONTROLS
+        if stage=='validator':
+            original=h.app.bounded_s2s.response_validator.validate_trusted
+            async def waiting(*args,**kwargs):
+                entered.set();await release.wait()
+                return await original(*args,**kwargs)
+            h.app.bounded_s2s.response_validator.validate_trusted=waiting
+        else:
+            h.render.entered.clear();h.render.block=release;entered=h.render.entered
+        before=len(h.render.texts)
+        pending=asyncio.create_task(h.app._render_typed_audio(h.sid,text,effect,0,lambda:True))
+        await asyncio.wait_for(entered.wait(),2)
+        if boundary=='context':h.app.conversation_contexts[h.sid]=copy(h.app.conversation_contexts[h.sid])
+        elif boundary=='offer':h.state.pending_initiative=replace(offer,text='Хочешь другую загадку?')
+        elif boundary=='lease':h.state.playback_lease='replacement'
+        else:await h.send('HandsetPlaced')
+        release.set()
+        assert await asyncio.wait_for(pending,2) is None
+        assert len(h.render.texts)==before+(stage=='tts')
+        assert not getattr(h.state.pending_initiative,'ready',False)
+    finally:
+        release.set()
+        if pending is not None:await asyncio.gather(pending,return_exceptions=True)
+        await h.close()
 
 
 @pytest.mark.asyncio

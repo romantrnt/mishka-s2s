@@ -272,7 +272,34 @@ class OwnedSpeechMixin:
         if len(self._owned_text_jobs) >= 2:
             return None
         text = engine.normalizer.normalize(str(text or ''))
-        if not text or len(text) > engine.config.max_response_chars:
+        render_limit = engine.config.max_response_chars
+        initiative_current = None
+        if effect.get('content_id') == 'INITIATIVE_OFFER':
+            from .activity_requests import initiative_offer_matches
+            from .application import INITIATIVE_CONTROLS
+            state = self.canonical_runtime.sessions.get(session_id)
+            context = self.conversation_contexts.get(session_id)
+            offer = getattr(state, 'pending_initiative', None)
+            owner_current = current
+            def initiative_current():
+                return bool(owner_current() and self.canonical_runtime.sessions.get(session_id) is state
+                    and self.conversation_contexts.get(session_id) is context
+                    and state is not None and state.mode == 'bear_dialogue' and state.audio_open
+                    and state.safety_severity == 'none' and state.active_audio_id == 'INITIATIVE_OFFER'
+                    and bool(state.playback_lease) and effect.get('playback_lease') == state.playback_lease
+                    and state.pending_initiative is offer and getattr(context, 'initiative', None) is offer
+                    and getattr(context, 'session_id', None) == session_id
+                    and initiative_offer_matches(offer, context))
+            if not initiative_current():
+                return None
+            raw = engine.normalizer.normalize(offer.text)
+            controls = engine.normalizer.normalize(INITIATIVE_CONTROLS)
+            if (not raw or len(raw) > render_limit
+                    or text != engine.normalizer.normalize(offer.text + ' ' + INITIATIVE_CONTROLS)):
+                return None
+            current = initiative_current
+            render_limit += len(' ' + controls)
+        if not text or len(text) > render_limit:
             return None
         from .s2s import CachedTTSProvider, ResilientVoiceProvider
         tts, voice = engine.tts, engine.voice
@@ -290,7 +317,10 @@ class OwnedSpeechMixin:
             validation_text = text
             page = key = cache = None
             section_current = None
-            if effect.get('content_id') in MENU_AUDIO_IDS:
+            if initiative_current is not None:
+                # The exact private offer already passed its full semantic contract upstream.
+                validation = await engine.response_validator.validate_trusted(text)
+            elif effect.get('content_id') in MENU_AUDIO_IDS:
                 from .public_menu_audio import PublicMenuAudioCache, current_menu_page
                 page = current_menu_page(self, session_id, text)
                 if page is None or MENU_PCM_MODES[effect['content_id']] != page.scene:
