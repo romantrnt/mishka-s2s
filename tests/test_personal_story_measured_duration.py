@@ -1,6 +1,7 @@
 """An actual voice measurement can repair a complete generated plot before playback."""
 import asyncio
 import json
+import math
 import re
 
 import pytest
@@ -8,6 +9,90 @@ import pytest
 from app.foundation.personal_story import PersonalStoryService, story_messages
 from app.foundation.s2s import AudioChunk
 from test_personal_story_service import PLOT_SENTENCES, engine
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('duration', [59, 80, 101])
+@pytest.mark.parametrize('first_at_floor', [False, True])
+async def test_measured_retry_calibrates_volume_floor_but_actual_pcm_still_decides(duration, first_at_floor):
+    e, plots, checked = measured_engine()
+    plots[0] = {key: ' '.join(part[:6]) for key, part in zip(plots[0], PLOT_SENTENCES)}
+    plots[1] = {key: ' '.join(part[:4]) for key, part in zip(plots[1], PLOT_SENTENCES)}
+    if first_at_floor:
+        plots[0] = dict(plots[1])
+        plots[0]['setting'] += ' ' + PLOT_SENTENCES[0][5]
+        plots[0]['attempt'] += ' ' + PLOT_SENTENCES[2][5]
+    volume = len(' '.join(re.findall(r'[а-яё]+', ' '.join(plots[0].values()), re.I)))
+    retry_volume = len(' '.join(re.findall(r'[а-яё]+', ' '.join(plots[1].values()), re.I)))
+    assert retry_volume == 731 < 840
+    assert volume == 840 if first_at_floor else volume > 840
+
+    async def measured_pcm(text, token, cancelled):
+        e.tts.calls.append(text)
+        if len(e.llm.calls) == 1:
+            observed = len(' '.join(re.findall(r'[а-яё]+', text, re.I)))
+            return AudioChunk((.01,) * round(104.398 * observed / volume * 1000), 1000, token)
+        # A self-reported 80 seconds remains unchanged for all three actual PCM outcomes.
+        return AudioChunk((.01,) * (duration * 1000 * len(re.findall(r'[.!?]+', text))), 16000, token)
+
+    e.tts.synthesize = measured_pcm
+    audio = await PersonalStoryService(e).render('лес', '3-5', (), 1, lambda: True)
+    assert len(e.llm.calls) == len(checked) == 2 and len(e.tts.calls) > 1
+    feedback = json.loads(e.llm.calls[1][-1]['content'])
+    assert feedback['required_minimum'] == math.ceil(volume * 60 / feedback['measured_projected_duration_sec'])
+    assert 420 <= feedback['required_minimum'] <= retry_volume
+    assert feedback['paragraph_minimum'] == 105
+    assert feedback['desired_volume'][0] == math.floor(volume * 80 / feedback['measured_projected_duration_sec'])
+    assert f"never below {feedback['required_minimum']}" in e.llm.calls[1][0]['content']
+    if duration == 80:
+        assert audio and audio.duration_ms == 80000
+        assert ' '.join(e.tts.calls[1:]) == ' '.join(plots[1].values())
+    else:
+        assert audio is None, 'only complete measured PCM inside the age bounds is playable'
+
+
+@pytest.mark.asyncio
+async def test_unmeasured_short_first_draft_cannot_use_the_measured_retry_floor():
+    text = ' '.join(sentence for part in PLOT_SENTENCES for sentence in part[:4])
+    e = engine(text=text)
+    assert await PersonalStoryService(e).render('лес', '3-5', (), 1, lambda: True) is None
+    assert len(e.llm.calls) == 2 and not e.tts.calls
+    feedback = json.loads(e.llm.calls[1][-1]['content'])
+    assert feedback['required_minimum'] == 840 and feedback['paragraph_minimum'] == 105
+    assert 'draft' in feedback and 'measured_projected_duration_sec' not in feedback
+
+
+@pytest.mark.asyncio
+async def test_measured_retry_keeps_original_minimum_for_each_plot_part():
+    e, plots, checked = measured_engine()
+    plots[1] = {key: ' '.join(part[:count]) for key, part, count in zip(
+        plots[1], PLOT_SENTENCES, (1, 5, 5, 5))}
+    assert await PersonalStoryService(e).render('лес', '3-5', (), 1, lambda: True) is None
+    assert len(e.llm.calls) == 2 and len(checked) == len(e.tts.calls) == 1
+    feedback = json.loads(e.llm.calls[1][-1]['content'])
+    assert feedback['required_minimum'] < 840 and feedback['paragraph_minimum'] == 105
+
+
+@pytest.mark.parametrize('minimum,budget', [
+    (419, (700, 730)), (841, (850, 880)), (True, (700, 730)),
+    (600.0, (700, 730)), ('600', (700, 730)), (600, None), (700, (699, 730)),
+])
+def test_measured_system_minimum_accepts_only_bounded_numeric_retry_input(minimum, budget):
+    with pytest.raises(ValueError):
+        story_messages('лес', '3-5', (), volume_bounds=budget, minimum_volume=minimum)
+
+
+@pytest.mark.parametrize('band,lower,upper', [('1-3', 45, 70), ('3-5', 60, 100),
+    ('4-5', 60, 100), ('5-7', 90, 150), ('6-7', 90, 150)])
+def test_measured_system_total_floor_preserves_original_paragraph_and_age_bounds(band, lower, upper):
+    paragraph = 14 * lower // 8
+    minimum = 4 * paragraph
+    prompt = story_messages('лес', band, (), volume_bounds=(minimum, minimum + 20),
+        minimum_volume=minimum)[0]['content']
+    assert f'never below {minimum}' in prompt and f'at least {paragraph} such characters' in prompt
+    assert f'estimated_duration_sec must be a JSON integer from {lower} to {upper}' in prompt
+    with pytest.raises(ValueError):
+        story_messages('лес', band, (), volume_bounds=(minimum, minimum + 20), minimum_volume=minimum - 1)
 
 
 def measured_engine():
@@ -47,12 +132,40 @@ async def test_measured_slow_voice_requests_one_complete_plot_repair_and_keeps_r
     assert len(e.llm.calls) == 2
     feedback = json.loads(e.llm.calls[1][-1]['content'])
     assert feedback['measured_projected_duration_sec'] > 100
-    assert feedback['desired_volume'][0] >= 840
+    assert 420 <= feedback['required_minimum'] <= feedback['desired_volume'][0] < 840
     assert feedback['desired_volume'][1] < len(' '.join(plots[0].values()))
-    assert set(feedback['draft']['plot']) == {'setting', 'problem', 'attempt', 'resolution'}
+    assert 'draft' not in feedback
     assert checked == ['Цветок. ' + ' '.join(plot.values()) for plot in plots]
     assert ' '.join(e.tts.calls[1:]) == ' '.join(plots[1].values())
     assert len(audio.samples) == sum(len(text) * 100 for text in e.tts.calls[1:])
+
+
+@pytest.mark.asyncio
+async def test_duration_retry_does_not_anchor_a_fresh_story_to_the_unheard_failed_draft():
+    e, _, checked = measured_engine()
+    plots=[{key:' '.join(part[:count]) for key,part,count in zip(
+        ('setting','problem','attempt','resolution'),PLOT_SENTENCES,counts)}
+        for counts in ((6,6,6,6),(5,5,4,5))]
+    async def anchored(messages,request_id,cancelled):
+        e.llm.calls.append(messages)
+        feedback=json.loads(messages[-1]['content']) if len(messages)>1 else {}
+        plot=plots[0 if len(messages)==1 or 'draft' in feedback else 1]
+        yield json.dumps({'title':'Цветок','plot':plot,'age_band':'3-5',
+            'estimated_duration_sec':80,'safety_tags':['safe'],'ending_state':'safe_resolved'},ensure_ascii=False)
+    e.llm.stream_story=anchored
+    audio=await PersonalStoryService(e).render('лес','3-5',('avoid_parent_assumptions',),1,lambda:True,
+        custom_topic='лису и поезд',session_context=iter(['сову','болит рука']),
+        profile_hints={'display_name':'Тестик','interests':['поезда','врач'],'diagnosis':'PRIVATE_CARD_MARKER'})
+    assert audio and 60000<=audio.duration_ms<=100000 and len(e.llm.calls)==2
+    first,second=e.llm.calls
+    assert json.loads(first[0]['content'].split('Brief: ',1)[1]) == json.loads(second[0]['content'].split('Brief: ',1)[1])
+    feedback=json.loads(second[-1]['content'])
+    assert 'draft' not in feedback and 'text' not in feedback and 'plot' not in feedback
+    assert 420 <= feedback['required_minimum'] <= feedback['desired_volume'][0] < 840
+    assert ' '.join(plots[0].values()) not in json.dumps(second,ensure_ascii=False)
+    assert all(value not in json.dumps(second,ensure_ascii=False) for value in ('PRIVATE_CARD_MARKER','болит рука'))
+    assert checked==['Цветок. '+' '.join(plot.values()) for plot in plots]
+    assert ' '.join(e.tts.calls[1:])==' '.join(plots[1].values())
 
 
 @pytest.mark.asyncio
@@ -60,7 +173,7 @@ async def test_retry_replaces_conflicting_system_targets_for_a_system_budget_fol
     e, _, checked = measured_engine()
     plots = [{key: ' '.join(part[:count]) for key, part, count in zip(
         ('setting', 'problem', 'attempt', 'resolution'), PLOT_SENTENCES, counts)}
-        for counts in ((6, 6, 6, 6), (5, 5, 4, 5))]
+        for counts in ((6, 6, 6, 6), (5, 4, 4, 4))]
 
     async def obey_system(messages, request_id, cancelled):
         e.llm.calls.append(messages)
@@ -80,8 +193,12 @@ async def test_retry_replaces_conflicting_system_targets_for_a_system_budget_fol
     assert audio and 60000 <= audio.duration_ms <= 100000
     assert len(e.llm.calls) == len(checked) == 2
     first, second = [messages[0]['content'] for messages in e.llm.calls]
-    assert 'Aim for 840 to 874 Russian-word characters' in second
-    assert 'about 210 characters' in second
+    feedback = json.loads(e.llm.calls[1][-1]['content'])
+    low, high = feedback['desired_volume']
+    assert f'Aim for {low} to {high} Russian-word characters' in second
+    assert f'about {low//4} characters' in second
+    assert f"never below {feedback['required_minimum']}" in second
+    assert 'at least 105 such characters' in second
     assert all(value not in second for value in ('1120 to 1260', 'about 280 characters',
         '6-8 distinct short sentences', 'do not shorten the plot'))
     assert json.loads(first.split('Brief: ', 1)[1]) == json.loads(second.split('Brief: ', 1)[1])
@@ -154,6 +271,7 @@ async def test_second_overlong_draft_cannot_request_a_third_generation(first_nee
     assert await PersonalStoryService(e).render('лес', '3-5', (), 1, lambda: True) is None
     assert len(e.llm.calls) == 2
     assert len(checked) == (1 if first_needs_structure_repair else 2)
+    assert ('draft' in json.loads(e.llm.calls[1][-1]['content'])) is first_needs_structure_repair
 
 
 @pytest.mark.asyncio
