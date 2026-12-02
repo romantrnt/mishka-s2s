@@ -267,3 +267,57 @@ async def test_exhibition_button3_accepts_custom_story_during_narrating_and_repe
             assert "серебристую ракету" in captured[0][0]["content"]
         finally:
             await app.shutdown_identity()
+
+
+@pytest.mark.asyncio
+async def test_name_overuse_on_first_draft_recovers_via_revision_loop():
+    app, send, captured, _, _ = await _make_verified_app()
+    calls = 0
+
+    async def overuse_then_clean(messages, token, cancelled, *, age_band=None):
+        nonlocal calls
+        calls += 1
+        captured.append(messages)
+        band = age_band or "6-7"
+        count = 10
+        if calls == 1:
+            plot = {
+                "setting": "Саша " + " ".join(PLOT_SENTENCES[0][:count]),
+                "problem": "Саша " + " ".join(PLOT_SENTENCES[1][:count]),
+                "attempt": "Саша " + " ".join(PLOT_SENTENCES[2][:count]),
+                "resolution": "Саша " + " ".join(PLOT_SENTENCES[3][:count]),
+            }
+        else:
+            plot = {
+                "setting": " ".join(PLOT_SENTENCES[0][:count]),
+                "problem": " ".join(PLOT_SENTENCES[1][:count]),
+                "attempt": " ".join(PLOT_SENTENCES[2][:count]),
+                "resolution": " ".join(PLOT_SENTENCES[3][:count]),
+            }
+        yield json.dumps({
+            "title": "Серебристая ракета",
+            "plot": plot,
+            "age_band": band,
+            "estimated_duration_sec": DURATION_BOUNDS[band][0],
+            "safety_tags": ["safe"],
+            "ending_state": "safe_resolved",
+        }, ensure_ascii=False)
+
+    app.bounded_s2s.llm.stream_story = overuse_then_clean
+    app.bounded_s2s.llm.stream_story_for_age = overuse_then_clean
+    try:
+        await send("HandsetLifted")
+        state = app.canonical_runtime.sessions["story-ctx"]
+        state.display_name = "Саша"
+        state.age_band = "6-7"
+        state.profile_status = "identified"
+        await send("ButtonPressed", {"button_id": 3})
+        await send("ButtonReleased", {"button_id": 3})
+        res = await send("SpeechReceived", {}, "Придумай сказку про серебристую ракету")
+        assert res["reason"] == "personal_story_ready", res
+        assert state.mode == "personal_story_playing"
+        assert calls == 2
+        assert "NEVER make display_name the main hero" in captured[0][0]["content"]
+        assert "name_limit_instruction" in captured[1][-1]["content"]
+    finally:
+        await app.shutdown_identity()
