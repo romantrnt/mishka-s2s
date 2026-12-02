@@ -2646,10 +2646,12 @@ class SoundDevicePlaybackController:
             generation = self._generation
             self.last_playback_completed = False
             self._stream_stats_sequence += 1
+            requested_latency = .1 if self.generated_gain == self.C21_GENERATED_GAIN else None
             stats = {"stream_index": self._stream_stats_sequence, "sample_rate_hz": 0,
                      "stream_started": 0, "chunks_written": 0, "pcm_written_samples": 0,
                      "device_written_samples": 0, "underflow_writes": 0,
-                     "producer_wait_max_ms": 0.0, "stream_elapsed_ms": 0.0, "completed": 0}
+                     "producer_wait_max_ms": 0.0, "stream_elapsed_ms": 0.0, "completed": 0,
+                     "requested_latency_ms": 100.0 if requested_latency else 0.0, "actual_latency_ms": 0.0}
             self.last_stream_stats = stats
             stream = None
             completed = False
@@ -2699,8 +2701,14 @@ class SoundDevicePlaybackController:
                             channels=1,
                             dtype="float32",
                             device=self._device_arg(),
+                            **({"latency": requested_latency} if requested_latency is not None else {}),
                         )
                         self._stream = stream
+                        with contextlib.suppress(Exception):
+                            latency = stream.latency
+                            if (not isinstance(latency, bool) and isinstance(latency, (int, float, np.floating))
+                                    and math.isfinite(latency) and 0 <= latency <= 86_400):
+                                stats["actual_latency_ms"] = float(latency) * 1000
                         def guarded_start():
                             if not current(first_token):
                                 return False
@@ -2776,11 +2784,13 @@ class SoundDevicePlaybackController:
                             "stream_index", "sample_rate_hz", "stream_started", "chunks_written",
                             "pcm_written_samples", "device_written_samples", "underflow_writes", "completed"))
                         durations = tuple(min(86_400_000.0, max(0.0, value)) if math.isfinite(value) else 0.0
-                            for value in (stats["producer_wait_max_ms"], stats["stream_elapsed_ms"]))
+                            for value in (stats["producer_wait_max_ms"], stats["stream_elapsed_ms"],
+                                          stats["requested_latency_ms"], stats["actual_latency_ms"]))
                         logger.info("playback_stream_diagnostics stream_index=%d sample_rate_hz=%d "
                             "stream_started=%d chunks_written=%d pcm_written_samples=%d "
                             "device_written_samples=%d underflow_writes=%d completed=%d "
-                            "producer_wait_max_ms=%.3f stream_elapsed_ms=%.3f", *counts, *durations)
+                            "producer_wait_max_ms=%.3f stream_elapsed_ms=%.3f "
+                            "requested_latency_ms=%.3f actual_latency_ms=%.3f", *counts, *durations)
 
     async def stop(self):
         self._generation += 1

@@ -15,10 +15,14 @@ from app.foundation import s2s
 
 @pytest.fixture
 def native(monkeypatch):
-    state = SimpleNamespace(underflow=True, streams=[])
+    state = SimpleNamespace(underflow=True, streams=[], actual_latency=.08)
     class Stream:
         def __init__(self, **kwargs):
-            self.writes=[];state.streams.append(self)
+            self.writes=[];self.options=kwargs;state.streams.append(self)
+        @property
+        def latency(self):
+            if isinstance(state.actual_latency,Exception):raise state.actual_latency
+            return state.actual_latency
         def start(self): pass
         def write(self, values):
             self.writes.append(np.array(values, copy=True).reshape(-1))
@@ -35,6 +39,32 @@ def native(monkeypatch):
 
 async def one_frame(token=1):
     yield s2s.AudioChunk((.05,) * 256 + (0.,) * 256, 8000, token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('gain',[None,.5,s2s.SoundDevicePlaybackController.C21_GENERATED_GAIN])
+async def test_only_c21_generated_stream_requests_latency_and_records_actual_device_value(native,gain):
+    c=s2s.SoundDevicePlaybackController(generated_gain=gain);c.active_token=1
+    result=await c.play_stream(one_frame())
+    expected=.1 if gain==c.C21_GENERATED_GAIN else None
+    assert result.completed and native.streams[-1].options.get('latency')==expected
+    assert c.last_stream_stats['requested_latency_ms']==(100 if expected else 0)
+    assert c.last_stream_stats['actual_latency_ms']==80  # Device report may differ from request.
+    audio=s2s.AudioChunk((.05,)*512,8000,1)
+    await c.play(audio)
+    assert 'latency' not in native.streams[-1].options
+    await c.play_recorded_pcm(audio,lambda:True)
+    assert 'latency' not in native.streams[-1].options
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('device_latency',[None,float('nan'),-.1,True,RuntimeError('PRIVATE_LATENCY_CANARY')])
+async def test_unavailable_or_invalid_native_latency_never_changes_playback(native,device_latency):
+    native.actual_latency=device_latency
+    c=s2s.SoundDevicePlaybackController(generated_gain=s2s.SoundDevicePlaybackController.C21_GENERATED_GAIN)
+    c.active_token=1
+    assert (await c.play_stream(one_frame())).completed
+    assert c.last_stream_stats['requested_latency_ms']==100 and c.last_stream_stats['actual_latency_ms']==0
 
 
 @pytest.mark.asyncio
@@ -101,7 +131,8 @@ async def test_stale_owner_resets_stats_without_opening_a_device(native, caplog)
 
 
 @pytest.mark.asyncio
-async def test_cancelled_and_queued_streams_cannot_reuse_or_overwrite_active_stats(native, monkeypatch, caplog):
+@pytest.mark.parametrize('gain',[None,s2s.SoundDevicePlaybackController.C21_GENERATED_GAIN])
+async def test_cancelled_and_queued_streams_cannot_reuse_or_overwrite_active_stats(native, monkeypatch, caplog,gain):
     caplog.set_level(logging.INFO, logger=s2s.logger.name)
     clock=[10.]
     monkeypatch.setattr(s2s, 'time', SimpleNamespace(perf_counter=lambda:clock[0]))
@@ -114,7 +145,7 @@ async def test_cancelled_and_queued_streams_cannot_reuse_or_overwrite_active_sta
             await asyncio.Event().wait()
         finally:
             source_closed.set()
-    c=s2s.SoundDevicePlaybackController();c.active_token=1
+    c=s2s.SoundDevicePlaybackController(generated_gain=gain);c.active_token=1
     active=asyncio.create_task(c.play_stream(held()));queued=None
     try:
         await asyncio.wait_for(waiting.wait(),1)

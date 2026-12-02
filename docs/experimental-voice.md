@@ -285,7 +285,10 @@ For the verified `shtorm_ru` C21 identity (model `5c61cb1e…`, adapter
 PCM uses the archived float32 −4.5 dB listening coefficient instead of
 independently normalizing each semantic block. Existing ownership checks,
 finite PCM/rate checks and edge fades remain. Recorded assets retain their
-previous normalization. Other voices/references retain their existing gain;
+previous normalization. C21 native streams request a 100 ms device buffer;
+`requested_latency_ms` and `actual_latency_ms` distinguish the request from
+the device value (zero means unavailable). This does not pad PCM or change
+ALSA settings, and cancellation still aborts the owned stream. Other voices/references retain their existing gain;
 this does not change model conditioning, pronunciation, microphone or ALSA gain.
 
 `/ready` → `dependencies.s2s.components.playback.last_stream_stats` reports
