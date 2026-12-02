@@ -81,7 +81,7 @@ async def test_day_has_exact_three_stable_choices_and_rings_selected_date(tmp_pa
  finally:await h.close()
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('button, target', [(3,'personal_story_generating'), (6,'bear_dialogue'), (4,'support_intake')])
+@pytest.mark.parametrize('button, target', [(3,'personal_story_playing'), (6,'bear_dialogue'), (4,'support_intake')])
 async def test_selected_voice_activity_starts_once_after_lift(tmp_path, button, target):
  h=PanelStand(tmp_path)
  try:
@@ -90,6 +90,8 @@ async def test_selected_voice_activity_starts_once_after_lift(tmp_path, button, 
   await h.control('start');await h.key(button)
   if button==3:
    assert h.state.mode=='personal_story_theme'
+   await h.key(6)  # This no-provider fixture explicitly selects a ready authored story.
+   assert h.state.scene_menu_descriptor['page']==1
    await h.key(1)
   assert h.state.mode=='awaiting_handset'
   ring=dict(h.app._active_audio['stand'])
@@ -98,10 +100,12 @@ async def test_selected_voice_activity_starts_once_after_lift(tmp_path, button, 
   await h.simulator.action({'action':'handset','state':'up'})
   assert h.app._active_audio['stand']['content_id']=='WELCOME_RING'
   await h.done()
-  assert h.state.mode in ({'personal_story_generating','personal_story_playing','personal_story_theme'} if button==3 else {target})
-  assert (h.app._active_audio.get('stand') or {}).get('content_id')!='RINGTONE'
+  assert h.state.mode==target
+  current=dict(h.app._active_audio['stand'])
+  assert current['content_id']!='RINGTONE'
   await h.done(ring)
-  assert h.state.handset=='up'
+  assert h.state.handset=='up' and h.state.mode==target
+  assert h.app._active_audio['stand']==current
  finally:await h.close()
 
 

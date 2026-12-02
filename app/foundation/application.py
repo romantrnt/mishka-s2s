@@ -2548,6 +2548,12 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             (event.event_type == "StoryPositionUpdated" and event.source == "audio_pause")
             or (event.event_type in {"PersonalStoryReady", "AudioCompleted"} and personal_story_authorized)
             or (event.event_type == "DialogueFallback" and dialogue_fallback_authorized)
+            or (speech_interrupted and previous_state is not None
+                and previous_state.mode == snapshot.get('mode') == 'personal_story_generating'
+                and previous_state.active_audio_id == 'PHRASE_079'
+                and previous_state.playback_lease == event.payload.get('playback_lease')
+                and self._personal_story_scope(event.session_id,
+                    self._personal_stories.get(event.session_id)))
             or (decision["reason"] in {"wellbeing_audio_finished", "wellbeing_audio_failed"}
                 and previous_state is not None and previous_state.mode == snapshot.get("mode") == "wellbeing_check"
                 and previous_state.support_question_kind == snapshot.get("support_question_kind")

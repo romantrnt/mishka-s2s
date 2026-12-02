@@ -177,3 +177,67 @@ def test_story_toggle_voice_does_not_change_other_menu_controls():
     descriptor = {'scene': 'game_menu', 'page_count': 2, 'page': 0, 'buttons': list(range(1, 8)), 'items': []}
     assert navigation_intent('Кнопка шесть', mode='game_menu', descriptor=descriptor) is None
     assert navigation_intent('Готовые истории', mode='game_menu', descriptor=descriptor) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('speech,boundary',[
+    ('onset',None),('untrusted',None),('ordinary',None),
+    ('onset','hangup'),('onset','back'),('onset','reset'),
+])
+async def test_ack_barge_in_keeps_generation_owner_but_real_cancel_still_revokes_it(speech,boundary):
+    from app.foundation.config import Settings
+    from app.foundation.s2s import EnergyVADAdapter, STTResult
+    from app.foundation.stand import HardwareIntegrationStand
+    from test_game_audio_reminder_race import SILENCE
+    app,send,captured,entered,set_block=await _make_verified_app()
+    stand=HardwareIntegrationStand(Settings(profile='mock'),background_scheduler=False)
+    original_app=stand.application
+    stand.application=app;stand.active_session_id='story-ctx';stand.device_sequence=1000
+    stand.adapter._last_received_sequence=1000
+    release=asyncio.Event();pending=None
+    class Recognizer:
+        calls=0
+        async def transcribe(self,audio,cancelled):
+            self.calls+=1
+            return STTResult('Я люблю котов',.1 if speech=='untrusted' else .99,1.)
+    recognizer=Recognizer()
+    try:
+        state=await enter(app,send)
+        set_block(release)
+        pending=asyncio.create_task(send('ButtonPressed',{'button_id':1}))
+        await asyncio.wait_for(entered.wait(),2)
+        owner=app._personal_stories['story-ctx'];deadline=owner.deadline
+        cue=dict(app._active_audio['story-ctx'])
+        await send('AudioStarted',{**cue,'response_id':'PHRASE_079'})
+        revision=app._session_revisions['story-ctx']
+        app.s2s_audio.vad=EnergyVADAdapter();app.s2s_audio.ingress.clear()
+        app.s2s_audio.recognizer=recognizer
+        onset=await stand.inject_pcm((.2,)*(512*7),16000,flush_silence=False)
+        assert onset.get('barge_in') and state.mode=='personal_story_generating', onset
+        assert state.active_audio_id is None and app._personal_stories['story-ctx'] is owner
+        assert owner.deadline==deadline and not pending.done()
+        if speech!='onset':
+            await stand.inject_pcm(SILENCE,16000,flush_silence=False)
+        if boundary=='hangup':await send('HandsetPlaced')
+        elif boundary=='back':await send('ButtonPressed',{'button_id':7})
+        elif boundary=='reset':await send('SessionReset')
+        release.set()
+        result=await asyncio.wait_for(pending,3)
+        if boundary is None:
+            assert result['reason']=='personal_story_ready'
+            assert app._session_revisions['story-ctx']==revision
+            assert state.mode=='personal_story_playing'
+            assert app._active_audio['story-ctx']['content_id']==STORY_ID
+            assert sum(c.get('response_id')==STORY_ID for c in app.audio.commands)==1
+            story=dict(app._active_audio['story-ctx'])
+            await send('AudioCompleted',{**cue,'response_id':'PHRASE_079'})
+            assert app._active_audio['story-ctx']==story
+        else:
+            assert result['reason']=='stale_session_generation'
+            assert not app._personal_stories and not any(c.get('response_id')==STORY_ID for c in app.audio.commands)
+        assert recognizer.calls==(speech!='onset') and len(captured)==1
+    finally:
+        release.set()
+        if pending is not None:await asyncio.gather(pending,return_exceptions=True)
+        stand.application=original_app
+        await stand.aclose();await app.shutdown_identity()
