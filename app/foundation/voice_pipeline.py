@@ -73,7 +73,7 @@ _ABBREVIATION_REPLACEMENTS = (
     (re.compile(r"\bул\.\s*", re.IGNORECASE), "улица "),
     (re.compile(r"\bкв\.\s*", re.IGNORECASE), "квартира "),
     (re.compile(r"\bд\.\s*(?=\d)", re.IGNORECASE), "дом "),
-    (re.compile(r"\b(?:просп|пр-т)\.?\s*", re.IGNORECASE), "проспект "),
+    (re.compile(r"\b(?:просп\.?|пр-т\.?)(?!\w)\s*", re.IGNORECASE), "проспект "),
     (re.compile(r"\bкорп\.\s*", re.IGNORECASE), "корпус "),
     (re.compile(r"\bэт\.\s*", re.IGNORECASE), "этаж "),
 )

@@ -144,6 +144,10 @@ def test_prepare_provider_tts_text_preserves_route_formatting():
     assert "дом пять" in addr_plain
     assert "корпус два" in addr_plain
     assert "этаж три" in addr_plain
-    assert "проспект Мира" in addr_plain
+    assert "проспект Мира" in addr_plain and "проспект ект" not in addr_plain
+    for route in ("shtorm_ru", "vox555"):
+        full = prepare_provider_tts_text(route, "Приём первого декабря на улице Парковая, проспект Мира.")
+        full_plain = full.replace("+", "").replace("\u0301", "")
+        assert "проспект Мира" in full_plain and "проспект ект" not in full_plain
     assert "бе\u0301лки" in vox and "+" not in vox
     assert raw == "В парке бегают белки."

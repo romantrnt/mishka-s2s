@@ -268,22 +268,38 @@ def test_shtorm_ru_supports_mode_a_and_b_with_normalize_false_and_optional_adapt
         if mode == "B"
         else {"reference_wav_path": "/private/reference.wav"}
     )
-    assert cache_calls == [expected_prompt]
+    assert cache_calls[0] == expected_prompt
+    if mode == "B":
+        assert cache_calls[1] == {"reference_wav_path": "/private/reference.wav"}
+    else:
+        assert len(cache_calls) == 1
     # Warmup call uses normalize=False and matching prompt kwargs.
     assert calls[1]["normalize"] is False
     for k, v in expected_prompt.items():
         assert calls[1][k] == v
 
-    list(worker.synthesize_stream(config, loaded_model, np, torch, "молод+ец"))
-    assert calls[-1]["cached_stream"]["target_text"] == "молод+ец"
+    list(worker.synthesize_stream(config, loaded_model, np, torch, "Я слу+шаю."))
+    assert calls[-1]["cached_stream"]["target_text"] == "Я слу+шаю."
     assert calls[-1]["cached_stream"]["normalize"] is False
 
     loaded_model._mishka_prompt_cache = None
-    worker.synthesize(config, loaded_model, np, torch, "б+елки")
-    assert calls[-1]["gen"]["target_text"] == "б+елки"
+    loaded_model._mishka_short_prompt_cache = None
+    worker.synthesize(config, loaded_model, np, torch, "В парке б+елки")
+    assert calls[-1]["gen"]["target_text"] == "В парке б+елки"
     assert calls[-1]["gen"]["normalize"] is False
     for k, v in expected_prompt.items():
         assert calls[-1]["gen"][k] == v
+
+
+def test_shtorm_ru_uses_ref_only_for_ultra_short_utterances():
+    cfg = {"prompt_wav": "/p.wav", "prompt_text": "пример текста", "reference_audio": "/r.wav"}
+    assert worker._vox_prompt_kwargs(cfg, "Да!") == {"reference_wav_path": "/r.wav"}
+    assert worker._vox_prompt_kwargs(cfg, "Хорошо, давай поиграем!") == {
+        "prompt_wav_path": "/p.wav", "prompt_text": "пример текста", "reference_wav_path": "/r.wav",
+    }
+    model = SimpleNamespace(_mishka_prompt_cache="MODE_B", _mishka_short_prompt_cache="MODE_A")
+    assert worker._select_prompt_cache(model, "Да!") == "MODE_A"
+    assert worker._select_prompt_cache(model, "Хорош+о, дав+ай поигр+аем!") == "MODE_B"
 
 
 def test_shtorm_ru_omits_normalize_when_underlying_tts_model_forbids_it():

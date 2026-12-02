@@ -22,8 +22,14 @@ _VOX_ROUTES = {"voxcpm765", "vox555", "shtorm_ru"}
 ROUTES = {"qwen765"} | _VOX_ROUTES
 
 
-def _vox_prompt_kwargs(config):
+def _is_ultra_short_text(text):
+    return bool(text) and sum(ch.isalnum() for ch in str(text)) < 8
+
+
+def _vox_prompt_kwargs(config, text=None):
     if config.get("prompt_wav") and config.get("prompt_text"):
+        if config.get("reference_audio") and _is_ultra_short_text(text):
+            return {"reference_wav_path": config["reference_audio"]}
         kwargs = {
             "prompt_wav_path": config["prompt_wav"],
             "prompt_text": config["prompt_text"],
@@ -32,6 +38,14 @@ def _vox_prompt_kwargs(config):
             kwargs["reference_wav_path"] = config["reference_audio"]
         return kwargs
     return {"reference_wav_path": config["reference_audio"]}
+
+
+def _select_prompt_cache(model, text):
+    if _is_ultra_short_text(text):
+        short_cache = getattr(model, "_mishka_short_prompt_cache", None)
+        if short_cache is not None:
+            return short_cache
+    return getattr(model, "_mishka_prompt_cache", None)
 
 
 def _supports_kwarg(method, underlying_name, kwarg):
@@ -197,6 +211,8 @@ def load_model(config):
         build_cache = getattr(model.tts_model, "build_prompt_cache", None)
         if callable(build_cache):
             model._mishka_prompt_cache = build_cache(**_vox_prompt_kwargs(config))
+            if config.get("prompt_wav") and config.get("prompt_text") and config.get("reference_audio"):
+                model._mishka_short_prompt_cache = build_cache(reference_wav_path=config["reference_audio"])
     torch.cuda.synchronize()
     if config["route"] != "qwen765":
         release_cuda_cache(torch)
@@ -220,7 +236,7 @@ def synthesize(config, model, np, torch, text):
         else:
             # The exact trained-model API/settings used by the preserved
             # post-training comparison; no continuation prompt/normalizer.
-            prompt_cache = getattr(model, "_mishka_prompt_cache", None)
+            prompt_cache = _select_prompt_cache(model, text)
             with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
                 cached_fn = getattr(model.tts_model, "generate_with_prompt_cache", None)
                 if prompt_cache is not None and callable(cached_fn):
@@ -233,7 +249,7 @@ def synthesize(config, model, np, torch, text):
                 else:
                     extra = _vox_extra_kwargs(config, model.tts_model.generate)
                     generated = model.tts_model.generate(
-                        target_text=text, **_vox_prompt_kwargs(config),
+                        target_text=text, **_vox_prompt_kwargs(config, text=text),
                         max_len=300, inference_timesteps=10, cfg_value=2.0,
                         retry_badcase=False, seed=42, **extra,
                     )
@@ -265,7 +281,7 @@ def synthesize_stream(config, model, np, torch, text, is_cancelled=None):
     total = 0
     nonzero = False
     cancelled = False
-    prompt_cache = getattr(model, "_mishka_prompt_cache", None)
+    prompt_cache = _select_prompt_cache(model, text)
     with torch.inference_mode(), torch.autocast(device_type="cuda", dtype=torch.bfloat16):
         cached_fn = getattr(model.tts_model, "generate_with_prompt_cache_streaming", None)
         if prompt_cache is not None and callable(cached_fn):
@@ -278,7 +294,7 @@ def synthesize_stream(config, model, np, torch, text, is_cancelled=None):
         else:
             extra = _vox_extra_kwargs(config, model.tts_model.generate_streaming)
             increments = model.tts_model.generate_streaming(
-                target_text=text, **_vox_prompt_kwargs(config),
+                target_text=text, **_vox_prompt_kwargs(config, text=text),
                 max_len=300, inference_timesteps=10, cfg_value=2.0,
                 retry_badcase=False, seed=42, streaming_prefix_len=4, **extra,
             )
