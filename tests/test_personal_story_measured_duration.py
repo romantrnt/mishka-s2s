@@ -96,6 +96,44 @@ def test_system_volume_override_accepts_only_validated_numeric_bounds(budget):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('forbidden',[
+    'Зайчик проверил расписание лесных поездов.', 'Малыш нашёл семечко.',
+    'Зайчик открыл API.', 'Айболит нашёл семечко.',
+])
+async def test_prompt_guides_away_from_contract_rejections_without_exempting_banned_output(forbidden):
+    from app.foundation.canonical_contract import validate_generated_story
+    plot={key:' '.join(part[:count]) for key,part,count in zip(
+        ('setting','problem','attempt','resolution'),PLOT_SENTENCES,(5,5,4,5))}
+    candidate={'title':'Цветок','plot':plot,'text':' '.join(plot.values()),'age_band':'3-5',
+        'estimated_duration_sec':80,'safety_tags':['safe'],'ending_state':'safe_resolved'}
+    bad_plot={**plot,'setting':forbidden+' '+plot['setting']}
+    bad={**candidate,'plot':bad_plot,'text':' '.join(bad_plot.values())}
+    brief={'theme':'лес','age_band':'3-5'}
+    assert validate_generated_story(bad,brief)==(False,'forbidden_content')
+    assert validate_generated_story(candidate,brief)==(True,None)
+    guidance=('original characters and names','even in fiction','«расписание»',
+              'Never call the listener or any character «малыш»','technical identifiers')
+    e=engine(text=candidate['text'])
+    async def follows_explicit_guidance(messages,request_id,cancelled):
+        e.llm.calls.append(messages)
+        chosen=candidate if all(rule in messages[0]['content'] for rule in guidance) else bad
+        yield json.dumps({key:value for key,value in chosen.items() if key!='text'},ensure_ascii=False)
+    e.llm.stream_story=follows_explicit_guidance
+    audio=await PersonalStoryService(e).render('лес','3-5',(),1,lambda:True)
+    assert audio and audio.duration_ms==60000 and len(e.llm.calls)==1
+    assert ' '.join(e.tts.calls)==candidate['text']
+    for budget in (None,(840,874)):
+        prompt=story_messages('лес','3-5',('avoid_parent_assumptions',),
+            custom_topic='лису и поезд',session_context=['сову'],volume_bounds=budget)[0]['content']
+        assert all(rule in prompt for rule in guidance)
+        assert 'estimated_duration_sec must be a JSON integer from 60 to 100' in prompt
+        assert 'never below 840' in prompt and 'avoid_parent_assumptions' in prompt
+        assert 'лису и поезд' in prompt and 'сову' in prompt
+    # Prompt wording is guidance, never an exception to the immutable output contract.
+    assert validate_generated_story(bad,brief)==(False,'forbidden_content')
+
+
+@pytest.mark.asyncio
 async def test_measured_voice_that_fits_does_not_redraft_or_drop_content():
     e, plots, checked = measured_engine()
     plots[0] = plots[1]

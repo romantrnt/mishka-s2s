@@ -119,7 +119,7 @@ def _prepare_clean_text(text: str) -> str:
         target = _YO_REPLACEMENTS[word.lower()]
         return target.capitalize() if word[0].isupper() else target
 
-    yo_pattern = re.compile(r"\b(" + "|".join(map(re.escape, _YO_REPLACEMENTS)) + r")\b", re.IGNORECASE)
+    yo_pattern = re.compile(r"(?<![\w+\u0301])(" + "|".join(map(re.escape, _YO_REPLACEMENTS)) + r")(?![\w+\u0301])", re.IGNORECASE)
     return yo_pattern.sub(restore_yo, value)
 
 

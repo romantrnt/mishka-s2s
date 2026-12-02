@@ -1,9 +1,9 @@
-"""Dictionary-backed Russian stress & contextual homograph disambiguation for Silero v5.5.
+"""Dictionary-backed Russian stress & contextual homographs for shared TTS preprocessing.
 
 Loads Roman's curated ``replace-rus.txt`` once into O(1) word tables and
 first-token-bucketed phrase tables, preserves project pronunciation/ё
 exceptions, never pins ambiguous bare homographs globally, and disambiguates
-common Russian homographs using sentence context (< 1 ms per utterance).
+common Russian homographs using local context and an optional cached RUAccent model.
 """
 from __future__ import annotations
 
@@ -28,6 +28,13 @@ _MULTIWORD_SPLIT_RE = re.compile(r"[A-Za-zА-Яа-яЁё0-9-]+")
 _RUACCENT_LOCK = threading.Lock()
 _ruaccent_instance: object | None = None
 _ruaccent_load_failed = False
+_CONTRAST_CONJUNCTIONS = frozenset({"а", "но", "зато", "однако"})
+_PROTEIN_SOURCE_STEMS = ("куриц", "курин", "соя", "сои", "соев", "чечевиц", "бобов")
+_PROTEIN_SOURCE_RELATIONS = ("получ", "извлек", "выдел", "содерж", "поступ", "источник")
+_PROTEIN_FOOD_STEMS = _PROTEIN_SOURCE_STEMS + (
+    "яйц", "яиц", "яич", "мяс", "рыб", "молок", "творог", "сыр", "фасол", "горох", "орех", "орешк",
+)
+_PRESENCE_PARTICLES = frozenset({"и", "не", "только", "тоже", "также", "даже", "ещё", "еще", "уже"})
 
 # Project-verified overrides from voice_pipeline must never be degraded by
 # external dictionary entries (e.g. RHVoice phonetic respellings like "тваё́м").
@@ -83,7 +90,7 @@ _HOMOGRAPH_RULES: tuple[tuple[dict[str, tuple[str, str]], tuple[str, ...], tuple
          "бега", "прыга", "скач", "пушист", "рыж", "хвост", "звер", "животн", "грыз", "белоч", "метелк", "метёлк", "ели"),
         ("яйц", "яиц", "яич", "желт", "пищ", "продукт", "мяс", "рыб", "молок", "творог",
          "сыр", "пита", "мышц", "организм", "витамин", "углевод", "жир", "глаз", "взгляд",
-         "содерж", "состо", "богат", "полез", "много", "фасол", "горох"),
+         "содерж", "состо", "богат", "полез", "фасол", "горох", "протеин", "аминокисл"),
     ),
     (
         {"замок": ("з+амок", "зам+ок"), "замка": ("з+амка", "замк+а"),
@@ -428,14 +435,15 @@ def load_stress_tables(dict_path: str | Path = _DEFAULT_DICT_PATH) -> dict[str, 
 
 
 def _sentence_token_bounds(text: str, matches: list[re.Match[str]], *, split_clauses: bool = False) -> list[tuple[int, int]]:
-    """Map each token index to [start_idx, end_idx) within its sentence or clause boundary."""
+    """Map tokens to sentence/clause spans without crossing an explicit contrast."""
     n = len(matches)
     bounds: list[tuple[int, int]] = [(0, n)] * n
     seg_start = 0
     seps = ".!?;…,:—" if split_clauses else ".!?;…"
     for i in range(n - 1):
         between = text[matches[i].end():matches[i + 1].start()]
-        if any(ch in seps for ch in between) or (split_clauses and " - " in between):
+        contrast = matches[i + 1].group(0).lower() in _CONTRAST_CONJUNCTIONS
+        if any(ch in seps for ch in between) or contrast or (split_clauses and " - " in between):
             span = (seg_start, i + 1)
             for k in range(seg_start, i + 1):
                 bounds[k] = span
@@ -482,23 +490,43 @@ def _disambiguate_homograph(
         return None
     variants, cues_a, cues_b = rule
     stressed_a, stressed_b = variants[key]
+    protein_family = "белки" in variants
 
     def score_in_span(active_span: tuple[int, int]) -> tuple[int, int]:
         start_idx, end_idx = active_span
-        clause_lows = [context_tokens[j].lower() for j in range(start_idx, end_idx) if j != index]
-        has_nature = any(any(w.startswith(c) for c in ("парк", "лес", "дерев", "ветк", "дупл", "звер", "животн")) for w in clause_lows)
+        clause_lows = [_strip_stress_marks(context_tokens[j]).lower() for j in range(start_idx, end_idx)]
+        has_source_relation = any(w.startswith(_PROTEIN_SOURCE_RELATIONS) for w in clause_lows)
+        relative_index = index - start_idx
+        has_presence = protein_family and any(
+            word == "есть" and all(w in _PRESENCE_PARTICLES for w in clause_lows[
+                min(j, relative_index) + 1:max(j, relative_index)
+            ])
+            for j, word in enumerate(clause_lows)
+        )
+        has_quantity = protein_family and key != "белок" and relative_index > 0 and clause_lows[
+            relative_index - 1
+        ] in {"много", "немало", "мало", "достаточно"}
+        source_positions = {
+            start_idx + j for j, word in enumerate(clause_lows)
+            if protein_family and word.startswith(_PROTEIN_FOOD_STEMS)
+            and (has_source_relation or ((has_presence or has_quantity) and any(
+                clause_lows[k] in {"из", "в", "во"}
+                and all(w.endswith(("ых", "их", "ом", "ем", "ой", "ей")) for w in clause_lows[k + 1:j])
+                for k in range(max(0, j - 3), j)
+            )))
+        }
 
         def score_cues(cues: tuple[str, ...], *, is_b: bool = False) -> int:
             best = 0
             for j in range(start_idx, end_idx):
                 if j == index:
                     continue
-                low = context_tokens[j].lower()
+                low = clause_lows[j - start_idx]
                 dist = abs(j - index)
                 weight = 5 if dist == 1 else 3 if dist <= 2 else 2 if dist <= 5 else 1
-                if is_b and key.startswith("белк") and low == "есть" and not has_nature:
-                    # "в орешках есть белки" / "в яйцах есть белки": presence of protein, not eating squirrels.
-                    best += weight * 2 if dist <= 2 else weight
+                if is_b and j in source_positions:
+                    # Protein in/from a food source; bare nuts can instead be an animal's food.
+                    best += weight * 2
                     continue
                 if any(low.startswith(cue) for cue in cues):
                     best += weight
@@ -507,7 +535,12 @@ def _disambiguate_homograph(
         return score_cues(cues_a), score_cues(cues_b, is_b=True)
 
     sa, sb = score_in_span(span)
-    if sa == sb and sentence_span is not None and sentence_span != span:
+    # A second occurrence may have the opposite meaning; never borrow its cues.
+    repeated_family = sentence_span is not None and any(
+        j != index and _strip_stress_marks(context_tokens[j]).lower() in variants
+        for j in range(*sentence_span)
+    )
+    if sa == sb and sentence_span is not None and sentence_span != span and not repeated_family:
         sa, sb = score_in_span(sentence_span)
     if sa == sb:
         return None

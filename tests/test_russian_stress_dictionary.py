@@ -156,3 +156,99 @@ def test_prepare_provider_tts_text_preserves_route_formatting():
         assert "проспект Мира" in full_plain and "проспект ект" not in full_plain
     assert "бе\u0301лки" in vox and "+" not in vox
     assert raw == "В парке бегают белки."
+
+
+@pytest.mark.parametrize("text,expected", [
+    (
+        "Привет, я Мишка! Ты знал что из курицы мы получаем белки, а в лесу живут белки. Нажми на огонёк!",
+        ("белк+и", "б+елки"),
+    ),
+    ("В лесу живут белки, а из курицы мы получаем белки.", ("б+елки", "белк+и")),
+    ("Из сои можно получить белки, но в дупле прячутся белки.", ("белк+и", "б+елки")),
+    ("Белки скачут по соснам, а курица содержит белки.", ("Б+елки", "белк+и")),
+    ("В мясе содержится белок, а на ветках сидит много белок.", ("бел+ок", "б+елок")),
+    ("На ветках сидит много белок, а в молоке содержится белок.", ("б+елок", "бел+ок")),
+    ("Курицу едят белки с пушистым хвостом.", ("б+елки",)),
+    ("Курица смотрела на белок.", ("белок",)),
+    ("Много белок.", ("белок",)),
+    ("В курице есть белок.", ("бел+ок",)),
+    ("В сосновом дупле мы увидели белку, а белку из творога рады мышцы.", ("б+елку", "белк+у")),
+    ("Это замок, а ключ открывает замок.", ("замок", "зам+ок")),
+    ("Это замок а ключ открывает замок.", ("замок", "зам+ок")),
+    ("Я вижу атлас, но географ листает атлас.", ("атлас", "+атлас")),
+    ("Покажи кружки, зато на кухне стоят кружки.", ("кружки", "сто+ят", "кр+ужки")),
+    ("Вот замок, тот замок открыли ключом.", ("замок", "зам+ок")),
+    ("Вот белки, а потом мы пошли в лес.", ("белки",)),
+    ("Я вижу замок, но ключ лежит рядом.", ("замок",)),
+    ("Вот замок, который открыли ключом.", ("зам+ок",)),
+    ("Вот мука: из неё мы испечём хлеб.", ("мук+а",)),
+    ("Рыцарь ищет замок, а мастер починил замок; на кухне кружки, а в школе кружки.",
+     ("з+амок", "зам+ок", "кр+ужки", "кружк+и")),
+])
+def test_context_is_local_to_meaning_and_not_borrowed_from_a_contrast(text, expected, monkeypatch):
+    monkeypatch.setattr(russian_stress, "_get_ruaccent", lambda: None)
+    out = apply_stress(text, style="silero")
+    family_words = set(russian_stress._HOMOGRAPH_INDEX)
+    actual = tuple(
+        token for token in russian_stress._WORD_RE.findall(out)
+        if token.replace("+", "").lower() in family_words
+    )
+    assert actual == expected
+    # Stress annotation must not replace the words, punctuation or spacing.
+    assert out.replace("+", "") == text
+
+
+def test_contextual_stress_preserves_explicit_marks_and_double_preparation(monkeypatch):
+    monkeypatch.setattr(russian_stress, "_get_ruaccent", lambda: None)
+    raw = "Из курицы получаем белки, а в лесу живут белки. Ёжик, мёд, API; з+амок, замо\u0301к."
+    once = prepare_shtorm_text(raw)
+    assert "белк+и" in once and "б+елки" in once
+    assert "Ёжик" in once and "мёд" in once and "+ё" not in once
+    assert "з+амок, зам+ок" in once
+    assert prepare_shtorm_text(once) == once
+
+
+def test_unresolved_homograph_still_reaches_context_model_without_overriding_local_or_manual(monkeypatch):
+    class ContextModel:
+        def process_all(self, text):
+            assert text == "Здесь белки, а в лесу живут белки; мой замок."
+            # Wrong second prediction cannot override its clear local context.
+            return "Здесь белк+и, а в лесу живут белк+и; мой з+амок."
+
+    monkeypatch.setattr(russian_stress, "_get_ruaccent", lambda: ContextModel())
+    out = apply_stress("Здесь белки, а в лесу живут белки; мой зам+ок.", style="silero")
+    assert out == "Здесь белк+и, а в лес+у живут б+елки; мой зам+ок."
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Белки есть в орехах.", "Белк+и"),
+    ("Белки тоже есть в орехах.", "Белк+и"),
+    ("Белки есть даже в орехах.", "Белк+и"),
+    ("Белки есть не только в орехах.", "Белк+и"),
+    ("Белок есть в грецких орехах.", "Бел+ок"),
+    ("Белки есть, например, в орехах.", "Белк+и"),
+    ("В орехах белки есть.", "белк+и"),
+    ("В орешках много белка.", "белк+а"),
+    ("В лесных орехах много белка.", "белк+а"),
+    ("В этих орехах белки тоже есть.", "белк+и"),
+    ("Белки любят есть орехи.", "Б+елки"),
+    ("Белки могут есть орехи.", "Б+елки"),
+    ("Белки начали есть орехи.", "Б+елки"),
+    ("Орехи любят есть белки.", "б+елки"),
+    ("Белки есть орехи.", "Б+елки"),
+    ("Белки любят есть в миске орехи.", "Б+елки"),
+    ("Белки с орехами есть в клетке.", "Б+елки"),
+    ("В миске с орехами сидит белка.", "б+елка"),
+    ("Белки прячут орехи в лесу.", "Б+елки"),
+    ("В орехах спрятались белки.", "б+елки"),
+    ("Из орехов вылезли белки.", "б+елки"),
+    ("Белки есть в лесу и едят орехи.", "Б+елки"),
+    ("Белки есть.", "Белки"),
+])
+def test_post_target_presence_in_food_is_distinct_from_eating(text, expected, monkeypatch):
+    monkeypatch.setattr(russian_stress, "_get_ruaccent", lambda: None)
+    out = prepare_shtorm_text(text)
+    target = next(token for token in russian_stress._WORD_RE.findall(out)
+                  if token.replace("+", "").lower() in russian_stress._HOMOGRAPH_INDEX)
+    assert target == expected
+    assert prepare_shtorm_text(out) == out

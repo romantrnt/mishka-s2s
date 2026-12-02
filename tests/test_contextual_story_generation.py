@@ -135,7 +135,8 @@ def test_story_messages_keeps_base_contract_and_injects_safe_context():
     assert "белую сову" in enriched
     assert "рыжий кот" in enriched
     assert "Саша" in enriched
-    assert "болит" not in enriched and "кабинет" not in enriched and "врач" not in enriched
+    brief = json.loads(enriched.split('Brief: ', 1)[1])
+    assert all(marker not in json.dumps(brief, ensure_ascii=False) for marker in ('болит', 'кабинет', 'врач'))
 
 
 @pytest.mark.asyncio
@@ -168,7 +169,8 @@ async def test_session_context_from_dialogue_and_button4_flows_into_real_llm_and
         assert "белый кролик" in prompt_text
         assert "Милана" in prompt_text
         assert "cars" in prompt_text  # "поезда" canonicalized via visit_profile while "врач" is filtered out
-        assert "врач" not in prompt_text and "болит" not in prompt_text
+        brief = json.loads(prompt_text.split('Brief: ', 1)[1])
+        assert all(marker not in json.dumps(brief, ensure_ascii=False) for marker in ('врач', 'болит'))
 
         # SessionReset scrubs RAM-only story context completely
         await send("SessionReset", {}, text=None)
