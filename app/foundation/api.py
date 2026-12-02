@@ -140,12 +140,18 @@ def _build_s2s(settings: Settings, root: Path, playback_override: PlaybackContro
     else:
         tts=SileroTTSProvider(SileroTTSEngine(language=settings.silero_language, model_name=settings.silero_model, speaker=settings.silero_speaker, sample_rate=settings.silero_sample_rate, cache_path=settings.silero_cache_path, leading_silence_ms=settings.silero_leading_silence_ms))
     generated_gain = None
-    if settings.tts_provider == "shtorm_ru" and settings.voice_conversion in {"off", "disabled"}:
+    if settings.tts_provider == "shtorm_ru":
         identity = tts.configuration_readiness()
+        # An uncalibrated recipe must not inherit either C21 gain or RMS fallback.
+        if identity.get("conditioning_mode") == "continuation_only":
+            raise RuntimeError("conditioning_recipe_calibration_required")
+    if settings.tts_provider == "shtorm_ru" and settings.voice_conversion in {"off", "disabled"}:
         c21 = {
             "model_sha256": "5c61cb1e9090a852c0f282a6bdd1be31f0c79ad94849f6376f8e6ea312f8d3b1",
             "adapter_sha256": "1dd0515481e8ce75c1c4587bf0dd28935090669878556d1e354f9f0c080021db",
             "reference_sha256": "e643e4de97ee1f01160505b97760ae53b604098cda18f422cd04f9c16ffdff2c",
+            "conditioning_mode": "combined",
+            "recipe_sha256": "547b2ca1f4ad57c7407448918a4270fa9fbd99bed7e2dfbd9a4223761366a5f9",
         }
         if (identity.get("configuration_ready") is True
                 and identity.get("provider") == identity.get("requested_route") == "shtorm_ru"

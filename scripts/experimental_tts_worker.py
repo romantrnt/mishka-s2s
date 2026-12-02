@@ -16,29 +16,27 @@ import sys
 import threading
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.foundation.conditioning_recipe import (
+    identity_fields, is_ultra_short_text as _is_ultra_short_text,
+    request_recipe_identity, separated_prompt_text, validate_recipe,
+)
+
 MAX_INIT_BYTES = 512 * 1024
 MAX_COMMAND_BYTES = 16 * 1024
 _VOX_ROUTES = {"voxcpm765", "vox555", "shtorm_ru"}
 ROUTES = {"qwen765"} | _VOX_ROUTES
 
 
-def _is_ultra_short_text(text):
-    return bool(text) and sum(ch.isalnum() for ch in str(text)) < 8
-
-
 def _vox_prompt_kwargs(config, text=None):
     if config.get("prompt_wav") and config.get("prompt_text"):
         if config.get("reference_audio") and _is_ultra_short_text(text):
             return {"reference_wav_path": config["reference_audio"]}
-        # Vox concatenates prompt_text + target_text in cached and direct calls.
-        prompt_text = config["prompt_text"].strip()
-        if prompt_text and prompt_text[-1] not in ".!?…:;":
-            prompt_text += "."
         kwargs = {
             "prompt_wav_path": config["prompt_wav"],
-            "prompt_text": prompt_text + " ",
+            "prompt_text": separated_prompt_text(config["prompt_text"]),
         }
-        if config.get("reference_audio"):
+        if config.get("reference_audio") and config.get("conditioning_mode") != "continuation_only":
             kwargs["reference_wav_path"] = config["reference_audio"]
         return kwargs
     return {"reference_wav_path": config["reference_audio"]}
@@ -70,9 +68,6 @@ def _vox_extra_kwargs(config, method=None, *, underlying_name="_generate"):
     if method is not None and not _supports_kwarg(method, underlying_name, "normalize"):
         return {}
     return {"normalize": False}
-IDENTITY_FIELDS = ("model_sha256", "model_inventory_sha256", "adapter_sha256", "reference_sha256",
-                   "source_inventory_sha256", "source_revision", "runtime_profile", "sample_rate")
-
 
 def read_command(maximum):
     line = sys.stdin.buffer.readline(maximum + 1)
@@ -377,11 +372,12 @@ def main():
         config = first["config"]
         if config["route"] not in ROUTES:
             raise ValueError("unknown route")
+        validate_recipe(config)
         os.environ["HF_HUB_OFFLINE"] = "1"
         os.environ["TRANSFORMERS_OFFLINE"] = "1"
         model, np, torch, transformers, loaded_count = load_model(config)
         send(protocol, {"op": "ready", "route": config["route"],
-            **{key: config[key] for key in IDENTITY_FIELDS},
+            **{key: config[key] for key in identity_fields(config)},
             "torch_version": torch.__version__, "transformers_version": transformers.__version__,
             "lora_loaded_tensors": loaded_count,
             "native_streaming": config["route"] in _VOX_ROUTES,
@@ -412,7 +408,8 @@ def main():
                 raise ValueError("invalid synthesis command")
             if command["op"] == "synthesize_stream":
                 identity = {"route": config["route"], "request_id": request_id,
-                            **{key: config[key] for key in IDENTITY_FIELDS}}
+                            **{key: config[key] for key in identity_fields(config)},
+                            **request_recipe_identity(config, text)}
                 frames = total = 0
                 first_ms = None
                 elapsed = 0.0
@@ -450,14 +447,16 @@ def main():
                     with cancel_lock:
                         cancelled_requests.discard(request_id)
                     send(protocol, {"op": "cancelled", "route": config["route"], "request_id": request_id,
-                        "sample_rate": config["sample_rate"], "samples": total, "inference_ms": elapsed})
+                        "sample_rate": config["sample_rate"], "samples": total, "inference_ms": elapsed,
+                        **request_recipe_identity(config, text)})
                     continue
                 raw = b"".join(chunks)
             else:
                 raw, total, elapsed = synthesize(config, model, np, torch, text)
             send(protocol, {"op": "audio", "route": config["route"], "request_id": request_id,
                 "sample_rate": config["sample_rate"], "samples": total, "format": "f32le",
-                "inference_ms": elapsed}, raw)
+                "inference_ms": elapsed,
+                **request_recipe_identity(config, text)}, raw)
     except Exception:
         # No private paths, text, exception strings or tracebacks in protocol.
         send(protocol, {"op": "error", "code": "experimental_voice_worker_failed"})

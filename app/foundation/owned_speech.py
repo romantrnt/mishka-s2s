@@ -98,7 +98,8 @@ class OwnedSpeechMixin:
             else:
                 identity = json.loads(source[1][3])[0]
                 fields = ('provider', 'requested_route', 'model_sha256', 'adapter_sha256',
-                          'reference_sha256', 'source_inventory_sha256', 'source_revision')
+                          'reference_sha256', 'source_inventory_sha256', 'source_revision',
+                          'conditioning_mode', 'recipe_sha256')
                 body = {'content_id': content_id, 'age_band': age_band, 'page': page,
                     'text': text, 'descriptor': public_page, 'cache_generation': generation,
                     'text_stage': 'validated_menu_text_before_tts_preprocessing',

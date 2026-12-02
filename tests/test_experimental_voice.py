@@ -19,7 +19,11 @@ from pathlib import Path
 config = json.loads(sys.stdin.buffer.readline())["config"]
 fields = ("model_sha256", "model_inventory_sha256", "adapter_sha256", "reference_sha256",
           "source_inventory_sha256", "source_revision", "runtime_profile", "sample_rate")
+if config["route"] == "shtorm_ru": fields += ("conditioning_mode", "recipe_sha256")
 def header(value):
+    if config["route"] == "shtorm_ru" and value.get("op") != "ready":
+        value["effective_conditioning_mode"] = ("reference_only" if sum(ch.isalnum() for ch in text) < 8
+                                                  else config["conditioning_mode"])
     sys.stdout.buffer.write(json.dumps(value).encode() + b"\n")
     sys.stdout.buffer.flush()
 header({"op":"ready", "route":config["route"], **{k:config[k] for k in fields},
@@ -67,7 +71,9 @@ for line in sys.stdin.buffer:
     count = 1000000000 if text == "oversized" else (4 if text == "partial" else 2)
     header({"op":"audio", "request_id":("bad" if text == "wrong_id" else cmd["request_id"]),
             "route":("vox555" if text == "wrong_route" else config["route"]),
-            "sample_rate":config["sample_rate"], "samples":count, "format":"f32le", "inference_ms":1.5})
+            "sample_rate":config["sample_rate"], "samples":count, "format":"f32le", "inference_ms":1.5,
+            **({k: config[k] for k in ("conditioning_mode", "recipe_sha256")}
+               if config["route"] == "shtorm_ru" else {})})
     if text == "oversized": time.sleep(5)
     elif text == "nan": sys.stdout.buffer.write(struct.pack("<ff",float("nan"),.25))
     elif text == "silent": sys.stdout.buffer.write(struct.pack("<ff",0,0))
@@ -688,6 +694,7 @@ import json, struct, sys, threading, queue, time
 config = json.loads(sys.stdin.buffer.readline())["config"]
 fields = ("model_sha256", "model_inventory_sha256", "adapter_sha256", "reference_sha256",
           "source_inventory_sha256", "source_revision", "runtime_profile", "sample_rate")
+if config["route"] == "shtorm_ru": fields += ("conditioning_mode", "recipe_sha256")
 def header(v):
     sys.stdout.buffer.write(json.dumps(v).encode() + b"\n")
     sys.stdout.buffer.flush()

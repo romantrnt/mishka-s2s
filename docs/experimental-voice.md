@@ -281,7 +281,9 @@ has already occurred. GPU and browser acceptance remain separate.
 ## Pinned C21 playback recipe
 
 For the verified `shtorm_ru` C21 identity (model `5c61cb1e…`, adapter
-`1dd05154…`, reference `e643e4de…`) with voice conversion off, generated
+`1dd05154…`, reference `e643e4de…`, combined recipe
+`547b2ca1f4ad57c7407448918a4270fa9fbd99bed7e2dfbd9a4223761366a5f9`)
+with voice conversion off, generated
 PCM uses the archived float32 −4.5 dB listening coefficient instead of
 independently normalizing each semantic block. Existing ownership checks,
 finite PCM/rate checks and edge fades remain. Recorded assets retain their
@@ -296,3 +298,23 @@ numeric diagnostics for the latest native output stream. `underflow_writes`
 counts actual PortAudio underflow indications; `producer_wait_max_ms` measures
 waiting for a subsequent PCM chunk and is not itself proof of an audible gap.
 A complete sample write does not prove gap-free playback or listening approval.
+
+## Shtorm conditioning identity
+
+The private `routes.shtorm_ru` manifest may explicitly set
+`"conditioning_mode": "continuation_only"` for isolated diagnosis. Omitting it
+preserves the existing paired reference+prompt behavior. Continuation requires
+the verified prompt WAV and transcript; it retains the existing reference-only
+path for prepared requests with fewer than eight alphanumeric characters.
+Other routes reject this setting. The application rejects an uncalibrated
+continuation recipe with `conditioning_recipe_calibration_required`; selecting
+this diagnostic mode is not a production activation procedure.
+
+`recipe_sha256` binds model/source identities, prompt WAV/transcript hashes,
+conditioning mode and fixed inference/short-request policies. It contains no
+paths or transcript. Worker readiness, request replies and the public PCM cache
+carry this identity; each request additionally reports its actual
+`effective_conditioning_mode`. A prompt or recipe change invalidates cached
+public speech. PCM exports expose recipe identity without exposing the private
+prompt. Check native provider parity and connected-speech listening separately;
+neither an identity match nor ASR establishes voice quality.

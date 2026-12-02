@@ -20,6 +20,8 @@ C21 = {
     'model_sha256': '5c61cb1e9090a852c0f282a6bdd1be31f0c79ad94849f6376f8e6ea312f8d3b1',
     'adapter_sha256': '1dd0515481e8ce75c1c4587bf0dd28935090669878556d1e354f9f0c080021db',
     'reference_sha256': 'e643e4de97ee1f01160505b97760ae53b604098cda18f422cd04f9c16ffdff2c',
+    'conditioning_mode': 'combined',
+    'recipe_sha256': '547b2ca1f4ad57c7407448918a4270fa9fbd99bed7e2dfbd9a4223761366a5f9',
 }
 
 

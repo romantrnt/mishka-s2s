@@ -170,7 +170,8 @@ class PublicMenuAudioCache:
     def _provider_fingerprint(self, provider):
         fields = ('provider', 'requested_route', 'model_sha256', 'model_inventory_sha256',
                   'adapter_sha256', 'reference_sha256', 'source_inventory_sha256',
-                  'source_revision', 'runtime_profile', 'sample_rate', 'index_sha256')
+                  'source_revision', 'runtime_profile', 'sample_rate', 'index_sha256',
+                  'conditioning_mode', 'recipe_sha256')
         method = getattr(provider, 'configuration_readiness', None) or getattr(provider, 'readiness', None)
         snapshot = method() if callable(method) else {}
         snapshot = snapshot if isinstance(snapshot, dict) else {}

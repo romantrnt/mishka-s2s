@@ -23,6 +23,7 @@ import uuid
 
 from .s2s import AudioChunk
 from .voice_pipeline import normalize_text, prepare_shtorm_text
+from .conditioning_recipe import identity_fields, plain_prompt_sha256, recipe_sha256, request_recipe_identity
 
 ROUTES = ("qwen765", "voxcpm765", "vox555", "shtorm_ru")
 _WORKER_SCRIPT = Path(__file__).resolve().parents[2] / "scripts/experimental_tts_worker.py"
@@ -110,9 +111,11 @@ def _load_route(route: str, manifest_path: str | Path) -> dict[str, Any]:
         allowed = {"python", "model_root", "source_root", "source_revision", "files",
                    "adapter_root", "reference_audio", "limits"}
         if route == "shtorm_ru":
-            allowed = allowed | {"prompt_wav", "prompt_text"}
+            allowed = allowed | {"prompt_wav", "prompt_text", "conditioning_mode"}
         if not isinstance(spec, dict) or set(spec) - allowed:
             raise ValueError("unknown route settings")
+        if "conditioning_mode" in spec and spec["conditioning_mode"] != "continuation_only":
+            raise ValueError("invalid conditioning mode")
         python = _absolute(spec["python"], preserve_symlink=True)
         if not os.access(python, os.X_OK):
             raise ValueError("interpreter unavailable")
@@ -124,6 +127,7 @@ def _load_route(route: str, manifest_path: str | Path) -> dict[str, Any]:
         has_prompt_cfg = False
         prompt_path = None
         prompt_text = None
+        prompt_digest = None
         if not is_qwen:
             adapter_raw = spec.get("adapter_root")
             if adapter_raw is not None or route != "shtorm_ru":
@@ -144,6 +148,8 @@ def _load_route(route: str, manifest_path: str | Path) -> dict[str, Any]:
                     roots["prompt"] = prompt_path.parent
         elif "adapter_root" in spec or "reference_audio" in spec:
             raise ValueError("Qwen export has no runtime reference or adapter")
+        if "conditioning_mode" in spec and not has_prompt_cfg:
+            raise ValueError("continuation requires paired prompt")
         files = spec["files"]
         if not isinstance(files, list) or not 1 <= len(files) <= 2048:
             raise ValueError("file inventory unavailable")
@@ -230,7 +236,7 @@ def _load_route(route: str, manifest_path: str | Path) -> dict[str, Any]:
             "inference_timeout_s": _bounded_number(supplied_limits.get("inference_timeout_s", 60), .05, 180),
         }
         digest = lambda root: hashlib.sha256(json.dumps(identities[root], sort_keys=True).encode()).hexdigest()
-        return {
+        config = {
             "route": route, "python": str(python), "model_root": str(roots["model"]),
             "source_root": str(roots["source"]), "source_revision": spec["source_revision"],
             "runtime_profile": "qwen-recovery-freeze" if is_qwen else "voxcpm-recovery-freeze",
@@ -245,6 +251,13 @@ def _load_route(route: str, manifest_path: str | Path) -> dict[str, Any]:
             "prompt_text": prompt_text if has_prompt_cfg else None,
             "files": validated, "limits": limits,
         }
+        if route == "shtorm_ru":
+            config.update(conditioning_mode=(spec.get("conditioning_mode", "combined")
+                                             if has_prompt_cfg else "reference_only"),
+                          prompt_wav_sha256=prompt_digest,
+                          prompt_text_sha256=plain_prompt_sha256(prompt_text))
+            config["recipe_sha256"] = recipe_sha256(config)
+        return config
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
         raise ExperimentalVoiceUnavailable("experimental_voice_configuration_unavailable") from exc
 
@@ -280,9 +293,7 @@ class ExperimentalTTSProvider:
         self.worker_starts = 0
 
     def _identity(self) -> dict[str, Any]:
-        names = ("model_sha256", "model_inventory_sha256", "adapter_sha256", "reference_sha256",
-                 "source_inventory_sha256", "source_revision", "runtime_profile", "sample_rate")
-        return {name: self._config[name] for name in names}
+        return {name: self._config[name] for name in identity_fields(self._config)}
 
     def configuration_readiness(self) -> dict[str, Any]:
         # Files are verified by the factory and reverified by each new worker.
@@ -491,7 +502,9 @@ class ExperimentalTTSProvider:
         if type(coop) is not bool:
             raise ValueError("invalid cancel capability")
         self._worker_info = {**versions, "lora_loaded_tensors": loaded, "native_streaming": native,
-                             "cooperative_cancel": coop}
+                             "cooperative_cancel": coop,
+                             **({key: info[key] for key in ("conditioning_mode", "recipe_sha256")}
+                                if self.provider_name == "shtorm_ru" else {})}
         self._last_reason = None
 
     async def start(self) -> None:
@@ -580,7 +593,8 @@ class ExperimentalTTSProvider:
                 "native_first_chunk_ms": None, "audible_ttfa_ms": None,
                 "generation_settings": {"max_len": 300, "inference_timesteps": 10, "cfg_value": 2.0,
                     "retry_badcase": False, "denoising": False, "normalization": False,
-                    "streaming_prefix_len": 4}, **self._identity()}
+                    "streaming_prefix_len": 4}, **self._identity(),
+                **request_recipe_identity(self._config, text)}
             queue = asyncio.Queue(maxsize=_NATIVE_QUEUE_FRAMES)
             abandoned = asyncio.Event()
             exchange_task = None
@@ -611,7 +625,8 @@ class ExperimentalTTSProvider:
                     nonzero = False
                     previous_ms = 0.0
                     maximum = int(self._config["sample_rate"] * self._config["limits"]["max_audio_seconds"])
-                    expected = {"route": self.provider_name, "request_id": request_id, **self._identity()}
+                    expected = {"route": self.provider_name, "request_id": request_id, **self._identity(),
+                                **request_recipe_identity(self._config, text)}
                     while True:
                         reply = await self._header()
                         if any(reply.get(key) != value for key, value in expected.items()):
@@ -768,7 +783,7 @@ class ExperimentalTTSProvider:
                     "max_new_tokens": 300, "do_sample": False} if self.provider_name == "qwen765" else
                     {"max_len": 300, "inference_timesteps": 10, "cfg_value": 2.0,
                      "retry_badcase": False, "denoising": False, "normalization": False}),
-                **self._identity()}
+                **self._identity(), **request_recipe_identity(self._config, text)}
             exchange_task = None
             exchange_deadline = None
             try:
@@ -778,6 +793,9 @@ class ExperimentalTTSProvider:
                         "text": text}).encode("utf-8") + b"\n")
                     await self._process.stdin.drain()
                     reply = await self._header()
+                    if any(reply.get(key) != value for key, value in
+                           request_recipe_identity(self._config, text).items()):
+                        raise ValueError('worker conditioning recipe mismatch')
                     if reply.get("op") == "cancelled":
                         if reply.get("request_id") != request_id or reply.get("route") != self.provider_name:
                             raise ValueError("invalid worker cancelled")
