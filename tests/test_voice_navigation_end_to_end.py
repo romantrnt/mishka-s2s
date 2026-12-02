@@ -231,11 +231,28 @@ async def test_contrast_switch_and_cancel_clear_before_bare_davai(tmp_path):
         # Explicit "вместо" / "передумал" self-correction picks the new target cleanly,
         # while hesitant "может, вместо..." or plain "передумал играть" stays blocked.
         from app.foundation.activity_requests import catalogue_request_candidate
+        from app.foundation.game_engine import IMMERSIVE_GAME_SPECS
+        from app.foundation.menu_content import catalogue_choice
         assert named_story_candidate("Давай вместо игр включим сказку про белочку", h.app._bounded_dialogue_context(h.sid)) == "fixed_squirrel_v1"
         assert named_game_candidate("Хочу вместо квиза поиграть в слова") == "word_game"
         assert named_game_candidate("Я передумал хочу квиз") == "quiz"
         assert catalogue_request_candidate("Давай вместо сказок откроем игры", h.app._bounded_dialogue_context(h.sid)) == "games"
         assert named_game_candidate("Может, вместо квиза?") is None
         assert named_game_candidate("Я передумал играть в квиз") is None
+
+        # catalogue_choice itself (used by Application fallback verification) must resolve
+        # plural request verbs and explicit self-correction/contrast while keeping guards intact.
+        stories = h.app.canonical_runtime.stories
+        assert catalogue_choice("Давай включим сказку про белочку", "fixed_story_menu", "6-7", stories=stories) == "fixed_squirrel_v1"
+        assert catalogue_choice("Давай вместо игр включим сказку про белочку", "fixed_story_menu", "6-7", stories=stories) == "fixed_squirrel_v1"
+        assert catalogue_choice("Не белочку, а Айболита", "fixed_story_menu", "6-7", stories=stories) == "fixed_aibolit_v1"
+        assert catalogue_choice("Я передумал, включи квиз", "game_menu", "6-7", game_specs=IMMERSIVE_GAME_SPECS) == "quiz"
+        assert catalogue_choice("Может, вместо квиза?", "game_menu", "6-7", game_specs=IMMERSIVE_GAME_SPECS) is None
+        assert catalogue_choice("Я передумал играть в квиз", "game_menu", "6-7", game_specs=IMMERSIVE_GAME_SPECS) is None
+        assert catalogue_choice("Мне понравилась сказка про белочку", "fixed_story_menu", "6-7", stories=stories) is None
+
+        # Full Application end-to-end dialogue transition for "Давай вместо игр включим сказку про белочку"
+        res_story = await h.send("SpeechReceived", text="Давай вместо игр включим сказку про белочку")
+        assert h.state.mode == "fixed_story_playing" and h.state.active_story_id == "fixed_squirrel_v1", res_story
     finally:
         await h.close()

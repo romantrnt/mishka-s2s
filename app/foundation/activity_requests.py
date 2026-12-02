@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass, field
 
 from .game_engine import IMMERSIVE_GAME_SPECS
-from .menu_content import GAME_ALIASES, STORY_TITLES, catalogue_choice, _NEGATIVE_OR_OPINION
+from .menu_content import GAME_ALIASES, STORY_TITLES, catalogue_choice, strip_self_correction as _strip_self_correction, _NEGATIVE_OR_OPINION
 
 
 _QUOTED = re.compile(r'''«[^»]*»|“[^”]*”|„[^“]*“|"[^"]*"|'[^']*' ''', re.X)
@@ -305,25 +305,6 @@ def _named_mentions(text, catalogue):
 _STRICT_UNCERTAINTY_OR_OPINION = re.compile(
     r"\b(?:или|наверное|может|нравится|нравятся|понравил\w*|видел\w*|смотрел\w*|читал\w*|любил\w*|люблю|что\s+такое|кто\s+такой|зачем|почему|вчера|раньше|давно)\b"
 )
-_CHANGE_OF_MIND_VERB = r"(?:лучше\s+)?(?:включ\w*|откро\w*|запуст\w*|постав\w*|расскаж\w*|почита\w*|поигра\w*|сыгра\w*|послуша\w*|хочу|давай)"
-
-
-def _strip_self_correction(text: str) -> str:
-    """Remove the rejected prior option in explicit change-of-mind phrasing."""
-    value = re.sub(
-        rf"\bпередумал[аи]?\s+(?={_CHANGE_OF_MIND_VERB}\b)",
-        "",
-        text,
-        flags=re.I,
-    )
-    value = re.sub(
-        rf"\bвместо\s+\S+(?:\s+в\s+\S+)?(?=\s+{_CHANGE_OF_MIND_VERB}\b)",
-        "",
-        value,
-        flags=re.I,
-    )
-    value = re.sub(r"\bвместо\s+(?:игр[ыу]?\s+в\s+\S+|\S+)", "", value, flags=re.I)
-    return re.sub(r"\s+", " ", value).strip()
 
 
 def consistent_activity_evidence(text, action, target):

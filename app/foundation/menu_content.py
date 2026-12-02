@@ -60,6 +60,33 @@ STORY_THEME_ALIASES = {
     'море': ('море', 'о море', 'про море', 'океан', 'морская', 'рыбки'),
 }
 
+_CHANGE_OF_MIND_VERB = (
+    r"(?:лучше\s+)?(?:включ\w*|откро\w*|запуст\w*|постав\w*|расскаж\w*|почита\w*|"
+    r"поигра\w*|сыгра\w*|послуша\w*|хочу|давай)"
+)
+_EXPLICIT_CONTRAST_RE = re.compile(
+    r"^(?:(?:мишка|здоровяк)[,\s]+)?(?:(?:давай(?:те)?|хочу)\s+)?не\b[^,;.!?]{1,50}[,;]\s*(?:а|но|зато)\s+(.+)$"
+)
+
+
+def strip_self_correction(text: str) -> str:
+    """Remove the rejected prior option in explicit change-of-mind phrasing."""
+    value = re.sub(
+        rf"\bпередумал[аи]?[,\s]+(?={_CHANGE_OF_MIND_VERB}\b)",
+        "",
+        text,
+        flags=re.I,
+    )
+    value = re.sub(
+        rf"\bвместо\s+\S+(?:\s+в\s+\S+)?(?=\s+{_CHANGE_OF_MIND_VERB}\b)",
+        "",
+        value,
+        flags=re.I,
+    )
+    value = re.sub(r"\bвместо\s+(?:игр[ыу]?\s+в\s+\S+|\S+)", "", value, flags=re.I)
+    return re.sub(r"\s+", " ", value).strip()
+
+
 _NEGATIVE_OR_OPINION = re.compile(
     r'\b(?:не|нет|ничего|или|вместо|наверное|может|передумал|передумала|'
     r'нравится|нравятся|понравил\w*|видел\w*|смотрел\w*|читал\w*|любил\w*|люблю|'
@@ -67,10 +94,12 @@ _NEGATIVE_OR_OPINION = re.compile(
 )
 _QUERY_WRAPPER_RE = re.compile(
     r'^(?:(?:мишка|здоровяк|пожалуйста|ну|а|да|давай|давайте|можно|мне|нам|бы|'
-    r'я|мы|хочу|хотим|хочется|хотелось|хотел|хотела|хотели|сыграем|поиграем|поиграть|'
-    r'сыграть|играть|послушаем|послушаю|послушать|слушать|включи|включить|поставь|'
-    r'поставить|запусти|запустить|открой|открыть|расскажи|рассказать|почитай|почитать|'
-    r'выбери|выбрать|покажи|показать|предложи|про|о|об|в|во|на|к|по|тему|тема|'
+    r'я|мы|хочу|хотим|хочется|хотелось|хотел|хотела|хотели|лучше|теперь|'
+    r'сыграем|поиграем|поиграть|сыграть|играть|послушаем|послушаю|послушать|слушать|'
+    r'включи|включим|включить|поставь|поставим|поставить|запусти|запустим|запустить|'
+    r'открой|откроем|открыть|расскажи|расскажем|рассказать|почитай|почитаем|почитать|'
+    r'выбери|выберем|выбрать|покажи|покажем|показать|попробуем|попробовать|предложи|'
+    r'про|о|об|в|во|на|к|по|тему|тема|'
     r'сказку|сказка|сказки|сказке|историю|история|истории|игру|игра|игры|игре|вариант)\b\s*)+'
 )
 _QUERY_TAIL_RE = re.compile(r'(?:\s*,?\s*\b(?:пожалуйста|спасибо|можно|давай|скорее)\b)+$')
@@ -92,7 +121,19 @@ def _choice_text(text):
 _SLOT_WORDS = {'один':1, 'первый':1, 'первую':1, 'два':2, 'второй':2, 'вторую':2,
                'три':3, 'третий':3, 'третью':3, 'четыре':4, 'четвертый':4, 'четвертую':4,
                'пять':5, 'пятый':5, 'пятую':5}
-_CHOICE_PREFIX = r'(?:(?:мишка|здоровяк|пожалуйста)[, ]+)*(?:(?:я )?(?:хочу|бы хотел[а]?|хотел[а]? бы|хотелось бы) )?(?:можно (?:мне )?)?(?:(?:послушать|послушаем|слушать|включи|включить|поставь|расскажи|почитай|запусти|выбери|выбрать|давай(?:те)?(?: сыграем| поиграем| послушаем)?|сыграем|поиграем|поиграть) )?(?:мне |нам )?(?:(?:в |про |о |об )?(?:сказку |историю |игру ))?'
+_CHOICE_PREFIX = (
+    r'(?:(?:мишка|здоровяк|пожалуйста)[, ]+)*'
+    r'(?:(?:я )?(?:хочу|бы хотел[а]?|хотел[а]? бы|хотелось бы) )?'
+    r'(?:можно (?:мне )?)?'
+    r'(?:(?:лучше|теперь) )?'
+    r'(?:(?:послушать|послушаем|слушать|включи|включим|включить|поставь|поставим|'
+    r'расскажи|расскажем|почитай|почитаем|запусти|запустим|открой|откроем|'
+    r'покажи|покажем|выбери|выберем|выбрать|попробуем|давай(?:те)?'
+    r'(?: (?:сыграем|поиграем|послушаем|включим|поставим|запустим|откроем|расскажем|почитаем|покажем|выберем|попробуем))?|'
+    r'сыграем|поиграем|поиграть) )?'
+    r'(?:мне |нам )?'
+    r'(?:(?:в |про |о |об )?(?:сказку |историю |игру ))?'
+)
 
 
 def _edit_distance_within(a: str, b: str, limit: int) -> bool:
@@ -248,7 +289,11 @@ def catalogue_choice(text, scene, band, *, stories=None, game_specs=(), descript
                      dialogue_context: bool = False):
     """Resolve a complete current catalogue choice, never a negated/title substring."""
     value = _choice_text(text)
-    if _NEGATIVE_OR_OPINION.search(value.replace('ё', 'е')):
+    cleaned = strip_self_correction(value.replace('ё', 'е')).strip(' ,.!?…,«»"')
+    contrast = _EXPLICIT_CONTRAST_RE.fullmatch(cleaned)
+    if contrast:
+        cleaned = contrast.group(1).strip(' ,.!?…,«»"')
+    if _NEGATIVE_OR_OPINION.search(cleaned):
         return None
     if any(mark in str(text or '') for mark in ('"', "'", '«', '»', '“', '”', '‘', '’', '`')):
         # Allow a single quoted title inside a direct request ("Мишка, включи «викторину»"),
@@ -267,13 +312,13 @@ def catalogue_choice(text, scene, band, *, stories=None, game_specs=(), descript
         choices = tuple((item['id'], item['title']) for item in descriptor.get('items', ()))
     for item_id, title in choices:
         aliases = _catalogue_aliases(item_id, title, scene)
-        if any(re.fullmatch(prefix+r'[«"]?'+re.escape(_choice_text(alias))+r'[»"]?(?:,? пожалуйста)?', value) for alias in aliases):
+        if any(re.fullmatch(prefix+r'[«"]?'+re.escape(_choice_text(alias))+r'[»"]?(?:,? пожалуйста)?', cleaned) for alias in aliases):
             matches.append(item_id)
     if len(matches) == 1:
         return matches[0]
     if len(matches) > 1 or not choices:
         return None
-    return _fuzzy_catalogue_choice(value, scene, choices, dialogue_context=dialogue_context)
+    return _fuzzy_catalogue_choice(cleaned, scene, choices, dialogue_context=dialogue_context)
 
 
 def normalized_age_band(band: str) -> str:
