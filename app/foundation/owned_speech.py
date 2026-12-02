@@ -15,6 +15,108 @@ OWNED_PCM_IDS = TYPED_AUDIO_IDS | MENU_AUDIO_IDS | {'PERSONAL_WELCOME', 'PERSONA
 
 
 class OwnedSpeechMixin:
+    def _remember_public_menu_audio(self, cache, key, page, text, session_id):
+        # A small index of already validated public pages, never visit identity.
+        if page.scene != 'fixed_story_menu' or type(page.page) is not int or not 0 <= page.page < 32:
+            return
+        state = self.canonical_runtime.sessions.get(session_id)
+        age_band = {'4-5': '3-5', '6-7': '5-7'}.get(state.age_band, state.age_band) if state else None
+        if age_band not in {'1-3', '3-5', '5-7'}:
+            return
+        saved = getattr(self, '_public_menu_export_pages', None)
+        if saved is None or saved[0] is not cache or saved[1] != key[0]:
+            saved = self._public_menu_export_pages = (cache, key[0], {})
+        saved[2][age_band, page.page] = (page, text)
+
+    async def _export_public_menu_audio(self, content_id, age_band, page, output_format):
+        """Export existing public PCM only; never render, warm, replay or touch LRU."""
+        import hashlib
+        import json
+        import math
+        import struct
+        import sys
+        from .public_menu_audio import PublicMenuAudioCache
+        from .scene_menus import SECTION_TEXTS
+        if (content_id not in {'MENU_FIXED_STORY', *SECTION_TEXTS}
+                or age_band not in {'1-3', '3-5', '5-7'}
+                or type(page) is not int or not 0 <= page < 32
+                or (content_id in SECTION_TEXTS and page != 0)
+                or output_format not in {'metadata', 'wav'}):
+            raise ValueError('invalid_public_menu_export')
+        cache = getattr(self, '_public_menu_audio_cache', None)
+        if type(cache) is not PublicMenuAudioCache or cache._source is None:
+            return None
+        generation, source, entries = cache._generation, cache._source, dict(cache._entries)
+        normalizer = source[0][2]
+        public_menu = None
+        if content_id == 'MENU_FIXED_STORY':
+            saved = getattr(self, '_public_menu_export_pages', None)
+            if saved is None or saved[0] is not cache or saved[1] != generation:
+                return None
+            public_menu = saved[2].get((age_band, page))
+            if public_menu is None:
+                return None
+
+        def encode():
+            if content_id in SECTION_TEXTS:
+                text = normalizer.normalize(SECTION_TEXTS[content_id])
+                descriptor = [content_id, text]
+                public_page = None
+            else:
+                menu, text = public_menu
+                public_page = menu.as_dict()
+                descriptor = [text, public_page]
+            digest = hashlib.sha256(json.dumps(descriptor, sort_keys=True, ensure_ascii=False,
+                separators=(',', ':')).encode('utf-8')).digest()
+            key = generation, digest
+            entry = entries.get(key)
+            if entry is None:
+                return key, None, None
+            rate, raw = entry
+            if (type(rate) is not int or not 8000 <= rate <= 96000 or not isinstance(raw, bytes)
+                    or not raw or len(raw) % 4 or len(raw) > cache.max_bytes):
+                return key, entry, None
+            if sys.byteorder != 'little':
+                from array import array
+                values = array('f')
+                values.frombytes(raw)
+                values.byteswap()
+                raw = values.tobytes()
+            if any(not math.isfinite(value) for value, in struct.iter_unpack('<f', raw)):
+                return key, entry, None
+            samples = len(raw) // 4
+            if output_format == 'wav':
+                # IEEE float WAV: original float32 bits, before playback gain/fades.
+                fmt = struct.pack('<HHIIHHH', 3, 1, rate, rate * 4, 4, 32, 0)
+                chunks = (b'fmt ' + struct.pack('<I', len(fmt)) + fmt
+                    + b'fact' + struct.pack('<II', 4, samples)
+                    + b'data' + struct.pack('<I', len(raw)) + raw)
+                body = b'RIFF' + struct.pack('<I', len(chunks) + 4) + b'WAVE' + chunks
+            else:
+                identity = json.loads(source[1][3])[0]
+                fields = ('provider', 'requested_route', 'model_sha256', 'adapter_sha256',
+                          'reference_sha256', 'source_inventory_sha256', 'source_revision')
+                body = {'content_id': content_id, 'age_band': age_band, 'page': page,
+                    'text': text, 'descriptor': public_page, 'cache_generation': generation,
+                    'text_stage': 'validated_menu_text_before_tts_preprocessing',
+                    'tts_prepared_text_retained': False,
+                    'descriptor_sha256': digest.hex(), 'sample_rate_hz': rate, 'samples': samples,
+                    'audio_seconds': samples / rate, 'pcm_sha256': hashlib.sha256(raw).hexdigest(),
+                    'pcm_stage': 'cache_pcm_before_playback_gain', 'format': 'f32le',
+                    'source': {**{field: identity[field] for field in fields if field in identity},
+                               'voice_conversion': source[1][1]}}
+            return key, entry, body
+
+        try:
+            key, entry, body = await asyncio.to_thread(encode)
+        except (OSError, TypeError, ValueError, AttributeError, IndexError, KeyError):
+            return None
+        if (getattr(self, '_public_menu_audio_cache', None) is not cache
+                or cache._generation != generation or cache._source is not source
+                or cache._entries.get(key) is not entry):
+            return None
+        return body
+
     async def _menu_validation_text(self, session_id, text):
         """Only the exact verified public page may use the catalogue exception."""
         from .public_menu_audio import current_menu_page, menu_validation_text
@@ -132,6 +234,7 @@ class OwnedSpeechMixin:
                 if page is not None and isinstance(candidate, PublicMenuAudioCache):
                     cache = candidate
                     key = cache.key(self, page, text)
+                    self._remember_public_menu_audio(cache, key, page, text, session_id)
                     status['cached'] = cache.get(key, token, session_id)
                     if status['cached'] is not None:
                         return
@@ -420,6 +523,8 @@ class OwnedSpeechMixin:
                 validation = await engine.response_validator.validate(text)
             if cancelled() or not validation.allowed:return None
             if cache is not None:
+                if page is not None:
+                    self._remember_public_menu_audio(cache, key, page, text, session_id)
                 cached = cache.get(key, token, session_id)
                 if cached is not None:
                     return cached

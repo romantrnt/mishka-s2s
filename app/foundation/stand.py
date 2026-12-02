@@ -4570,7 +4570,8 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
                 or ""
             )
         if protected and access_token and not secrets.compare_digest(supplied,access_token):
-            return JSONResponse({"error":{"code":"auth_failure","message":"stand authentication required"}},status_code=401)
+            return JSONResponse({"error":{"code":"auth_failure","message":"stand authentication required"}},status_code=401,
+                headers={"Cache-Control": "no-store"} if request.url.path == "/stand/operator/public-menu-audio" else None)
         mutation_error = _mutation_policy_error(request)
         if mutation_error is not None:
             return mutation_error
@@ -4579,7 +4580,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
                 and request.url.path not in {
                     "/stand/reset", "/stand/state", "/stand/graph",
                     "/stand/health", "/stand/diagnostics", "/stand/trace", "/stand/operator",
-                    "/stand/operator/session-journal",
+                    "/stand/operator/session-journal", "/stand/operator/public-menu-audio",
                     "/stand/simulator/state", "/stand/simulator/journal",
                     "/stand/simulator/action", "/stand/simulator/fault",
                 }
@@ -4655,6 +4656,25 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
             value = {"mode": journal.mode if journal else "off", "events": [],
                      "error": None, "unsaved": False, "visit_id": None}
         return JSONResponse(value, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+    @api.get("/stand/operator/public-menu-audio", include_in_schema=False)
+    async def operator_public_menu_audio(request: Request, content_id: str,
+                                         age_band: str = '3-5', page: int = 0, format: str = 'metadata'):
+        headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+                   "X-Content-Type-Options": "nosniff"}
+        if (set(request.query_params) - {'content_id', 'age_band', 'page', 'format'}
+                or any(len(request.query_params.getlist(key)) != 1 for key in request.query_params)):
+            return JSONResponse({'error': 'invalid_public_menu_export'}, status_code=422, headers=headers)
+        try:
+            application = stand.application
+            body = await application._export_public_menu_audio(content_id, age_band, page, format)
+        except ValueError:
+            return JSONResponse({'error': 'invalid_public_menu_export'}, status_code=422, headers=headers)
+        if body is None or stand.application is not application:
+            return JSONResponse({'error': 'public_menu_audio_not_cached'}, status_code=404, headers=headers)
+        if format == 'wav':
+            headers['X-PCM-Stage'] = 'cache_pcm_before_playback_gain'
+            return Response(body, media_type='audio/wav', headers=headers)
+        return JSONResponse(body, headers=headers)
     @api.get("/stand/health")
     def operational_health(): return stand.health_snapshot()
     @api.get("/stand/diagnostics")
