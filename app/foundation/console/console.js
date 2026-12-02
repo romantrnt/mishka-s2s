@@ -1698,23 +1698,23 @@ function interactionGuide(state, media) {
     return ['Физический телефон · наблюдение', 'Сценарий: ' + (state.session?.node || 'ожидание') + '. Управляйте трубкой и кнопками на устройстве. Звук — через динамик платы.'];
   }
   if (state?.session?.node === 'awaiting_handset' && state?.simulator?.session?.interaction_route === 'panel') {
-    return ['Нужен звук', 'Подними трубку, чтобы продолжить. 7 — вернуться в меню.'];
+    return ['Нужен звук', 'Подними трубку, чтобы продолжить. Чтобы вернуться в меню, удерживай стрелочку.'];
   }
   if (state?.session?.node === 'schedule_weather' && state?.canonical_state?.pending_information_kind) {
-    return ['Выбор принят', 'Подними трубку — Мишка ответит на выбранный вопрос. 7 — вернуться в меню.'];
+    return ['Выбор принят', 'Подними трубку — Мишка ответит на выбранный вопрос. Чтобы вернуться в меню, удерживай стрелочку.'];
   }
   if (['accepted', 'preparing'].includes(state?.canonical_state?.story_audio_phase)) {
-    return ['Выбор принят', 'Готовлю сказку. Можно подождать или нажать 7, чтобы вернуться.'];
+    return ['Выбор принят', 'Готовлю сказку. Можно подождать. Чтобы вернуться, удерживай стрелочку.'];
   }
   if (state?.canonical_state?.personal_story_checkpoint_pending) {
-    return ['Сказка на паузе', 'Сохраняем место в сказке. Подожди немного. Если продолжить не получилось, нажми 7 и выбери новую сказку.'];
+    return ['Сказка на паузе', 'Сохраняем место в сказке. Подожди немного. Если продолжить не получилось, удерживай стрелочку и выбери новую сказку.'];
   }
   if (state?.canonical_state?.public_story_checkpoint_pending) {
-    return ['Сказка приостановлена', 'Восстанавливаем место в сказке. Если она не продолжилась, нажми 7 и выбери сказку заново.'];
+    return ['Сказка приостановлена', 'Восстанавливаем место в сказке. Если она не продолжилась, удерживай стрелочку и выбери сказку заново.'];
   }
   if (state?.session?.node === 'story_paused' && Array.isArray(state?.canonical_state?.expected_inputs)
       && !state.canonical_state.expected_inputs.includes('button_6')) {
-    return ['Сказка на паузе', 'Место в сказке ещё не подтверждено. Если продолжить не получилось, нажми 7 и выбери сказку заново.'];
+    return ['Сказка на паузе', 'Место в сказке ещё не подтверждено. Если продолжить не получилось, удерживай стрелочку и выбери сказку заново.'];
   }
   if (state?.session?.state === 'ENDED' || state?.session?.node === 'session_closed') {
     if (state?.simulator?.session?.session_actions?.includes('start')) {
@@ -1741,42 +1741,42 @@ function interactionGuide(state, media) {
   if (['root_menu', 'menu_ready'].includes(node) && !state.session?.handset_up) {
     return ['Тихое меню', 'Выбери занятие. Если ему нужна трубка, она зазвонит. Подними её — выбранное занятие начнётся.'];
   }
-  if (['game_menu', 'fixed_story_menu', 'personal_story_theme', 'schedule_weather'].includes(node) && page?.scene === node) {
+  if (['game_menu', 'fixed_story_menu', 'personal_story_theme', 'schedule_weather', 'support_menu'].includes(node) && page?.scene === node) {
     const choices = (page.items || []).map(item => `${item.slot} — ${item.title}${(page.buttons || []).includes(item.slot) ? "" : " (подними трубку)"}`);
     if ((page.buttons || []).includes(5) && !(page.items || []).some(item => item.slot === 5)) choices.push('5 — помощь');
     const storyPage = node === 'personal_story_theme';
     const readyStoryPage = storyPage && page.page === 1;
     if ((page.buttons || []).includes(6)) choices.push(storyPage
       ? `6 — ${readyStoryPage ? 'Придумать новую' : 'Готовые истории'}` : '6 — следующие варианты');
-    if ((page.buttons || []).includes(7)) choices.push('7 — назад');
-    return [{game_menu: 'Игры', fixed_story_menu: 'Сказки', personal_story_theme: readyStoryPage ? 'Готовые истории' : 'Новая сказка', schedule_weather: 'Мой день и погода'}[node], choices.join('; ') + '.'];
+    if ((page.buttons || []).includes(7)) choices.push('Чтобы вернуться, удерживай стрелочку');
+    return [{game_menu: 'Игры', fixed_story_menu: 'Сказки', personal_story_theme: readyStoryPage ? 'Готовые истории' : 'Новая сказка', schedule_weather: 'Мой день и погода', support_menu: 'Рассказать или спросить'}[node], choices.join('; ') + '.'];
   }
   if (node === 'game_active') {
     const game = state.canonical_state || {};
-    if (game.substate === 'game_exit_confirmation') return ['Закончить игру?', '6 — продолжить; 7 — закончить; 5 — помощь.'];
+    if (game.substate === 'game_exit_confirmation') return ['Закончить игру?', '6 — продолжить; чтобы закончить, удерживай стрелочку; 5 — помощь.'];
     const title = {free_lights: 'Живой свет', quiz: 'Вопросы Мишки', repeat_pattern: 'Повтори огоньки',
       odd_one_out: 'Выбери лишнее', word_game: 'Игра в слова', catch_light: 'Поймай огонёк', find_pair: 'Два огонька', press_together: 'Нажми вместе'}[game.active_game_id] || 'Игра';
-    if (game.game_exit_hold?.phase === 'ready') return [title, 'Игра завершена. Можно отпустить 7.'];
-    if (['pending','progress'].includes(game.game_exit_hold?.phase)) return [title, 'Держи 7. Огоньки заполняются. Когда они заполнятся, можно отпустить.'];
-    if (game.game_audio_stage === 'prompt_failed') return [title, 'Не удалось озвучить вопрос. Нажми 5, чтобы повторить, или держи 7 для выхода.'];
+    if (game.game_exit_hold?.phase === 'ready') return [title, 'Игра завершена. Можно отпустить стрелочку.'];
+    if (['pending','progress'].includes(game.game_exit_hold?.phase)) return [title, 'Удерживай стрелочку. Огоньки заполняются. Когда они заполнятся, можно отпустить.'];
+    if (game.game_audio_stage === 'prompt_failed') return [title, 'Не удалось озвучить вопрос. Нажми 5, чтобы повторить, или удерживай стрелочку для выхода.'];
     if (['starting', 'prompt'].includes(game.game_audio_stage)
       || ['instruction', 'awaiting_prompt'].includes(game.game_phase)) return [title,
-        'Дослушай Мишку. Потом можно будет ответить. Для выхода держи 7, пока не загорятся все кнопки. Игра закончится сразу.'];
-    if (game.active_game_id === 'repeat_pattern' && game.game_phase === 'demonstrate') return [title, 'Посмотри, как загораются огоньки. Потом повтори последовательность. Для выхода держи 7, пока не загорятся все кнопки. Игра закончится сразу.'];
+        'Дослушай Мишку. Потом можно будет ответить. Для выхода удерживай стрелочку, пока не загорятся все кнопки. Игра закончится сразу.'];
+    if (game.active_game_id === 'repeat_pattern' && game.game_phase === 'demonstrate') return [title, 'Посмотри, как загораются огоньки. Потом повтори последовательность. Для выхода удерживай стрелочку, пока не загорятся все кнопки. Игра закончится сразу.'];
     if (game.active_game_id === 'word_game') {
       const hint = media.pending ? 'Разреши микрофон в окне браузера и назови слово.'
         : !media.microphone ? 'Включи микрофон и назови слово.'
           : media.microphoneAccepting ? 'Назови слово для игры.' : 'Дослушай Мишку. Потом назови слово.';
-      return [title, hint + ' Можно написать слово в «Инструментах». Для выхода держи 7, пока не загорятся все кнопки. Игра закончится сразу.'];
+      return [title, hint + ' Можно написать слово в «Инструментах». Для выхода удерживай стрелочку, пока не загорятся все кнопки. Игра закончится сразу.'];
     }
     return [title, {
-      catch_light: 'Нажми светящуюся кнопку. Следующий огонёк появится сразу. Для выхода держи 7, пока не загорятся все кнопки.',
-      find_pair: 'Нажми две светящиеся кнопки по очереди. Для выхода держи 7, пока не загорятся все кнопки.',
-      press_together: 'Нажми обе светящиеся кнопки вместе. Можно удержать одну и нажать вторую. Для выхода держи 7, пока не загорятся все кнопки.',
-      free_lights: 'Нажимай кнопки 1–7 и играй с огоньками. Для выхода держи 7, пока не загорятся все кнопки. Игра закончится сразу.',
-      repeat_pattern: 'Повтори подсвеченные кнопки в том же порядке. Для выхода держи 7, пока не загорятся все кнопки. Игра закончится сразу.',
-      odd_one_out: 'Нажми подсвеченную кнопку с лишним предметом. Для выхода держи 7, пока не загорятся все кнопки. Игра закончится сразу.',
-      quiz: 'Вопрос ' + (Number(game.game_round || 0) + 1) + ' из 8. Нажми подсвеченную кнопку с ответом. Для ответа 7 коротко нажми и отпусти. Для выхода держи 7, пока не загорятся все кнопки. Игра закончится сразу.',
+      catch_light: 'Нажми светящуюся кнопку. Следующий огонёк появится сразу. Для выхода удерживай стрелочку, пока не загорятся все кнопки.',
+      find_pair: 'Нажми две светящиеся кнопки по очереди. Для выхода удерживай стрелочку, пока не загорятся все кнопки.',
+      press_together: 'Нажми обе светящиеся кнопки вместе. Можно удержать одну и нажать вторую. Для выхода удерживай стрелочку, пока не загорятся все кнопки.',
+      free_lights: 'Нажимай кнопки 1–7 и играй с огоньками. Для выхода удерживай стрелочку, пока не загорятся все кнопки. Игра закончится сразу.',
+      repeat_pattern: 'Повтори подсвеченные кнопки в том же порядке. Для выхода удерживай стрелочку, пока не загорятся все кнопки. Игра закончится сразу.',
+      odd_one_out: 'Нажми подсвеченную кнопку с лишним предметом. Для выхода удерживай стрелочку, пока не загорятся все кнопки. Игра закончится сразу.',
+      quiz: 'Вопрос ' + (Number(game.game_round || 0) + 1) + ' из 8. Нажми подсвеченную кнопку с ответом. Для ответа 7 коротко нажми и отпусти. Для выхода удерживай стрелочку, пока не загорятся все кнопки. Игра закончится сразу.',
     }[game.active_game_id] || 'Следуй текущей подсветке и подсказке Мишки.'];
   }
   if (node === 'support_intake') {
@@ -1789,7 +1789,7 @@ function interactionGuide(state, media) {
         : media.microphoneAccepting
           ? 'Расскажи, что случилось, или задай вопрос. Можно написать в «Инструментах».'
           : 'Дослушай Мишку. Потом расскажи, что случилось, или напиши в «Инструментах».';
-    return ['Расскажи Мишке', text + ' 7 — вернуться в меню.'];
+    return ['Расскажи Мишке', text + ' Чтобы вернуться в меню, удерживай стрелочку.'];
   }
   if (node === 'bear_dialogue') {
     if (state.simulator?.prompt?.phrase_id === 'INITIATIVE_OFFER')
@@ -1812,7 +1812,7 @@ function interactionGuide(state, media) {
         : media.microphoneAccepting
           ? 'Расскажи Мишке что-нибудь или задай вопрос. Можно написать в «Инструментах».'
           : 'Дослушай Мишку. Потом расскажи что-нибудь или задай вопрос. Можно написать в «Инструментах».';
-    return ['Поговорим', (media.audioRetry ? audioRetryText(media.audioRetryReason) + ' ' : '') + text + ' 7 — вернуться в меню.'];
+    return ['Поговорим', (media.audioRetry ? audioRetryText(media.audioRetryReason) + ' ' : '') + text + ' Чтобы вернуться в меню, удерживай стрелочку.'];
   }
   if (node === 'exhibition_name_capture') {
     return ['Как тебя зовут?', 'Назови имя или ответь Мишке. Любая кнопка пропустит имя.'];
@@ -1826,13 +1826,13 @@ function interactionGuide(state, media) {
     exhibition_age_selection: ['Сколько тебе лет?', 'Нажми цифру своего возраста (1–7). Можно включить микрофон или написать возраст в «Инструментах».'],
     exhibition_age_complete: ['Знакомство', 'Мишка завершает знакомство. Подожди немного.'],
     exhibition_onboarding_complete: ['Знакомство завершено', 'Сейчас появится меню. Подожди немного.'],
-    fixed_story_playing: ['Сказка', 'Слушай сказку. 6 — пауза; 7 — выйти из сказки.'],
-    personal_story_generating: ['Новая сказка', 'Мишка готовит сказку. Подожди немного. 7 — выйти, если ждать не хочется.'],
-    personal_story_playing: ['Новая сказка', 'Слушай сказку. 6 — пауза; 7 — выйти из сказки.'],
+    fixed_story_playing: ['Сказка', 'Слушай сказку. 6 — пауза; чтобы выйти из сказки, удерживай стрелочку.'],
+    personal_story_generating: ['Новая сказка', 'Мишка готовит сказку. Подожди немного. Если ждать не хочется, удерживай стрелочку для выхода.'],
+    personal_story_playing: ['Новая сказка', 'Слушай сказку. 6 — пауза; чтобы выйти из сказки, удерживай стрелочку.'],
     story_pause_announcement: ['Сказка на паузе', 'Дослушай Мишку. Затем можно будет продолжить сказку.'],
-    story_paused: ['Сказка на паузе', '6 — продолжить сказку; 7 — выйти из сказки.'],
+    story_paused: ['Сказка на паузе', '6 — продолжить сказку; чтобы выйти из сказки, удерживай стрелочку.'],
     story_resume_announcement: ['Сказка', 'Дослушай Мишку. Сказка скоро продолжится.'],
-    awaiting_handset: ['Подними трубку', 'Подними трубку, чтобы Мишка начал. 7 — вернуться в меню.'],
+    awaiting_handset: ['Подними трубку', 'Подними трубку, чтобы Мишка начал. Чтобы вернуться в меню, удерживай стрелочку.'],
     session_closed: state.session?.handset_up
       ? ['Сеанс завершён', 'Сеанс завершён. Положи трубку, чтобы начать заново.']
       : ['Сеанс завершён', 'Поднимите трубку'],
@@ -1859,7 +1859,8 @@ function updateGuide(state, contract = validateButtonContract(state.button_contr
     game_menu: ['Игры', 'Варианты загружаются из текущего меню.'],
     game_active: ['1 · Игра', 'Следуйте текущей подсветке.'],
     fixed_story_menu: ['Сказки', 'Варианты загружаются из текущего меню.'],
-    fixed_story_playing: ['2 · Сказка', 'Идёт утверждённая запись. 6 — пауза; 7 — остановить сказку.'],
+    fixed_story_playing: ['2 · Сказка', 'Идёт утверждённая запись. 6 — пауза; чтобы остановить сказку, удерживай стрелочку.'],
+    support_menu: ['4 · Рассказать или спросить', 'Варианты загружаются из текущего меню.'],
     support_intake: ['4 · Расскажи Мишке', 'Расскажите, спросите или сообщите, что случилось.'],
     personal_story_theme: ['3 · Истории', 'Выберите тему новой сказки или готовую историю.'],
     wellbeing_check: ['5 · Помощь', '1 — нет, 7 — да.'],
@@ -1894,7 +1895,7 @@ function updateGuide(state, contract = validateButtonContract(state.button_contr
     || (normalizedState === 'ENDED' ? map.session_closed : ((labels[node] || map[node] || (['NONE', 'IDLE', 'STANDBY'].includes(normalizedState) ? ['Готов к знакомству', 'Поднимите трубку или подайте действие через симулятор.'] : ['Тест продолжается', 'Следуйте текущему состоянию.']))));
   if (normalizedState !== 'ENDED' && node === 'game_active' && state.canonical_state?.substate === 'game_exit_confirmation') {
     content[0] = 'Закончить игру?';
-    content[1] = '6 — продолжить; 7 — закончить; 5 — помощь.';
+    content[1] = '6 — продолжить; чтобы закончить, удерживай стрелочку; 5 — помощь.';
   }
   if (normalizedState !== 'ENDED' && node === 'wellbeing_check' && !interactionActive(state)) {
     content[1] = (state.canonical_state?.support_question === 'fear' ? 'Тебе страшно?' : 'Что-то болит или неприятно?') + ' 1 — нет; 7 — нужна помощь взрослого; 5 — повторить.';
@@ -2300,7 +2301,7 @@ function createMicResampler(sourceRate, sendFrame) {
 function microphoneEligible() {
   if (authBlocked || current?.transport?.hardware?.acceptance === 'physical') return false;
   if (current?.simulator) return Boolean(current.simulator.microphone?.eligible);
-  const micCapableNodes = new Set(['bear_dialogue', 'support_intake', 'voice_welcome', 'exhibition_name_capture', 'exhibition_age_selection', 'personal_story_theme', 'wellbeing_check', 'schedule_weather', 'game_menu', 'fixed_story_menu']);
+  const micCapableNodes = new Set(['bear_dialogue', 'support_menu', 'support_intake', 'voice_welcome', 'exhibition_name_capture', 'exhibition_age_selection', 'personal_story_theme', 'wellbeing_check', 'schedule_weather', 'game_menu', 'fixed_story_menu']);
   return Boolean(current && micCapableNodes.has(String(current.session?.node || '')));
 }
 function microphoneOwnerIsCurrent(owner = micOwner) {

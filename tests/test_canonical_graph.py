@@ -57,7 +57,7 @@ def test_tutorial_skip_and_handset_down_survive_stuck_audio_cleanup() -> None:
             "ButtonPressed", session_id, 1, 0.0, "hid", {"button_id": 4}, "skip", 0.0,
         )), 0.5)
         assert skipped["reason"] == "button_mode"
-        assert skipped["state"] == "support_intake"
+        assert skipped["state"] == "support_menu"
         assert any(e.get('type') == 'exhibition_menu_selected' for e in skipped['outputs'])
         down = await asyncio.wait_for(app.receive_async(Event(
             "HandsetPlaced", session_id, 2, 0.1, "hid", {}, "down", 0.1,

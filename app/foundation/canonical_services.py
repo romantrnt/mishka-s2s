@@ -492,7 +492,7 @@ class TypedInfoRenderer:
     async def render(self, kind: str, *, allow_demo: bool = False,
                      weather_scope: str | None = None, weather_query: str | None = None) -> dict[str, Any]:
         if kind == "menu":
-            return {"kind": "menu", "text": "Один — расписание. Два — дата. Три — погода. Семь — назад."}
+            return {"kind": "menu", "text": "Один — расписание. Два — дата. Три — погода. Чтобы вернуться, удерживай стрелочку."}
         if kind == "date":
             timezone = stand_timezone(dict(self.profile) if isinstance(self.profile, Mapping) else None)
             current = self.now().astimezone(timezone)

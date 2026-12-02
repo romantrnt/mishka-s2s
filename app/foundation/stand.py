@@ -64,7 +64,7 @@ MAX_AUDIO_WAV_BYTES = 6 * 1024 * 1024
 HEADLESS_AUDIO_NODES = frozenset({
     "root_menu", "menu_ready", "personal_story_playing",
     "personal_story_generating", "personal_story_validating",
-    "personal_welcome_listen", "fixed_story_menu", "game_menu",
+    "personal_welcome_listen", "fixed_story_menu", "game_menu", "support_menu",
     "exhibition_menu_repeat_listen",
     "exhibition_name_question", "exhibition_name_capture", "exhibition_age_selection", "bear_dialogue", "support_intake",
     "personal_story_theme", "wellbeing_check", "schedule_weather",
@@ -963,7 +963,7 @@ class HardwareIntegrationStand:
         return bool(getattr(self, "hardware_mode", None) == "physical"
                     and getattr(self.settings, "headless_turn_taking", False)
                     and (node in {"bear_dialogue", "game_active", "root_menu", "menu_ready",
-                                  "game_menu", "fixed_story_menu", "personal_story_theme", "schedule_weather"}
+                                  "game_menu", "fixed_story_menu", "personal_story_theme", "schedule_weather", "support_menu"}
                          or (node == "support_intake" and state is not None
                              and state.mode == node and state.safety_severity == "none")))
 
@@ -1056,11 +1056,11 @@ class HardwareIntegrationStand:
             and not (state.mode == "bear_dialogue" and state.active_audio_id in {"ACTIVITY_UNAVAILABLE", "INITIATIVE_OFFER"}
                      and state.playback_lease)
             and getattr(session, "current_node", None) in HEADLESS_AUDIO_NODES
-            and (getattr(session, "current_node", None) not in {"fixed_story_menu","game_menu","personal_story_theme","schedule_weather"}
+            and (getattr(session, "current_node", None) not in {"fixed_story_menu","game_menu","personal_story_theme","schedule_weather","support_menu"}
                  or catalogue
                  or (not self.application._active_audio.get(self.active_session_id)
                      and (getattr(state,"scene_menu_phase",None) == "repeat_listen"
-                          or (getattr(state,"mode",None) in {"personal_story_theme","schedule_weather","game_menu"}
+                          or (getattr(state,"mode",None) in {"personal_story_theme","schedule_weather","game_menu","support_menu"}
                               and getattr(state,"scene_menu_phase",None)=="ready"
                               and bool(getattr(state,"scene_menu_descriptor",{}).get("items"))))))
             and (getattr(session, "current_node", None) != "game_active"
@@ -1180,7 +1180,7 @@ class HardwareIntegrationStand:
         lease = self.application._active_audio.get(sid)
         catalogue_scope = self.application._catalogue_voice_scope(sid)
         initiative_scope = owner_current.initiative_scope
-        private_phase = (node in {"personal_welcome_listen","fixed_story_menu","game_menu","personal_story_theme","schedule_weather",
+        private_phase = (node in {"personal_welcome_listen","fixed_story_menu","game_menu","personal_story_theme","schedule_weather","support_menu",
                                   "exhibition_name_question", "exhibition_name_capture", "exhibition_age_selection", "root_menu", "menu_ready",
                                   "personal_story_generating", "personal_story_validating"}
                          or bool(lease and lease.get("content_id") == "PERSONAL_WELCOME"))
@@ -1578,6 +1578,11 @@ class HardwareIntegrationStand:
             return state.mode in {"bear_dialogue", "support_intake"} and state.safety_severity == "none"
         if handle.response_id == "ACTIVITY_UNAVAILABLE":
             return state.mode == "bear_dialogue" and state.safety_severity == "none"
+        if handle.response_id == "CLINIC_INTRO":
+            return state.mode == "bear_dialogue" and state.safety_severity == "none"
+        if handle.response_id == "PHRASE_062":
+            return state.safety_severity == "none" and (state.mode == "story_pause_announcement"
+                or (state.mode == "game_active" and state.substate == "game_exit_confirmation"))
         if handle.response_id == "DIALOGUE_INTRO":
             return state.mode == "bear_dialogue" or (state.mode == "support_intake"
                 and is_information_dialogue(state.mode, state.safety_severity))
@@ -3561,7 +3566,7 @@ class HardwareIntegrationStand:
             if state is None or state.mode != mode or state.safety_severity != "none":
                 return []
             return [button for button in range(1, 8) if f"button_{button}" in state.expected_inputs]
-        if mode in {"game_menu", "fixed_story_menu", "personal_story_theme", "schedule_weather"}:
+        if mode in {"game_menu", "fixed_story_menu", "personal_story_theme", "schedule_weather", "support_menu"}:
             state = self.application.canonical_runtime.sessions.get(session.session_id)
             if (state is None or state.mode != mode or state.scene_menu_active != mode
                     or state.safety_severity != "none"):
@@ -4165,6 +4170,9 @@ class HardwareIntegrationStand:
         elif mode == "schedule_weather":
             titles = {"schedule": "Расписание", "date": "Дата", "weather": "Погода", "what_next": "Следующее занятие", "where_now": "Текущее занятие",
                       "card_doctors": "Врачи в моей карточке"}
+        elif mode == "support_menu":
+            from .clinic_content import SUPPORT_MENU_ITEMS
+            titles = dict(SUPPORT_MENU_ITEMS)
         else:
             return None
         items, buttons = page.get("items"), page.get("buttons")

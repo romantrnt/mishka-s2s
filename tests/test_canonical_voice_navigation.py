@@ -261,12 +261,15 @@ async def test_wellbeing_repeat_is_not_yes_or_a_request_for_emergency_help(quest
 @pytest.mark.asyncio
 @pytest.mark.parametrize('text', ['Хочу спросить', 'Хочу рассказать'])
 async def test_root_voice_can_open_the_existing_fourth_button_mode(text):
+    from app.foundation.clinic_content import ASK_INTRO, TELL_INTRO
     h = Harness(mode='root_menu')
-    quick_public_audio(h)
+    render = quick_public_audio(h)
     try:
         await h.send('SpeechReceived', text=text)
-        assert h.state.mode == 'support_intake' and h.state.safety_severity == 'none'
+        assert h.state.mode == 'bear_dialogue' and h.state.safety_severity == 'none'
         assert h.state.active_audio_id == 'DIALOGUE_INTRO'
+        assert render.texts[-1] == (ASK_INTRO if text == 'Хочу спросить' else TELL_INTRO)
+        assert h.app.conversation_contexts[h.state.session_id].node_id == 'bear_dialogue'
         assert not h.model.calls
     finally:
         await h.close()

@@ -28,6 +28,7 @@ from .identity import IdentityDecision, IdentityValidationError, validate_identi
 from .input_safety import InputSafetyGate
 from .lifecycle import RuntimeBusyError
 from .canonical_contract import CanonicalEvent, CanonicalRuntime, FixedStoryManifest, is_information_dialogue
+from .clinic_content import STORY_PAUSE_GUIDE
 from .system_prompt import build_system_prompt
 from .private_welcome import PrivateWelcomeMixin
 from .owned_speech import OwnedSpeechMixin, TYPED_AUDIO_IDS, MENU_AUDIO_IDS
@@ -43,12 +44,24 @@ from app.scenarios.canonical_graph import CanonicalLangGraphAuthorizer
 logger = logging.getLogger("mishka.application")
 INITIATIVE_CONTROLS = 'Скажи «да» или нажми один. Семь — продолжить разговор.'
 
+
+def _seven_is_exit_only(state):
+    """Role of the digit only; game mechanics, fill and pictogram stay unchanged."""
+    if state is None or state.mode == 'game_active':
+        return False
+    if state.mode == 'bear_dialogue':
+        return not (state.pending_initiative or state.pending_game_offer or state.activity_notice_target)
+    return state.mode in {'game_menu','fixed_story_menu','personal_story_theme','schedule_weather','support_menu',
+        'support_intake','fixed_story_playing','story_speech_analysis','story_paused','story_pause_announcement',
+        'story_resume_announcement','personal_story_generating','personal_story_validating','personal_story_playing',
+        'fixed_story_choice_wave','awaiting_handset'}
+
 # PHRASE_008 is one approved 18.406 s WAV. These offsets are the measured
 # starts of each spoken digit and its following action phrase in that file.
 STORY_PLAYBACK_WAVE_GROUPS = tuple((BUTTON_FILL_ELEMENTS[button],) for button in range(1, 8))
 STORY_CHOICE_WAVE_GROUPS = tuple((BUTTON_FILL_ELEMENTS[button],) for button in range(1, 6))
 STORY_MENU_BASE_ELEMENTS = tuple(
-    BUTTON_DIGIT_ELEMENTS[button][1] for button in range(1, 8)
+    BUTTON_DIGIT_ELEMENTS[button][1] for button in range(1, 7)
 )
 
 EXHIBITION_MENU_PHASE_TIMINGS_MS = (
@@ -726,8 +739,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
     async def _set_dialogue_lighting_phase(self, session_id: str, phase: str, *, current=None) -> dict[str, Any] | None:
         """Drive the dialogue LED frame from the actual bounded-runtime phase.
 
-        Safe support keeps help/back digits visible beside its activity fill.
-        The other conversation retains its bear/back anchors. The protocol is binary
+        Safe support keeps its help digit beside the activity fill.
+        Conversation keeps its bear anchor; exit-only seven stays unnumbered. The protocol is binary
         element/state/transition contract and the same frame is visible in
         the physical stand and the WebPanel.
         """
@@ -760,7 +773,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if not support_current():
                 return None
             phase = phase if phase in {"preparing", "processing", "output"} else "listening"
-            anchors = (BUTTON_DIGIT_ELEMENTS[5][1], BUTTON_DIGIT_ELEMENTS[7][1])
+            anchors = (BUTTON_DIGIT_ELEMENTS[5][1],)
             fills = tuple(BUTTON_FILL_ELEMENTS[button] for button in (4, 5, 7))
             wave, breathing = getattr(self.led, "start_wave", None), getattr(self.led, "start_breathing", None)
             if phase in {"preparing", "processing"} and callable(wave):
@@ -782,7 +795,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             self.runtime_status["dialogue_lighting"] = dict(lighting)
             return dict(lighting)
         fills = DIALOGUE_FILL_ELEMENTS
-        anchors = DIALOGUE_ANCHOR_ELEMENTS
+        anchors = tuple(element for element in DIALOGUE_ANCHOR_ELEMENTS
+            if element != BUTTON_DIGIT_ELEMENTS[7][1] or not _seven_is_exit_only(state))
         if phase == "processing":
             start_wave = getattr(self.led, "start_wave", None)
             if not callable(start_wave):
@@ -2582,6 +2596,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 takes_ownership=takes_ownership, exhibition_reset=exhibition_reset,
                 event_payload=event.payload,
             )
+        if decision['reason'] == 'support_conversation_started':
+            self._bounded_dialogue_context(event.session_id)
         if (game_context is not None and previous_state is not None and next_owner is not None
                 and previous_state.mode in {"exhibition_name_capture", "exhibition_age_selection"}
                 and next_owner.mode in {"exhibition_name_capture", "exhibition_age_prompt", "exhibition_age_selection"}
@@ -2699,19 +2715,24 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         public_profile_audio = None
         content_id = state_owner.active_audio_id
         if ((state_owner.mode == 'game_active' and content_id in {'GAME_PROMPT', 'GAME_HINT', 'GAME_PRAISE', 'PHRASE_020'})
-                or (state_owner.mode in {'root_menu', 'menu_ready', 'game_menu', 'fixed_story_menu', 'personal_story_theme'}
+                or (state_owner.mode in {'root_menu', 'menu_ready', 'game_menu', 'fixed_story_menu', 'personal_story_theme', 'support_menu'}
                     and content_id and content_id.startswith(('SECTION_', 'MENU_')))
                 or (state_owner.mode == 'fixed_story_playing' and content_id == state_owner.active_story_id
                     and content_id != STORY_ID)
                 or (state_owner.mode in {'bear_dialogue', 'support_intake'}
                     and (content_id in {'DIALOGUE_INTRO', 'DIALOGUE_RETURN', 'DIALOGUE_FINISH'}
+                        or (content_id == 'CLINIC_INTRO' and state_owner.mode == 'bear_dialogue')
                         or (content_id == 'DIALOGUE_RECOVERY' and state_owner.safety_severity == 'none')))):
             public_profile_audio = (content_id, state_owner.playback_lease)
         if (((content_id == 'RINGTONE' and state_owner.handset_invitation)
                     or (content_id == 'WELCOME_RING' and state_owner.pickup_ring_pending))
                 and any(e.get('type') == 'play_asset' and e.get('content_id') == content_id for e in effects)
                 or (content_id in {'PHRASE_062', 'PHRASE_064'}
-                    and any(e.get('type') == 'speak' and e.get('phrase_id') == content_id for e in effects))):
+                    and any((e.get('type') == 'speak' and e.get('phrase_id') == content_id)
+                        or (content_id == 'PHRASE_062' and e.get('type') == 'dialogue_prompt'
+                            and e.get('content_id') == content_id
+                            and e.get('text') == STORY_PAUSE_GUIDE)
+                        for e in effects))):
             public_profile_audio = (content_id, state_owner.playback_lease)
         if (state_owner.mode in {'bear_dialogue', 'support_intake'} and state_owner.safety_severity == 'none'
                 and state_owner.dialogue_recovery_count > 0 and content_id in {'PHRASE_104', 'PHRASE_074'}
@@ -2889,7 +2910,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         order = [selected] + [b for b in range(1,7) if b != selected]
                         lighting = start_wave(now=accepted_monotonic,
                             groups=tuple((BUTTON_FILL_ELEMENTS[b],) for b in order),
-                            base_elements=(BUTTON_DIGIT_ELEMENTS[7][1],),
+                            base_elements=(),
                             hold_on_complete=False, loop=True, stage_duration_ms=900)
                     elif pattern == "story_playback_wave":
                         wave_groups = STORY_PLAYBACK_WAVE_GROUPS
@@ -3164,7 +3185,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 button = int(effect["button"])
                 elements = (BUTTON_DIGIT_ELEMENTS[button][1],) + ((4,) if button == 6 else ())
                 effect["lighting_effect"] = self.led.start_breathing(
-                    now=self.monotonic_now(), elements=elements, base_elements=(BUTTON_DIGIT_ELEMENTS[7][1],),
+                    now=self.monotonic_now(), elements=elements, base_elements=(),
                     phase="handset_required", preserve_current=False)
             elif kind == "scene_menu_page":
                 descriptor=effect["descriptor"]
@@ -3183,13 +3204,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     if digits:
                         effect["lighting_effect"] = self.led.start_breathing(
                             now=self.monotonic_now(), elements=digits,
-                            base_elements=(BUTTON_DIGIT_ELEMENTS[7][1],), phase="handset_required")
+                            base_elements=(), phase="handset_required")
                         continue
                 lit={
                     element
                     for button in buttons
                     for element in (
-                        (BUTTON_DIGIT_ELEMENTS[7][1],)
+                        ()
                         if int(button) == 7
                         else BUTTON_ELEMENTS.get(int(button), ())
                     )
@@ -3324,7 +3345,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                              resolution="dialogue_prompt_unavailable")
                 else:
                     try:
-                        if effect["content_id"] in {"DIALOGUE_INTRO", "DIALOGUE_RETURN", "DIALOGUE_RECOVERY", "ACTIVITY_UNAVAILABLE"}:
+                        if effect["content_id"] in {"DIALOGUE_INTRO", "DIALOGUE_RETURN", "DIALOGUE_RECOVERY", "ACTIVITY_UNAVAILABLE", "CLINIC_INTRO"}:
                             await self._set_dialogue_lighting_phase(event.session_id, "output", current=prompt_current)
                             if not prompt_current():
                                 return stale_result()
@@ -3362,6 +3383,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                 blocked = {element for button in range(1, 8) if button not in allowed
                                            for element in BUTTON_WAVE_ELEMENTS[button]}
                                 preset_cmds = tuple((element, value) for element, value in preset_cmds if element not in blocked)
+                            if _seven_is_exit_only(state_owner):
+                                preset_cmds = tuple((element,value) for element,value in preset_cmds
+                                    if element != BUTTON_DIGIT_ELEMENTS[7][1])
                             desired = {element_id: 0 for element_id in LIGHTING_ELEMENT_IDS}
                             for element_id, st_val in preset_cmds:
                                 desired[int(element_id)] = int(st_val)
@@ -3433,7 +3457,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         if lighting is not None:
                             effect["lighting_effect"] = lighting
                             continue
-                    phase = ("preparing" if state_owner.active_audio_id in {"DIALOGUE_INTRO", "DIALOGUE_RETURN"}
+                    phase = ("preparing" if state_owner.active_audio_id in {"DIALOGUE_INTRO", "DIALOGUE_RETURN", "CLINIC_INTRO"}
                              else "listening")
                     lighting = await self._set_dialogue_lighting_phase(event.session_id, phase)
                     if not still_current():
@@ -3452,7 +3476,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 if preset == "LISTENING" and callable(start_breathing):
                     effect["lighting_effect"] = dict(start_breathing(
                         now=self.monotonic_now(), elements=DIALOGUE_FILL_ELEMENTS,
-                        base_elements=DIALOGUE_ANCHOR_ELEMENTS, phase="listening",
+                        base_elements=tuple(element for element in DIALOGUE_ANCHOR_ELEMENTS
+                            if element != BUTTON_DIGIT_ELEMENTS[7][1] or not _seven_is_exit_only(state_owner)), phase="listening",
                         preserve_current=True,
                     ))
                     effect["resolution"] = "canonical_listening_lighting"
@@ -3512,6 +3537,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         if not self.canonical_runtime.handset_button_available(state_owner, button)
                         for element in BUTTON_WAVE_ELEMENTS[button]}
                     commands = tuple((element, value) for element, value in commands if element not in blocked)
+                if (_seven_is_exit_only(state_owner)
+                        and preset not in {'GAME_OUTPUT','GAME_EXIT_HOLD','TARGET','ROOT_MENU','HELP'}):
+                    commands = tuple((element, value) for element, value in commands
+                        if element != BUTTON_DIGIT_ELEMENTS[7][1])
                 desired = {element_id: 0 for element_id in LIGHTING_ELEMENT_IDS}
                 for element_id, state in commands:
                     desired[int(element_id)] = int(state)
@@ -4393,6 +4422,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             getattr(state.dialogue_memory, "greeting_exchanged", False))
         fresh.authored_story_available = bool(getattr(self.canonical_runtime, "personal_story_capable", False))
         if fresh.node_id == 'bear_dialogue':
+            from .clinic_content import PUBLIC_CLINIC_CONTEXT
+            fresh.system_prompt += PUBLIC_CLINIC_CONTEXT
             from .menu_content import catalogue_items
             import json
             recordings = tuple(catalogue_items('fixed_story_menu', state.age_band,

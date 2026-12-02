@@ -5,7 +5,7 @@ import re
 
 
 ROOT_MODES = frozenset({'root_menu', 'menu_ready'})
-MENU_MODES = frozenset({'game_menu', 'fixed_story_menu', 'personal_story_theme', 'schedule_weather'})
+MENU_MODES = frozenset({'game_menu', 'fixed_story_menu', 'personal_story_theme', 'schedule_weather', 'support_menu'})
 STORY_PLAYING_MODES = frozenset({'fixed_story_playing', 'personal_story_playing', 'story_speech_analysis'})
 STORY_MODES = STORY_PLAYING_MODES | {'story_paused', 'story_pause_announcement', 'story_resume_announcement',
                                     'personal_story_generating', 'personal_story_validating'}
@@ -91,6 +91,8 @@ def navigation_intent(text, *, mode=None, descriptor=None):
             return 'menu_back'
         if menu_help_requested(text):
             return 'menu_repeat'
+        if mode == 'support_menu' and value == 'о клинике':
+            return 'menu_select_1'
         if (mode == 'personal_story_theme' and isinstance(descriptor, dict)
                 and descriptor.get('scene') == mode and descriptor.get('page_count') == 2
                 and 6 in descriptor.get('buttons', ())):
@@ -110,6 +112,11 @@ def navigation_intent(text, *, mode=None, descriptor=None):
                 if isinstance(descriptor, dict) and descriptor.get('scene') == mode else None)
         if slot is not None:
             return f'menu_select_{slot}'
+    if mode in ROOT_MODES | {'support_menu', 'bear_dialogue'} and not menu_help_requested(text):
+        from .clinic_content import direct_conversation_intent
+        conversation = direct_conversation_intent(value)
+        if conversation and (conversation != 'ask_mishka_now' or mode != 'bear_dialogue'):
+            return conversation
     if mode in ROOT_MODES | MENU_MODES:
         if menu_help_requested(text):
             return 'menu_repeat'
@@ -118,7 +125,7 @@ def navigation_intent(text, *, mode=None, descriptor=None):
             ('open_personal_story_theme', r'(?:(?:новые|авторские) (?:сказки|истории)|новая (?:сказка|история)|(?:я )?хочу (?:новую|авторскую) (?:сказку|историю)|(?:расскажи|сочини|придумай)(?: мне)? новую (?:сказку|историю)|(?:давай(?:те)? )?(?:открой|откроем|включи|включим|покажи|покажем|запусти|запустим)(?: мне)? (?:новые|авторские) (?:сказки|истории))'),
             ('open_fixed_story_menu', r'(?:сказки|меню сказок|записанные сказки|выбор сказок|(?:я )?хочу (?:(?:послушать|слушать) )?(?:записанную )?(?:сказку|сказки|истории)|(?:давай(?:те)? )?(?:открой|откроем|включи|включим|покажи|покажем)(?: мне)? (?:меню сказок|сказки|записанные сказки|выбор сказок)|(?:давай(?:те)? )?(?:послушаем|включи|включим|расскажи)(?: мне)? сказку)'),
             ('open_bear_dialogue', r'(?:(?:поговорим|поболтаем|давай(?:те)? (?:поговорим|поболтаем|общаться)|(?:я )?хочу (?:поговорить|поболтать|пообщаться))(?: с тобой| с мишкой)?|поговори со мной|(?:открой|включи) (?:разговор|болталку)|болталка)'),
-            ('open_support_intake', r'(?:(?:я )?хочу (?:спросить|рассказать)|можно (?:спросить|рассказать)|расскажи или спроси)'),
+            ('open_support_menu', r'(?:расскажи или спроси|рассказать или спросить|меню вопросов)'),
             ('open_wellbeing_check', r'(?:проверь(?: мое)? самочувствие|проверка самочувствия|поговорим о самочувствии)'),
             ('open_schedule_weather', r'(?:мой день|расписание|(?:давай(?:те)? )?(?:открой|откроем|покажи|покажем|включи|включим)(?: мне)? (?:мой день|расписание))'),
             ('help_request', r'(?:помоги(?: мне)?|помощь|мне нужна помощь)'),

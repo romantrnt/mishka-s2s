@@ -21,6 +21,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 from zoneinfo import ZoneInfo
+from .clinic_content import DEFAULT_DIALOGUE_INTRO, DEFAULT_DIALOGUE_RETURN, STORY_PAUSE_GUIDE
 
 from .game_engine import GameState, AVAILABLE_GAME_SPECS, EXIT_RECOGNITION_S, start as start_game, advance as advance_game, desired_buttons, pause as pause_game, arm_wait, next_deadline, timer_step, begin_demonstration, IMMERSIVE_GAME_SPECS, ONHOOK_GAME_SPECS, ALL_GAME_SPECS, current_challenge, game_answer_buttons, finish_prompt, hold_exit_policy, cancel_exit_gesture
 from .age_policy import age_details, policy_for, policy_for_band
@@ -40,7 +41,7 @@ AGE_BANDS = ("1-3", "3-5", "5-7")
 PRAISE_PHRASES = ("Молодец!", "Получилось!", "Верно!")
 BUTTON_MODES = {
     1: "game_menu", 2: "fixed_story_menu", 3: "personal_story_theme",
-    4: "support_intake", 5: "wellbeing_check", 6: "bear_dialogue",
+    4: "support_menu", 5: "wellbeing_check", 6: "bear_dialogue",
     7: "schedule_weather",
 }
 def is_information_dialogue(mode: str | None, safety_severity: str | None) -> bool:
@@ -89,7 +90,7 @@ STATE_NAMES = frozenset({
     "story_resume_announcement", "story_suspended_ram", "support_intake", "schedule_navigation",
     "mood_report", "complaint_intake", "personal_story_theme",
     "personal_story_generating", "personal_story_validating", "personal_story_playing",
-    "wellbeing_check", "safety_stop", "bear_dialogue", "schedule_weather",
+    "wellbeing_check", "safety_stop", "bear_dialogue", "schedule_weather", "support_menu",
     "soft_end", "session_closed",
 })
 ALLOWED_EVENTS = frozenset({
@@ -1476,7 +1477,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 return self._decision(state, [
                     {"type": "lighting_preset", "preset": "BEAR_DIALOGUE"},
                     {"type": "capture_open"},
-                    self._dialogue_prompt("DIALOGUE_INTRO", "Давай поговорим. Чтобы вернуться в меню, нажми семь."),
+                    self._dialogue_prompt("DIALOGUE_INTRO", DEFAULT_DIALOGUE_INTRO),
                 ], "voice_open_pending_activity", clear_audio=True)
             if pending == "wellbeing_check":
                 state.support_question_kind = state.support_question_kind or "pain_or_discomfort"
@@ -1637,8 +1638,8 @@ class CanonicalRuntime(SceneMenuMixin):
                    {"type":"lighting_preset","preset":preset}]
         if returning and not preserve_output:
             effects.append(self._dialogue_prompt("DIALOGUE_RETURN",
-                "Как тебе игра? Семь — в меню." if ask_about_game
-                else "Вернулись к разговору. Чтобы вернуться в меню, нажми семь."))
+                "Как тебе игра? Чтобы вернуться в меню, удерживай стрелочку." if ask_about_game
+                else DEFAULT_DIALOGUE_RETURN))
         elif returning and preserve_output:
             effects.append({"type": "capture_open"})
         elif reason == "word_game_finished" and not preserve_output:
@@ -1693,7 +1694,30 @@ class CanonicalRuntime(SceneMenuMixin):
         state.expected_inputs = ["speech", "button_5", "button_7", "handset_down"]
         back = "назад" if state.activity_return_mode == "bear_dialogue" else "в меню"
         return [{"type": "audio_stop"}, {"type": "capture_close"}, {"type": "capture_open"},
-            self._dialogue_prompt("DIALOGUE_INTRO", f"Давай поговорим. Чтобы вернуться {back}, нажми семь.")]
+            self._dialogue_prompt("DIALOGUE_INTRO", f"Давай поговорим. Чтобы вернуться {back}, удерживай стрелочку.")]
+
+    def _start_support_conversation(self, state, choice, *, current_question=None):
+        from .clinic_content import ASK_INTRO, CLINIC_INTRO, TELL_INTRO
+        state.mode = 'bear_dialogue'
+        state.activity_return_mode = None
+        state.pending_initiative = None
+        state.pending_game_offer = state.game_offer_id = None
+        state.game_offer_ready = False
+        state.support_question_kind = None
+        state.state_version += 1
+        state.expected_inputs = ['speech', 'button_7', 'handset_down']
+        state.dialogue_memory.touch(self.now())
+        effects = [{'type':'audio_stop'}, {'type':'capture_close'},
+            {'type':'lighting_preset','preset':'BEAR_DIALOGUE'}, {'type':'capture_open'}]
+        if current_question:
+            from .canonical_services import conversational_information_intent
+            information = conversational_information_intent(current_question)
+            effects.append(self._information_effect(state, information) if information else
+                {'type':'bounded_dialogue_turn','intent':'free_speech'})
+        else:
+            effects.append(self._dialogue_prompt('CLINIC_INTRO' if choice == 'clinic' else 'DIALOGUE_INTRO',
+                {'clinic':CLINIC_INTRO,'tell':TELL_INTRO,'ask':ASK_INTRO}[choice]))
+        return self._decision(state, effects, 'support_conversation_started', clear_audio=True)
 
     def _activity_back(self, state, reason):
         self._finish_story_memory(state, 'cancelled')
@@ -1709,7 +1733,7 @@ class CanonicalRuntime(SceneMenuMixin):
         effects = [{"type":"audio_stop"}, {"type":"capture_close"},
                    {"type":"lighting_preset", "preset":"BEAR_DIALOGUE" if returning else "ROOT_MENU"}]
         if returning:
-            effects.append(self._dialogue_prompt("DIALOGUE_RETURN", "Вернулись к разговору. Чтобы вернуться в меню, нажми семь."))
+            effects.append(self._dialogue_prompt("DIALOGUE_RETURN", DEFAULT_DIALOGUE_RETURN))
         return self._decision(state, effects, reason, clear_audio=True)
 
     def _begin_story_memory(self, state, story_id, kind, title=None):
@@ -1739,13 +1763,20 @@ class CanonicalRuntime(SceneMenuMixin):
         }
         state.dialogue_memory.touch(self.now())
 
-    def _voice_root_selection(self, state, intent):
+    def _voice_root_selection(self, state, intent, text=None):
+        if intent in {'open_tell_mishka','open_ask_mishka','ask_mishka_now'}:
+            if state.handset != 'up' or not state.audio_open:
+                return self._decision(state, [], 'voice_requires_handset')
+            return self._start_support_conversation(state,
+                'tell' if intent == 'open_tell_mishka' else 'ask',
+                current_question=text if intent == 'ask_mishka_now' else None)
         targets = {
             'open_game_menu': ('game_menu', 'GAME_MENU'),
             'open_fixed_story_menu': ('fixed_story_menu', 'STORY_MENU'),
             'open_personal_story_theme': ('personal_story_theme', 'PERSONAL_STORY'),
             'open_bear_dialogue': ('bear_dialogue', 'BEAR_DIALOGUE'),
             'open_support_intake': ('support_intake', 'SUPPORT'),
+            'open_support_menu': ('support_menu', 'SUPPORT'),
             'open_wellbeing_check': ('wellbeing_check', 'HELP'),
             'open_schedule_weather': ('schedule_weather', 'SCHEDULE_WEATHER'),
         }
@@ -1767,7 +1798,7 @@ class CanonicalRuntime(SceneMenuMixin):
         if state.mode == 'bear_dialogue':
             state.dialogue_memory.touch(self.now())
             effects.extend([{'type': 'capture_open'}, self._dialogue_prompt(
-                'DIALOGUE_INTRO', 'Давай поговорим. Чтобы вернуться в меню, нажми семь.')])
+                'DIALOGUE_INTRO', DEFAULT_DIALOGUE_INTRO)])
         elif state.mode == 'support_intake':
             effects.extend(self._support_entry_effects(state))
         elif state.mode == 'wellbeing_check':
@@ -1954,6 +1985,8 @@ class CanonicalRuntime(SceneMenuMixin):
 
     def _game_prompt(self, state: CanonicalState, text: str | None = None, feedback_id: str | None = None) -> dict[str, Any]:
         engine = state.game_engine_state
+        if text == 'Я рядом. Можно назвать слово или нажать семь, чтобы закончить.':
+            text = 'Я рядом. Можно назвать слово. Чтобы закончить, удерживай стрелочку.'
         challenge = current_challenge(engine)
         spec = next(item for item in ALL_GAME_SPECS if item.game_id == engine.game_id)
         from .word_game import introduction
@@ -1975,10 +2008,10 @@ class CanonicalRuntime(SceneMenuMixin):
         rules_intro = None
         if engine.game_id == "quiz" and text is None and not state.quiz_rules_spoken:
             state.quiz_rules_spoken = True
-            rules_intro = "Нажимай нужный цвет или цифру. А если захочешь выйти, держи семёрку, пока не загорятся все кнопки."
+            rules_intro = "Нажимай нужный цвет или цифру. А если захочешь выйти, удерживай стрелочку, пока не загорятся все кнопки."
         exit_hint = (None if engine.game_id == "quiz" else
-                     ("А если захочешь выйти, держи семёрку, пока не загорятся все кнопки." if hold_exit_policy(engine)
-                      else "Чтобы выйти, нажми семь.") if engine.round == 0 and text is None else None)
+                     ("А если захочешь выйти, удерживай стрелочку, пока не загорятся все кнопки." if hold_exit_policy(engine)
+                      else "Чтобы выйти, удерживай стрелочку.") if engine.round == 0 and text is None else None)
         return {"type":"game_prompt", "content_id":"GAME_PROMPT", "game_id":engine.game_id,
             "challenge_id":challenge.id if challenge else None, "prompt":prompt,
             "rules_intro": rules_intro,
@@ -2249,7 +2282,7 @@ class CanonicalRuntime(SceneMenuMixin):
         invitation = state.handset_invitation
         target = (state.pending_mode if state.mode == "awaiting_handset" else
                   "information" if state.mode == "schedule_weather" and state.pending_tool else None)
-        eligible = target in {"fixed_story_playing", "personal_story_generating", "bear_dialogue", "support_intake", "information"}
+        eligible = target in {"fixed_story_playing", "personal_story_generating", "bear_dialogue", "support_intake", "support_menu", "information"}
         if invitation and (state.audio_open or not eligible or state.mode != invitation["wait_mode"]):
             if not state.audio_open and state.mode != invitation['wait_mode']:
                 state.pending_mode = state.pending_game_id = state.pending_story_theme = state.pending_tool = None
@@ -2271,7 +2304,7 @@ class CanonicalRuntime(SceneMenuMixin):
             source = "root_menu"
         page = state.scene_menu_descriptor
         button = next((item["slot"] for item in page.get("items", ()) if item.get("id") == item_id),
-                      6 if target == "bear_dialogue" else 4 if target == "support_intake" else 1)
+                      6 if target == "bear_dialogue" else 4 if target in {"support_intake", "support_menu"} else 1)
         state.handset_invitation = {"target": item_id, "source": source, "button": button, "wait_mode": state.mode}
         state.expected_inputs = ["handset_up", "button_7"]
         effects = [e for e in effects if e.get("type") not in {"audio_stop", "capture_open", "capture_close", "lighting", "visual"}]
@@ -2977,6 +3010,9 @@ class CanonicalRuntime(SceneMenuMixin):
                 return self._start_game(state, game_id, monotonic_now)
             if pending == "fixed_story_playing" and state.active_story_id:
                 return self._start_fixed_story(state, state.active_story_id)
+            if pending == 'support_menu':
+                state.mode = pending
+                return self._decision(state, [{'type':'capture_open'}], 'voice_open_pending_activity', clear_audio=True)
             if pending in {"bear_dialogue", "support_intake"}:
                 state.mode = pending
                 state.expected_inputs = ["speech", "button_7", "handset_down"]
@@ -2985,7 +3021,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 if pending == "bear_dialogue":
                     state.substate = "dialogue_started"
                     state.dialogue_memory.touch(now)
-                    effects.append(self._dialogue_prompt("DIALOGUE_INTRO", "Давай поговорим. Чтобы вернуться в меню, нажми семь."))
+                    effects.append(self._dialogue_prompt("DIALOGUE_INTRO", DEFAULT_DIALOGUE_INTRO))
                 elif pending == "support_intake":
                     effects = [{"type": "lighting_preset", "preset": "SUPPORT"}] + self._support_entry_effects(state)
                 return self._decision(state, effects, "panel_audio_pending_started", clear_audio=True)
@@ -3623,7 +3659,7 @@ class CanonicalRuntime(SceneMenuMixin):
                     "game_praise_failed" if failed else "game_praise_finished",
                     clear_audio=True,
                 )
-            if response_id in {"DIALOGUE_INTRO", "DIALOGUE_OFFER", "DIALOGUE_RETURN", "DIALOGUE_FINISH"}:
+            if response_id in {"DIALOGUE_INTRO", "DIALOGUE_OFFER", "DIALOGUE_RETURN", "DIALOGUE_FINISH", "CLINIC_INTRO"}:
                 if (not state.active_audio_id or not event.payload.get("playback_lease")
                         or event.payload["playback_lease"] != state.playback_lease):
                     return self._decision(state, [], "dialogue_prompt_stale_audio")
@@ -3667,7 +3703,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 if deferred is not None:
                     return deferred
                 effects: list[dict[str, Any]] = []
-                if state.mode in {"game_menu", "fixed_story_menu", "personal_story_theme", "schedule_weather"}:
+                if state.mode in {"game_menu", "fixed_story_menu", "personal_story_theme", "schedule_weather", "support_menu"}:
                     from .scene_menus import SCENE_AUDIO, section_prompt
                     if state.mode not in state.scene_menu_seen and getattr(self, "menu_voice_capable", False):
                         state.scene_menu_phase = "narrating"
@@ -4229,7 +4265,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.mode = "awaiting_handset"
                 state.expected_inputs = ["button", "speech", "handset_down"]
                 return self._decision(state, [{"type": "capture_open"}, {"type": "speak", "phrase_id": "PHRASE_002"}], "resume_offer")
-            if state.mode in {"game_menu", "fixed_story_menu", "support_intake", "personal_story_theme", "wellbeing_check", "bear_dialogue", "schedule_weather"}:
+            if state.mode in {"game_menu", "fixed_story_menu", "support_intake", "personal_story_theme", "wellbeing_check", "bear_dialogue", "schedule_weather", "support_menu"}:
                 state.expected_inputs = ["button", "speech", "handset_down"]
                 # The active menu owns its button affordances; microphone admission
                 # is not a navigation event and must preserve that lighting.
@@ -4449,7 +4485,7 @@ class CanonicalRuntime(SceneMenuMixin):
                         {"type": "lighting_preset", "preset": "BEAR_DIALOGUE"},
                     ] + menu_cancel_effects + [
                         {"type": "capture_open"},
-                        self._dialogue_prompt("DIALOGUE_INTRO", "Давай поговорим. Чтобы вернуться в меню, нажми семь."),
+                        self._dialogue_prompt("DIALOGUE_INTRO", DEFAULT_DIALOGUE_INTRO),
                     ], "bear_dialogue_started", clear_audio=True)
             if state.mode == "session_closed":
                 return self._decision(state, [], "session_closed")
@@ -4516,7 +4552,7 @@ class CanonicalRuntime(SceneMenuMixin):
                         {"type": "story_audio_pause", "story_id": state.active_story_id},
                         {"type": "lighting_wave_pause"},
                         {"type": "lighting_story_pause_flash"},
-                        {"type": "speak", "phrase_id": "PHRASE_062"},
+                        self._dialogue_prompt('PHRASE_062', STORY_PAUSE_GUIDE),
                     ], "story_pause_requested", clear_audio=True)
                 if button == 7:
                     if state.activity_return_mode == 'bear_dialogue':
@@ -4566,6 +4602,12 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.root_menu_back_guard_until = monotonic_now + 0.65
                 state.mode, state.state_version = "root_menu", state.state_version + 1
                 return self._decision(state, [{"type": "audio_stop"}, {"type": "capture_close"}, {"type": "lighting_preset", "preset": "ROOT_MENU"}], "activity_back")
+            if state.mode == 'support_menu':
+                if button == 7:
+                    return self._activity_back(state, 'support_menu_back')
+                choice = self._menu_selection(state, button)
+                return (self._start_support_conversation(state, choice) if choice else
+                    self._decision(state, [], 'support_menu_ignored'))
             if state.mode == "wellbeing_check" and button == 5:
                 return self._repeat_wellbeing_question(state)
             if state.mode == "wellbeing_check" and button == 7:
@@ -4602,7 +4644,7 @@ class CanonicalRuntime(SceneMenuMixin):
                     state.dialogue_memory.touch(now)
                     effects.extend([
                         {"type": "capture_open"},
-                        self._dialogue_prompt("DIALOGUE_INTRO", "Давай поговорим. Чтобы вернуться в меню, нажми семь."),
+                        self._dialogue_prompt("DIALOGUE_INTRO", DEFAULT_DIALOGUE_INTRO),
                     ])
                     return self._decision(state, effects, "bear_dialogue_started", clear_audio=True)
                 return self._decision(state, effects, "button_mode")
@@ -4648,7 +4690,7 @@ class CanonicalRuntime(SceneMenuMixin):
                            {"type": "lighting_preset", "preset": "PAUSED"},
                            {"type": "game_exit_confirmation", "requires_explicit_choice": True}]
                 if state.interaction_open:
-                    effects.append({"type": "speak", "phrase_id": "PHRASE_062"})
+                    effects.append(self._dialogue_prompt('PHRASE_062', STORY_PAUSE_GUIDE))
                 return self._decision(state, effects, "game_exit_confirmation", clear_audio=True)
             if state.mode == "game_active":
                 return self._game_input(state, event, monotonic_now)
@@ -4790,7 +4832,7 @@ class CanonicalRuntime(SceneMenuMixin):
             if state.mode == "wellbeing_check" and intent == "no":
                 return self._support_no(state)
             if (state.mode in {'root_menu', 'menu_ready', 'game_menu', 'fixed_story_menu',
-                               'personal_story_theme', 'schedule_weather'}
+                               'personal_story_theme', 'schedule_weather', 'support_menu'}
                     and state.interaction_open and state.safety_severity == 'none'
                     and severity == 'none' and personal_welcome_answer_verified):
                 from .voice_controls import bare_attention_requested
@@ -4832,12 +4874,17 @@ class CanonicalRuntime(SceneMenuMixin):
             if (state.mode in {'personal_story_generating', 'personal_story_validating'}
                     and intent in {'stop', 'stop_story', 'exit_story'} and personal_welcome_answer_verified):
                 return self._activity_back(state, 'personal_story_cancelled')
+            if (state.mode == 'bear_dialogue' and intent in {'open_tell_mishka','open_ask_mishka'}
+                    and personal_welcome_answer_verified and severity == 'none'):
+                from .voice_controls import navigation_intent
+                if navigation_intent(transient_text, mode=state.mode) == intent:
+                    return self._voice_root_selection(state, intent)
             if (state.mode in {'root_menu', 'menu_ready', 'game_menu', 'fixed_story_menu',
-                               'personal_story_theme', 'schedule_weather'}
+                               'personal_story_theme', 'schedule_weather', 'support_menu'}
                     and personal_welcome_answer_verified and severity == 'none'):
                 from .voice_controls import navigation_intent
                 if navigation_intent(transient_text, mode=state.mode, descriptor=state.scene_menu_descriptor) == intent:
-                    selected = self._voice_root_selection(state, intent)
+                    selected = self._voice_root_selection(state, intent, transient_text)
                     if selected is not None:
                         return selected
                 if not state.scene_menu_refresh_required and intent not in {'menu_repeat', 'return_to_menu', 'open_root_menu', 'help_request', 'menu_next'} and not str(intent).startswith('menu_select_'):
@@ -5034,7 +5081,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.state_version += 1
                 state.dialogue_memory.story_checkpoint = {"story_id": state.active_story_id, "offset_ms": int(event.payload.get("offset_ms", 0))}
                 state.story_checkpoint_confirmed = False
-                return self._decision(state, [{"type": "story_audio_pause", "story_id": state.active_story_id}, {"type": "lighting_wave_pause"}, {"type": "lighting_story_pause_flash"}, {"type": "speak", "phrase_id": "PHRASE_062"}], "story_pause_requested", clear_audio=True)
+                return self._decision(state, [{"type": "story_audio_pause", "story_id": state.active_story_id}, {"type": "lighting_wave_pause"}, {"type": "lighting_story_pause_flash"}, self._dialogue_prompt('PHRASE_062', STORY_PAUSE_GUIDE)], "story_pause_requested", clear_audio=True)
             if state.mode in {"fixed_story_playing", "personal_story_playing", "story_speech_analysis"} and intent in {"stop", "stop_story", "exit_story"}:
                 if state.active_story_id == 'PERSONAL_STORY':
                     return self._activity_back(state, 'personal_story_back')
@@ -5128,7 +5175,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.pending_initiative = None
                 pending_activity_notice = state.activity_notice_target is not None
                 state.activity_notice_target = None
-                dialogue_entry = state.active_audio_id in {"DIALOGUE_INTRO", "DIALOGUE_RETURN"}
+                dialogue_entry = state.active_audio_id in {"DIALOGUE_INTRO", "DIALOGUE_RETURN", "CLINIC_INTRO"}
                 state.dialogue_information_kind = None
                 if state.mode == "bear_dialogue":
                     state.dialogue_memory.bounded_turns.append({"intent": intent})

@@ -2,8 +2,9 @@
 import re
 from dataclasses import replace
 from .menu_content import build_menu_page
+from .clinic_content import MENU_BACK_GUIDE
 
-MENU_PCM_MODES = {'MENU_FIXED_STORY': 'fixed_story_menu', 'MENU_GAME': 'game_menu', 'MENU_STORY_THEMES': 'personal_story_theme', 'MENU_DAY': 'schedule_weather'}
+MENU_PCM_MODES = {'MENU_FIXED_STORY': 'fixed_story_menu', 'MENU_GAME': 'game_menu', 'MENU_STORY_THEMES': 'personal_story_theme', 'MENU_DAY': 'schedule_weather', 'MENU_SUPPORT': 'support_menu'}
 SCENE_AUDIO = {mode: audio for audio, mode in MENU_PCM_MODES.items()}
 SECTION_PCM_MODES = {
     'SECTION_ROOT': frozenset({'root_menu', 'menu_ready'}),
@@ -11,6 +12,7 @@ SECTION_PCM_MODES = {
     'SECTION_FIXED_STORY': frozenset({'fixed_story_menu'}),
     'SECTION_STORY_THEMES': frozenset({'personal_story_theme'}),
     'SECTION_DAY': frozenset({'schedule_weather'}),
+    'SECTION_SUPPORT': frozenset({'support_menu'}),
 }
 SECTION_TEXTS = {
     'SECTION_ROOT': 'Ты в главном меню.',
@@ -18,6 +20,7 @@ SECTION_TEXTS = {
     'SECTION_FIXED_STORY': 'Ты в меню сказок.',
     'SECTION_STORY_THEMES': 'Ты в меню историй.',
     'SECTION_DAY': 'Ты в меню «Мой день».',
+    'SECTION_SUPPORT': 'Ты в меню «Рассказать или спросить».',
 }
 SCENE_SECTION_AUDIO = {mode: audio for audio, modes in SECTION_PCM_MODES.items() for mode in modes}
 CATALOGUE_CLARIFY = 'CATALOGUE_CLARIFY'
@@ -63,8 +66,8 @@ class SceneMenuMixin:
             switch = 'Придумать новую' if ready else 'Готовые истории'
             page = replace(page, page=story_page, page_count=2,
                 buttons=tuple(b for b in page.buttons if b not in {6, 7}) + (6, 7),
-                spoken_text=prefix + ' ' + page.spoken_text.replace('Семь — назад.',
-                    f'Шесть — {switch}. Семь — назад.'))
+                spoken_text=prefix + ' ' + page.spoken_text.replace(MENU_BACK_GUIDE,
+                    f'Шесть — {switch}. {MENU_BACK_GUIDE}'))
         return replace(page, buttons=tuple(button for button in page.buttons
             if self.handset_button_available(state, button)))
 
@@ -137,7 +140,7 @@ class SceneMenuMixin:
             and getattr(self, 'personal_story_capable', False)
             and bool(page.items)
         )
-        if ((state.mode in {'game_menu','fixed_story_menu'} and page.items)
+        if ((state.mode in {'game_menu','fixed_story_menu','support_menu'} and page.items)
                 or story_voice_ready
                 or state.scene_menu_phase == 'repeat_listen'
                 or (state.mode in {'personal_story_theme','schedule_weather'}
@@ -156,7 +159,7 @@ class SceneMenuMixin:
                 or reason in {'scene_menu_page', 'scene_menu_refresh'}
             )
             state.scene_menu_phase = 'narrating' if narrate else 'orienting'
-            effects.extend([{'type':'capture_open' if (state.mode in {'game_menu','fixed_story_menu'} or story_voice_ready) else 'capture_close'},
+            effects.extend([{'type':'capture_open' if (state.mode in {'game_menu','fixed_story_menu','support_menu'} or story_voice_ready) else 'capture_close'},
                 {'type':'narrate_scene_menu', 'content_id':SCENE_AUDIO[state.mode], 'scene':state.mode}
                 if narrate else section_prompt(state.mode)])
         return effects
@@ -238,7 +241,7 @@ class SceneMenuMixin:
             state.scene_menu_phase='ready'
             state.scene_menu_answers[state.mode]='failed'
             state.audio_status='failed'
-            capture = 'capture_open' if state.mode == 'game_menu' and state.interaction_open else 'capture_close'
+            capture = 'capture_open' if state.mode in {'game_menu','support_menu'} and state.interaction_open else 'capture_close'
             return self._decision(state,[{'type':capture}],'scene_menu_audio_failed',clear_audio=True)
         state.audio_status='finished'
         if state.scene_menu_phase=='invite':
@@ -258,7 +261,7 @@ class SceneMenuMixin:
             state.scene_menu_phase='repeat_listen'
             return self._decision(state,[{'type':'capture_open'}],'scene_menu_repeat_listen',clear_audio=True)
         state.scene_menu_phase='ready'
-        return self._decision(state,[{'type':'capture_open'}] if state.mode=='game_menu' else [],
+        return self._decision(state,[{'type':'capture_open'}] if state.mode in {'game_menu','support_menu'} else [],
                               'scene_menu_finished',clear_audio=True)
 
     def _scene_menu_repeat_silence(self, state):
@@ -268,7 +271,7 @@ class SceneMenuMixin:
         state.scene_menu_phase = 'ready'
         state.state_version += 1
         effects = ([{'type': 'capture_open'}]
-                   if state.audio_open and state.mode in {'game_menu', 'fixed_story_menu', 'personal_story_theme', 'schedule_weather'}
+                   if state.audio_open and state.mode in {'game_menu', 'fixed_story_menu', 'personal_story_theme', 'schedule_weather','support_menu'}
                    else [{'type': 'capture_close'}])
         return self._decision(state, effects, 'scene_menu_repeat_silence', clear_audio=True)
 
@@ -310,6 +313,8 @@ class SceneMenuMixin:
                 if state.mode == 'schedule_weather':
                     state.state_version += 1
                     return self._decision(state, [self._information_effect(state, action[1])], 'typed_info_requested')
+                if state.mode == 'support_menu':
+                    return self._start_support_conversation(state, action[1])
         if state.mode in {'game_menu','fixed_story_menu'} and verified and not state.scene_menu_refresh_required:
             from .menu_content import catalogue_choice
             from .game_engine import IMMERSIVE_GAME_SPECS

@@ -113,7 +113,7 @@ def play(text, state, band, *, final=False, return_to_dialogue=False, hint_level
     word, error = noun(text, band)
     chain = band in {"5-7", "6-7"}
     if error == "unavailable":
-        return WordTurn("Не могу проверить слово, для выхода держи семь.", state, hint_level=hint_level)
+        return WordTurn("Не могу проверить слово, для выхода удерживай стрелочку.", state, hint_level=hint_level)
     if error:
         return assist('uncertain')
     key = spelling(word)

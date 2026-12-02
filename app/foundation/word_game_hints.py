@@ -37,9 +37,9 @@ def hint_for(state, band: str, level: int = 0, *, reason: str | None = None) -> 
     chain = band in {'5-7', '6-7'}
     if level:
         example = example_for(state, band)
-        text = ((f'Например, {example}. Скажи его или держи семь.' if level == 2
+        text = ((f'Например, {example}. Скажи его или удерживай стрелочку.' if level == 2
                  else f'Например, {example}. Теперь твоя очередь.') if example
-                else 'Не могу проверить пример, для выхода держи семь.')
+                else 'Не могу проверить пример, для выхода удерживай стрелочку.')
     elif reason == 'repeat':
         required = (state.pending or state).required
         text = (f'Это слово уже было. Вспомни слово на букву {required.upper()}.' if chain and required

@@ -10,10 +10,11 @@ import re
 from typing import Any, Iterable, Mapping
 
 from .age_policy import policy_for_band
+from .clinic_content import MENU_BACK_GUIDE
 
 _BAND_ALIASES = {"4-5": "3-5", "6-7": "5-7"}
 _BUTTON_WORDS = {1: "один", 2: "два", 3: "три", 4: "четыре", 5: "пять"}
-_SCENES = frozenset({"fixed_story_menu", "game_menu", "personal_story_theme", "schedule_weather"})
+_SCENES = frozenset({"fixed_story_menu", "game_menu", "personal_story_theme", "schedule_weather", "support_menu"})
 # Exact existing canonical theme IDs, not a new generated-content whitelist.
 STORY_THEME_ITEMS = (
     ("dinosaurs", "Динозавры"),
@@ -425,6 +426,9 @@ def build_menu_page(scene: str, band: str, page: int = 0, *,
                         for spec in game_specs if getattr(spec, "available", False) is True)
         if any(not isinstance(item_id, str) or not item_id for item_id, _ in choices):
             raise ValueError("menu_item_invalid")
+    elif scene == "support_menu":
+        from .clinic_content import SUPPORT_MENU_ITEMS
+        choices = SUPPORT_MENU_ITEMS
     elif scene == "schedule_weather":
         approved = {'schedule':'Расписание','date':'Дата','weather':'Погода','what_next':'Следующее занятие','where_now':'Текущее занятие', 'card_doctors':'Врачи в моей карточке'}
         choices = tuple((item_id, title) for item_id,title in day_items
@@ -433,7 +437,7 @@ def build_menu_page(scene: str, band: str, page: int = 0, *,
         choices = (tuple(personal_story_items) if personal_story_items is not None else STORY_THEME_ITEMS) if personal_story_available else ()
     if len({item_id for item_id, _ in choices}) != len(choices):
         raise ValueError("menu_duplicate_item")
-    size = 5 if scene in {"game_menu", "fixed_story_menu", "personal_story_theme"} else 3 if scene == "schedule_weather" else min(4, policy.max_choices)
+    size = 5 if scene in {"game_menu", "fixed_story_menu", "personal_story_theme"} else 3 if scene in {"schedule_weather", "support_menu"} else min(4, policy.max_choices)
     count = max(1, (len(choices) + size - 1) // size)
     page %= count
     items = tuple(MenuItem(slot, item_id, title)
@@ -446,8 +450,11 @@ def build_menu_page(scene: str, band: str, page: int = 0, *,
         parts.append("Можно сказать: не хочу играть.")
     if count > 1:
         parts.append("Шесть — следующие варианты.")
-    parts.append("Семь — назад.")
+    parts.append(MENU_BACK_GUIDE)
     spoken_text = " ".join(parts)
+    if scene == 'support_menu':
+        from .clinic_content import SUPPORT_MENU_TEXT
+        spoken_text = SUPPORT_MENU_TEXT
     if scene == 'schedule_weather':
         available = {item_id for item_id, _ in choices}
         prefix = ('Расписания сейчас не вижу. ' if not {'schedule','what_next','where_now'}.intersection(available) else '')

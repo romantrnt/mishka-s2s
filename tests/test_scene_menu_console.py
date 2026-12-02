@@ -26,7 +26,7 @@ def test_console_renders_each_real_descriptor_page(scene):
         for item in page.items:assert f'{item.slot} — {item.title}' in output
         assert ('5 — помощь' in output) == (5 in page.buttons and not any(item.slot == 5 for item in page.items))
         assert ('6 — следующие варианты' in output) == (6 in page.buttons)
-        assert '7 — назад' in output
+        assert 'Чтобы вернуться, удерживай стрелочку' in output
 
 
 @pytest.mark.asyncio

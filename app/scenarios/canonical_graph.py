@@ -92,7 +92,7 @@ def load_canonical_scenario_document(path: str | Path | None = None) -> dict[str
 BUTTON_TARGETS = frozenset({
     "game_menu", "fixed_story_menu", "support_intake",
     "personal_story_theme", "wellbeing_check", "bear_dialogue",
-    "schedule_weather",
+    "schedule_weather", "support_menu",
 })
 
 
@@ -103,6 +103,9 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
         return False
     if current == target:
         return True
+    if safety_level == 'none' and current == 'support_menu':
+        if event_type in {'ButtonPressed','VoiceIntentReady'} and target in {'bear_dialogue','root_menu'}:
+            return True
     if event_type == 'SpeechStarted' and safety_level == 'none':
         return current == 'exhibition_name_question' and target == 'exhibition_name_capture'
     if event_type == 'VoiceIntentReady' and safety_level == 'none':
@@ -116,11 +119,13 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
             'open_game_menu': 'game_menu', 'open_fixed_story_menu': 'fixed_story_menu',
             'open_personal_story_theme': 'personal_story_theme', 'open_bear_dialogue': 'bear_dialogue',
             'open_support_intake': 'support_intake',
+            'open_support_menu': 'support_menu',
+            'open_tell_mishka': 'bear_dialogue', 'open_ask_mishka': 'bear_dialogue', 'ask_mishka_now': 'bear_dialogue',
             'open_wellbeing_check': 'wellbeing_check',
             'open_schedule_weather': 'schedule_weather',
         }
         if current in {'root_menu', 'menu_ready', 'game_menu', 'fixed_story_menu',
-                       'personal_story_theme', 'schedule_weather'}:
+                       'personal_story_theme', 'schedule_weather', 'support_menu'}:
             if root_targets.get(intent) == target:
                 return True
             if intent == 'play_named_game' and target == 'game_active':
@@ -201,7 +206,7 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
         return target in {
             "fixed_story_playing", "personal_story_generating", "personal_story_playing",
             "personal_story_theme", "bear_dialogue", "support_intake",
-            "wellbeing_check", "schedule_weather", "game_active", "root_menu",
+            "wellbeing_check", "schedule_weather", "game_active", "root_menu", "support_menu",
         }
     if event_type in {"AudioCompleted", "AudioFailed"} and current == "bear_dialogue" and target == "game_menu":
         return True
@@ -252,7 +257,7 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
         return True
     if event_type == "SessionAudioEnabled":
         return current == "awaiting_handset" and target in {
-            "game_active", "fixed_story_playing", "personal_story_generating", "bear_dialogue", "support_intake"}
+            "game_active", "fixed_story_playing", "personal_story_generating", "bear_dialogue", "support_intake", "support_menu"}
     if event_type == "GameTimer":
         return current == "game_active" and target in {"root_menu", "game_menu"}
     if event_type == "SilentHoldTick":
