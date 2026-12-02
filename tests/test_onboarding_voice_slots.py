@@ -248,3 +248,39 @@ async def test_typed_ingress_cannot_forge_asr_authority_with_client_flags():
         assert h.state.mode=='exhibition_age_prompt'
     finally:
         await h.close()
+
+
+@pytest.mark.asyncio
+async def test_onboarding_hardcoded_prompts_use_trusted_validation_while_confirmation_uses_mini():
+    from app.foundation.validation import AsyncResponseValidator, ValidationDecision
+    calls = []
+    class BlockingMini:
+        async def validate(self, text, context=(), **kwargs):
+            calls.append(text)
+            return ValidationDecision("block", False, "mini_llm_block", 0.9, "ollama_mini_llm")
+
+    h = ChildHarness()
+    try:
+        h.app.bounded_s2s.response_validator = AsyncResponseValidator(BlockingMini())
+        await h.name()
+        assert h.state.active_audio_id == "NAME_BUTTON_HINT"
+        assert h.state.audio_status == "queued"
+        assert not calls
+        await h.complete()
+        await speech(h, "recognized_pcm", "Кажется, Ома")
+        assert calls and any("Ома?" in c for c in calls)
+        assert h.state.pending_name is None and h.state.mode == "exhibition_age_prompt"
+    finally:
+        await h.close()
+
+    h2 = ChildHarness()
+    try:
+        calls.clear()
+        h2.app.bounded_s2s.response_validator = AsyncResponseValidator(BlockingMini())
+        await age_entry(h2)
+        await speech(h2, "recognized_pcm", "4–5")
+        assert h2.state.active_audio_id == "AGE_CLARIFY"
+        assert h2.state.audio_status == "queued"
+        assert not calls
+    finally:
+        await h2.close()

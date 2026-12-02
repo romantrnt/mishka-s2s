@@ -342,6 +342,24 @@ class OwnedSpeechMixin:
                 if text not in PRAISE_PHRASES:
                     return None
                 validation = await engine.response_validator.validate_trusted(text)
+            elif effect.get('content_id') == 'NAME_BUTTON_HINT':
+                allowed_hints = {
+                    engine.normalizer.normalize(item) for item in (
+                        "Имя можно не говорить. Чтобы пропустить, нажми любую кнопку.",
+                        "Назови только имя. Можно пропустить — семь.",
+                    )
+                }
+                if text not in allowed_hints:
+                    return None
+                validate_trusted = getattr(engine.response_validator, 'validate_trusted', None)
+                validation = await (validate_trusted(text) if callable(validate_trusted)
+                                    else engine.response_validator.validate(text))
+            elif effect.get('content_id') == 'AGE_CLARIFY':
+                if text != engine.normalizer.normalize("Сколько тебе лет сейчас? Назови одно число."):
+                    return None
+                validate_trusted = getattr(engine.response_validator, 'validate_trusted', None)
+                validation = await (validate_trusted(text) if callable(validate_trusted)
+                                    else engine.response_validator.validate(text))
             elif effect.get('content_id') == 'TYPED_SCHEDULE' and effect.get('_schedule_public'):
                 # Only the two exact application literals admitted above. No
                 # profile facts or model prose may use this public instruction.

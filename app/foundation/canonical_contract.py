@@ -4283,9 +4283,9 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.story_menu_skip_button = button
                 state.state_version += 1
                 return self._decision(state, [{"type": "audio_stop"}], "story_menu_hint_skipped", clear_audio=True)
-            if self.exhibition_mode and state.mode in {"exhibition_name_question", "exhibition_name_capture"} and button != 5:
+            if self.exhibition_mode and state.mode in {"exhibition_name_question", "exhibition_name_capture"}:
                 if state.pending_name:
-                    if button == 7:
+                    if button in {5, 7}:
                         if not fresh_button_press:
                             return self._decision(state, [], "exhibition_name_button_release_required")
                         state.pending_name = None
