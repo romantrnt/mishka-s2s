@@ -3262,7 +3262,12 @@ class HardwareIntegrationStand:
                 break
         if flush_silence and not turn_completed:
             silence=tuple(0.0 for _ in range(320))
-            for _ in range(14):
+            config=getattr(getattr(getattr(self,"application",None),"s2s_audio",None),"config",None)
+            silence_ms=min(1200,max(200,getattr(config,"vad_silence_ms",250)))
+            # A mixed residual window and frame rounding cannot consume the
+            # configured all-silent VAD hangover of this finished upload.
+            flush_samples=math.ceil(silence_ms*16)+2*512
+            for _ in range(math.ceil(flush_samples/len(silence))):
                 if attention_result is not None and attention_owner() != admitted_attention_owner:
                     return {"reason": "stale_session_generation", "outputs": []}
                 raw=struct.pack("<"+"f"*len(silence),*silence)

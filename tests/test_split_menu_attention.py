@@ -35,7 +35,7 @@ async def ready(tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('body,mode,audio', [('Сказки', 'fixed_story_menu', 'SECTION_FIXED_STORY'),
+@pytest.mark.parametrize('body,mode,audio', [('Сказки', 'fixed_story_menu', 'MENU_FIXED_STORY'),
                                            ('Как меня зовут?', 'root_menu', 'NAME_ANSWER')])
 async def test_actual_split_address_then_body_executes_once_and_stops_the_upload_tail(tmp_path, body, mode, audio):
     h = await ready(tmp_path)
