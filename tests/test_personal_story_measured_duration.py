@@ -1,10 +1,11 @@
 """An actual voice measurement can repair a complete generated plot before playback."""
 import asyncio
 import json
+import re
 
 import pytest
 
-from app.foundation.personal_story import PersonalStoryService
+from app.foundation.personal_story import PersonalStoryService, story_messages
 from app.foundation.s2s import AudioChunk
 from test_personal_story_service import PLOT_SENTENCES, engine
 
@@ -52,6 +53,46 @@ async def test_measured_slow_voice_requests_one_complete_plot_repair_and_keeps_r
     assert checked == ['Цветок. ' + ' '.join(plot.values()) for plot in plots]
     assert ' '.join(e.tts.calls[1:]) == ' '.join(plots[1].values())
     assert len(audio.samples) == sum(len(text) * 100 for text in e.tts.calls[1:])
+
+
+@pytest.mark.asyncio
+async def test_retry_replaces_conflicting_system_targets_for_a_system_budget_following_model():
+    e, _, checked = measured_engine()
+    plots = [{key: ' '.join(part[:count]) for key, part, count in zip(
+        ('setting', 'problem', 'attempt', 'resolution'), PLOT_SENTENCES, counts)}
+        for counts in ((6, 6, 6, 6), (5, 5, 4, 5))]
+
+    async def obey_system(messages, request_id, cancelled):
+        e.llm.calls.append(messages)
+        system = messages[0]['content']
+        bounds = re.search(r'Aim for (\d+) to (\d+) Russian-word characters', system)
+        low, high = map(int, bounds.groups())
+        plot = plots[0 if low > 1000 else 1]
+        volume = len(' '.join(re.findall(r'[а-яё]+', ' '.join(plot.values()), re.I)))
+        assert low <= volume <= high
+        yield json.dumps({'title': 'Цветок', 'plot': plot, 'age_band': '3-5',
+            'estimated_duration_sec': 80, 'safety_tags': ['safe'], 'ending_state': 'safe_resolved'}, ensure_ascii=False)
+
+    e.llm.stream_story = obey_system
+    audio = await PersonalStoryService(e).render('лес', '3-5', ('avoid_parent_assumptions',), 1,
+        lambda: True, custom_topic='лису и поезд', session_context=iter(['сову', 'болит голова']),
+        profile_hints={'display_name': 'Тестик', 'interests': ['поезда']})
+    assert audio and 60000 <= audio.duration_ms <= 100000
+    assert len(e.llm.calls) == len(checked) == 2
+    first, second = [messages[0]['content'] for messages in e.llm.calls]
+    assert 'Aim for 840 to 874 Russian-word characters' in second
+    assert 'about 210 characters' in second
+    assert all(value not in second for value in ('1120 to 1260', 'about 280 characters',
+        '6-8 distinct short sentences', 'do not shorten the plot'))
+    assert json.loads(first.split('Brief: ', 1)[1]) == json.loads(second.split('Brief: ', 1)[1])
+    assert 'сову' in second and 'болит' not in second
+    assert ' '.join(e.tts.calls[1:]) == ' '.join(plots[1].values())
+
+
+@pytest.mark.parametrize('budget', [(839, 874), (840, 839), (True, 874), (840, 6001), '840-874'])
+def test_system_volume_override_accepts_only_validated_numeric_bounds(budget):
+    with pytest.raises(ValueError):
+        story_messages('лес', '3-5', (), volume_bounds=budget)
 
 
 @pytest.mark.asyncio
