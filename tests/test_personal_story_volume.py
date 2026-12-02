@@ -293,6 +293,8 @@ async def test_actual_authored_application_cancel_or_original_deadline_revokes_r
     method='validate_trusted' if stage=='trusted_validation' else 'synthesize'
     original=getattr(provider,method)
     async def blocked(*args,**kwargs):
+        if 'story-test' not in app._personal_stories:
+            return await original(*args,**kwargs)
         owner=app._personal_stories['story-test'];deadlines.append(owner.deadline)
         entered.set()
         if stop=='cancel':await asyncio.Future()
@@ -307,7 +309,9 @@ async def test_actual_authored_application_cancel_or_original_deadline_revokes_r
         await asyncio.wait_for(pending,2)
         assert len(deadlines)==1
         assert not app.bounded_s2s.llm.calls and not app._personal_story_jobs
-        if stage=='trusted_validation':assert not app.bounded_s2s.tts.calls
+        if stage=='trusted_validation':
+            from app.foundation.scene_menus import SECTION_TEXTS
+            assert app.bounded_s2s.tts.calls == ([SECTION_TEXTS['SECTION_ROOT']] if stop=='cancel' else [])
         assert not any(item.get('response_id')=='PERSONAL_STORY' for item in app.audio.commands)
     finally:
         if pending:pending.cancel();await asyncio.gather(pending,return_exceptions=True)

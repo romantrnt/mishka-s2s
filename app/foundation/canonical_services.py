@@ -248,23 +248,35 @@ def conversational_information_intent(text: str) -> str | None:
         return 'weather'
     if re.search(r'какое?\s+(?:сегодня\s+)?число|какая\s+(?:сегодня\s+)?дата|какой\s+(?:сегодня\s+)?день|день\s+недел', value):
         return 'date'
-    child = bool(re.search(r'\b(?:мне|меня|мной|мой|моя|мое|моё|мои|моим|моего|моей|моему|моими|моих|мы|нам|нас|я)\b', value))
-    clinical_noun = bool(re.search(r'заняти[еяюй]|расписани|кабинет|врач|прием|приём|доктор|специалист|процедур', value))
+    clinical_subject = r'(?:заняти\w*|расписани\w*|кабинет\w*|врач\w*|при[её]м\w*|доктор\w*|специалист\w*|процедур\w*)'
+    owned_subject = bool(re.search(
+        rf'\b(?:мой|моя|мо[её]|мои|моим|моего|моей|моему|моими|моих)\s+'
+        rf'(?:(?:следующ\w*|текущ\w*|лечащ\w*)\s+)?{clinical_subject}\b|'
+        rf'\bу (?:меня|нас)\s+(?:(?:сейчас|сегодня|следующ\w*)\s+)?{clinical_subject}\b|'
+        rf'\b{clinical_subject}\s+у (?:меня|нас)\b', value))
     # Receiving a patient and working with a child are relations, not the
     # bare noun «приём». Keep object/partner ownership in both word orders.
     receiving = bool(re.search(r'\b(?:меня|нас)\b.{0,48}\b(?:принима(?:ет|ют|ть)|прим(?:ет|ут))\b|'
                               r'\b(?:принима(?:ет|ют|ть)|прим(?:ет|ут))\b.{0,48}\b(?:меня|нас)\b', value))
     lesson = bool(re.search(r'\b(?:со? мной|с нами)\b.{0,48}\bзанима(?:ется|ются|ться)\b|'
                            r'\bзанима(?:ется|ются|ться)\b.{0,48}\b(?:со? мной|с нами)\b', value))
-    appointment = clinical_noun or ((receiving or lesson) and not re.search(r'\bгост\w*\b', value))
+    patient_relation = (receiving or lesson) and not re.search(r'\bгост\w*\b', value)
     if re.search(r'\bкуда\s+(?:(?:мне|нам)\s+)?(?:(?:сейчас|дальше|теперь)\s+)?идти\b', value):
         return 'where_now'
     request = bool(re.search(r'\b(?:кто|кого|кому|кем|какой|какие|какая|какое|каком|какому|каким|какого|какую|каких|когда|куда|где|как|сколько|что|чего|чему|чем|покажи|скажи|расскажи|узнать)\b', value))
-    general_clinical = bool(re.search(
-        r'\b(?:что\s+дела(?:ет|ют)|кто\s+так(?:ой|ая|ие)|какие\s+бывают|зачем\s+нуж|как\s+(?:работа(?:ет|ют)|леч(?:ат|ит)))\b',
-        value,
-    ))
-    if appointment and request and (child or (clinical_noun and not general_clinical)):
+    # A clinical noun alone does not turn a question about a profession into
+    # authority to read the child's card, destination or appointment time.
+    clinical_lookup = bool(re.search(
+        r'\b(?:где|в какой|какой)\b.{0,32}\bкабинет\w*\b|'
+        r'\bкак (?:пройти|попасть|добраться)\b.{0,32}\bкабинет\w*\b|'
+        r'\bкуда (?:мне |нам )?на (?:при[её]м\w*|процедур\w*|заняти\w*)\b|'
+        r'\bк какому (?:врачу|доктору|специалисту)\b.{0,24}\bидти\b|'
+        r'\bгде (?:(?:сейчас|сегодня|находится) )?(?:врач|доктор|специалист)\b|'
+        r'\b(?:когда|во сколько|через сколько)\b.{0,32}\b(?:при[её]м|заняти\w*|процедур\w*)\b|'
+        r'\b(?:кто|какой|какие) (?:врач|врачи|доктор|доктора|специалист|специалисты)(?: сегодня| сейчас)?[.!? ]*$|'
+        r'\b(?:покажи|скажи|расскажи|подскажи) (?:мне )?(?:мо[её] )?расписание\b|'
+        r'\bкакое (?:сегодня )?расписание\b', value))
+    if request and (owned_subject or patient_relation or clinical_lookup):
         if re.search(r'расписани', value) and not re.search(r'следующ|потом|дальше|после|когда|во сколько|через сколько|завтра|вчера', value):
             return 'schedule'
         if re.search(r'следующ|потом|дальше|после|расписани|когда|во сколько|через сколько', value):

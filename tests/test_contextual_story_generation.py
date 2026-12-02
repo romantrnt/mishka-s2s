@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from dataclasses import replace
 
@@ -18,7 +19,7 @@ from app.foundation.personal_story import (
     parse_story_topic_request,
     story_messages,
 )
-from app.foundation.s2s import AudioChunk, OllamaLLMProvider, PassthroughVoiceProvider
+from app.foundation.s2s import AudioChunk, CachedTTSProvider, OllamaLLMProvider, PassthroughVoiceProvider
 from app.foundation.stand import build_application
 from app.foundation.story_context import StoryBackendContract, StoryContextReceipt
 from app.foundation.validation import AsyncResponseValidator
@@ -86,6 +87,8 @@ async def _make_verified_app():
         return AudioChunk((0.05,) * 24000 * 3, 24000, token)
 
     app.bounded_s2s.llm = llm
+    while isinstance(app.bounded_s2s.tts, CachedTTSProvider):
+        app.bounded_s2s.tts = app.bounded_s2s.tts.delegate
     app.bounded_s2s.tts.synthesize = synth
     app.bounded_s2s.voice = PassthroughVoiceProvider()
     app.bounded_s2s.response_validator = AsyncResponseValidator(mini=mini)
@@ -227,6 +230,45 @@ async def test_verified_llm_generation_failure_speaks_honest_fallback():
 
 
 @pytest.mark.asyncio
+async def test_ready_catalogue_story_remains_authored_when_real_generation_is_available():
+    from app.foundation.demo_story_catalog import render_story
+
+    app, send, captured, _, _ = await _make_verified_app()
+    spoken = []
+    synthesize = app.bounded_s2s.tts.synthesize
+
+    async def capture_speech(text, *args):
+        spoken.append(text)
+        return await synthesize(text, *args)
+
+    app.bounded_s2s.tts.synthesize = capture_speech
+    try:
+        assert PersonalStoryService(app.bounded_s2s).capable()
+        await send('HandsetLifted')
+        await send('ButtonPressed', {'button_id': 3})
+        await send('ButtonReleased', {'button_id': 3})
+        await send('ButtonPressed', {'button_id': 6})
+        await send('ButtonReleased', {'button_id': 6})
+        state = app.canonical_runtime.sessions['story-ctx']
+        state.display_name = 'Саша'
+        state.profile_status = 'identified'
+        selected_id = state.scene_menu_descriptor['items'][0]['id']
+        entry = next(row for row in state.personal_story_selection if row['id'] == selected_id)
+        expected = render_story(entry, state.visit_profile())
+        result = await send('ButtonPressed', {'button_id': 1})
+        assert result['reason'] == 'personal_story_ready'
+        assert not captured, 'a ready title must retain its authored plot, without a model round trip'
+        owner = app._personal_stories['story-ctx']
+        if owner.task:
+            await asyncio.wait_for(asyncio.shield(owner.task), 2)
+        assert re.findall(r'\w+', ' '.join(spoken)) == re.findall(r'\w+', expected)
+        assert not any(effect.get('phrase_id') == 'PHRASE_079' for effect in result['outputs'])
+        assert state.mode == 'personal_story_playing' and owner.audio is not None
+    finally:
+        await app.shutdown_identity()
+
+
+@pytest.mark.asyncio
 async def test_exhibition_button3_accepts_custom_story_during_narrating_and_repeat_listen():
     for wait_repeat in (False, True):
         app, send, captured, _, _ = await _make_verified_app()
@@ -320,4 +362,67 @@ async def test_name_overuse_on_first_draft_recovers_via_revision_loop():
         assert "NEVER listener_name" in captured[0][0]["content"]
         assert "name_limit_instruction" in captured[1][-1]["content"]
     finally:
+        await app.shutdown_identity()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stage', ['generation', 'semantic', 'tts'])
+@pytest.mark.parametrize('stop', ['hangup', 'identity_revoked'])
+async def test_verified_model_story_never_plays_partial_or_late_pcm(stage, stop):
+    app, send, _, _, _ = await _make_verified_app()
+    entered, release = asyncio.Event(), asyncio.Event()
+    pending = None
+
+    async def blocked():
+        entered.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            await release.wait()  # A provider may finish after owner cancellation.
+
+    if stage == 'generation':
+        generate = app.bounded_s2s.llm.stream_story_for_age
+
+        async def delayed_generation(*args, **kwargs):
+            await blocked()
+            async for part in generate(*args, **kwargs):
+                yield part
+
+        app.bounded_s2s.llm.stream_story_for_age = delayed_generation
+    else:
+        provider = app.bounded_s2s.response_validator if stage == 'semantic' else app.bounded_s2s.tts
+        method = 'validate_story' if stage == 'semantic' else 'synthesize'
+        original = getattr(provider, method)
+
+        async def delayed(*args, **kwargs):
+            await blocked()
+            return await original(*args, **kwargs)
+
+        setattr(provider, method, delayed)
+
+    try:
+        await send('HandsetLifted')
+        await send('ButtonPressed', {'button_id': 3})
+        await send('ButtonReleased', {'button_id': 3})
+        pending = asyncio.create_task(send('SpeechReceived', {}, 'Придумай сказку про белую сову'))
+        await asyncio.wait_for(entered.wait(), 2)
+        owner = app._personal_stories['story-ctx']
+        assert app.canonical_runtime.sessions['story-ctx'].mode == 'personal_story_generating'
+        assert owner.audio is None
+        assert not any(command.get('response_id') == STORY_ID for command in app.audio.commands)
+        if stop == 'hangup':
+            await send('HandsetPlaced')
+        else:
+            # Exercise the actual private-owner revocation seam without Max/real profiles.
+            app._drop_identity_owner('story-ctx')
+        release.set()
+        result = await asyncio.wait_for(pending, 2)
+        assert result['reason'] != 'personal_story_ready'
+        assert owner.closed and owner.audio is None
+        assert not app._personal_stories and not app._personal_story_jobs
+        assert not any(command.get('response_id') == STORY_ID for command in app.audio.commands)
+    finally:
+        release.set()
+        if pending:
+            await asyncio.wait_for(asyncio.gather(pending, return_exceptions=True), 2)
         await app.shutdown_identity()

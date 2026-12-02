@@ -30,9 +30,13 @@ def _vox_prompt_kwargs(config, text=None):
     if config.get("prompt_wav") and config.get("prompt_text"):
         if config.get("reference_audio") and _is_ultra_short_text(text):
             return {"reference_wav_path": config["reference_audio"]}
+        # Vox concatenates prompt_text + target_text in cached and direct calls.
+        prompt_text = config["prompt_text"].strip()
+        if prompt_text and prompt_text[-1] not in ".!?…:;":
+            prompt_text += "."
         kwargs = {
             "prompt_wav_path": config["prompt_wav"],
-            "prompt_text": config["prompt_text"],
+            "prompt_text": prompt_text + " ",
         }
         if config.get("reference_audio"):
             kwargs["reference_wav_path"] = config["reference_audio"]
@@ -210,13 +214,7 @@ def load_model(config):
         warm_native_model(config, model, np, torch)
         build_cache = getattr(model.tts_model, "build_prompt_cache", None)
         if callable(build_cache):
-            cache = build_cache(**_vox_prompt_kwargs(config))
-            if isinstance(cache, dict) and isinstance(cache.get("prompt_text"), str) and cache["prompt_text"].strip():
-                pt = cache["prompt_text"].strip()
-                if pt[-1] not in ".!?…:;":
-                    pt += "."
-                cache["prompt_text"] = pt + " "
-            model._mishka_prompt_cache = cache
+            model._mishka_prompt_cache = build_cache(**_vox_prompt_kwargs(config))
             if config.get("prompt_wav") and config.get("prompt_text") and config.get("reference_audio"):
                 model._mishka_short_prompt_cache = build_cache(reference_wav_path=config["reference_audio"])
     torch.cuda.synchronize()

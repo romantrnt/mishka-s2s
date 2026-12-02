@@ -156,7 +156,7 @@ async def test_new_support_tool_capability_requires_explicit_safe_phase(severity
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('identity,up',[(False,False),(False,True),(True,False),(True,True)])
-async def test_four_real_entry_routes_use_fact_authority_without_changing_hook(tmp_path,identity,up):
+async def test_four_real_entry_routes_use_fact_authority_after_required_pickup(tmp_path,identity,up):
     import json
     from test_panel_session_actions import PanelStand
     from test_contextual_game_flow import Model
@@ -170,14 +170,21 @@ async def test_four_real_entry_routes_use_fact_authority_without_changing_hook(t
         if not up:
             assert h.state.mode=='awaiting_handset' and not h.state.audio_open
             result=await h.simulator.action({'action':'enable_audio',**h.scope(),'state_version':h.state.state_version})
-            assert result['reason']=='panel_audio_pending_started'
-        assert h.state.mode=='support_intake' and h.state.handset==('up' if up else 'down')
+            assert result['reason']=='panel_audio_unavailable'
+            assert h.state.mode=='awaiting_handset' and not h.state.audio_open
+            await h.stand.inject('text',{'text':'Какая сейчас погода?'},'stand',wait_for_audio=False)
+            assert not model.calls and h.state.mode=='awaiting_handset'
+            lifted=await h.simulator.action({'action':'handset','state':'up'})
+            assert lifted['reason']=='pickup_ring_before_deferred_action'
+            assert h.state.active_audio_id=='WELCOME_RING'
+            await h.done()
+        assert h.state.mode=='support_intake' and h.state.handset=='up'
         for text,content in [('Какая сейчас погода?','TYPED_WEATHER'),
                              ('Кто мой врач?','TYPED_CARD_DOCTORS' if identity else 'PHRASE_101'),
                              ('Когда мой следующий приём?','PHRASE_101')]:
             await h.stand.inject('text',{'text':text},'stand',wait_for_audio=False)
             assert h.state.active_audio_id==content
-            assert h.state.mode=='support_intake' and h.state.handset==('up' if up else 'down')
+            assert h.state.mode=='support_intake' and h.state.handset=='up'
             assert not model.calls
             assert NAME not in json.dumps(h.stand.panel_snapshot(),ensure_ascii=False)
             await h.done()
@@ -224,13 +231,20 @@ async def test_late_renderer_cannot_play_after_same_mode_replacement_or_exit(cau
 @pytest.mark.asyncio
 @pytest.mark.parametrize('text',['Какая погода завтра?','Какая погода в Москве?','Для какого города эта погода?'])
 async def test_support_weather_scope_does_not_guess_other_time_or_place(text):
-    h=support();calls=[]
+    h=support();calls=[];named_calls=[]
     async def forbidden(*a,**kw):calls.append(True);raise AssertionError('scope must not call provider')
+    async def unavailable_city(requested,*a,**kw):named_calls.append(requested);return None
     h.app.schedule_weather.weather=forbidden
+    h.app.schedule_weather.weather_for_city=unavailable_city
     try:
         await h.key(4);await h.send('SpeechReceived',text=text)
         assert h.state.mode=='support_intake' and h.state.active_audio_id=='TYPED_WEATHER'
         assert not calls and not h.model.calls
+        assert named_calls==(['москве'] if 'в Москве' in text else [])
+        expected={'Какая погода завтра?':'На этот вопрос о погоде ответить не могу.',
+                  'Какая погода в Москве?':'Погоду в этом месте проверить не могу.',
+                  'Для какого города эта погода?':'Название города мне не передали. Точно назвать его не могу.'}
+        assert h.app.bounded_s2s.tts.texts[-1]==expected[text]
     finally:await h.close()
 
 
@@ -280,6 +294,7 @@ async def test_root4_model_cannot_grant_information_or_activity_actions(action):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('root',[4,6])
 @pytest.mark.parametrize('text,kind', [
     ('Куда идти?', 'where_now'),
     ('Где пятый кабинет?', 'where_now'),
@@ -289,19 +304,54 @@ async def test_root4_model_cannot_grant_information_or_activity_actions(action):
     ('Когда приём?', 'what_next'),
     ('Во сколько приём?', 'what_next'),
     ('Кто врач?', 'card_doctors'),
+    ('Кто меня сегодня принимает?', 'card_doctors'),
+    ('Кто со мной занимается?', 'card_doctors'),
+    ('Какие у меня сегодня врачи?', 'card_doctors'),
+    ('Когда мой следующий приём?', 'what_next'),
+    ('Расскажи моё расписание', 'schedule'),
+    ('Покажи расписание', 'schedule'),
 ])
-async def test_root4_pronounless_clinical_questions_route_without_llm(text, kind):
+async def test_explicit_clinical_questions_route_without_llm_from_both_conversations(root,text,kind):
     h = support()
     try:
-        await h.key(4)
+        await h.key(root)
         result = await h.send('SpeechReceived', text=text)
         assert not h.model.calls
         req = next(e for e in result['outputs'] if e.get('type') == 'typed_info_request')
         assert req['kind'] == kind
-        assert h.state.mode == 'support_intake'
-        assert h.state.active_audio_id == 'PHRASE_101'
+        assert h.state.mode == ('support_intake' if root==4 else 'bear_dialogue')
+        assert h.state.active_audio_id == ('TYPED_SCHEDULE' if kind=='schedule' else 'PHRASE_101')
     finally:
         await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('root',[4,6])
+@pytest.mark.parametrize('text',[
+    'Почему врач носит белый халат?',
+    'Как стать врачом?',
+    'Как мне стать врачом?',
+    'Сколько зарабатывает врач?',
+    'Расскажи про работу врача',
+    'Расскажи мне про работу врача',
+    'Где работают врачи?',
+    'Какой врач лечит зубы?',
+])
+async def test_general_clinical_questions_stay_in_both_conversations(root,text):
+    h=support();calls=[]
+    async def forbidden(*a,**kw):calls.append(True);raise AssertionError('ordinary dialogue must not access clinical facts')
+    h.app.schedule_weather.schedule=forbidden
+    h.model.answers=['<say>Можем поговорить о разных профессиях.</say>']
+    try:
+        await h.key(root)
+        identity=(h.state.profile_status,h.state.profile_ref,list(h.state.identity_capabilities))
+        result=await h.send('SpeechReceived',text=text)
+        assert len(h.model.calls)==1
+        assert not calls and not any(e.get('type')=='typed_info_request' for e in result['outputs'])
+        assert h.state.mode==('support_intake' if root==4 else 'bear_dialogue')
+        assert h.state.dialogue_information_kind is None
+        assert (h.state.profile_status,h.state.profile_ref,h.state.identity_capabilities)==identity
+    finally:await h.close()
 
 
 @pytest.mark.asyncio

@@ -16,7 +16,7 @@ SECTION_TEXTS = {
     'SECTION_ROOT': 'Ты в главном меню.',
     'SECTION_GAME': 'Ты в меню игр.',
     'SECTION_FIXED_STORY': 'Ты в меню сказок.',
-    'SECTION_STORY_THEMES': 'Ты в меню новых историй.',
+    'SECTION_STORY_THEMES': 'Ты в меню историй.',
     'SECTION_DAY': 'Ты в меню «Мой день».',
 }
 SCENE_SECTION_AUDIO = {mode: audio for audio, modes in SECTION_PCM_MODES.items() for mode in modes}
@@ -56,6 +56,15 @@ class SceneMenuMixin:
             personal_story_available=getattr(self,'personal_story_capable',False),
             personal_story_items=story_items,
             day_items=getattr(self,'day_menu_items',lambda sid:(('date','Дата'),))(state.session_id))
+        if state.mode == 'personal_story_theme' and page.items:
+            story_page = state.scene_menu_pages.get(state.mode, 0) % 2
+            ready = story_page == 1
+            prefix = 'Выбери готовую историю.' if ready else 'Выбери тему новой сказки.'
+            switch = 'Придумать новую' if ready else 'Готовые истории'
+            page = replace(page, page=story_page, page_count=2,
+                buttons=tuple(b for b in page.buttons if b not in {6, 7}) + (6, 7),
+                spoken_text=prefix + ' ' + page.spoken_text.replace('Семь — назад.',
+                    f'Шесть — {switch}. Семь — назад.'))
         return replace(page, buttons=tuple(button for button in page.buttons
             if self.handset_button_available(state, button)))
 
@@ -280,7 +289,7 @@ class SceneMenuMixin:
             if (state.scene_menu_descriptor != page.as_dict()
                     or admitted_descriptor != state.scene_menu_descriptor):
                 return self._decision(state, [], 'scene_menu_choice_stale')
-            if intent == 'menu_next':
+            if intent in {'menu_next', 'menu_select_6'}:
                 if page.page_count <= 1:
                     return self._decision(state, [], 'scene_menu_no_next_page')
                 state.scene_menu_pages[state.mode] = (page.page + 1) % page.page_count

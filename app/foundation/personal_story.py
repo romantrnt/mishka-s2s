@@ -8,6 +8,7 @@ import math
 import re
 import uuid
 from itertools import count
+from time import monotonic
 from .age_policy import POLICIES
 from .private_welcome import valid_pcm
 from .domain import Event, PlaybackHandle
@@ -272,6 +273,7 @@ class PersonalStoryService:
     def __init__(self, engine):
         self.engine = engine
         self._diagnostic_attempt=None
+        self._diagnostic_started=None
         self._stage='admission'
 
     def _diagnostic(self,stage,reason,**fields):
@@ -280,6 +282,10 @@ class PersonalStoryService:
         self._stage=stage
         if self._diagnostic_attempt is None:self._diagnostic_attempt=next(_DIAGNOSTIC_ATTEMPTS)
         safe={'attempt':self._diagnostic_attempt,'stage':stage,'reason':reason}
+        if stage != 'unknown':
+            now=monotonic()
+            if self._diagnostic_started is None:self._diagnostic_started=now
+            safe['elapsed_ms']=max(0,round(1000*(now-self._diagnostic_started)))
         for key,value in fields.items():
             if ((key in _DIAGNOSTIC_NUMBERS and (type(value) in (bool,int)
                         or (type(value) is float and math.isfinite(value))))
@@ -553,13 +559,12 @@ class PersonalStoryMixin:
         band=state.age_band
         service=PersonalStoryService(self.bounded_s2s)
         service._diagnostic('prepare','begin',band=band,jobs=len(self._personal_story_jobs))
-        provider = service.provider()
-        has_verified_llm = service.capable() and getattr(provider, 'story_backend_contract', None) is not None
-        use_llm = (has_verified_llm and not brief.get('force_local_catalog')) or (bool(custom_topic) and service.capable())
-        local = (entry is not None) and not use_llm
+        force_local = brief.get('force_local_catalog') is True
+        use_llm = not force_local
+        local = force_local and entry is not None
         private_pcm_available=bool(getattr(self.audio,'private_pcm_supported',False))
         available=bool(private_pcm_available and callable(getattr(self.audio,'play_pcm_owned',None)) and (self._local_story_capable() if local else service.capable()))
-        if not available or (theme is None and not local) or band not in POLICIES:
+        if not available or (force_local and entry is None) or (theme is None and not local) or band not in POLICIES:
             return service._reject('prepare','admission_rejected',private_pcm_available=private_pcm_available,
                 theme_valid=theme is not None,band_valid=band in POLICIES,**service._capability_diagnostics())
         if len(self._personal_story_jobs)>=1:

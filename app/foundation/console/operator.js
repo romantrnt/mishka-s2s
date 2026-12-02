@@ -16,7 +16,7 @@
   const modes = {
     idle:'Ожидание',profile_ready:'Готов к началу',menu_ready:'Меню готово',root_menu:'Главное меню',
     game_menu:'Выбор игры',game_active:'Игра',fixed_story_menu:'Выбор записанной сказки',fixed_story_playing:'Записанная сказка',
-    personal_story_theme:'Выбор новой сказки',personal_story_generating:'Подготовка новой сказки',personal_story_playing:'Новая сказка',
+    personal_story_theme:'Выбор истории',personal_story_generating:'Подготовка истории',personal_story_playing:'История',
     story_paused:'Сказка на паузе',story_pause_announcement:'Переход к паузе',story_resume_announcement:'Возвращение к сказке',
     story_speech_analysis:'Обработка команды к сказке',bear_dialogue:'Разговор с Мишкой',support_intake:'Рассказать или спросить',
     wellbeing_check:'Вопрос о самочувствии',safety_stop:'Безопасная остановка',schedule_weather:'День и планы',awaiting_handset:'Ожидание трубки',

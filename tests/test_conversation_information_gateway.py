@@ -22,18 +22,35 @@ from test_product_typed_speech import Harness as DayHarness
     ('Я не знаю, какая сейчас погода?', 'TYPED_WEATHER'),
 ])
 async def test_explicit_facts_cannot_be_answered_by_model_say(text, content):
-    h = Harness('<say>Сейчас солнечно, двадцать градусов.</say>')
+    h = Harness('<say>Давай поговорим об облаках.</say>',
+                '<say>Облака состоят из маленьких капель воды.</say>')
     try:
+        await h.send('SpeechReceived', text='Я смотрю на облака')
+        context = h.app.conversation_contexts[h.state.session_id]
+        history, turns = list(context.history), context.turns
         result = await h.send('SpeechReceived', text=text)
         assert h.state.mode == 'bear_dialogue'
-        assert not h.model.calls
+        assert len(h.model.calls) == 1
         assert any(e.get('type') == 'typed_info_request' for e in result['outputs'])
         assert h.state.active_audio_id == content
-        assert not h.app.conversation_contexts
+        assert h.app.conversation_contexts[h.state.session_id] is context
+        assert context.history == history and context.turns == turns
         await h.done()
         assert h.state.mode == 'bear_dialogue' and h.state.dialogue_information_kind is None
+        assert h.app.conversation_contexts[h.state.session_id] is context
+        assert context.history[:len(history)] == history and context.turns == turns
+        if content == 'PHRASE_101':
+            kind = next(e['kind'] for e in result['outputs'] if e.get('type') == 'typed_info_request')
+            facts = h.app._approved_information_facts(h.state.session_id)[kind]
+            assert facts['private_values'] == 'withheld'
+            assert not {'text', 'question', 'source'}.intersection(facts)
+            assert 'личные значения не переданы в разговор' in context.history[-1][1]
         await h.send('SpeechReceived', text='Почему облака белые?')
-        assert len(h.model.calls) == 1 and h.state.mode == 'bear_dialogue'
+        assert len(h.model.calls) == 2 and h.state.mode == 'bear_dialogue'
+        continued = h.app.conversation_contexts[h.state.session_id]
+        assert (continued.session_id, continued.node_id, continued.started_at) == (
+            context.session_id, context.node_id, context.started_at)
+        assert continued.history[:len(history)] == history and continued.turns == turns + 1
     finally:
         await h.close()
 
@@ -54,11 +71,11 @@ async def test_persona_and_general_questions_keep_normal_dialogue(text):
 
 
 @pytest.mark.asyncio
-async def test_named_quiz_about_weather_needs_heard_offer_and_fresh_consent_not_typed_facts():
-    h = Harness('<say>Модель не должна обещать игру.</say>')
+async def test_model_quiz_offer_about_weather_needs_heard_offer_and_fresh_consent_not_typed_facts():
+    h = Harness('<action type="offer_game" game_id="quiz"/>')
     try:
-        result = await h.send('SpeechReceived', text='Я хочу викторину про погоду')
-        assert not h.model.calls and h.state.dialogue_information_kind is None
+        result = await h.send('SpeechReceived', text='Хочу поиграть, что предложишь про погоду?')
+        assert len(h.model.calls) == 1 and h.state.dialogue_information_kind is None
         assert not any(e.get('type') == 'typed_info_request' for e in result['outputs'])
         assert h.state.mode == 'bear_dialogue' and h.state.pending_game_offer == 'quiz'
         assert h.state.active_audio_id == 'DIALOGUE_OFFER' and h.state.active_game_id is None
@@ -68,7 +85,7 @@ async def test_named_quiz_about_weather_needs_heard_offer_and_fresh_consent_not_
         assert h.state.game_offer_ready
         await h.key(1)
         assert h.state.mode == 'game_active' and h.state.active_game_id == 'quiz'
-        assert not h.model.calls and h.state.dialogue_information_kind is None
+        assert len(h.model.calls) == 1 and h.state.dialogue_information_kind is None
     finally:
         await h.close()
 

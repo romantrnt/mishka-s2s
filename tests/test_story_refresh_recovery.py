@@ -95,6 +95,8 @@ async def test_cancelled_authored_story_reenters_current_chooser_without_model_i
     synthesize=app.bounded_s2s.tts.synthesize
     entered=asyncio.Event();pending=None
     async def blocked(*args):
+        if 'story-test' not in app._personal_stories:
+            return await synthesize(*args)
         entered.set()
         await asyncio.Future()
     try:

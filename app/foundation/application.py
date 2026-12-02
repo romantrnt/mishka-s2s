@@ -3717,6 +3717,16 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     audio_failure = {"response_id": phrase_id, "token": record.cancellation_token,
                                      "playback_lease": effect.get("playback_lease"),
                                      "error_code": str(diagnosis.get("code") or "content_unavailable")[:80]}
+                if phrase_id == "PHRASE_079" and audio_failure is not None:
+                    # A failed acknowledgement must not overwrite the later story result.
+                    acknowledged = await self._receive_canonical_event(self._internal_followup(
+                        event, "AudioFailed", "story_preparation_cue_failure", audio_failure,
+                        "story-preparation-cue-failed"))
+                    audio_failure = None
+                    if not still_current():
+                        return stale_result()
+                    deferred_effects.extend(acknowledged.get("outputs") or [])
+                    snapshot = state_owner.snapshot()
             elif kind in {"support_question", "support_response"}:
                 phrase = str(effect["phrase_id"])
                 diagnosis = self.voice_manifest.diagnose(phrase)

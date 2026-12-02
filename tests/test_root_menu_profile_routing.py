@@ -21,7 +21,8 @@ async def menu(h, authorized, *, release_skip=True):
             "SpeechReceived", h.boundary.session_id, h.sequence + 1, 1., "test", {}, "guest-name", h.clock[0]), "Меня зовут Тест")
         h.sequence += 1
         assert result["reason"] == "exhibition_age_question_started"
-        await h.complete(); await h.complete()
+        await h.complete()
+        assert h.state.mode == "exhibition_age_selection"
         await h.send("ButtonPressed", {"button_id": 4})
         await h.send("ButtonReleased", {"button_id": 4})
         await h.complete()
@@ -66,7 +67,7 @@ def test_all_root_buttons_reach_existing_destinations(authorized, button, target
 
 
 @pytest.mark.parametrize("authorized", [False, True])
-@pytest.mark.parametrize("selection", [3,4])
+@pytest.mark.parametrize("selection", [1,4])
 def test_schedule_selection_never_bypasses_missing_schedule_grant(authorized, selection):
     async def run():
         h = Harness(card() if authorized else None)
@@ -82,15 +83,19 @@ def test_schedule_selection_never_bypasses_missing_schedule_grant(authorized, se
             h.app.schedule_weather = ForbiddenProvider()
             await h.send("ButtonPressed", {"button_id": 7})
             await h.send("ButtonReleased", {"button_id": 7})
-            if h.state.scene_menu_phase in {"narrating", "repeat_prompt", "repeat_listen"}:
-                await h.send("ButtonPressed", {"button_id": 1})
-                await h.send("ButtonReleased", {"button_id": 1})
+            assert [(item["slot"], item["id"]) for item in h.state.scene_menu_descriptor["items"]] == [
+                (1, "schedule"), (2, "date"), (3, "weather")]
             result = await h.send("ButtonPressed", {"button_id": selection})
             await h.send("ButtonReleased", {"button_id": selection})
             assert h.state.mode == "schedule_weather"
             assert not any(item["id"] in {"what_next", "where_now"}
                            for item in h.state.scene_menu_descriptor["items"])
-            assert not any(x.get("type") == "typed_info_request" for x in result["outputs"])
+            requests = [x for x in result["outputs"] if x.get("type") == "typed_info_request"]
+            assert [x["kind"] for x in requests] == (["schedule"] if selection == 1 else [])
+            if selection == 1:
+                assert requests[0]["resolution"] == "typed_information_audio_queued"
+                assert h.state.active_audio_id == "TYPED_SCHEDULE"
+            assert not accesses
             assert not h.state.scene_menu_refresh_required
             # Hidden slots do not remove the independent authorization boundary:
             # a real spoken schedule request must still fail without a grant.

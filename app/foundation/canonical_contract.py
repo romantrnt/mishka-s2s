@@ -1835,6 +1835,8 @@ class CanonicalRuntime(SceneMenuMixin):
             state.expected_inputs = ["handset_up", "button_7"]
             return self._decision(state, [{"type": "visual", "view": "lift_handset"}], "story_audio_required")
         state.mode = "personal_story_generating"
+        local = bool(selected and not custom_topic
+                     and state.scene_menu_pages.get('personal_story_theme', 0) == 1)
         session_notes = (list(state.dialogue_memory.story_context_notes)
                          if state.dialogue_memory.status != "expired" else [])
         brief = {"age_band": state.age_band, "theme": theme,
@@ -1843,7 +1845,13 @@ class CanonicalRuntime(SceneMenuMixin):
             "session_context": session_notes,
             "forbidden_topics": ["diagnosis", "treatment", "real_schedule", "secrets"],
             "content_constraints": list(state.accessibility_policy.get("content_constraints", ()))}
-        return self._decision(state, [
+        if local:
+            brief['force_local_catalog'] = True
+        state.expected_inputs = ['button_5', 'button_7', 'handset_down']
+        if not local:
+            state.expected_inputs.append('audio_completed')
+        return self._decision(state, [{'type': 'audio_stop'},
+            *([] if local else [{'type': 'speak', 'phrase_id': 'PHRASE_079'}]),
             {"type": "lighting_wave_intent", "pattern": "story_preparing_wave", **({"button_id": button} if button else {})},
             {"type": "generate_personal_story", "brief": brief}], reason)
 
@@ -3184,7 +3192,8 @@ class CanonicalRuntime(SceneMenuMixin):
             state.state_version += 1
             state.expected_inputs = ["button_5", "button_6", "button_7", "handset_down"]
             story_wave = {"type": "lighting_wave_intent", "pattern": "story_preparing_wave", "source": "canonical"}
-            return self._decision(state, [story_wave, {"type":"play_personal_story", "content_id":"PERSONAL_STORY"}], "personal_story_ready")
+            return self._decision(state, [{'type':'audio_stop'}, story_wave,
+                {"type":"play_personal_story", "content_id":"PERSONAL_STORY"}], "personal_story_ready")
         if event.event_type == "DialogueFallback":
             if event.payload.get("reason") == "initiative_offer":
                 if (initiative_offer is None or state.mode != "bear_dialogue"
@@ -3383,6 +3392,17 @@ class CanonicalRuntime(SceneMenuMixin):
                 return self._decision(state, [], "event_ignored")
             if event.payload.get("playback_lease") and event.payload.get("playback_lease") != state.playback_lease:
                 return self._decision(state, [], "event_ignored")
+            if response_id == 'PHRASE_079':
+                if (state.mode != 'personal_story_generating' or not state.audio_open
+                        or state.active_audio_id != response_id or not state.playback_lease
+                        or event.payload.get('playback_lease') != state.playback_lease):
+                    return self._decision(state, [], 'personal_story_cue_stale')
+                # This cue acknowledges the same generation, never a new turn.
+                failed = event.event_type == 'AudioFailed'
+                state.audio_status = 'failed' if failed else 'finished'
+                state.expected_inputs = [item for item in state.expected_inputs if item != 'audio_completed']
+                return self._decision(state, [],
+                    'personal_story_cue_failed' if failed else 'personal_story_cue_finished', clear_audio=True)
             if (event.event_type == 'AudioFailed' and event.payload.get('error_code') == 'story_pause_failed'
                     and state.mode == 'story_paused' and state.audio_status == 'paused'
                     and response_id == state.active_story_id == state.active_audio_id
@@ -5038,7 +5058,6 @@ class CanonicalRuntime(SceneMenuMixin):
                 self._finish_story_memory(state, 'cancelled')
                 decision = self._request_personal_story(state, mapped_theme, reason="personal_story_theme_switched",
                                                         custom_topic=str(custom_topic))
-                decision["effects"] = [{"type": "audio_stop"}, *decision["effects"]]
                 return decision
             if state.mode in {"personal_story_generating", "personal_story_validating"} and intent in {"generated","validated","validation_failed"}:
                 return self._decision(state, [], "personal_story_result_untrusted")

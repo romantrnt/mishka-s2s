@@ -1744,9 +1744,12 @@ function interactionGuide(state, media) {
   if (['game_menu', 'fixed_story_menu', 'personal_story_theme', 'schedule_weather'].includes(node) && page?.scene === node) {
     const choices = (page.items || []).map(item => `${item.slot} — ${item.title}${(page.buttons || []).includes(item.slot) ? "" : " (подними трубку)"}`);
     if ((page.buttons || []).includes(5) && !(page.items || []).some(item => item.slot === 5)) choices.push('5 — помощь');
-    if ((page.buttons || []).includes(6)) choices.push('6 — следующие варианты');
+    const storyPage = node === 'personal_story_theme';
+    const readyStoryPage = storyPage && page.page === 1;
+    if ((page.buttons || []).includes(6)) choices.push(storyPage
+      ? `6 — ${readyStoryPage ? 'Придумать новую' : 'Готовые истории'}` : '6 — следующие варианты');
     if ((page.buttons || []).includes(7)) choices.push('7 — назад');
-    return [{game_menu: 'Игры', fixed_story_menu: 'Сказки', personal_story_theme: 'Новая сказка', schedule_weather: 'Мой день и погода'}[node], choices.join('; ') + '.'];
+    return [{game_menu: 'Игры', fixed_story_menu: 'Сказки', personal_story_theme: readyStoryPage ? 'Готовые истории' : 'Новая сказка', schedule_weather: 'Мой день и погода'}[node], choices.join('; ') + '.'];
   }
   if (node === 'game_active') {
     const game = state.canonical_state || {};
@@ -1858,7 +1861,7 @@ function updateGuide(state, contract = validateButtonContract(state.button_contr
     fixed_story_menu: ['Сказки', 'Варианты загружаются из текущего меню.'],
     fixed_story_playing: ['2 · Сказка', 'Идёт утверждённая запись. 6 — пауза; 7 — остановить сказку.'],
     support_intake: ['4 · Расскажи Мишке', 'Расскажите, спросите или сообщите, что случилось.'],
-    personal_story_theme: ['3 · Новые сказки', 'Выберите одну из пяти историй.'],
+    personal_story_theme: ['3 · Истории', 'Выберите тему новой сказки или готовую историю.'],
     wellbeing_check: ['5 · Помощь', '1 — нет, 7 — да.'],
     bear_dialogue: ['6 · Ограниченный разговор', 'Короткий разговор по безопасным темам.'],
     schedule_weather: ['7 · Мой день и погода', 'Варианты загружаются из текущего меню.'],

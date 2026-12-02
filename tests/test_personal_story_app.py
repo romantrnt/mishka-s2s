@@ -9,7 +9,9 @@ from test_personal_story_service import engine
 
 async def start_app():
     app,*_=build_application(settings=Settings(profile='mock',runtime_mode='clinical'))
+    normalizer=app.bounded_s2s.normalizer
     app.bounded_s2s=engine()
+    app.bounded_s2s.normalizer=normalizer
     # These tests isolate authored-story playback/ownership. The real menu
     # narrator is independently exercised in test_scene_menu_runtime.
     app._owned_menu_voice_capable=lambda:False
@@ -24,6 +26,9 @@ async def enter(app):
     result=await send(app,'ButtonPressed',{'button_id':3})
     assert app.canonical_runtime.sessions['story-test'].mode=='personal_story_theme',result
     await send(app,'ButtonReleased',{'button_id':3})
+    await send(app,'ButtonPressed',{'button_id':6})
+    await send(app,'ButtonReleased',{'button_id':6})
+    assert app.canonical_runtime.sessions['story-test'].scene_menu_descriptor['page'] == 1
     assert len(app.canonical_runtime.sessions['story-test'].scene_menu_descriptor['items']) == 5
 
 @pytest.mark.asyncio
@@ -201,29 +206,48 @@ async def test_failed_pcm_port_has_honest_fallback_and_discards_private_owner():
     finally:await app.shutdown_identity()
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('beyond_end,expected',[(0,'root_menu'),(1,'fixed_story_menu')])
-async def test_resume_at_full_native_checkpoint_finishes_not_empty_pcm(beyond_end,expected):
+@pytest.mark.parametrize('beyond_end',[0,1])
+async def test_resume_at_full_native_checkpoint_finishes_not_empty_pcm(beyond_end):
     app=await start_app()
     try:
         await enter(app);await send(app,'ButtonPressed',{'button_id':1})
-        owner=app._personal_stories['story-test'];plays=[]
-        offset = int(1000 * len(owner.audio.samples) / owner.audio.sample_rate) + beyond_end
+        owner=app._personal_stories['story-test'];plays=[];audio=owner.audio
+        duration = int(1000 * len(audio.samples) / audio.sample_rate)
+        offset = duration + beyond_end
+        play=app.audio.play_pcm_owned
+        def capture_personal(handle,pcm):
+            if handle.response_id==STORY_ID:plays.append(pcm)
+            return play(handle,pcm)
+        app.audio.play_pcm_owned=capture_personal
         async def pause():return {'story_id':STORY_ID,'offset_ms':offset}
         app.audio.pause=pause
-        await send(app,'ButtonPressed',{'button_id':6})
+        paused=await send(app,'ButtonPressed',{'button_id':6})
+        state=app.canonical_runtime.sessions['story-test']
+        if beyond_end:
+            # Native positions outside accepted PCM fail at pause admission.
+            assert paused['reason']=='story_announcement_audio_failed'
+            assert state.mode=='story_paused' and not state.story_checkpoint_confirmed
+            assert owner.checkpoint_ms is None and owner.audio is audio and not owner.closed
+            assert 'button_6' not in state.expected_inputs and 'button_7' in state.expected_inputs
+            await send(app,'ButtonReleased',{'button_id':6})
+            assert (await send(app,'ButtonPressed',{'button_id':6}))['reason']=='story_checkpoint_pending'
+            assert not plays
+            await send(app,'ButtonPressed',{'button_id':7})
+            assert state.mode=='root_menu' and not app._personal_stories
+            assert owner.closed and owner.audio is None
+            return
+        assert state.story_checkpoint_confirmed and owner.checkpoint_ms==duration
+        assert state.dialogue_memory.story_checkpoint=={'story_id':STORY_ID,'offset_ms':duration}
         async def complete(phrase):
             lease=app._active_audio['story-test']
             return await send(app,'AudioCompleted',{'response_id':phrase,'token':lease['token'],'generation':lease['generation'],
                             'playback_id':lease['playback_id'],'playback_lease':lease['playback_lease']})
         await complete('PHRASE_062');await send(app,'ButtonReleased',{'button_id':6})
         await send(app,'ButtonPressed',{'button_id':6})
-        app.audio.play_pcm_owned=lambda *args:plays.append(args)
         result=await complete('PHRASE_064')
-        assert app.canonical_runtime.sessions['story-test'].mode==expected,result
+        assert state.mode=='root_menu',result
         assert not plays and not app._personal_stories
-        if beyond_end == 0:
-            assert result['reason']=='personal_story_finished'
-            assert not any(c.get('response_id')=='PHRASE_080' for c in app.audio.commands)
-        else:assert result['reason']=='personal_story_unavailable'
+        assert result['reason']=='personal_story_finished'
+        assert not any(c.get('response_id')=='PHRASE_080' for c in app.audio.commands)
         assert owner.closed and owner.audio is None
     finally:await app.shutdown_identity()
