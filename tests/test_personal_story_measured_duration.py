@@ -1,0 +1,165 @@
+"""An actual voice measurement can repair a complete generated plot before playback."""
+import asyncio
+import json
+
+import pytest
+
+from app.foundation.personal_story import PersonalStoryService
+from app.foundation.s2s import AudioChunk
+from test_personal_story_service import PLOT_SENTENCES, engine
+
+
+def measured_engine():
+    e = engine()
+    plots = [{key: ' '.join(part[:count]) for key, part in zip(
+        ('setting', 'problem', 'attempt', 'resolution'), PLOT_SENTENCES)} for count in (7, 5)]
+    checked = []
+
+    async def generate(messages, request_id, cancelled):
+        e.llm.calls.append(messages)
+        yield json.dumps({'title': 'Цветок', 'plot': plots[min(len(e.llm.calls) - 1, 1)],
+            'age_band': '3-5', 'estimated_duration_sec': 80, 'safety_tags': ['safe'],
+            'ending_state': 'safe_resolved'}, ensure_ascii=False)
+
+    async def synthesize(text, token, cancelled):
+        e.tts.calls.append(text)
+        return AudioChunk((.01,) * (len(text) * 100), 1000, token)
+
+    validate = e.response_validator.validate_story
+
+    async def observe(text):
+        checked.append(text)
+        return await validate(text)
+
+    e.llm.stream_story = generate
+    e.tts.synthesize = synthesize
+    e.response_validator.validate_story = observe
+    return e, plots, checked
+
+
+@pytest.mark.asyncio
+async def test_measured_slow_voice_requests_one_complete_plot_repair_and_keeps_real_pcm_bounds():
+    e, plots, checked = measured_engine()
+    audio = await PersonalStoryService(e).render('лес', '3-5', (), 1, lambda: True)
+    assert audio is not None, 'a measured overlong first draft should get one bounded coherent rewrite'
+    assert 60000 <= audio.duration_ms <= 100000
+    assert len(e.llm.calls) == 2
+    feedback = json.loads(e.llm.calls[1][-1]['content'])
+    assert feedback['measured_projected_duration_sec'] > 100
+    assert feedback['desired_volume'][0] >= 840
+    assert feedback['desired_volume'][1] < len(' '.join(plots[0].values()))
+    assert set(feedback['draft']['plot']) == {'setting', 'problem', 'attempt', 'resolution'}
+    assert checked == ['Цветок. ' + ' '.join(plot.values()) for plot in plots]
+    assert ' '.join(e.tts.calls[1:]) == ' '.join(plots[1].values())
+    assert len(audio.samples) == sum(len(text) * 100 for text in e.tts.calls[1:])
+
+
+@pytest.mark.asyncio
+async def test_measured_voice_that_fits_does_not_redraft_or_drop_content():
+    e, plots, checked = measured_engine()
+    plots[0] = plots[1]
+    audio = await PersonalStoryService(e).render('лес', '3-5', (), 1, lambda: True)
+    assert audio and 60000 <= audio.duration_ms <= 100000
+    assert len(e.llm.calls) == 1 and len(checked) == 1
+    assert ' '.join(e.tts.calls) == ' '.join(plots[0].values())
+    assert len(audio.samples) == sum(len(text) * 100 for text in e.tts.calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('first_needs_structure_repair', [False, True])
+async def test_second_overlong_draft_cannot_request_a_third_generation(first_needs_structure_repair):
+    e, plots, checked = measured_engine()
+    plots[1] = dict(plots[0])
+    if first_needs_structure_repair:
+        plots[0]['setting'] = ' '.join(['Зайчик'] * 19) + '. ' + plots[0]['setting']
+    assert await PersonalStoryService(e).render('лес', '3-5', (), 1, lambda: True) is None
+    assert len(e.llm.calls) == 2
+    assert len(checked) == (1 if first_needs_structure_repair else 2)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_owner_after_probe_cannot_request_a_rewrite():
+    e, _, checked = measured_engine()
+    live = [True]
+    convert = e.voice.convert_private
+
+    async def cancel_after_probe(audio, cancelled):
+        result = await convert(audio, cancelled)
+        live[0] = False
+        return result
+
+    e.voice.convert_private = cancel_after_probe
+    assert await PersonalStoryService(e).render('лес', '3-5', (), 1, lambda: live[0]) is None
+    assert len(e.llm.calls) == len(checked) == len(e.tts.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_rewritten_full_plot_must_pass_semantic_safety_before_more_tts():
+    from app.foundation.validation import ValidationDecision
+    e, _, _ = measured_engine()
+    validate = e.response_validator.validate_story
+    calls = []
+
+    async def block_second(text):
+        calls.append(text)
+        return (await validate(text) if len(calls) == 1
+                else ValidationDecision('block', False, 'synthetic_block', .99, 'test'))
+
+    e.response_validator.validate_story = block_second
+    assert await PersonalStoryService(e).render('лес', '3-5', (), 1, lambda: True) is None
+    assert len(e.llm.calls) == len(calls) == 2 and len(e.tts.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('cancel', [False, True])
+async def test_actual_app_redraft_retains_owner_deadline_and_never_plays_probe(cancel):
+    from test_contextual_story_generation import _make_verified_app
+    from app.foundation.personal_story import STORY_ID
+    app, send, _, _, _ = await _make_verified_app()
+    e, _, _ = measured_engine()
+    entered, release = asyncio.Event(), asyncio.Event()
+    pending = None
+
+    async def generate(messages, request_id, cancelled, *, age_band=None):
+        if e.llm.calls:
+            entered.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                await release.wait()
+        if not cancelled():
+            async for part in e.llm.stream_story(messages, request_id, cancelled):
+                yield part
+
+    app.bounded_s2s.llm.stream_story_for_age = generate
+    app.bounded_s2s.tts.synthesize = e.tts.synthesize
+    try:
+        await send('HandsetLifted')
+        await send('ButtonPressed', {'button_id': 3})
+        await send('ButtonReleased', {'button_id': 3})
+        pending = asyncio.create_task(send('ButtonPressed', {'button_id': 1}))
+        await asyncio.wait_for(entered.wait(), 2)
+        owner = app._personal_stories['story-ctx']
+        deadline = owner.deadline
+        assert owner.audio is None and len(e.tts.calls) == 1
+        assert not any(c.get('response_id') == STORY_ID for c in app.audio.commands)
+        if cancel:
+            await send('HandsetPlaced')
+        release.set()
+        result = await asyncio.wait_for(pending, 2)
+        assert owner.deadline == deadline
+        if cancel:
+            assert result['reason'] == 'stale_session_generation'
+            assert owner.closed and owner.audio is None and len(e.llm.calls) == 1
+            assert not app._personal_stories
+            assert not any(c.get('response_id') == STORY_ID for c in app.audio.commands)
+        else:
+            assert result['reason'] == 'personal_story_ready' and len(e.llm.calls) == 2
+            assert app._personal_stories['story-ctx'] is owner
+            assert 60000 <= owner.audio.duration_ms <= 100000
+            assert sum(c.get('response_id') == STORY_ID for c in app.audio.commands) == 1
+    finally:
+        release.set()
+        if pending:
+            await asyncio.wait_for(asyncio.gather(pending, return_exceptions=True), 2)
+        await app.shutdown_identity()

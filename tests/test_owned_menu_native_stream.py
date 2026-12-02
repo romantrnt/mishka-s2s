@@ -391,12 +391,16 @@ async def test_two_cancel_resistant_jobs_keep_admission_closed_until_actual_fini
 async def test_fresh_actual_max_profile_revokes_stream_before_late_native_pcm(tmp_path):
     from test_panel_session_actions import PanelStand
     from test_card_doctors_profile import doctor_card
-    h, native, cache, sink = setup(PanelStand(tmp_path, identity=True))
-    native.resist = True
+    h=PanelStand(tmp_path, identity=True)
+    native=sink=None
     try:
         await h.ready()
         await h.control('start')
-        await h.control('enable_audio', {**h.scope(), 'state_version': h.state.state_version})
+        # Audio join requires a real hook edge; the screen cannot lift the handset.
+        await h.simulator.action({'action':'handset','state':'up'})
+        while h.state.active_audio_id:await h.done()
+        h,native,cache,sink=setup(h)
+        native.resist=True
         await request_menu(h)
         await asyncio.wait_for(sink.first.wait(), 1.)
         old_state = h.state
@@ -419,4 +423,5 @@ async def test_fresh_actual_max_profile_revokes_stream_before_late_native_pcm(tm
         assert h.app._active_audio.get('stand', {}).get('playback_id') != sink.frames[0][0].playback_id
         assert not h.app._owned_text_jobs
     finally:
-        await close(h, native, sink)
+        if native is None:await h.close()
+        else:await close(h, native, sink)

@@ -135,16 +135,28 @@ async def test_registration_after_sync_port_call_is_supported():
     finally: await stand.aclose()
 
 @pytest.mark.asyncio
-async def test_private_listen_capture_waits_for_active_prompt_to_finish():
+async def test_duplex_private_capture_keeps_prompt_phase_owner_until_listening_changes():
     from types import SimpleNamespace
     stand=await setup()
     try:
         record=SimpleNamespace(handset_up=True,current_node='personal_welcome_listen')
         original=stand.application.sessions.get
         stand.application.sessions.get=lambda sid:record
-        assert not stand._headless_audio_accepting()
+        state=stand.application.canonical_runtime.sessions[HANDLE.session_id]
+        state.mode='personal_welcome_listen'
+        stand.native_echo=SimpleNamespace(ready=True)
+        stand._headless_audio_queue=asyncio.Queue()
+        owner=stand._headless_frame_owner()
+        assert stand._headless_audio_accepting() and owner[1]()
         stand.application._active_audio.clear()
+        state.active_audio_id=state.playback_lease=None
+        state.state_version+=1
         assert stand._headless_audio_accepting()
+        assert not owner[1]() and owner[1].lifecycle_current()
+        stand._enqueue_headless_audio_frame((.1,.2),owner)
+        assert stand._headless_audio_queue.empty()
+        stand._enqueue_headless_audio_frame((.1,.2),stand._headless_frame_owner())
+        assert stand._headless_audio_queue.qsize()==1
         stand.application.sessions.get=original
     finally: await stand.aclose()
 
@@ -237,7 +249,7 @@ async def test_delayed_frame_cannot_cross_private_listening_phase(phase):
         await stand.aclose()
 
 @pytest.mark.asyncio
-async def test_private_listener_failed_audio_keeps_capture_stopped():
+async def test_failed_private_prompt_revokes_old_frames_but_preserves_fresh_duplex_capture():
     from types import SimpleNamespace
     stand=await setup()
     original=stand.application.sessions.get
@@ -246,14 +258,19 @@ async def test_private_listener_failed_audio_keeps_capture_stopped():
         stand.application.sessions.get=lambda sid:record
         stand.application._active_audio.clear()
         stand._headless_audio_queue=asyncio.Queue()
+        state=stand.application.canonical_runtime.sessions[HANDLE.session_id]
+        state.mode='personal_welcome_listen'
+        stand.native_echo=SimpleNamespace(ready=True)
         owner=stand._headless_frame_owner()
         assert stand._headless_audio_accepting()
-        state=stand.application.canonical_runtime.sessions[HANDLE.session_id]
         state.audio_status='failed'
-        assert not stand._headless_audio_accepting()
+        state.state_version+=1  # The accepted AudioFailed transition replaces its listening phase.
+        assert stand._headless_audio_accepting()
+        assert not owner[1]() and owner[1].lifecycle_current()
         stand._enqueue_headless_audio_frame((.1,.2),owner)
-        stand._enqueue_headless_audio_frame((.1,.2),stand._headless_frame_owner())
         assert stand._headless_audio_queue.empty()
+        stand._enqueue_headless_audio_frame((.1,.2),stand._headless_frame_owner())
+        assert stand._headless_audio_queue.qsize()==1
         record.current_node='bear_dialogue'
         assert stand._headless_audio_accepting()
     finally:
