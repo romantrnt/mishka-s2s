@@ -229,7 +229,6 @@ async def test_finished_file_replaces_only_proven_revoked_active_capture(tmp_pat
         elif previous_owner=='revoked':
             h.stand._headless_output_finished(object())
             assert not private_owner() and private_owner.lifecycle_current()
-        caplog.set_level('INFO',logger='mishka.stand')
         result=await h.stand.inject_pcm((.25,)*4097,16000,sid)
         if previous_owner!='revoked':
             assert result['reason']=='audio_capture_busy'

@@ -3305,7 +3305,7 @@ class HardwareIntegrationStand:
                     ingress = (pipeline.ingress.setdefault(sid, AudioIngressPipeline(pipeline.vad, pipeline.config))
                                if isinstance(pipeline, LocalS2SPipeline) else None)
                     if sid in leases:
-                        logger.info('finished_upload_busy cause=other_finished_upload')
+                        logger.warning('finished_upload_busy cause=other_finished_upload')
                         return {'reason': 'audio_capture_busy', 'outputs': [], 'pending': False}
                     if ingress is not None and ingress.active:
                         previous_owner = getattr(ingress, '_canonical_private_owner', None)
@@ -3314,7 +3314,7 @@ class HardwareIntegrationStand:
                         except Exception:
                             revoked = False
                         if not revoked:
-                            logger.info('finished_upload_busy cause=active_capture confirmed=%s span_ms=%d owner_present=%s',
+                            logger.warning('finished_upload_busy cause=active_capture confirmed=%s span_ms=%d owner_present=%s',
                                 ingress._speech_confirmed, int(ingress.buffer.duration_ms), callable(previous_owner))
                             return {'reason': 'audio_capture_busy', 'outputs': [], 'pending': False}
                     if ingress is not None:
