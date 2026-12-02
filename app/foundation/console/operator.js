@@ -46,6 +46,101 @@
   const label = (map, key, fallback='Неизвестно') => Object.hasOwn(map, key) ? map[key] : fallback;
   const clock = value => new Date(value * 1000).toLocaleTimeString('ru-RU', {hour:'2-digit',minute:'2-digit',second:'2-digit'});
   let cursor=0,stream='',items=[],timer=null,controller=null,stopped=false;
+  let journalSignature='',journalVisit='',journalEventsSignature='';
+  const journalKinds=new Set(['input','decision','output','playback','game','lifecycle','error']);
+  const outputStates={planned:'Запланировано',queued:'В очереди',dispatch_started:'Начата передача на воспроизведение',started:'Началось',completed:'Завершилось',cancelled:'Отменено',failed:'Ошибка'};
+  const playbackStates={queued:'Воспроизведение в очереди',dispatch_started:'Начата передача звука на воспроизведение',started:'Воспроизведение началось',completed:'Воспроизведение завершилось',cancelled:'Воспроизведение отменено',failed:'Ошибка воспроизведения'};
+  const gamePhases={started:'Игра началась',question:'Вопрос игры',answer:'Ответ в игре',result:'Результат игры',hint:'Подсказка игры',round:'Раунд игры',completed:'Игра завершилась',cancelled:'Игра отменена'};
+  const gameResults={correct:'Верно',incorrect:'Неверно',accepted:'Ответ принят',rejected:'Ответ не принят',unknown:'Результат неизвестен',skipped:'Пропущено'};
+  const journalSources={voice:'Микрофон',text:'Текстовый ввод',button:'Кнопка',handset:'Трубка',recorded:'Готовая запись',generated:'Сгенерированный ответ',authored:'Авторская сказка',dialogue:'Разговор'};
+  const journalErrors={stt_failure:'Не удалось распознать речь',stt_busy:'Распознавание речи занято',vad_failure:'Не удалось обработать речевой фрагмент',audio_too_long:'Речевой фрагмент слишком длинный',audio_failed:'Ошибка воспроизведения',response_audio_failed:'Не удалось озвучить ответ',provider_or_validation_failure:'Ответ не подготовлен или не прошёл проверку'};
+  const journalStages={vad:'Выделение речи',stt:'Распознавание речи',playback:'Воспроизведение звука',audio_pipeline:'Подготовка звука',dialogue_response:'Подготовка ответа Мишки',storage:'Локальная запись журнала'};
+  const journalReactions={retry_input:'Ожидается повторный ввод',canonical_recovery:'Восстановление по правилам текущего сценария',safe_fallback:'Безопасный резервный ответ'};
+  const setText=(id,value)=>{if($(id).textContent!==value) $(id).textContent=value;};
+
+  function clearJournal() {
+    $('operator-journal-feed').replaceChildren();$('operator-journal-content').hidden=true;
+    $('operator-journal-latest').hidden=true;setText('operator-journal-count','');
+    journalSignature='';journalVisit='';journalEventsSignature='';
+  }
+  function journalRow(item) {
+    const li=document.createElement('li'),time=document.createElement('time'),body=document.createElement('div');
+    const stamp=new Date(item.at);time.textContent=stamp.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',second:'2-digit'});time.dateTime=stamp.toISOString();
+    const title=document.createElement('div');title.className='operator-row-title';
+    const fields=document.createElement('dl');fields.className='operator-journal-fields';
+    const field=(name,value)=>{if(value===undefined||value===null||value==='') return;const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=name;dd.textContent=String(value);fields.append(dt,dd);};
+    if(item.kind==='input') {
+      title.textContent=item.source==='voice'?(item.recognized===false?'Речь не разобрана':'Распознано ASR · возможны ошибки'):label(journalSources,item.source,'Ввод пользователя');
+      field(item.source==='voice'?'Текст ASR (не подтверждён)':'Текст ввода',item.text);
+      if(item.source==='button') {field('Кнопка',item.button_id);field('Действие',label({pressed:'Нажата',released:'Отпущена',hold:'Удержание'},item.edge));}
+      if(item.source==='handset') field('Положение',label(statuses,item.handset));
+      if(Number.isFinite(item.confidence)) field('Оценка ASR',item.confidence);
+    } else if(item.kind==='decision') {
+      title.textContent=item.accepted===true?'Действие принято':item.accepted===false?'Действие не принято':'Решение системы';
+      field('Действие',item.action);field('Причина',item.reason);field('Код',item.code);
+      if(item.from_mode||item.to_mode) field('Переход',`${label(modes,item.from_mode,item.from_mode||'Неизвестно')} → ${label(modes,item.to_mode,item.to_mode||'Неизвестно')}`);
+    } else if(item.kind==='output') {
+      title.textContent='Ответ Мишки';field('Этап',item.state?label(outputStates,item.state):undefined);
+      field('Источник',label(journalSources,item.source));field('Текст ответа',item.text);field('Ответ',item.response_id);
+    } else if(item.kind==='playback') {
+      title.textContent=label(playbackStates,item.state,'Событие воспроизведения');field('Ответ',item.response_id);
+      if(Number.isFinite(item.duration_ms)) field('Длительность, мс',item.duration_ms);
+    } else if(item.kind==='game') {
+      title.textContent=label(gamePhases,item.phase,'Событие игры');field('Игра',item.game_name||item.game_id);field('Раунд',item.round);
+      field('Вопрос',item.question);field('Ответ',item.answer);field('Подсказка',item.hint);field('Событие',item.text);
+      if(item.result) field('Результат',label(gameResults,item.result));
+    } else if(item.kind==='lifecycle') {
+      title.textContent=label({started:'Сеанс начат',ended:'Сеанс завершён',reset:'Сеанс сброшен'},item.state,'Событие сеанса');
+    } else {
+      title.textContent=label(journalErrors,item.code,'Ошибка: причина не уточнена');li.dataset.level='error';
+      field('Этап',label(journalStages,item.stage,'Этап не определён'));field('Реакция системы',label(journalReactions,item.reaction,'Реакция не уточнена'));field('Код',item.code);
+      if(item.stage&&!Object.hasOwn(journalStages,item.stage)) field('Технический этап',item.stage);
+      if(item.reaction&&!Object.hasOwn(journalReactions,item.reaction)) field('Техническая реакция',item.reaction);
+    }
+    body.append(title);
+    if(typeof item.label==='string'&&item.label&&item.label!==title.textContent) {const detail=document.createElement('div');detail.className='operator-row-detail';detail.textContent=item.label;body.append(detail);}
+    body.append(fields);li.append(time,body);return li;
+  }
+  function journalAtBottom() {
+    const feed=$('operator-journal-feed');return feed.scrollHeight-feed.clientHeight-feed.scrollTop<=24;
+  }
+  function journalLatest() {
+    $('operator-journal-latest').hidden=journalAtBottom()||!$('operator-journal-feed').children.length;
+  }
+  function renderJournal(data) {
+    if(!data||!['off','session','file'].includes(data.mode)) throw new Error('invalid_journal');
+    if(data.mode==='off') {clearJournal();$('operator-journal-error').hidden=true;setText('operator-journal-error','');setText('operator-journal-status','Журнал выключен');return;}
+    if(!Array.isArray(data.events)||data.events.length>2048||data.events.some(item=>!item||!Number.isSafeInteger(item.sequence)||item.sequence<1||!journalKinds.has(item.kind)||typeof item.at!=='string'||!Number.isFinite(new Date(item.at).getTime()))) throw new Error('invalid_journal');
+    if(new Set(data.events.map(item=>item.sequence)).size!==data.events.length) throw new Error('invalid_journal');
+    const ordered=data.events.slice().sort((a,b)=>a.sequence-b.sequence);
+    const nextVisit=typeof data.visit_id==='string'?data.visit_id:(ordered[0]?.at||'');
+    const signature=JSON.stringify([data.mode,nextVisit,ordered,data.error,data.unsaved]);
+    if(signature===journalSignature) return;
+    const feed=$('operator-journal-feed'),follow=journalAtBottom()||nextVisit!==journalVisit,priorScroll=feed.scrollTop;
+    const priorCount=feed.children.length;
+    if(nextVisit===journalVisit&&ordered.length>=priorCount&&JSON.stringify(ordered.slice(0,priorCount))===journalEventsSignature) feed.append(...ordered.slice(priorCount).map(journalRow));
+    else feed.replaceChildren(...ordered.map(journalRow));
+    journalSignature=signature;journalVisit=nextVisit;journalEventsSignature=JSON.stringify(ordered);
+    $('operator-journal-content').hidden=false;$('operator-journal-empty').hidden=ordered.length>0;
+    setText('operator-journal-count',`Событий: ${ordered.length}`);
+    const unsaved=data.unsaved===true||data.error?.code==='file_unavailable';
+    setText('operator-journal-status',data.mode==='session'?'Текущий сеанс · хранится только в памяти':unsaved?'Не все события записаны в файл · показаны данные из памяти':'Локальная запись включена');
+    const message=data.error&&typeof data.error.message==='string'?data.error.message:'';
+    $('operator-journal-error').hidden=!message&&!unsaved;
+    setText('operator-journal-error',message||(unsaved?'Запись в локальный файл не подтверждена. События показаны из памяти.':''));
+    feed.scrollTop=follow?feed.scrollHeight:priorScroll;journalLatest();
+  }
+  async function refreshJournal(signal) {
+    try {
+      const response=await fetch('/stand/operator/session-journal',{cache:'no-store',credentials:'same-origin',signal});
+      if(!response.ok) throw new Error(response.status===401?'auth':response.status===503?'access_unconfigured':'connection');
+      const data=await response.json();if(stopped||document.hidden) return;renderJournal(data);
+    } catch(error) {
+      if(stopped||document.hidden) return;
+      clearJournal();setText('operator-journal-status','Журнал недоступен');$('operator-journal-error').hidden=false;
+      setText('operator-journal-error',error.message==='auth'?'Нет доступа к журналу. Войдите в панель телефона и обновите страницу.':error.message==='access_unconfigured'?'Доступ к журналу не настроен на сервере. Проверьте настройку доступа к стенду.':error.message==='invalid_journal'?'Не удалось прочитать формат журнала. Обновите страницу.':'Не удалось обновить журнал. Повторяем подключение; предыдущие записи скрыты.');
+    }
+  }
 
   function describe(item) {
     const d=item.data || {};
@@ -104,6 +199,7 @@
     clearTimeout(timer);
     if(stopped||controller||document.hidden) return;
     controller=new AbortController();const timeout=setTimeout(()=>controller?.abort(),5000);
+    const journalRequest=refreshJournal(controller.signal);
     try {
       const params=new URLSearchParams({after:String(cursor),stream});
       const response=await fetch(`/stand/operator?${params}`,{cache:'no-store',credentials:'same-origin',signal:controller.signal});
@@ -114,12 +210,14 @@
       $('operator-connection').textContent='Нет свежих данных';$('operator-connection').classList.add('offline');
       $('operator-alert').dataset.stale='true';$('operator-error').hidden=false;
       $('operator-error').textContent=error.message==='auth'?'Нет доступа. Откройте панель телефона и войдите, затем обновите эту страницу.':'Не удалось обновить состояние. Показаны последние полученные данные; актуальность сигналов не подтверждена. Повторяем подключение.';
-    } finally {clearTimeout(timeout);controller=null;if(!stopped&&!document.hidden) timer=setTimeout(refresh,1000);}
+    } finally {await journalRequest;clearTimeout(timeout);controller=null;if(!stopped&&!document.hidden) timer=setTimeout(refresh,1000);}
   }
   $('operator-refresh').addEventListener('click',refresh);
   $('operator-filter').addEventListener('change',renderItems);
+  $('operator-journal-feed').addEventListener('scroll',journalLatest);
+  $('operator-journal-latest').addEventListener('click',()=>{const feed=$('operator-journal-feed');feed.scrollTop=feed.scrollHeight;feed.focus();journalLatest();});
   document.addEventListener('visibilitychange',()=>{if(document.hidden){clearTimeout(timer);controller?.abort();}else refresh();});
-  window.addEventListener('pagehide',()=>{stopped=true;clearTimeout(timer);controller?.abort();});
+  window.addEventListener('pagehide',()=>{stopped=true;clearTimeout(timer);controller?.abort();clearJournal();});
   window.addEventListener('pageshow',()=>{stopped=false;refresh();});
   refresh();
 })();

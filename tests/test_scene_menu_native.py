@@ -104,6 +104,9 @@ async def test_menu_native_owner_at_physical_boundary(monkeypatch, response, mod
 @pytest.mark.parametrize("old_phase", ["narrating", "repeat_prompt", "repeat_listen"])
 async def test_menu_capture_phase_and_delayed_frame_ownership(response, mode, old_phase):
     stand = await setup()
+    # This phase policy belongs to physical capture without native echo protection.
+    stand.hardware_mode = "physical"
+    stand.native_echo = None
     original_get = stand.application.sessions.get
     state = stand.application.canonical_runtime.sessions[HANDLE.session_id]
     record = SimpleNamespace(handset_up=True, current_node=mode)
@@ -131,6 +134,40 @@ async def test_menu_capture_phase_and_delayed_frame_ownership(response, mode, ol
         stand._headless_audio_queue.get_nowait()
         stand.application._session_epochs[HANDLE.session_id] = 1
         stand._enqueue_headless_audio_frame((.1, .2), current_owner)
+        assert stand._headless_audio_queue.empty()
+    finally:
+        stand.application.sessions.get = original_get
+        await stand.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response,mode", MENUS)
+async def test_native_duplex_menu_capture_keeps_current_frames_and_rejects_old_phase(response, mode):
+    stand = await setup()
+    stand.hardware_mode = "physical"
+    stand.native_echo = SimpleNamespace(ready=True)
+    original_get = stand.application.sessions.get
+    state = stand.application.canonical_runtime.sessions[HANDLE.session_id]
+    record = SimpleNamespace(handset_up=True, current_node=mode)
+    stand.application.sessions.get = lambda sid: record
+    stand._headless_audio_queue = asyncio.Queue()
+    state.mode = mode
+    stand.application._active_audio.clear()
+    previous_owner = None
+    try:
+        for phase in ("narrating", "repeat_prompt", "repeat_listen"):
+            state.scene_menu_phase = phase
+            state.state_version += 1
+            assert stand._headless_audio_accepting()
+            if previous_owner is not None:
+                stand._enqueue_headless_audio_frame((.1, .2), previous_owner)
+                assert stand._headless_audio_queue.empty()
+            owner = stand._headless_frame_owner()
+            stand._enqueue_headless_audio_frame((.1, .2), owner)
+            assert stand._headless_audio_queue.get_nowait()[:2] == ((.1, .2), HANDLE.session_id)
+            previous_owner = owner
+        stand.application._session_epochs[HANDLE.session_id] = 1
+        stand._enqueue_headless_audio_frame((.1, .2), owner)
         assert stand._headless_audio_queue.empty()
     finally:
         stand.application.sessions.get = original_get

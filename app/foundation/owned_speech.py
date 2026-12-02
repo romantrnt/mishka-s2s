@@ -234,7 +234,7 @@ class OwnedSpeechMixin:
                 abort()
                 return False
             if status['cached'] is not None:
-                self._play_typed_audio(session_id, status['cached'], effect, token)
+                self._play_typed_audio(session_id, status['cached'], effect, token, journal_text=text)
                 return True
             if queue.empty():
                 abort()
@@ -246,6 +246,9 @@ class OwnedSpeechMixin:
                 playback_lease=effect['playback_lease'], response_id=effect['content_id'], token=token)
             self._register_audio_lease(session_id, handle.response_id, token, handle.playback_id,
                                        handle.playback_lease, duration_ms=0)
+            journal = getattr(self, '_journal_audio_plan', None)
+            if callable(journal):
+                journal(session_id, handle.response_id, text, 'generated')
             effect.update(playback_id=handle.playback_id, generation=handle.generation, session_id=session_id)
             self.audio.play_pcm_stream_owned(handle, Stream())
             return True
@@ -455,7 +458,7 @@ class OwnedSpeechMixin:
         except Exception:
             return None
 
-    def _play_typed_audio(self, session_id, audio, effect, token):
+    def _play_typed_audio(self, session_id, audio, effect, token, *, journal_text=None):
         response_id = effect['content_id']
         if response_id not in TYPED_AUDIO_IDS | MENU_AUDIO_IDS:
             raise ValueError('typed_audio_invalid_owner')
@@ -466,6 +469,11 @@ class OwnedSpeechMixin:
             playback_lease=effect['playback_lease'],response_id=response_id,token=token)
         self._register_audio_lease(session_id,response_id,token,handle.playback_id,
             handle.playback_lease,duration_ms=int(1000*len(audio.samples)/audio.sample_rate))
+        journal = getattr(self, '_journal_audio_plan', None)
+        if callable(journal):
+            private = (response_id == 'TYPED_CARD_DOCTORS'
+                       or (response_id == 'TYPED_SCHEDULE' and not effect.get('_schedule_public')))
+            journal(session_id, response_id, journal_text, 'generated', private=private)
         if response_id == 'TYPED_SCHEDULE':
             self._active_audio[session_id]['_schedule_public'] = effect.get('_schedule_public') is True
         if response_id == CATALOGUE_CLARIFY:

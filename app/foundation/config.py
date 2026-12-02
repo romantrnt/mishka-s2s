@@ -162,6 +162,8 @@ class Settings:
     hid_policy: str = "space_lifecycle"
     lighting_policy: str = "canonical_effects"
     lighting_digit_mode: str = "legacy"
+    session_journal_mode: str = "off"
+    # Deprecated and ignored: SESSION_JOURNAL_MODE alone controls collection.
     dialogue_journal_enabled: bool = False
     dialogue_journal_dir: str = "runtime/private/session-journal"
     webpanel_enabled: bool = True
@@ -355,8 +357,8 @@ class Settings:
             raise SettingsError("MISHKA_LIGHTING_POLICY is unsupported")
         if type(self.lighting_digit_mode) is not str or self.lighting_digit_mode not in {"legacy", "fill_color"}:
             raise SettingsError("LIGHTING_DIGIT_MODE must be legacy or fill_color")
-        if type(self.dialogue_journal_enabled) is not bool:
-            raise SettingsError("DIALOGUE_JOURNAL_ENABLED must be a boolean")
+        if type(self.session_journal_mode) is not str or self.session_journal_mode not in {"off", "session", "file"}:
+            raise SettingsError("SESSION_JOURNAL_MODE must be off, session or file")
         if not isinstance(self.dialogue_journal_dir, str) or not self.dialogue_journal_dir.strip():
             raise SettingsError("DIALOGUE_JOURNAL_DIR must not be empty")
         if self.diagnostics_level not in {"quiet", "standard", "verbose"}:
@@ -576,7 +578,7 @@ class Settings:
         object.__setattr__(settings, "lighting_baudrate", _int("MISHKA_LIGHTING_BAUDRATE", 115200))
         object.__setattr__(settings, "lighting_timeout_s", _float("MISHKA_LIGHTING_TIMEOUT_S", 1.0))
         object.__setattr__(settings, "lighting_digit_mode", _text("LIGHTING_DIGIT_MODE", "legacy").lower())
-        object.__setattr__(settings, "dialogue_journal_enabled", _bool("DIALOGUE_JOURNAL_ENABLED", False))
+        object.__setattr__(settings, "session_journal_mode", _text("SESSION_JOURNAL_MODE", "off").lower())
         object.__setattr__(settings, "dialogue_journal_dir", _text("DIALOGUE_JOURNAL_DIR", "runtime/private/session-journal"))
         object.__setattr__(settings, "hid_device", _text("MISHKA_HID_DEVICE", ""))
         return settings.validate() if validate else settings

@@ -1,0 +1,395 @@
+"""Private journal ownership and ordered observation; no product state mutations."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from collections import deque
+from datetime import datetime, timezone
+import math
+import uuid
+
+from .session_journal import SessionJournal
+
+
+class SessionJournalMixin:
+    def _init_session_journal(self, settings):
+        mode = getattr(settings, "session_journal_mode", "off")
+        self._dialogue_journal = (SessionJournal(root=settings.dialogue_journal_dir, mode=mode)
+                                  if mode in {"session", "file"} else None)
+        self._journal_visits = {}
+        self._journal_jobs = set()
+        self._journal_shutdown_task = None
+
+    def _journal_visit(self, session_id):
+        if self._dialogue_journal is None or self._identity_shutdown:
+            return None
+        visit = self._journal_visits.get(session_id)
+        if visit is None:
+            visit = {"id": uuid.uuid4().hex, "closed": False, "queue": deque(), "worker": None,
+                     "reserved": 0, "characters": 0, "overflow": False, "audio": {}, "audio_by_playback": {}}
+            self._journal_visits[session_id] = visit
+            self._journal_queue(visit, {"kind": "lifecycle", "state": "started"})
+        return visit
+
+    async def _journal_io(self, operation, *args):
+        # Cancellation must not release ownership while a native write is running.
+        work = asyncio.create_task(asyncio.to_thread(operation, *args))
+        interrupted = False
+        while True:
+            try:
+                result = await asyncio.shield(work)
+                break
+            except asyncio.CancelledError:
+                if work.cancelled():
+                    raise
+                interrupted = True
+            except Exception:
+                result = False
+                break
+        if interrupted:
+            raise asyncio.CancelledError
+        return result
+
+    def _journal_queue(self, visit, event):
+        journal = self._dialogue_journal
+        reserved = {**event, "at": datetime.now(timezone.utc).isoformat(timespec="milliseconds")}
+        if journal.mode == "session":
+            return journal.append_event(visit["id"], reserved)
+        characters = sum(len(value) for value in reserved.values() if type(value) is str)
+        if visit["reserved"] >= journal.MAX_EVENTS or visit["characters"] + characters > journal.MAX_VISIT_CHARS:
+            visit["overflow"] = True
+            return False
+        visit["reserved"] += 1
+        visit["characters"] += characters
+        visit["queue"].append(reserved)
+        if visit["worker"] is None:
+            async def drain():
+                try:
+                    while visit["queue"]:
+                        await self._journal_io(journal.append_event, visit["id"], visit["queue"].popleft())
+                    if visit["closed"]:
+                        await self._journal_io(journal.finish, visit["id"])
+                finally:
+                    visit["worker"] = None
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                while visit["queue"]:
+                    journal.append_event(visit["id"], visit["queue"].popleft())
+                if visit["closed"]:
+                    journal.finish(visit["id"])
+            else:
+                task = visit["worker"] = loop.create_task(drain(), name="mishka-session-journal-write")
+                self._journal_jobs.add(task)
+                def done(completed):
+                    self._journal_jobs.discard(completed)
+                    if not completed.cancelled():
+                        completed.exception()
+                task.add_done_callback(done)
+        return True
+
+    def _journal_emit(self, session_id, event, *, visit=None, create=False):
+        if self._dialogue_journal is None or self._identity_shutdown:
+            return False
+        if visit is None:
+            visit = self._journal_visit(session_id) if create else self._journal_visits.get(session_id)
+        if visit is None or visit["closed"] or self._journal_visits.get(session_id) is not visit:
+            return False
+        return self._journal_queue(visit, event)
+
+    def _journal_snapshot(self, session_id):
+        journal = self._dialogue_journal
+        visit = self._journal_visits.get(session_id)
+        if journal is None or visit is None or visit["closed"]:
+            return {"mode": journal.mode if journal else "off", "events": [], "error": None,
+                    "unsaved": False, "visit_id": None}
+        snapshot = {**journal.snapshot(visit["id"]), "visit_id": visit["id"]}
+        if journal.mode == "file" and (visit["queue"] or visit["worker"] is not None):
+            snapshot["unsaved"] = True
+        if visit["overflow"]:
+            from .session_journal import _ERRORS
+            snapshot["error"] = {"code": "overflow", "message": _ERRORS["overflow"]}
+        return snapshot
+
+    def _end_journal_visit(self, session_id):
+        visit = self._journal_visits.get(session_id)
+        if visit is None:
+            return
+        for handle in tuple(visit["audio"].values()):
+            self._journal_audio_state(handle, "cancelled")
+        visit["audio"].clear()
+        visit["audio_by_playback"].clear()
+        self._journal_visits.pop(session_id, None)
+        visit["closed"] = True  # Revoke before any storage await or late callback.
+        self._journal_queue(visit, {"kind": "lifecycle", "state": "ended"})
+        if self._dialogue_journal.mode == "session":
+            self._dialogue_journal.finish(visit["id"])
+
+    def _close_dialogue_journal(self):
+        journal = self._dialogue_journal
+        if journal is None or self._journal_shutdown_task is not None:
+            return
+        for session_id in tuple(self._journal_visits):
+            self._end_journal_visit(session_id)
+        if journal.mode == "session":
+            journal.close()
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            with contextlib.suppress(Exception):
+                journal.close()
+            return
+        async def close():
+            await asyncio.gather(*tuple(self._journal_jobs), return_exceptions=True)
+            await self._journal_io(journal.close)
+        self._journal_shutdown_task = loop.create_task(close(), name="mishka-session-journal-close")
+
+    def _journal_asr(self, session_id, audio_result):
+        if self._dialogue_journal is None:
+            return
+        stt = getattr(audio_result, "stt", None)
+        failure = getattr(getattr(audio_result, "turn", None), "fallback_reason", None)
+        if stt is None and failure != "stt_failure":
+            if failure in {"vad_failure", "audio_too_long"}:
+                self._journal_emit(session_id, {"kind": "error", "code": failure,
+                    "stage": "vad", "reaction": "retry_input"}, create=True)
+            return  # Collecting/pre-roll frames are not recognition events.
+        text = getattr(stt, "text", None)
+        recognized = type(text) is str and bool(text.strip())
+        event = {"kind": "input", "source": "voice", "recognized": recognized,
+                 "label": "ASR: непроверенная гипотеза" if recognized else "Речь не распознана"}
+        if recognized:
+            event["text"] = text
+        confidence = getattr(stt, "confidence", None)
+        if type(confidence) in {int, float} and 0 <= confidence <= 1 and math.isfinite(confidence):
+            event["confidence"] = confidence
+        self._journal_emit(session_id, event, create=True)
+        if failure == "stt_failure":
+            self._journal_emit(session_id, {"kind": "error", "code": "stt_failure",
+                "stage": "stt", "reaction": "retry_input"})
+
+    def _journal_transition(self, event, previous, current, decision, effects, text, *, accepted, ending):
+        if self._dialogue_journal is None:
+            return
+        sid, kind = event.session_id, event.event_type
+        if kind == "SessionStarted" and accepted:
+            self._end_journal_visit(sid)
+            if getattr(current, "interaction_open", False):
+                self._journal_visit(sid)
+            ending = False
+        visit = self._journal_visits.get(sid)
+        if visit is None and not ending and (kind in {"HandsetLifted", "ButtonPressed", "SpeechReceived", "SessionStarted"}):
+            visit = self._journal_visit(sid)
+        if visit is None:
+            return
+        if kind in {"ButtonPressed", "ButtonReleased", "ButtonHeld", "ButtonLongHeld"}:
+            button = event.payload.get("button_id")
+            if type(button) is int and 1 <= button <= 7:
+                self._journal_emit(sid, {"kind": "input", "source": "button", "button_id": button,
+                    "edge": {"ButtonPressed": "pressed", "ButtonReleased": "released", "ButtonHeld": "hold", "ButtonLongHeld": "hold"}[kind]}, visit=visit)
+        elif kind in {"HandsetLifted", "HandsetPlaced"}:
+            self._journal_emit(sid, {"kind": "input", "source": "handset",
+                "handset": "up" if kind == "HandsetLifted" else "down"}, visit=visit)
+        elif kind == "SpeechReceived" and event.source != "uart_audio" and type(text) is str and text.strip():
+            self._journal_emit(sid, {"kind": "input", "source": "text", "text": text}, visit=visit)
+        self._journal_emit(sid, {"kind": "decision", "accepted": bool(accepted),
+            "action": kind, "reason": decision,
+            "from_mode": getattr(previous, "mode", "idle"), "to_mode": getattr(current, "mode", "idle")}, visit=visit)
+        self._journal_game_transition(sid, previous, current, event, decision, effects, text, visit)
+        if kind == "AudioFailed":
+            self._journal_emit(sid, {"kind": "error", "code": "audio_failed", "stage": "playback",
+                "reaction": "canonical_recovery"}, visit=visit)
+        if ending:
+            self._end_journal_visit(sid)
+
+    def _journal_game_transition(self, sid, previous, current, event, reason, effects, text, visit):
+        from .game_engine import ALL_GAME_SPECS, current_challenge
+        before = getattr(previous, "game_engine_state", None)
+        after = getattr(current, "game_engine_state", None)
+        mode = getattr(current, "mode", "idle")
+        engine = after if mode == "game_active" else before
+        if engine is None:
+            return
+        game_id = engine.game_id
+        title = next((s.display_title for s in ALL_GAME_SPECS if s.game_id == game_id), game_id)
+        # Journal rounds start at one; answers retain the round before advancement.
+        base = {"kind": "game", "game_id": game_id, "game_name": title, "round": engine.round + 1}
+        def emit(phase, **fields):
+            self._journal_emit(sid, {**base, "phase": phase, **fields}, visit=visit)
+        entering = mode == "game_active" and (before is None or getattr(previous, "mode", None) != "game_active" or before.run_id != after.run_id)
+        if entering:
+            emit("started")
+        answer_results = {"game_progress": "correct", "game_completed": "correct",
+            "game_sequence_partial": "correct", "game_retry": "incorrect", "game_sequence_retry": "incorrect",
+            "game_early_release": "incorrect", "game_pair_partial": "accepted",
+            "game_waiting_overlap": "accepted", "game_holding": "accepted", "game_free_play": "accepted"}
+        if (event.event_type in {"ButtonPressed", "ButtonReleased", "SpeechReceived"} and before is not None
+                and getattr(previous, "mode", None) == "game_active"
+                and (reason in answer_results or reason == "word_game_turn")):
+            button = event.payload.get("button_id")
+            answer = text if type(text) is str and text.strip() else str(button) if type(button) is int else None
+            if answer:
+                emit("answer", answer=answer, round=before.round + 1)
+                if game_id != "word_game":
+                    emit("result", result=answer_results[reason], round=before.round + 1)
+        if mode != "game_active" and getattr(previous, "mode", None) == "game_active":
+            emit("completed" if reason in {"game_completed", "word_game_finished"} else "cancelled")
+        task_fields = ("round", "target", "pattern", "found", "phase", "answer_index")
+        task_changed = after is not None and (entering or before is None
+            or any(getattr(before, field) != getattr(after, field) for field in task_fields))
+        if after is not None and (entering or (before is not None and after.round != before.round)):
+            emit("round")
+            challenge = current_challenge(after)
+            if challenge is not None:
+                question = challenge.prompt + " " + " ".join(f"{button}. {value}" for button, value in challenge.options)
+                emit("question", question=question)
+        if mode == "game_active" and task_changed and current_challenge(after) is None:
+            task = self._journal_light_task(after)
+            if task:
+                emit("question", question=task, label="Световое задание")
+        timer_hint = (event.event_type == "GameTimer" and before is not None and after is not None
+                      and after.hints_emitted > before.hints_emitted)
+        if (reason == "game_wait_hint" or timer_hint) and not any(e.get("type") == "game_prompt" for e in effects):
+            task = self._journal_light_task(engine)
+            if task:
+                emit("hint", hint=task, label="Световая подсказка")
+        for effect in effects:
+            if effect.get("type") == "game_prompt" and type(effect.get("prompt")) is str and effect["prompt"].strip():
+                emit("hint" if effect.get("is_hint") else "question",
+                     **({"hint": effect["prompt"]} if effect.get("is_hint") else {"question": effect["prompt"]}))
+
+    @staticmethod
+    def _journal_light_task(engine):
+        from .game_engine import desired_buttons, game_answer_buttons
+        if engine.game_id in {"catch_light", "hold_light"}:
+            verb = "Удерживай" if engine.game_id == "hold_light" else "Нажми"
+            return f"{verb} кнопку {engine.target}."
+        if engine.game_id in {"find_pair", "press_together"}:
+            buttons = ", ".join(map(str, desired_buttons(engine)))
+            if buttons:
+                verb = "Нажми одновременно" if engine.game_id == "press_together" else "Нажми горящие кнопки"
+                return f"{verb}: {buttons}."
+        if engine.game_id == "repeat_pattern":
+            pattern = ", ".join(map(str, engine.pattern))
+            phase = {"instruction": "объяснение", "demonstrate": "показ", "playing": "повторение"}.get(engine.phase, "ожидание")
+            return f"Последовательность: {pattern}. Этап: {phase}. Уже введено элементов: {engine.answer_index}."
+        if engine.game_id in {"free_lights", "visual_free_play"}:
+            buttons = ", ".join(map(str, game_answer_buttons(engine)))
+            return f"Свободная игра со светом: нажимай кнопки {buttons}."
+        return None
+
+    def _journal_recorded_plan(self, session_id, response_id, asset_id):
+        if self._dialogue_journal is None or session_id not in self._journal_visits:
+            return None
+        text = label = None
+        try:
+            asset = self.voice_manifest.resolve(response_id)
+            if (isinstance(asset, dict) and asset.get("status") == "approved"
+                    and str(asset.get("asset_path")) == asset_id):
+                text = asset.get("transcript")
+            if not text:
+                story = self.canonical_runtime.stories.get_verified(response_id)
+                if isinstance(story, dict) and story.get("audio_file") == asset_id:
+                    title = story.get("display_title")
+                    if type(title) is str and 0 < len(title) <= 180:
+                        label = title + ": точный текст записи недоступен"
+        except (OSError, ValueError, TypeError):
+            pass  # Only verified public asset metadata is eligible for journal text.
+        return self._journal_audio_plan(session_id, response_id, text, "recorded", label=label)
+
+    def _journal_private_output(self, sid):
+        state = self.canonical_runtime.sessions.get(sid)
+        return bool(state and (state.profile_ref or state.display_name or state.pending_name))
+
+    def _journal_output_observer(self, sid, visit, current):
+        if self._dialogue_journal is None or visit is None:
+            return None
+        private = self._journal_private_output(sid)
+        owner_task = asyncio.current_task()
+        handles = {}
+        def observe(event):
+            if visit["closed"] or self._journal_visits.get(sid) is not visit:
+                return
+            key = (event.get("turn_id"), event.get("token"), event.get("chunk_index"))
+            handle = handles.get(key)
+            if not current() and (event.get("state") != "cancelled" or handle is None):
+                return
+            if owner_task is not None and owner_task.cancelling() and event.get("state") != "cancelled":
+                return
+            if event.get("state") == "planned":
+                handles[key] = self._journal_audio_plan(sid, "DIALOGUE", event.get("text"), "dialogue", private=private, visit=visit)
+            else:
+                if handle is not None:
+                    self._journal_audio_state(handle, event.get("state"))
+                    if event.get("state") in {"completed", "cancelled", "failed"}:
+                        handles.pop(key, None)
+                if event.get("state") == "failed":
+                    self._journal_emit(sid, {"kind": "error", "code": "response_audio_failed",
+                        "stage": "audio_pipeline", "reaction": "safe_fallback"}, visit=visit)
+        return observe
+
+    def _journal_audio_plan(self, session_id, response_id, text, source, private=False, *, visit=None, label=None):
+        if self._dialogue_journal is None:
+            return None
+        visit = visit or self._journal_visits.get(session_id)
+        if visit is None or visit["closed"]:
+            return None
+        private = private or response_id in {"PERSONAL_WELCOME", "NAME_CONFIRMATION", "NAME_ANSWER", "AGE_ACCEPTED"}
+        if response_id == "INITIATIVE_OFFER":
+            private = private or self._journal_private_output(session_id)
+        handle = {"session_id": session_id, "visit": visit, "response_id": uuid.uuid4().hex, "states": set()}
+        event = {"kind": "output", "source": source, "response_id": handle["response_id"], "state": "planned"}
+        if not private and type(text) is str and text.strip():
+            event["text"] = text
+        else:
+            event["label"] = "Личная реплика: текст не сохраняется" if private else label or "Точный текст записи недоступен"
+        if not private and label:
+            event["label"] = label
+        if not self._journal_emit(session_id, event, visit=visit):
+            return None
+        visit["audio"][handle["response_id"]] = handle
+        owner = self._active_audio.get(session_id)
+        if owner is not None and owner.get("content_id") == response_id:
+            handle["owner"] = tuple(owner.get(key) for key in ("content_id", "token", "playback_id", "playback_lease", "generation"))
+            visit["audio_by_playback"][owner["playback_id"]] = handle
+        return handle
+
+    def _journal_audio_for_lease(self, session_id, owner):
+        if self._dialogue_journal is None or owner is None:
+            return None
+        visit = self._journal_visits.get(session_id)
+        if visit is None or visit["closed"]:
+            return None
+        handle = visit["audio_by_playback"].get(owner.get("playback_id"))
+        binding = tuple(owner.get(key) for key in ("content_id", "token", "playback_id", "playback_lease", "generation"))
+        return handle if handle is not None and handle.get("owner") == binding else None
+
+    def _journal_audio_capture(self, playback_handle):
+        if self._dialogue_journal is None:
+            return None
+        owner = self._active_audio.get(playback_handle.session_id)
+        if owner is None or any(owner.get(key) != value for key, value in (
+                ("content_id", playback_handle.response_id), ("token", playback_handle.token),
+                ("playback_id", playback_handle.playback_id), ("playback_lease", playback_handle.playback_lease),
+                ("generation", playback_handle.generation))):
+            return None
+        return self._journal_audio_for_lease(playback_handle.session_id, owner)
+
+    def _journal_audio_state(self, handle, state, duration_ms=None):
+        if (self._dialogue_journal is None or handle is None
+                or state not in {"queued", "dispatch_started", "started", "completed", "cancelled", "failed"}
+                or state in handle["states"] or handle["states"] & {"completed", "cancelled", "failed"}):
+            return False
+        event = {"kind": "playback", "state": state, "response_id": handle["response_id"]}
+        if type(duration_ms) is int and duration_ms >= 0:
+            event["duration_ms"] = duration_ms
+        accepted = self._journal_emit(handle["session_id"], event, visit=handle["visit"])
+        if accepted:
+            handle["states"].add(state)
+            if state in {"completed", "cancelled", "failed"}:
+                handle["visit"]["audio"].pop(handle["response_id"], None)
+                binding = handle.get("owner")
+                if binding is not None and handle["visit"]["audio_by_playback"].get(binding[2]) is handle:
+                    handle["visit"]["audio_by_playback"].pop(binding[2], None)
+        return accepted

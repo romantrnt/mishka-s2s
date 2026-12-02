@@ -159,21 +159,21 @@ def test_rapid_fill_updates_and_failed_retry_do_not_change_logical_digit():
 
 def test_mode_is_explicit_validated_config_and_journal_defaults_off(monkeypatch):
     monkeypatch.delenv('LIGHTING_DIGIT_MODE',raising=False)
-    monkeypatch.delenv('DIALOGUE_JOURNAL_ENABLED',raising=False)
+    monkeypatch.delenv('SESSION_JOURNAL_MODE',raising=False)
     monkeypatch.delenv('DIALOGUE_JOURNAL_DIR',raising=False)
     settings=Settings.from_env()
-    assert settings.lighting_digit_mode=='legacy' and not settings.dialogue_journal_enabled
+    assert settings.lighting_digit_mode=='legacy' and settings.session_journal_mode=='off'
     assert settings.dialogue_journal_dir=='runtime/private/session-journal'
     monkeypatch.setenv('LIGHTING_DIGIT_MODE','fill_color')
-    monkeypatch.setenv('DIALOGUE_JOURNAL_ENABLED','true')
+    monkeypatch.setenv('SESSION_JOURNAL_MODE','session')
     monkeypatch.setenv('DIALOGUE_JOURNAL_DIR','runtime/private/synthetic-journal')
     settings=Settings.from_env()
-    assert settings.lighting_digit_mode=='fill_color' and settings.dialogue_journal_enabled
+    assert settings.lighting_digit_mode=='fill_color' and settings.session_journal_mode=='session'
     assert 'dialogue_journal_dir' not in settings.redacted_snapshot()
     monkeypatch.setenv('LIGHTING_DIGIT_MODE','automatic')
     with pytest.raises(SettingsError):Settings.from_env()
     monkeypatch.setenv('LIGHTING_DIGIT_MODE','legacy')
-    monkeypatch.setenv('DIALOGUE_JOURNAL_ENABLED','perhaps')
+    monkeypatch.setenv('SESSION_JOURNAL_MODE','perhaps')
     with pytest.raises(SettingsError):Settings.from_env()
 
 

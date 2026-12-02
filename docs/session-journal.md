@@ -1,33 +1,63 @@
-# Opt-in session journal
+# Session journal
 
-`DIALOGUE_JOURNAL_ENABLED` defaults to `false`. Disabled applications do not construct a journal, generate journal visit keys, retain journal turns, create journal tasks, use journal worker threads, or write journal directories/files/logs. Existing bounded conversation context remains session-owned RAM for dialogue operation; this flag does not disable the live conversation itself.
+`SESSION_JOURNAL_MODE` is the only collection setting. It defaults to `off` in code and `.env.example`. The old `DIALOGUE_JOURNAL_ENABLED` environment variable is ignored, even when `true` or malformed. Its deprecated settings field remains for source compatibility; application collection must never consult it. Existing deployments are not enabled or modified by this change. `NO_VOICE_RECORDING=true` remains mandatory.
 
-The feature is disabled in the shipped configuration. Enable it only through an explicitly authorized operational configuration. `DIALOGUE_JOURNAL_DIR` selects a dedicated private directory; its default is `runtime/private/session-journal`. Nothing in this integration enables an environment variable or writes to an actual deployment store.
+| Mode | Active-visit RAM | Files |
+| --- | --- | --- |
+| `off` | No retained events, text or visit state | No journal filesystem operations or jobs |
+| `session` | Detailed events for the active visit | No journal filesystem operations or storage jobs |
+| `file` | The same detailed events | Private append-only JSONL, one file per visit |
 
-## What is recorded
+`DIALOGUE_JOURNAL_DIR` remains the file-mode directory setting, defaulting to `runtime/private/session-journal`. Session mode does not even resolve or construct this path. Operational metadata logs are separate and do not contain this journal. No summary, transcript export, retention daemon or duplicate summary file is created.
 
-Only canonically admitted, safety-validated `bounded_dialogue_turn` input and the completed validated `TurnResult.chunks` are eligible. One user entry is written before provider execution; successful response chunks form one assistant entry. A provider failure can therefore leave a truthful user-only turn. Rejected/untrusted STT, onboarding/profile/name capture, menu narration, generated stories, schedules and raw model output are outside this journal. Records are never forwarded to the event publisher, ordinary application logs, history repository or shared TTS cache.
+## API and ownership
 
-The application assigns a fresh random UUID to a visit when its first eligible dialogue turn arrives. It does not use the reusable stand/session ID, name, UID or profile reference as the storage identity. `SessionJournal` hashes this visit key using its own random runtime key. Each stored visit has one `.jsonl` turn log and one `.summary.json` file after completion. Summary content consists of bounded verbatim excerpts, with whitespace normalized and ellipses for truncation; it contains no generated or clinical interpretation.
+Construct `SessionJournal(root=Path(...), mode="off" | "session" | "file")`. There is no `enabled` constructor alias.
 
-## Ownership and completion
+- `append_event(visit_id, event) -> bool` validates and appends one event synchronously. A fresh opaque visit UUID comes from the application, never a reusable session ID, RFID UID or profile reference.
+- The first event must be `{"kind":"lifecycle","state":"started"}`. Other events cannot open an inactive visit. A duplicate start does not reset an active visit. After `finish`, late input/output/game/error events cannot reopen it. The caller must use a fresh UUID for a subsequent start and fence old asynchronous callbacks against their original visit owner.
+- `snapshot(visit_id) -> {mode, events, error, unsaved}` returns defensive copies. `error` is `null` or `{code,message}` with a fixed Russian message. `unsaved` is true when file mode has RAM events not committed to disk. The backend does not expose a path, profile reference or storage key; the authenticated application may attach its active `visit_id` for panel replacement.
+- `finish(visit_id) -> bool` removes the visit's events and text from RAM. An existing JSONL file remains. It returns false when retained file-mode events were not all saved. It does not create a summary or make a failed file complete. Session finish performs no disk operations. `close()` clears all active RAM and closes the file directory descriptor; no further appends are accepted.
+- `append_turn(visit_id, role, text)` is only a legacy call-shape wrapper for an already active visit: `user` becomes input/text, `assistant` becomes output/dialogue. It has no separate enable flag.
 
-A canonically accepted new-session, hangup, End/cancel, reset, anonymous restart, hardware disconnect, interaction-idle expiry, identity cleanup or exhibition reset revokes the old visit mapping synchronously. The explicit application reset endpoint also ends the visit. Routine provider/resource cleanup does not.
+The application owns the visit lifecycle, canonical admission and sensitive-output provenance. It reserves the visit owner and observation timestamp before external awaits, preserves FIFO event order and hides a closed visit from the operator immediately. Session-mode append/finish can run synchronously. File-mode append and ordered finish must use the existing journal worker off the event loop; the class itself creates no tasks or worker threads. A finish must drain previously reserved file writes before clearing backend RAM. Late callbacks must neither open nor append to a new visit that reuses the same application session ID.
 
-Disk operations run through `asyncio.to_thread` only when enabled. A visit lock orders its writes and summary; cancellation drains an already submitted write before releasing that lock. Finish work is tracked independently of the cancelled dialogue task. A late provider result must pass the existing session/revision/epoch guards and retain the exact visit owner; it cannot create a new visit or append to a subsequent visit that reuses the same session ID.
+## Event records
 
-Async shutdown revokes mappings before its first external await, drains journal finish work and closes the journal. The synchronous `cancel_identity_work()` path schedules the same owned close when an event loop is available and closes directly when no loop is running. Disabling the feature is checked before any of these storage paths.
+Every record has a backend-assigned, one-based `sequence` and `at`, an ISO8601 UTC timestamp. The caller may reserve `at` on observation (`...Z` or `...+00:00`, up to six fractional digits); the backend validates and retains it, so delayed disk writes do not replace observation time. Without it, append assigns current UTC. Callers cannot supply `sequence`. Sequence determines journal order if the system wall clock changes.
 
-## Storage limits and failures
+Only the following per-kind fields are accepted. Every kind also permits an optional bounded human `label`. Unknown fields and invalid types reject the entire event; arbitrary objects are never stringified.
 
-- At most **32 stored visits per journal runtime**, including finished visits. Further journal writes return `False` until a new journal instance starts. This is an intentional per-instance limit, not a retention policy or global disk limit: restarting creates new private names and existing files remain.
-- At most **128 turns per visit**, **2,000 characters per turn**, roles `user` and `assistant` only.
-- At most six summary excerpts, each at most 160 characters plus a truncation marker.
-- Private directories use `0700`; files use `0600`. Symlink/FIFO/nonprivate storage paths are rejected. Summary replacement is atomic; partial append errors are rolled back where the filesystem permits it. If rollback also fails, the visit is poisoned: later append/finish is rejected and no successful summary is produced.
-- Storage failure is isolated from dialogue. Journal methods return `False`; they do not print text, filenames, credentials or provider exception bodies. Application provider-error warnings contain an exception type only.
+| `kind` | Required fields | Optional fields |
+| --- | --- | --- |
+| `input` | `source`: `voice`, `text`, `button`, `handset` | `text`, `button_id` (1–7), `edge` (`pressed`, `released`, `hold`), `handset` (`up`, `down`), `recognized` (boolean), `confidence` (finite 0–1) |
+| `decision` | `accepted` (boolean) | `action`, `reason`, `code`, `from_mode`, `to_mode` |
+| `output` | `source`: `recorded`, `generated`, `authored`, `dialogue` | `text`, `response_id`, `state` (`planned`, `queued`, `dispatch_started`, `started`, `completed`, `cancelled`, `failed`) |
+| `playback` | `state`: `queued`, `dispatch_started`, `started`, `completed`, `failed`, `cancelled` | `response_id`, `duration_ms` (nonnegative integer) |
+| `game` | `phase`: `started`, `question`, `answer`, `result`, `hint`, `round`, `completed`, `cancelled`; `game_id` | `game_name`, `round` (nonnegative integer), `question`, `answer`, `hint`, `text`, `result` (`correct`, `incorrect`, `accepted`, `rejected`, `unknown`, `skipped`) |
+| `lifecycle` | `state`: `started`, `ended`, `reset` | — |
+| `error` | `code` | `stage`, `reaction` |
 
-No retention daemon, export endpoint, automatic deletion, clinical summary, consent workflow or production enablement is introduced here. An operator must define any approved retention/export process separately before operational use. A hung filesystem operation may delay journal draining at shutdown; this implementation does not claim a storage-service deadline.
+Voice input requires `recognized`; true requires text, false forbids invented text. Text input requires text; button input requires `button_id`; handset input requires `handset`. ASR text is an unverified hypothesis, not a fact about the child. Planned speech is not playback, and completed playback does not prove a person heard it.
 
-## Local evidence
+Application game rounds are displayed from **1**. An answer/result belongs to the question's round before advancement; the next question uses the next round, and completion does not invent an extra round. Silent light tasks and timer hints describe actual engine targets/patterns and are labelled separately from spoken output.
 
-Tests use synthetic text and isolated pytest temporary directories only. `tests/test_session_journal.py` covers the storage boundary; `tests/test_session_journal_integration.py` covers application configuration, disabled operation, admitted dialogue, reusable session IDs, in-flight provider/hangup races, cancellation ordering, accepted/rejected boundaries, provider error redaction, resource cleanup and both shutdown paths. These tests do not establish consent, operational retention or live deployment acceptance.
+The 102 approved catalogue PHRASE entries have exact manifest transcripts eligible only for a matching verified asset; native dispatch additionally checks the rendered WAV hash. The five long recorded stories have no approved exact transcript: their journal records contain the verified title and “точный текст записи недоступен”. Full verbatim coverage of those recordings remains unavailable.
+
+Pending confirmation of personalized-text policy, name/profile-derived output keeps the current conservative labels and playback phases with its text omitted, including typed initiative offers. This restriction does not redact explicitly opted-in verbatim ASR hypotheses or authorize inventing transcripts.
+
+Text fields preserve approved text verbatim, including whitespace. There is no regex redaction or inferred clinical summary. The trusted caller may omit output text and retain label/source/state for private or unknown provenance, including personalized/card/clinical facts. The journal must never receive profile blobs, RFID UIDs, credentials, raw audio, raw model output or exception bodies. Identifier fields (`code`, `stage`, `reaction`, actions, modes, response/game IDs) accept only 1–128 ASCII letters/digits/`_.:-`; callers supply fixed application codes, never encoded private data or exception strings. Labels and game names are limited to 256 characters; other text fields to 16,000. Text over a limit is rejected, never silently truncated.
+
+## Limits and file failures
+
+RAM is bounded at 2,048 events and 1,000,000 supplied string characters per visit, with at most 32 concurrently active visits. Reaching a limit produces visible `overflow`; existing events stay intact. Finished visits free their slots, so there is no lifetime limit of 32 visits.
+
+File mode reuses descriptor-based directory walking with `O_NOFOLLOW`, private `0700` directories, `0600` regular single-link files, random-runtime HMAC filenames and serialized append/fsync. Symlinks, FIFOs, hardlinks and nonprivate storage are rejected without changing their permissions. Before each append, the previously committed file device/inode/length must still match; replacing or truncating a private regular file is an explicit failure, never a successful partial transcript. A partial write is rolled back to the prior file length. If rollback fails, that visit stops disk writes; its RAM events remain available and visibly unsaved.
+
+A file error does not remove the observed event from RAM or crash the product. `append_event` returns false, and snapshot reports `file_unavailable` with “Файл журнала недоступен. Несохранённые события остаются только в памяти.” and `unsaved=true`. A subsequent append can retry the entire unsaved tail after a recoverable failure, preserving order without duplicates. Healthy file-mode JSONL records are exactly the records returned to the UI; a failed write explicitly marks their temporary divergence. Finish clears RAM even when a file remains incomplete.
+
+Other fixed status codes are `overflow`, `invalid_event`, `invalid_visit` and `closed`. Error statuses contain no underlying exception, transcript, filename or credential. A blocked filesystem operation has no independent backend deadline; offloading and shutdown/drain policy belong to the application.
+
+## Local verification
+
+`tests/test_session_journal.py` covers all three modes, full event/file equivalence, verbatim text, observed timestamps, end/late-event isolation, more than 32 sequential visits, concurrent ordering, visible limits, strict/private schemas, symlink/FIFO/hardlink/permissions failures, partial-write rollback/recovery and poisoned storage. `tests/test_session_journal_config.py` checks the single mode control and fail-safe legacy behavior. These synthetic tests do not establish deployment enablement, operator authentication, actual speech/device completion or human hearing; application and operator integration require their own checks. The real stand stays `off`.

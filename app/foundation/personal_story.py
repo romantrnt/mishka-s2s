@@ -301,6 +301,7 @@ def story_messages(theme,band,constraints,*,custom_topic=None,session_context=()
 class PersonalStoryService:
     def __init__(self, engine):
         self.engine = engine
+        self.validated_text_observer = None
         self._diagnostic_attempt=None
         self._diagnostic_started=None
         self._stage='admission'
@@ -566,6 +567,11 @@ class PersonalStoryService:
         if not chunks or not lower<=sample_count/sample_rate<=upper:
             return self._reject('pcm','duration_rejected',samples=sample_count,rate=sample_rate),None
         self._diagnostic('pcm','ready',samples=sample_count,rate=sample_rate,chunks=len(chunks))
+        if callable(self.validated_text_observer):
+            try:
+                self.validated_text_observer(' '.join(spoken))
+            except (Exception, asyncio.CancelledError):
+                pass  # An optional journal cannot change accepted story playback.
         from itertools import chain
         return replace(audio,samples=tuple(chain.from_iterable(chunks))),None
 
@@ -589,6 +595,7 @@ class StoryOwner:
     started: bool = False
     def close(self):
         self.closed=True;self.audio=None
+        self.__dict__.pop('journal_text', None)
         self.parts.clear();self.changed.set()
         self.offset_ms=0;self.checkpoint_ms=None
         task,self.task=self.task,None
@@ -671,6 +678,11 @@ class PersonalStoryMixin:
             owner.changed.set()
         if local:
             from .demo_story_audio import render
+            if getattr(self, '_dialogue_journal', None) is not None:
+                visit_profile = state.visit_profile(self._canonical_profiles.get(sid))
+                owner.journal_private = bool(visit_profile.get('display_name'))
+                if not owner.journal_private:
+                    owner.journal_text = entry['text'].replace('{name}', 'друг')
             coroutine = render(e, entry, state.visit_profile(self._canonical_profiles.get(sid)),
                                token, current, getattr(self, 'name_audio_registry', None),
                                on_chunk=part_ready if owner.streaming else None, observe=observe)
@@ -680,6 +692,13 @@ class PersonalStoryMixin:
                                if state.dialogue_memory.status != 'expired' else [])
             visit_profile = state.visit_profile(self._canonical_profiles.get(sid))
             profile_hints = sanitize_profile_story_hints(visit_profile)
+            if getattr(self, '_dialogue_journal', None) is not None:
+                owner.journal_private = bool(profile_hints)
+                if not owner.journal_private:
+                    def remember_text(text):
+                        if current():
+                            owner.journal_text = text
+                    service.validated_text_observer = remember_text
             coroutine = service.render(theme,band,brief.get('content_constraints',()),token,current,
                                        custom_topic=effective_topic,session_context=session_context,
                                        profile_hints=profile_hints)
@@ -781,6 +800,11 @@ class PersonalStoryMixin:
         handle=PlaybackHandle(sid,owner.epoch,f'{sid}:{uuid.uuid4().hex}',effect['playback_lease'],STORY_ID,token)
         self._register_audio_lease(sid,STORY_ID,token,handle.playback_id,handle.playback_lease,
             duration_ms=max(1,(180000 if owner.streaming and not owner.complete else duration_ms)-offset_ms))
+        journal = getattr(self, '_journal_audio_plan', None)
+        if callable(journal):
+            journal(sid, STORY_ID, getattr(owner, 'journal_text', None),
+                    'authored' if owner.streaming else 'generated',
+                    private=bool(getattr(owner, 'journal_private', False)))
         effect.update(playback_id=handle.playback_id,generation=handle.generation,session_id=sid)
         owner.checkpoint_ms=None
         if checkpoint and offset_ms==duration_ms and (not owner.streaming or owner.complete):

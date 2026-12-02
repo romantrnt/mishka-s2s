@@ -16,7 +16,7 @@ from test_onboarding_voice_slots import speech, age_entry
 @pytest.mark.asyncio
 @pytest.mark.parametrize('kind',['name','half_age'])
 @pytest.mark.parametrize('ending',['end','new_visit'])
-async def test_private_slot_pcm_has_current_owner_no_shared_cache_or_journal(tmp_path,kind,ending):
+async def test_private_slot_pcm_has_current_owner_no_shared_cache_or_private_output_text(tmp_path,kind,ending):
     h=ChildHarness()
     stand=HardwareIntegrationStand(Settings(profile='mock'),background_scheduler=False)
     original=stand.application
@@ -25,14 +25,17 @@ async def test_private_slot_pcm_has_current_owner_no_shared_cache_or_journal(tmp
             await h.name();await h.complete()
         else:
             await age_entry(h)
-        journal=SessionJournal(root=tmp_path/'synthetic-journal',enabled=True)
+        journal=SessionJournal(root=tmp_path/'synthetic-journal',mode='session')
         h.app._dialogue_journal=journal
         cache=CachedTTSProvider(h.render)
         h.app.bounded_s2s.tts=cache
-        journal_before=deepcopy(journal._sessions)
         cache_before=deepcopy(cache.cache)
         await speech(h,'recognized_pcm','Кажется, Ома' if kind=='name' else '4.5')
-        assert journal._sessions==journal_before and cache.cache==cache_before
+        old_visit=h.app._journal_visits[h.sid]['id']
+        events=h.app._journal_snapshot(h.sid)['events']
+        assert any(e.get('source')=='voice' and e.get('text')==('Кажется, Ома' if kind=='name' else '4.5') for e in events)
+        assert all('Ома' not in e.get('text','') for e in events if e['kind']=='output')
+        assert cache.cache==cache_before
         assert not list(tmp_path.rglob('*.jsonl'))
         stand.application=h.app;stand.active_session_id=h.sid
         handle=h.played[-1]
@@ -55,7 +58,7 @@ async def test_private_slot_pcm_has_current_owner_no_shared_cache_or_journal(tmp
         await h.send('AudioCompleted',dict(response_id=handle.response_id,token=handle.token,
             generation=handle.generation,playback_id=handle.playback_id,playback_lease=handle.playback_lease))
         assert h.state.state_version==version and h.state.display_name is None
-        assert journal._sessions==journal_before and cache.cache==cache_before
+        assert old_visit not in journal._sessions and cache.cache==cache_before
     finally:
         stand.application=original
         await h.close();await stand.aclose()

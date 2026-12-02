@@ -1944,6 +1944,7 @@ class HardwareIntegrationStand:
             recorder = getattr(self.application, "record_audio_diagnostic", None)
             if callable(recorder):
                 recorder(code, session_id=handle.session_id, response_id=handle.response_id)
+        journal_handle = None
         try:
             if not current():
                 return
@@ -1953,6 +1954,7 @@ class HardwareIntegrationStand:
                 await asyncio.gather(*previous, return_exceptions=True)
             if not current():
                 return
+            journal_handle = self._journal_playback_capture(handle)
             self.playback.active_token = handle.token
             diagnostic("private_pcm_started")
             play_stream = getattr(self.playback, "play_stream", None)
@@ -2000,15 +2002,19 @@ class HardwareIntegrationStand:
             if not current():
                 return
             if not completed:
+                self._journal_playback_state(journal_handle, 'failed')
                 diagnostic("private_pcm_incomplete")
                 await report("AudioFailed")
                 return
+            self._journal_playback_state(journal_handle, 'completed')
             diagnostic("private_pcm_finished")
             await report("AudioCompleted")
         except asyncio.CancelledError:
+            self._journal_playback_state(journal_handle, 'cancelled')
             raise
         except Exception:
             if current():
+                self._journal_playback_state(journal_handle, 'failed')
                 diagnostic("private_pcm_failed")
                 try:
                     await report("AudioFailed")
@@ -2068,6 +2074,7 @@ class HardwareIntegrationStand:
             recorder = getattr(self.application, "record_audio_diagnostic", None)
             if callable(recorder):
                 recorder(code, session_id=handle.session_id, response_id=handle.response_id)
+        journal_handle = None
         try:
             # Registration may follow the synchronous port call before yield.
             # Stale PCM must never cancel a newer owner's playback.
@@ -2079,6 +2086,7 @@ class HardwareIntegrationStand:
                 await asyncio.gather(*previous, return_exceptions=True)
             if not current():
                 return
+            journal_handle = self._journal_playback_capture(handle)
             self.playback.active_token = handle.token
             diagnostic("private_pcm_started")
             play_owned = getattr(self.playback, "play_owned_pcm", None)
@@ -2087,7 +2095,8 @@ class HardwareIntegrationStand:
             if handle.response_id == "PERSONAL_STORY":
                 from .s2s import PCMPlaybackResult
                 offset = int(story_owner.offset_ms * audio.sample_rate / 1000)
-                result = await play_owned(audio, current, start_position_samples=offset)
+                result = await play_owned(audio, current, start_position_samples=offset,
+                    **self._journal_started_kwargs(play_owned, journal_handle, current))
                 if not isinstance(result, PCMPlaybackResult):
                     raise RuntimeError("personal_story_progress_unavailable")
                 if (getattr(self, "_story_pause_requested", False)
@@ -2103,28 +2112,34 @@ class HardwareIntegrationStand:
                 if handle.response_id in {"GAME_PROMPT", "GAME_HINT"}:
                     def started():
                         if current():
+                            self._journal_playback_state(journal_handle, 'started')
                             self.application._game_audio_started(handle.session_id, handle.playback_id,
                                 handle.playback_lease, handle.generation)
                     result = await play_owned(audio, current, on_started=started)
                 else:
-                    result = await play_owned(audio, current)
+                    result = await play_owned(audio, current,
+                        **self._journal_started_kwargs(play_owned, journal_handle, current))
                 from .s2s import PCMPlaybackResult
                 completed = (result.completed if isinstance(result, PCMPlaybackResult)
                              else bool(getattr(self.playback, "last_playback_completed", False)))
             if not current():
                 return
             if not completed:
+                self._journal_playback_state(journal_handle, 'failed')
                 diagnostic("private_pcm_incomplete")
                 await report("AudioFailed")
                 return
+            self._journal_playback_state(journal_handle, 'completed')
             diagnostic("private_pcm_finished")
             await report("AudioCompleted")
         except asyncio.CancelledError:
+            self._journal_playback_state(journal_handle, 'cancelled')
             # Backend cancellation owns its stream cleanup. Never stop shared
             # playback here: a newer owner may already be using it.
             raise
         except Exception:
             if current():
+                self._journal_playback_state(journal_handle, 'failed')
                 diagnostic("private_pcm_failed")
                 try:
                     await report("AudioFailed")
@@ -2166,6 +2181,59 @@ class HardwareIntegrationStand:
 
     async def _resume_story_playback(self):
         return
+
+    def _journal_playback_capture(self, handle, *, recorded=False, rendered=None):
+        app = self.application
+        if handle is None or getattr(app, '_dialogue_journal', None) is None:
+            return None
+        try:
+            captured = app._journal_audio_capture(handle)
+            asset = app.voice_manifest.resolve(handle.response_id) if recorded else None
+            text = None
+            if isinstance(asset, dict) and isinstance(rendered, bytes):
+                import hashlib
+                if hashlib.sha256(rendered).hexdigest() == asset.get('asset_sha256'):
+                    text = asset.get('transcript')
+                elif captured is not None:
+                    # The planned catalogue phrase is not the bytes dispatched.
+                    self._journal_playback_state(captured, 'cancelled')
+                    captured = None
+            if captured is None:
+                label = None
+                if recorded and handle.response_id in self.stories:
+                    title = self.stories[handle.response_id].get('title', 'Записанная сказка')
+                    label = f'{title}: точный текст записи недоступен'
+                elif recorded and handle.response_id in {'RINGTONE', 'WELCOME_RING'}:
+                    label = 'Звонок трубки'
+                app._journal_audio_plan(handle.session_id, handle.response_id, text,
+                    'recorded' if recorded else 'generated', private=not recorded, label=label)
+                captured = app._journal_audio_capture(handle)
+            self._journal_playback_state(captured, 'dispatch_started')
+            return captured
+        except Exception:
+            return None
+
+    def _journal_playback_state(self, captured, state):
+        if captured is not None:
+            try:
+                self.application._journal_audio_state(captured, state)
+            except Exception:
+                pass  # An optional operator journal never owns playback.
+
+    def _journal_started_kwargs(self, play, captured, current):
+        if captured is None:
+            return {}
+        import inspect
+        try:
+            parameters = inspect.signature(play).parameters
+        except (TypeError, ValueError):
+            return {}
+        if 'on_started' not in parameters:
+            return {}
+        def started():
+            if current():
+                self._journal_playback_state(captured, 'started')
+        return {'on_started': started}
 
     @staticmethod
     def _playback_lifecycle_identity(handle: PlaybackHandle | None) -> dict[str, Any]:
@@ -2215,6 +2283,7 @@ class HardwareIntegrationStand:
                 and all(paused.get(key) == value for key, value in {
                     "content_id": response_id, "token": token, "generation": handle.generation,
                     "playback_id": handle.playback_id, "playback_lease": handle.playback_lease}.items()))
+        journal_handle = None
         try:
             if not current():
                 return
@@ -2230,6 +2299,7 @@ class HardwareIntegrationStand:
             rendered = await self._offload_audio(path.read_bytes)
             if not current():
                 return
+            journal_handle = self._journal_playback_capture(handle, recorded=True, rendered=rendered)
             with wave.open(BytesIO(rendered), "rb") as source:
                 rate = source.getframerate()
                 channels = source.getnchannels()
@@ -2258,7 +2328,8 @@ class HardwareIntegrationStand:
             from .s2s import PCMPlaybackResult
             result = None
             if callable(guarded_play):
-                result = await guarded_play(audio, current, start_position_samples=start_sample)
+                result = await guarded_play(audio, current, start_position_samples=start_sample,
+                    **self._journal_started_kwargs(guarded_play, journal_handle, current))
                 if physical and not isinstance(result, PCMPlaybackResult):
                     raise RuntimeError("physical_asset_progress_unavailable")
             elif physical:
@@ -2283,6 +2354,7 @@ class HardwareIntegrationStand:
                 return
             if not completed:
                 raise RuntimeError("physical_asset_playback_incomplete")
+            self._journal_playback_state(journal_handle, 'completed')
             self.application._mark_audio_effect_lifecycle(response_id, "finished", **HardwareIntegrationStand._playback_lifecycle_identity(handle))
             if callable(recorder):
                 recorder("audio_playback_finished", session_id=session_id, response_id=response_id,
@@ -2308,6 +2380,7 @@ class HardwareIntegrationStand:
                 )
                 self._collect_events()
         except asyncio.CancelledError:
+            self._journal_playback_state(journal_handle, 'cancelled')
             self.application._mark_audio_effect_lifecycle(response_id, "cancelled", **HardwareIntegrationStand._playback_lifecycle_identity(handle))
             recorder = getattr(self.application, "record_audio_diagnostic", None)
             if callable(recorder):
@@ -2317,6 +2390,7 @@ class HardwareIntegrationStand:
         except Exception as exc:
             if not current():
                 return
+            self._journal_playback_state(journal_handle, 'failed')
             self.application._mark_audio_effect_lifecycle(response_id, "failed", reason=type(exc).__name__, **HardwareIntegrationStand._playback_lifecycle_identity(handle))
             recorder = getattr(self.application, "record_audio_diagnostic", None)
             if callable(recorder):
@@ -4466,7 +4540,8 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
     @api.middleware("http")
     async def stand_auth(request:Request,call_next):
         operator_request = (request.url.path.startswith("/console/operator")
-                            or request.url.path == "/stand/operator")
+                            or request.url.path == "/stand/operator"
+                            or request.url.path.startswith("/stand/operator/"))
         if operator_request and not access_token:
             return JSONResponse({"error": {"code": "operator_auth_unconfigured",
                                 "message": "operator authentication is unavailable"}}, status_code=503,
@@ -4500,6 +4575,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
                 and request.url.path not in {
                     "/stand/reset", "/stand/state", "/stand/graph",
                     "/stand/health", "/stand/diagnostics", "/stand/trace", "/stand/operator",
+                    "/stand/operator/session-journal",
                     "/stand/simulator/state", "/stand/simulator/journal",
                     "/stand/simulator/action", "/stand/simulator/fault",
                 }
@@ -4556,6 +4632,25 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
             runtime=api.state.lifecycle.snapshot().get("state"),
             lighting=stand.lighting_output.snapshot())
         return JSONResponse(value, headers={"Cache-Control": "no-store"})
+    @api.get("/stand/operator/session-journal", include_in_schema=False)
+    async def operator_session_journal():
+        application = stand.application
+        sid = stand.active_session_id
+        visit = getattr(application, '_journal_visits', {}).get(sid)
+        snapshot = getattr(application, "_journal_snapshot", None)
+        # File-mode snapshots may wait on the journal's storage lock, never
+        # on the event loop that owns the child's controls and audio.
+        value = (await asyncio.to_thread(snapshot, sid) if callable(snapshot)
+                 else {"mode": "off", "events": [], "error": None, "unsaved": False})
+        # A storage thread may return the old visit after end/reset. Recheck on
+        # the event loop before making any private text visible to the operator.
+        if (stand.application is not application or stand.active_session_id != sid
+                or getattr(application, '_journal_visits', {}).get(sid) is not visit
+                or (visit is not None and visit.get('closed'))):
+            journal = getattr(application, '_dialogue_journal', None)
+            value = {"mode": journal.mode if journal else "off", "events": [],
+                     "error": None, "unsaved": False, "visit_id": None}
+        return JSONResponse(value, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
     @api.get("/stand/health")
     def operational_health(): return stand.health_snapshot()
     @api.get("/stand/diagnostics")

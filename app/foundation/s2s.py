@@ -2909,11 +2909,13 @@ AUDIO_FAILURE_CODES = frozenset({"provider_failure", "provider_timeout", *_AUDIO
 class AudioSynthesisQueue:
     _TERMINAL_STATES = frozenset({"finished", "cancelled", "failed"})
 
-    def __init__(self,tts,voice,playback,cancel,config,metrics,trace_generation_id=None,voice_mode="rvc_v2",fallback_mode="passthrough",lifecycle_hook=None,retire_hook=None):
+    def __init__(self,tts,voice,playback,cancel,config,metrics,trace_generation_id=None,voice_mode="rvc_v2",fallback_mode="passthrough",lifecycle_hook=None,retire_hook=None,output_observer=None):
         self.tts,self.voice,self.playback,self.cancel,self.config=tts,voice,playback,cancel,config
         self.metrics=metrics
         self.lifecycle_hook=lifecycle_hook
         self._retire_hook=retire_hook
+        self._output_observer = output_observer if callable(output_observer) else None
+        self._observer_texts = {} if self._output_observer is not None else None
         self.trace_generation_id=trace_generation_id
         # Keep the conversion decision explicit on the queue.  The queue is
         # the actual user-turn boundary; relying on an absent ``settings``
@@ -2944,6 +2946,24 @@ class AudioSynthesisQueue:
         self._output_lifecycle_notified = False
         self._native_pcm_queued_bytes = 0
         self._native_producer: asyncio.Task[None] | None = None
+
+    def _observe_output(self, chunk_index: int, state: str) -> None:
+        """Best-effort synchronous sink; dispatch is not proof of playback."""
+        if self._observer_texts is None or chunk_index not in self._observer_texts:
+            return
+        try:
+            result = self._output_observer({
+                "kind": "output", "source": "dialogue", "session_id": self.session_id,
+                "turn_id": self.turn_id, "token": self.token, "chunk_index": chunk_index,
+                "state": state, "text": self._observer_texts[chunk_index],
+            })
+            if inspect.iscoroutine(result):
+                result.close()  # The observer contract never schedules asynchronous work.
+        except (Exception, asyncio.CancelledError):
+            pass
+        finally:
+            if state in {"completed", "cancelled", "failed"}:
+                self._observer_texts.pop(chunk_index, None)
 
     async def _notify_lifecycle(self, phase: str, **details: Any) -> None:
         hook = self.lifecycle_hook
@@ -2982,6 +3002,8 @@ class AudioSynthesisQueue:
         self.queued_bytes=0; self.submitted_chunks=0; self.cancelled_chunks=0
         self.completed_chunks=0; self.failed_chunks=0; self.active_audio_bytes=0
         self._ownership={}
+        if self._observer_texts is not None:
+            self._observer_texts.clear()
         self._first_pcm_notified = False
         self._output_lifecycle_notified = False
         self._native_pcm_queued_bytes = 0
@@ -3019,6 +3041,11 @@ class AudioSynthesisQueue:
             self.cancelled_chunks += 1
         elif state == "failed":
             self.failed_chunks += 1
+        if self._observer_texts is not None:
+            observed_state = {"playing": "dispatch_started", "finished": "completed",
+                              "cancelled": "cancelled", "failed": "failed"}.get(state)
+            if observed_state is not None:
+                self._observe_output(chunk_index, observed_state)
         if hasattr(self.metrics, "chunk_trace"):
             event_name = {"processing": "start", "playing": "play_start", "finished": "play_finish", "cancelled": "cancel", "failed": "fail"}.get(state, state)
             self.metrics.chunk_trace(
@@ -3083,6 +3110,9 @@ class AudioSynthesisQueue:
         item=(chunk_index,text)
         self._ownership[chunk_index]=_AudioOwnership(chunk_index,item_bytes)
         self.queued_bytes+=item_bytes; self.submitted_chunks+=1
+        if self._observer_texts is not None:
+            self._observer_texts[chunk_index] = text
+            self._observe_output(chunk_index, "planned")
         if hasattr(self.metrics, "chunk_trace"):
             self.metrics.chunk_trace(
                 session_id=self.session_id or "", turn_id=self.turn_id,
@@ -3901,7 +3931,7 @@ class BoundedConversationEngine:
         finally:
             _playback_bindings.reset(token)
 
-    def __init__(self,llm,tts,voice,playback,config=None,metrics=None,*,allow_quick_replies=None,profile=None,settings=None,lifecycle_hook=None):
+    def __init__(self,llm,tts,voice,playback,config=None,metrics=None,*,allow_quick_replies=None,profile=None,settings=None,lifecycle_hook=None,output_observer=None):
         if settings is None:
             from .config import Settings, SettingsError
             try:
@@ -3953,6 +3983,7 @@ class BoundedConversationEngine:
         self.active_queues: dict[str, AudioSynthesisQueue] = {}
         self.retiring_tasks: dict[asyncio.Task, str] = {}
         self.lifecycle_hook = lifecycle_hook
+        self.output_observer = output_observer
 
     async def _notify_lifecycle(self, session_id: str, phase: str, **details: Any) -> None:
         hook = self.lifecycle_hook
@@ -3982,8 +4013,9 @@ class BoundedConversationEngine:
         if self.active_queues.get(session_id) is queue:
             self.active_queues.pop(session_id, None)
 
-    async def speak_text(self, session_id: str, text: str) -> TurnResult:
+    async def speak_text(self, session_id: str, text: str, *, output_observer=None) -> TurnResult:
         """Synthesize trusted application text through the normal audio path."""
+        output_observer = self.output_observer if output_observer is None else output_observer
         text = self.normalizer.normalize(text)
         if not text or len(text) > self.config.max_response_chars:
             return TurnResult((), (), True, "provider_or_validation_failure")
@@ -3997,6 +4029,7 @@ class BoundedConversationEngine:
             fallback_mode=getattr(self.settings, "rvc_fallback_mode", "passthrough"),
             lifecycle_hook=self.lifecycle_hook,
             retire_hook=self._retire_queue,
+            output_observer=output_observer,
         )
         await queue.start(session_id, token)
         self.active_queues[session_id] = queue
@@ -4078,14 +4111,16 @@ class BoundedConversationEngine:
                 self.metrics.event('audio_cleanup_failed', source='rejected_turn')
         return TurnResult((), (), True, reason)
 
-    async def run_text_turn(self,text,context,*,trace_generation_id=None,initiative_input_scope=None,initiative_button_nonce=None):
+    async def run_text_turn(self,text,context,*,trace_generation_id=None,initiative_input_scope=None,initiative_button_nonce=None,output_observer=None):
+        output_observer = self.output_observer if output_observer is None else output_observer
         remaining = context.max_duration_seconds - (time.monotonic() - context.started_at)
         if context.turns >= context.max_turns or remaining <= 0:
             return await self._reject_text_turn(context.session_id, "bounded_limit")
         try:
             async with asyncio.timeout(min(self.config.max_turn_seconds, remaining)):
                 return await self._run_text_turn(text, context, trace_generation_id=trace_generation_id,
-                    initiative_input_scope=initiative_input_scope, initiative_button_nonce=initiative_button_nonce)
+                    initiative_input_scope=initiative_input_scope, initiative_button_nonce=initiative_button_nonce,
+                    _output_observer=output_observer)
         except TimeoutError:
             reason = ("bounded_limit" if time.monotonic() - context.started_at >= context.max_duration_seconds
                       else "turn_timeout")
@@ -4093,7 +4128,7 @@ class BoundedConversationEngine:
 
     async def _run_text_turn(self,text,context,*,trace_generation_id=None,activities_allowed=True,
                              expected_repair_token=None, initiative_input_scope=None, initiative_button_nonce=None, inline_stop=False, continuation_repair=False,
-                             game_offer_repair=False, quality_repair=False):
+                             game_offer_repair=False, quality_repair=False, _output_observer=None):
         if expected_repair_token is not None and self.cancel.cancelled(context.session_id, expected_repair_token):
             raise asyncio.CancelledError
         text=self.normalizer.normalize(text)
@@ -4194,7 +4229,7 @@ class BoundedConversationEngine:
         if registry is not None and context.profile.display_name:
             from .name_audio import VisitNameTTSProvider
             turn_tts = VisitNameTTSProvider(turn_tts, context.profile.display_name, registry)
-        queue=AudioSynthesisQueue(turn_tts,self.voice,self.playback,self.cancel,self.config,self.metrics,trace_generation_id=trace_generation_id,voice_mode=getattr(self.settings, "voice_conversion", "rvc_v2"), fallback_mode=getattr(self.settings, "rvc_fallback_mode", "passthrough"), lifecycle_hook=self.lifecycle_hook,retire_hook=self._retire_queue)
+        queue=AudioSynthesisQueue(turn_tts,self.voice,self.playback,self.cancel,self.config,self.metrics,trace_generation_id=trace_generation_id,voice_mode=getattr(self.settings, "voice_conversion", "rvc_v2"), fallback_mode=getattr(self.settings, "rvc_fallback_mode", "passthrough"), lifecycle_hook=self.lifecycle_hook,retire_hook=self._retire_queue,output_observer=_output_observer)
         queue_started=time.perf_counter(); await queue.start(context.session_id,token)
         task = current
         if task is not None:
@@ -4709,7 +4744,8 @@ class BoundedConversationEngine:
                     raise asyncio.CancelledError
                 self.metrics.event("activity_request_repair", generation_id=trace_generation_id)
                 return await self._run_text_turn(text, context, trace_generation_id=trace_generation_id,
-                                                 activities_allowed=False, expected_repair_token=token, inline_stop=inline_stop)
+                                                 activities_allowed=False, expected_repair_token=token, inline_stop=inline_stop,
+                                                 _output_observer=_output_observer)
             if activity_rejected:
                 await close_chunks(("О чём поговорим?",))
             elif defer_legacy_speech or not activities_allowed:
@@ -4770,7 +4806,7 @@ class BoundedConversationEngine:
                 return await self._run_text_turn(text, context, trace_generation_id=trace_generation_id,
                     activities_allowed=False, expected_repair_token=token, inline_stop=inline_stop,
                     quality_repair=True, initiative_input_scope=initiative_input_scope,
-                    initiative_button_nonce=initiative_button_nonce)
+                    initiative_button_nonce=initiative_button_nonce, _output_observer=_output_observer)
             repair_continuation = attention_turn or exc.reason in {"dialogue_greeting_mismatch", "dialogue_unbound_game_offer"}
             if repair_continuation and current_inline and context.initiative is None:
                 context.initiative = current_inline  # Preserve heard active content, never an offered consent.
@@ -4782,7 +4818,8 @@ class BoundedConversationEngine:
                     activities_allowed=activities_allowed and not attention_turn, expected_repair_token=token,
                     inline_stop=inline_stop, continuation_repair=True,
                     game_offer_repair=exc.reason == "dialogue_unbound_game_offer",
-                    initiative_input_scope=initiative_input_scope, initiative_button_nonce=initiative_button_nonce)
+                    initiative_input_scope=initiative_input_scope, initiative_button_nonce=initiative_button_nonce,
+                    _output_observer=_output_observer)
             self.metrics.finish_voice_turn(context.session_id, "provider_or_validation_failure", generation_id=trace_generation_id)
             return TurnResult((),(),True,"provider_or_validation_failure")
         except ValueError as exc:

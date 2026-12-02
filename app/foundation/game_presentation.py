@@ -379,6 +379,11 @@ class GamePresentationMixin:
             response_id=effect["content_id"], token=token)
         self._register_audio_lease(session_id, handle.response_id, token, handle.playback_id,
             handle.playback_lease, duration_ms=int(audio.duration_ms))
+        journal = getattr(self, '_journal_audio_plan', None)
+        if callable(journal):
+            text = ' '.join(self.bounded_s2s.normalizer.normalize(text)
+                            for text, _, _ in self._game_prompt_segments(effect))
+            journal(session_id, handle.response_id, text, 'generated')
         self._game_prompt_cues[session_id] = (handle.playback_id, handle.playback_lease,
             handle.generation, cues, str(effect.get("display") or "digits"))
         effect.update(playback_id=handle.playback_id, generation=handle.generation, session_id=session_id)
@@ -770,6 +775,10 @@ class GamePresentationMixin:
             token=token,
         )
         self._register_audio_lease(session_id, handle.response_id, token, handle.playback_id, handle.playback_lease, duration_ms=0)
+        journal = getattr(self, '_journal_audio_plan', None)
+        if callable(journal):
+            journal(session_id, handle.response_id,
+                    ' '.join(text for text, _, _ in normalized_segments), 'generated')
         effect.update(playback_id=handle.playback_id, generation=handle.generation, session_id=session_id)
         display = str(effect.get("display") or "digits")
         default_buttons = tuple(effect.get("answer_buttons") or ())

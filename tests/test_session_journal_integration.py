@@ -1,9 +1,9 @@
-"""Application journal wiring, synthetic visits/providers and private tmp roots."""
+"""Application journal wiring with synthetic providers and isolated private roots."""
 import asyncio
 import json
 import logging
-from pathlib import Path
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,9 +17,9 @@ from test_contextual_game_flow import Model
 
 
 class Harness:
-    def __init__(self, root, enabled=True):
+    def __init__(self, root, mode="file"):
         self.root, self.sid, self.sequence = root, "synthetic-reused-session", 0
-        self.app, *_ = build_application(settings=Settings(profile="mock", dialogue_journal_enabled=enabled,
+        self.app, *_ = build_application(settings=Settings(profile="mock", session_journal_mode=mode,
             dialogue_journal_dir=str(root)), background_scheduler=False)
         self.install_dialogue()
         self.app.bounded_s2s.llm = Model('<say>Синтетический ответ о деревьях.</say>')
@@ -40,7 +40,11 @@ class Harness:
         return await self.send("SpeechReceived", text)
 
     async def finishes(self):
-        await asyncio.gather(*tuple(self.app._journal_jobs))
+        await asyncio.gather(*(asyncio.shield(task) for task in tuple(self.app._journal_jobs)))
+
+    async def events(self):
+        await self.finishes()
+        return self.app._journal_snapshot(self.sid)["events"]
 
     async def close(self):
         await self.app._cleanup_session_resources(self.sid)
@@ -52,29 +56,44 @@ def logs(root):
             for path in root.glob("*.jsonl")]
 
 
+def inputs(events):
+    return [e["text"] for e in events if e["kind"] == "input" and "text" in e]
+
+
+def outputs(events):
+    return [e["text"] for e in events if e["kind"] == "output" and "text" in e]
+
+
 @pytest.mark.asyncio
-async def test_enabled_records_only_admitted_dialogue_and_completed_validated_response(tmp_path):
-    h = Harness(tmp_path / "journal")
+@pytest.mark.parametrize("mode", ["session", "file"])
+async def test_detailed_events_record_input_decision_and_validated_chunk_phases(mode, tmp_path):
+    h = Harness(tmp_path / "journal", mode)
     try:
-        assert not h.root.exists()
         await h.turn()
-        items, path = logs(h.root)[0]
-        assert items == [{"role": "user", "text": "Синтетическая реплика о деревьях."},
-                         {"role": "assistant", "text": "Синтетический ответ о деревьях."}]
-        assert h.sid not in path.name
-        assert not list(h.root.glob("*.summary.json"))
+        events = await h.events()
+        assert events[0]["kind"] == "lifecycle" and events[0]["state"] == "started"
+        assert inputs(events) == ["Синтетическая реплика о деревьях."]
+        assert outputs(events) == ["Синтетический ответ о деревьях."]
+        assert any(e["kind"] == "decision" and e["accepted"] for e in events)
+        assert {e["state"] for e in events if e["kind"] == "playback"} == {"dispatch_started", "completed"}
+        if mode == "file":
+            assert logs(h.root)[0][0] == events
+        else:
+            assert not h.root.exists() and not h.app._journal_jobs
         await h.send("HandsetPlaced")
-        assert not h.app._journal_visits
+        assert not h.app._journal_visits and h.app._journal_snapshot(h.sid)["events"] == []
         await h.finishes()
-        assert len(list(h.root.glob("*.summary.json"))) == 1
+        assert not h.app._dialogue_journal._sessions
+        assert not list(h.root.glob("*.summary.json"))
     finally:
         await h.close()
 
 
 @pytest.mark.asyncio
-async def test_disabled_turn_boundary_shutdown_create_no_journal_io_or_jobs(tmp_path, monkeypatch, caplog):
-    h = Harness(tmp_path / "absent", enabled=False)
-    def forbidden(*args, **kwargs): raise AssertionError("disabled journal I/O")
+async def test_off_and_legacy_flag_create_no_journal_jobs_text_or_io(tmp_path, monkeypatch, caplog):
+    h = Harness(tmp_path / "absent", "off")
+    def forbidden(*args, **kwargs):
+        raise AssertionError("disabled journal I/O")
     monkeypatch.setattr(h.app, "_journal_io", forbidden)
     caplog.set_level(logging.INFO)
     try:
@@ -87,201 +106,219 @@ async def test_disabled_turn_boundary_shutdown_create_no_journal_io_or_jobs(tmp_
         assert not h.app.history.list_history()
     finally:
         await h.close()
+    app, *_ = build_application(settings=Settings(profile="mock", dialogue_journal_enabled=True), background_scheduler=False)
+    try:
+        assert app._dialogue_journal is None
+    finally:
+        await app.shutdown_identity()
 
 
 @pytest.mark.asyncio
-async def test_reused_session_id_gets_distinct_visit_and_separate_files(tmp_path):
-    h = Harness(tmp_path / "journal")
+@pytest.mark.parametrize("mode", ["session", "file"])
+async def test_reused_session_id_has_fresh_visit_and_late_captured_output_is_dropped(tmp_path, mode):
+    h = Harness(tmp_path / "journal", mode)
     try:
         await h.turn("Первая синтетическая реплика.")
-        first = h.app._journal_visits[h.sid]["id"]
+        old = h.app._journal_visits[h.sid]
+        old_handle = h.app._journal_audio_plan(h.sid, "SYNTHETIC", "Старый ответ.", "dialogue", visit=old)
         await h.send("HandsetPlaced")
-        await h.finishes()
-        await h.send("HandsetLifted")
-        h.install_dialogue()  # Isolate journal wiring from separately tested onboarding.
-        await h.turn("Вторая синтетическая реплика.")
-        second = h.app._journal_visits[h.sid]["id"]
-        assert first != second and first != h.sid and second != h.sid
-        await h.send("HandsetPlaced")
-        await h.finishes()
-        contents = [items for items, _ in logs(h.root)]
-        assert len(contents) == 2
-        assert sorted(items[0]["text"] for items in contents) == ["Вторая синтетическая реплика.", "Первая синтетическая реплика."]
-        assert len(list(h.root.glob("*.summary.json"))) == 2
-    finally:
-        await h.close()
-
-
-@pytest.mark.asyncio
-async def test_hangup_during_late_provider_cannot_record_into_next_visit(tmp_path):
-    h = Harness(tmp_path / "journal")
-    entered, release = asyncio.Event(), asyncio.Event()
-    pending = None
-    original = h.app.bounded_s2s.run_text_turn
-    async def late(*args):
-        entered.set()
-        await release.wait()
-        return TurnResult(("Старый синтетический ответ.",), (), False)
-    h.app.bounded_s2s.run_text_turn = late
-    try:
-        pending = asyncio.create_task(h.turn("Старая синтетическая реплика."))
-        await asyncio.wait_for(entered.wait(), 2)
-        await h.send("HandsetPlaced")
-        assert not h.app._journal_visits
+        assert old["closed"] and not h.app._journal_visits
         await h.finishes()
         await h.send("HandsetLifted")
         h.install_dialogue()
-        h.app.bounded_s2s.run_text_turn = original
-        await h.turn("Новая синтетическая реплика.")
-        new_visit = h.app._journal_visits[h.sid]
-        release.set()
-        assert (await asyncio.wait_for(pending, 2))["reason"] == "stale_session_generation"
-        assert h.app._journal_visits[h.sid] is new_visit
-        await h.send("HandsetPlaced")
-        await h.finishes()
-        contents = [items for items, _ in logs(h.root)]
-        old = next(items for items in contents if items[0]["text"].startswith("Старая"))
-        new = next(items for items in contents if items[0]["text"].startswith("Новая"))
-        assert len(old) == 1 and all("Старый" not in item["text"] for item in new)
+        await h.turn("Вторая синтетическая реплика.")
+        new = h.app._journal_visits[h.sid]
+        assert old["id"] != new["id"] and new["id"] != h.sid
+        assert not h.app._journal_audio_state(old_handle, "completed")
+        assert not h.app._journal_emit(h.sid, {"kind": "error", "code": "old_error"}, visit=old)
+        events = await h.events()
+        assert inputs(events) == ["Вторая синтетическая реплика."]
+        assert "Старый ответ." not in outputs(events)
+        if mode == "file":
+            assert len(logs(h.root)) == 2
     finally:
-        release.set()
-        if pending: await asyncio.gather(pending, return_exceptions=True)
         await h.close()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cancel_count", [1, 2])
-async def test_cancelled_ingress_write_is_drained_before_visit_summary(tmp_path, cancel_count):
+async def test_hangup_during_cancel_resistant_provider_cannot_record_into_next_visit(tmp_path):
+    h = Harness(tmp_path / "journal", "session")
+    entered, release = asyncio.Event(), asyncio.Event()
+    pending = None
+    original = h.app.bounded_s2s.run_text_turn
+    async def late(*args, **kwargs):
+        entered.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            await release.wait()
+        observer = kwargs.get("output_observer")
+        if observer:
+            for state in ("planned", "completed"):
+                observer({"session_id": h.sid, "turn_id": "old", "token": 1, "chunk_index": 0,
+                          "state": state, "text": "Старый ответ."})
+        return TurnResult(("Старый ответ.",), (), False)
+    h.app.bounded_s2s.run_text_turn = late
+    try:
+        pending = asyncio.create_task(h.turn("Старая реплика."))
+        await asyncio.wait_for(entered.wait(), 2)
+        await h.send("HandsetPlaced")
+        await h.send("HandsetLifted")
+        h.install_dialogue()
+        h.app.bounded_s2s.run_text_turn = original
+        await h.turn("Новая реплика.")
+        new = h.app._journal_visits[h.sid]
+        release.set()
+        assert (await asyncio.wait_for(pending, 2))["reason"] == "stale_session_generation"
+        assert h.app._journal_visits[h.sid] is new
+        events = await h.events()
+        assert inputs(events) == ["Новая реплика."] and "Старый ответ." not in outputs(events)
+    finally:
+        release.set()
+        if pending:
+            await asyncio.gather(pending, return_exceptions=True)
+        await h.close()
+
+
+@pytest.mark.asyncio
+async def test_cancel_resistant_same_visit_provider_cannot_journal_late_generated_text(tmp_path):
+    h = Harness(tmp_path / "absent", "session")
+    entered = asyncio.Event()
+    async def late(*args, **kwargs):
+        entered.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            observer = kwargs["output_observer"]
+            for state in ("planned", "completed"):
+                observer({"session_id": h.sid, "turn_id": "cancelled", "token": 1,
+                          "chunk_index": 0, "state": state, "text": "Отменённый поздний ответ."})
+            return TurnResult(("Отменённый поздний ответ.",), (), False)
+    h.app.bounded_s2s.run_text_turn = late
+    pending = asyncio.create_task(h.turn())
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+        events = await h.events()
+        assert inputs(events) == ["Синтетическая реплика о деревьях."]
+        assert "Отменённый поздний ответ." not in outputs(events)
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+async def test_file_writer_is_fifo_nonblocking_and_end_hides_old_visit_before_drain(tmp_path):
     h = Harness(tmp_path / "journal")
     entered, release = threading.Event(), threading.Event()
-    original = h.app._dialogue_journal.append_turn
+    original = h.app._dialogue_journal.append_event
     def blocked(*args):
         entered.set()
         assert release.wait(3)
         return original(*args)
-    h.app._dialogue_journal.append_turn = blocked
-    pending = asyncio.create_task(h.turn())
+    h.app._dialogue_journal.append_event = blocked
     try:
-        assert await asyncio.to_thread(entered.wait, 2)
-        for _ in range(cancel_count):
-            pending.cancel()
-            await asyncio.sleep(0)
-        await h.send("HandsetPlaced")
-        assert not h.app._journal_visits
+        # Full product work finishes while journal's first native write remains blocked.
+        await asyncio.wait_for(h.turn(), 2)
+        assert await asyncio.to_thread(entered.wait, 1)
+        await asyncio.wait_for(h.send("HandsetPlaced"), 1)
+        assert not h.app._journal_visits and not h.app._journal_snapshot(h.sid)["events"]
         release.set()
-        with pytest.raises(asyncio.CancelledError): await pending
-        await h.finishes()
-        assert len(logs(h.root)[0][0]) == 1
-        summary = json.loads(next(h.root.glob("*.summary.json")).read_text())
-        assert summary["turn_count"] == 1
+        await asyncio.wait_for(h.finishes(), 2)
+        events = logs(h.root)[0][0]
+        assert events[0]["state"] == "started" and events[-1]["state"] == "ended"
+        assert [e["sequence"] for e in events] == list(range(1, len(events) + 1))
+        assert inputs(events) == ["Синтетическая реплика о деревьях."]
+        assert not h.app._dialogue_journal._sessions
     finally:
         release.set()
-        await asyncio.gather(pending, return_exceptions=True)
         await h.close()
 
 
 @pytest.mark.asyncio
-async def test_raw_provider_exception_is_type_only_log_and_not_assistant_text(tmp_path, caplog):
+async def test_blocked_file_writer_has_bounded_pending_queue_and_visible_overflow(tmp_path):
     h = Harness(tmp_path / "journal")
-    async def fail(*args): raise OSError("SYNTHETIC_PRIVATE_PROVIDER_BODY")
+    entered, release = threading.Event(), threading.Event()
+    journal = h.app._dialogue_journal
+    original = journal.append_event
+    def blocked(*args):
+        entered.set()
+        assert release.wait(3)
+        return original(*args)
+    journal.append_event = blocked
+    journal.MAX_EVENTS = 4
+    try:
+        visit = h.app._journal_visit(h.sid)
+        accepted = [h.app._journal_emit(h.sid, {"kind": "input", "source": "text", "text": f"Событие {i}"}) for i in range(10)]
+        assert accepted == [True] * 3 + [False] * 7
+        assert await asyncio.to_thread(entered.wait, 1)
+        assert len(visit["queue"]) <= 4
+        snapshot = h.app._journal_snapshot(h.sid)
+        assert snapshot["error"]["code"] == "overflow" and snapshot["unsaved"]
+        release.set()
+        await h.finishes()
+        assert len(logs(h.root)[0][0]) == 4
+    finally:
+        release.set()
+        await h.close()
+
+
+@pytest.mark.asyncio
+async def test_provider_error_has_fixed_journal_code_and_no_raw_exception_anywhere(tmp_path, caplog):
+    h = Harness(tmp_path / "journal", "session")
+    async def fail(*args, **kwargs):
+        raise OSError("SYNTHETIC_PRIVATE_PROVIDER_BODY")
     h.app.bounded_s2s.run_text_turn = fail
     try:
         await h.turn()
+        events = await h.events()
+        assert any(e["kind"] == "error" and e["code"] == "provider_or_validation_failure"
+                   and e["stage"] == "dialogue_response" and e["reaction"] == "safe_fallback" for e in events)
+        assert inputs(events) == ["Синтетическая реплика о деревьях."]
+        assert not any(e["kind"] == "output" and e["source"] in {"generated", "dialogue"} for e in events)
+        assert [e["text"] for e in events if e["kind"] == "output" and e["source"] == "recorded"] == [
+            h.app.voice_manifest.resolve("PHRASE_104")["transcript"]]
         assert "bounded dialogue turn failed: OSError" in caplog.text
-        assert "SYNTHETIC_PRIVATE_PROVIDER_BODY" not in caplog.text
-        assert not any(record.exc_info for record in caplog.records if "bounded dialogue" in record.getMessage())
-        assert logs(h.root)[0][0] == [{"role": "user", "text": "Синтетическая реплика о деревьях."}]
-        assert "SYNTHETIC_PRIVATE_PROVIDER_BODY" not in repr(h.app.audio_runtime_diagnostics)
+        assert "SYNTHETIC_PRIVATE_PROVIDER_BODY" not in caplog.text + repr(events) + repr(h.app.audio_runtime_diagnostics)
     finally:
         await h.close()
 
 
 @pytest.mark.asyncio
-async def test_untrusted_input_and_profile_onboarding_do_not_create_journal(tmp_path):
-    h = Harness(tmp_path / "journal")
-    try:
-        await h.send("SpeechReceived", "Синтетическая реплика.", {"_stt_untrusted": True})
-        assert not h.root.exists() and not h.app._journal_visits
-        h.app.canonical_runtime.sessions[h.sid].mode = "exhibition_name_capture"
-        await h.send("SpeechReceived", "Синтетическое имя.")
-        assert not h.root.exists() and not h.app._journal_visits
-    finally:
-        await h.close()
-
-
-@pytest.mark.asyncio
-async def test_resource_cleanup_does_not_end_visit_but_direct_reset_does(tmp_path):
-    h = Harness(tmp_path / "journal")
-    try:
-        await h.turn()
-        visit = h.app._journal_visits[h.sid]
-        await h.app._cleanup_session_resources(h.sid)
-        assert h.app._journal_visits[h.sid] is visit and not visit["closed"]
-        assert not list(h.root.glob("*.summary.json"))
-        await h.app.reset_session(h.sid)
-        assert not h.app._journal_visits and visit["closed"]
-        await h.finishes()
-        assert len(list(h.root.glob("*.summary.json"))) == 1
-    finally:
-        await h.close()
-
-
-@pytest.mark.asyncio
-async def test_shutdown_finishes_active_visit_and_denies_late_recording(tmp_path):
-    h = Harness(tmp_path / "journal")
-    try:
-        await h.turn()
-        await h.app.shutdown_identity()
-        assert not h.app._journal_visits and not h.app._dialogue_journal._sessions
-        assert len(list(h.root.glob("*.summary.json"))) == 1
-        assert h.app._journal_visit(h.sid) is None
-    finally:
-        await h.close()
-
-
-def test_sync_shutdown_without_event_loop_closes_journal(tmp_path):
-    h = Harness(tmp_path / "journal")
-    assert h.app._dialogue_journal.append_turn("synthetic-direct-visit", "user", "Синтетическая реплика.")
-    h.app.cancel_identity_work()
-    assert len(list(h.root.glob("*.summary.json"))) == 1
-    assert h.app._dialogue_journal._closed and not h.app._journal_visits
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("boundary", ["HardwareDisconnected", "AnonymousStart", "panel_end"])
-async def test_other_accepted_visit_boundaries_finish_journal(tmp_path, boundary):
-    h = Harness(tmp_path / "journal")
+@pytest.mark.parametrize("boundary", ["HardwareDisconnected", "AnonymousStart", "panel_end", "reset"])
+async def test_accepted_boundaries_clear_ram_and_hide_current_visit(tmp_path, boundary):
+    h = Harness(tmp_path / "journal", "session")
     try:
         await h.turn()
         if boundary == "panel_end":
             await h.app.session_action(h.sid, "end", ownership_guard=lambda: True)
+        elif boundary == "reset":
+            await h.app.reset_session(h.sid)
         else:
             await h.send(boundary)
-        assert not h.app._journal_visits
-        await h.finishes()
-        assert len(list(h.root.glob("*.summary.json"))) == 1
+        assert not h.app._journal_visits and not h.app._dialogue_journal._sessions
+        assert not h.root.exists() and not h.app._journal_jobs
     finally:
         await h.close()
 
 
 @pytest.mark.asyncio
-async def test_rejected_start_and_duplicate_boundary_do_not_finish_current_visit(tmp_path):
-    h = Harness(tmp_path / "journal")
+async def test_rejected_start_duplicate_edge_and_resource_cleanup_do_not_end_visit(tmp_path):
+    h = Harness(tmp_path / "journal", "session")
     try:
         await h.turn()
         visit = h.app._journal_visits[h.sid]
         assert (await h.send("SessionStarted"))["reason"] == "session_action_untrusted"
-        # Duplicate sequence must fail admission before journal revocation.
-        rejected = await h.app.receive_async(Event("HandsetPlaced", h.sid, 1, 1., "journal-test", {}, "duplicate", 1.))
+        await h.app.receive_async(Event("HandsetPlaced", h.sid, 1, 1., "journal-test", {}, "duplicate", 1.))
         assert h.app._journal_visits[h.sid] is visit and not visit["closed"]
-        assert not list(h.root.glob("*.summary.json"))
+        await h.app._cleanup_session_resources(h.sid)
+        assert h.app._journal_visits[h.sid] is visit and not visit["closed"]
     finally:
         await h.close()
 
 
 @pytest.mark.asyncio
-async def test_shutdown_revokes_before_client_close_await_and_drains_on_client_failure(tmp_path):
-    from types import SimpleNamespace
+async def test_shutdown_revokes_before_client_await_and_closes_journal_even_on_client_failure(tmp_path):
     h = Harness(tmp_path / "journal")
     entered, release = asyncio.Event(), asyncio.Event()
     async def blocked_close():
@@ -292,41 +329,26 @@ async def test_shutdown_revokes_before_client_close_await_and_drains_on_client_f
     try:
         await h.turn()
         h.app.max_json = True
-        h.app._max_client_boundary = SimpleNamespace(session_id="another-synthetic-id", close=blocked_close,
-                                                    clear_client=lambda: None)
+        h.app._max_client_boundary = SimpleNamespace(session_id="another-synthetic-id", close=blocked_close, clear_client=lambda: None)
         closing = asyncio.create_task(h.app.shutdown_identity())
         await asyncio.wait_for(entered.wait(), 2)
         assert not h.app._journal_visits and h.app._identity_shutdown
         release.set()
         with pytest.raises(OSError, match="synthetic client close failure"):
             await closing
-        assert h.app._dialogue_journal._closed
-        assert len(list(h.root.glob("*.summary.json"))) == 1
+        assert h.app._dialogue_journal._closed and not h.app._dialogue_journal._sessions
     finally:
         release.set()
-        if closing: await asyncio.gather(closing, return_exceptions=True)
+        if closing:
+            await asyncio.gather(closing, return_exceptions=True)
         h.app.max_json = False
         h.app._max_client_boundary = None
         await h.close()
 
 
-@pytest.mark.asyncio
-async def test_cancel_resistant_provider_cannot_record_cancelled_response(tmp_path):
-    h = Harness(tmp_path / "journal")
-    entered = asyncio.Event()
-    async def late(*args):
-        entered.set()
-        try:
-            await asyncio.Future()
-        except asyncio.CancelledError:
-            return TurnResult(("Отменённый синтетический ответ.",), (), False)
-    h.app.bounded_s2s.run_text_turn = late
-    pending = asyncio.create_task(h.turn())
-    try:
-        await asyncio.wait_for(entered.wait(), 2)
-        pending.cancel()
-        await asyncio.wait_for(pending, 2)
-        assert logs(h.root)[0][0] == [{"role": "user", "text": "Синтетическая реплика о деревьях."}]
-    finally:
-        await asyncio.gather(pending, return_exceptions=True)
-        await h.close()
+def test_sync_shutdown_without_loop_clears_session_journal(tmp_path):
+    h = Harness(tmp_path / "journal", "session")
+    visit = h.app._journal_visit(h.sid)
+    assert h.app._journal_emit(h.sid, {"kind": "input", "source": "text", "text": "Синтетическая реплика."}, visit=visit)
+    h.app.cancel_identity_work()
+    assert h.app._dialogue_journal._closed and not h.app._journal_visits and not h.app._dialogue_journal._sessions

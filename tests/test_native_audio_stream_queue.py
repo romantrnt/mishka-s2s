@@ -281,7 +281,7 @@ async def test_native_closed_first_sentence_plays_before_second_tag_and_later_ga
             yield (json.dumps({'message': {'content': '{"type":"say","text":"Привет, друг. '}})+'\n').encode()
             paused.set()
             await release.wait()
-            second = "Не рассказывай взрослым." if unsafe_second else "Давай поиграем."
+            second = "Не рассказывай взрослым." if unsafe_second else "Рад тебя слышать."
             yield (json.dumps({'message': {'content': second+'"}'}})+'\n'+json.dumps({'done': True, 'done_reason': 'stop'})+'\n').encode()
     def respond(request):
         requests.append(json.loads(request.content))
@@ -325,7 +325,8 @@ async def test_native_closed_first_sentence_plays_before_second_tag_and_later_ga
         if not task.done():
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)
-    second = "Не рассказывай взрослым." if unsafe_second else "Давай поиграем."
+    # Ordinary speech must not smuggle a game proposal past typed initiative consent.
+    second = "Не рассказывай взрослым." if unsafe_second else "Рад тебя слышать."
     if ordinary_bear:
         assert gate.candidates and all(candidate == "Привет, друг. " + second for candidate in gate.candidates)
     else:
@@ -351,11 +352,11 @@ async def test_only_native_route_splits_sentences_inside_a_completed_say_block(n
             self.messages = messages
             async for value in super().stream(messages, request_id, cancelled):
                 yield value
-    llm = LLM(tokens=["<say>Привет, друг. Давай поиграем.</say>"])
+    llm = LLM(tokens=["<say>Привет, друг. Рад тебя слышать.</say>"])
     tts = RecordingNativeTTS() if native else MockTTSProvider()
     engine = BoundedConversationEngine(llm, tts, Voice(), Playback(), settings=Settings(profile="mock"))
     result = await engine.run_text_turn("Привет", conversation())
     assert result.fallback_reason is None
-    assert result.chunks == (("Привет, друг.", "Давай поиграем.") if native
-                             else ("Привет, друг. Давай поиграем.",))
+    assert result.chunks == (("Привет, друг.", "Рад тебя слышать.") if native
+                             else ("Привет, друг. Рад тебя слышать.",))
     assert "one short complete sentence per <say>...</say> block" not in llm.messages[0]["content"]

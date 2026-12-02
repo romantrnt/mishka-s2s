@@ -37,6 +37,7 @@ from .personal_story import (
 )
 from .dialogue_memory import DialogueMemoryMixin
 from .game_presentation import GamePresentationMixin, game_light_commands, game_light_frame
+from .session_journal_runtime import SessionJournalMixin
 from app.scenarios.canonical_graph import CanonicalLangGraphAuthorizer
 
 logger = logging.getLogger("mishka.application")
@@ -108,7 +109,7 @@ def _runtime_ingress_guard(method):
     return guarded
 
 
-class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechMixin, PersonalStoryMixin, DialogueMemoryMixin, GamePresentationMixin):
+class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechMixin, PersonalStoryMixin, DialogueMemoryMixin, GamePresentationMixin):
     """Use-case layer. It depends only on domain ports, never FastAPI/files/UART/LLM."""
     AUDIO_RECOVERABLE_FAILURES = frozenset({
         "vad_failure",
@@ -130,15 +131,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
         self._identity_requests: dict[str, dict[str, Any]] = {}
         self._identity_replacements: dict[str, tuple[Any, asyncio.Task[Any] | None]] = {}
         self._identity_shutdown = False
-        self._dialogue_journal = None
-        self._journal_visits = {}
-        self._journal_jobs = set()
-        self._journal_shutdown_task = None
-        if getattr(settings, "dialogue_journal_enabled", False) is True:
-            from pathlib import Path
-            from .session_journal import SessionJournal
-            self._dialogue_journal = SessionJournal(
-                enabled=True, root=Path(settings.dialogue_journal_dir))
+        self._init_session_journal(settings)
         profile = str(getattr(settings, "profile", None) or "mock").strip().lower()
         self.display = display
         self.schedule_weather = schedule_weather
@@ -479,82 +472,6 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             if state is not None:
                 record.current_node = state.mode
             self.sessions.save(record)
-
-    def _journal_visit(self, session_id):
-        if self._dialogue_journal is None or self._identity_shutdown:
-            return None
-        visit = self._journal_visits.get(session_id)
-        if visit is None:
-            visit = {"id": uuid.uuid4().hex, "lock": asyncio.Lock(), "closed": False}
-            self._journal_visits[session_id] = visit
-        return visit
-
-    async def _journal_io(self, operation, *args):
-        # Keep native write ownership until it settles, even if ingress is cancelled.
-        work = asyncio.create_task(asyncio.to_thread(operation, *args))
-        interrupted = False
-        while True:
-            try:
-                result = await asyncio.shield(work)
-                break
-            except asyncio.CancelledError:
-                if work.cancelled():
-                    raise
-                interrupted = True
-            except Exception:
-                result = False
-                break
-        if interrupted:
-            raise asyncio.CancelledError
-        return result
-
-    async def _append_journal_turn(self, session_id, visit, role, text, current):
-        if visit is None or self._dialogue_journal is None:
-            return False
-        async with visit["lock"]:
-            if (self._identity_shutdown or visit["closed"] or asyncio.current_task().cancelling()
-                    or self._journal_visits.get(session_id) is not visit or not current()):
-                return False
-            return await self._journal_io(self._dialogue_journal.append_turn, visit["id"], role, text)
-
-    async def _finish_journal_visit(self, visit):
-        async with visit["lock"]:
-            return await self._journal_io(self._dialogue_journal.finish, visit["id"])
-
-    def _end_journal_visit(self, session_id):
-        # Canonical acceptance revokes authority before any provider/disk await.
-        visit = self._journal_visits.pop(session_id, None)
-        if visit is None:
-            return
-        visit["closed"] = True
-        task = asyncio.create_task(self._finish_journal_visit(visit))
-        self._journal_jobs.add(task)
-        def finished(done):
-            self._journal_jobs.discard(done)
-            if not done.cancelled():
-                done.exception()
-        task.add_done_callback(finished)
-
-    def _close_dialogue_journal(self):
-        journal = self._dialogue_journal
-        if journal is None or self._journal_shutdown_task is not None:
-            return
-        visits = tuple(self._journal_visits.values())
-        self._journal_visits.clear()
-        for visit in visits:
-            visit["closed"] = True
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            # Stand.close also supports a caller with no running event loop.
-            with contextlib.suppress(Exception):
-                journal.close()
-            return
-        async def close():
-            await asyncio.gather(*(self._finish_journal_visit(visit) for visit in visits),
-                                 *tuple(self._journal_jobs), return_exceptions=True)
-            await self._journal_io(journal.close)
-        self._journal_shutdown_task = loop.create_task(close(), name="mishka-session-journal-close")
 
     def cancel_identity_work(self) -> None:
         """Synchronous authority revocation for Stand.close, also outside a loop."""
@@ -986,6 +903,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
         effect["generation"] = handle.generation
         self._register_audio_lease(session_id, response_id, token, handle.playback_id, lease,
                                    duration_ms=duration_ms)
+        self._journal_recorded_plan(session_id, response_id, asset_id)
         return handle
 
     def _audio_callback_is_current(self, event: Event) -> bool:
@@ -1025,8 +943,10 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
     def _invalidate_audio_lease(self, session_id: str, status: str = "cancelled") -> None:
         self._cancel_audio_timeout(session_id)
         self._cancel_game_cues(session_id)
+        journal_handle = self._journal_audio_for_lease(session_id, self._active_audio.get(session_id))
         lease = self._active_audio.pop(session_id, None)
         if lease is not None:
+            self._journal_audio_state(journal_handle, status if status in {"completed", "failed"} else "cancelled")
             self.record_audio_diagnostic(
                 "audio_lease_invalidated", session_id=session_id,
                 content_id=lease.get("content_id"), generation=lease.get("generation"),
@@ -1072,6 +992,10 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                 }.items())):
             return False
         owner["status"] = state.audio_status = status
+        journal_state = {"queued": "queued", "playing": "dispatch_started", "finished": "completed",
+                         "failed": "failed", "unavailable": "failed", "cancelled": "cancelled"}.get(status)
+        if journal_state is not None:
+            self._journal_audio_state(self._journal_audio_for_lease(session_id, owner), journal_state)
         if status == "playing" and response_id in {"GAME_PROMPT", "GAME_HINT"}:
             self._game_audio_started(session_id, playback_id, playback_lease, generation)
         for effect in self.last_canonical_effects:
@@ -2092,6 +2016,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
         This boundary is the sole place where declared effects become calls.
         """
         profile = None
+        journal_input_text = transient_text if self._dialogue_journal is not None else None
         profile_request = None
         fresh_profile_prepared = False
         adopting_profile = False
@@ -2616,8 +2541,10 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                 and self._max_client_boundary is not None
                 and self._max_client_boundary.session_id == event.session_id):
             self._max_client_boundary.clear_client()
-        if (takes_ownership and event.event_type in {"SessionStarted", "HandsetPlaced", "SessionCancel", "SessionReset", "AnonymousStart", "HardwareDisconnected", "InteractionIdleExpired"}) or exhibition_reset or identity_cleanup:
-            self._end_journal_visit(event.session_id)
+        journal_ending = ((takes_ownership and event.event_type in {"SessionStarted", "HandsetPlaced", "SessionCancel", "SessionReset", "AnonymousStart", "HardwareDisconnected", "InteractionIdleExpired"}) or exhibition_reset or identity_cleanup)
+        self._journal_transition(event, previous_state, next_owner, decision["reason"], effects,
+                                 journal_input_text, accepted=takes_ownership, ending=journal_ending)
+        if journal_ending:
             self._session_epochs[event.session_id] = self._session_epochs.get(event.session_id, 0) + 1
             self._paused_story_playback.pop(event.session_id, None)
             self._discard_private_welcome(event.session_id)
@@ -3287,7 +3214,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                             record.cancellation_token,menu_current)
                         if not menu_current():return stale_result()
                         if audio is None:raise RuntimeError("menu_audio_unavailable")
-                        self._play_typed_audio(event.session_id,audio,effect,record.cancellation_token)
+                        self._play_typed_audio(event.session_id,audio,effect,record.cancellation_token,journal_text=text)
                     elif not streamed:
                         raise RuntimeError("menu_audio_unavailable")
                     _set_audio_effect_status(effect,asset_status="approved",queued=True,resolution="scene_menu_audio_queued")
@@ -3402,7 +3329,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                             if not prompt_current():
                                 return stale_result()
                         if streamed is None:
-                            self._play_typed_audio(event.session_id, rendered, effect, record.cancellation_token)
+                            self._play_typed_audio(event.session_id, rendered, effect, record.cancellation_token, journal_text=prompt_text)
                         _set_audio_effect_status(effect, asset_status="approved", queued=True,
                                                  resolution="dialogue_prompt_pcm_queued")
                         if effect["content_id"] == "NAME_CONFIRMATION":
@@ -3824,11 +3751,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                                     live_context._word_state = replace(live_context._word_state, pending=word_state)
                                     live_context._word_hint_level = 0
                             turn_context._word_reserve = reserve_word
-                        journal_visit = None if effect.get("game_id") == "word_game" else self._journal_visit(event.session_id)
-                        if journal_visit is not None:
-                            await self._append_journal_turn(event.session_id, journal_visit, "user", str(transient_text), still_current)
-                            if not still_current() or self._identity_shutdown:
-                                return stale_result()
+                        journal_visit = self._journal_visits.get(event.session_id)
                         lighting_owner = None
                         if (state_owner.mode in {"bear_dialogue", "support_intake"}
                                 or effect.get("game_id") == "word_game"):
@@ -3846,6 +3769,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                                 options = ({"initiative_input_scope": initiative_input_scope,
                                     "initiative_button_nonce": initiative_button_nonce}
                                     if ordinary_dialogue and (initiative_input_scope is not None or initiative_button_nonce is not None) else {})
+                                if journal_visit is not None:
+                                    options["output_observer"] = self._journal_output_observer(event.session_id, journal_visit, still_current)
                                 turn = await self.bounded_s2s.run_text_turn(transient_text or "", turn_context, **options)
                         finally:
                             if lighting_owner is not None and self._support_lighting_owners.get(event.session_id) is lighting_owner:
@@ -3853,10 +3778,6 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                         await self.expire_identity_leases()
                         if not still_current():
                             return stale_result()
-                        if journal_visit is not None and not turn.fallback_reason and turn.chunks:
-                            await self._append_journal_turn(event.session_id, journal_visit, "assistant", " ".join(turn.chunks), still_current)
-                            if not still_current() or self._identity_shutdown:
-                                return stale_result()
                         # Commit only the current generation. A cancelled or late
                         # provider owns a detached copy, never retained RAM.
                         if effect.get("game_id") == "word_game" and turn.fallback_reason:
@@ -3962,6 +3883,10 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                                 dialogue_fallback_authorized=True)
                             return {**followup, "outputs": [effect, *(followup.get("outputs") or [])]}
                         if fallback_reason is None and effect.get("game_id") == "word_game":
+                            self._journal_emit(event.session_id, {"kind": "game", "game_id": "word_game",
+                                "phase": "result", "result": "accepted" if turn.word_accepted is True else "rejected" if turn.word_accepted is False else "unknown",
+                                "round": state_owner.game_engine_state.round + 1,
+                                "label": "Проверка принятого слова"}, visit=journal_visit)
                             followup = await self._receive_canonical_event(self._internal_followup(
                                 event, "DialogueFallback",
                                 "bounded_word_turn", {"reason": "word_turn_complete" if turn.word_accepted is True else "word_retry_complete",
@@ -3982,6 +3907,9 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                         "activity-notice"), dialogue_fallback_authorized=True)
                     return {**followup, "outputs": [effect, *(followup.get("outputs") or [])]}
                 if fallback_reason is not None and still_current():
+                    if fallback_reason == "provider_or_validation_failure":
+                        self._journal_emit(event.session_id, {"kind": "error", "code": "provider_or_validation_failure",
+                            "stage": "dialogue_response", "reaction": "safe_fallback"}, visit=journal_visit)
                     fallback = await self._receive_canonical_event(self._internal_followup(
                         event, "DialogueFallback",
                         "bounded_dialogue", {"reason": fallback_reason},
@@ -4163,7 +4091,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                         await self._set_dialogue_lighting_phase(event.session_id, "output", current=audio_current)
                         if not audio_current():
                             return stale_result()
-                    self._play_typed_audio(event.session_id, audio, effect, record.cancellation_token)
+                    self._play_typed_audio(event.session_id, audio, effect, record.cancellation_token, journal_text=info["text"])
                     self._remember_typed_information(event.session_id, tool_kind, transient_text, info,
                         available=(not public_schedule and (tool_kind != "weather" or bool(info.get("source")))),
                         weather_scope=info.get("weather_scope", request_scope), weather_query=_weather_query or transient_text)
@@ -4590,6 +4518,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
         state = self.canonical_runtime.sessions.get(session_id)
         if record is None or state is None or not state.audio_open:
             return self._identity_result(session_id, "stale_session_generation")
+        self._journal_emit(session_id, {"kind": "error", "code": "stt_busy",
+            "stage": "stt", "reaction": "retry_input"}, create=True)
         if state.mode in {"exhibition_name_capture", "exhibition_age_selection"}:
             result = await self._receive_canonical_event(Event("VoiceIntentReady", session_id, sequence,
                 self.now(), "uart_audio", {"intent": "input_busy", "safety_severity": "none"},
@@ -4621,6 +4551,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                 if payload.get("reason") != "stale_session_generation" and self._session_epochs.get(session_id, 0) == epoch:
                     await self._invoke_audio_update_hook(session_id, payload, generation=epoch, correlation_id=correlation_id)
                 return
+            if _ingress_guard is None or getattr(_ingress_guard, "lifecycle_current", _ingress_guard)():
+                self._journal_asr(session_id, audio_result)
             if audio_result.stt is None or not audio_result.stt.text.strip():
                 state_now = self.canonical_runtime.sessions.get(session_id)
                 if (audio_result.barge_in
@@ -4784,6 +4716,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
             if audio_result.ingress_status == "stt_busy":
                 return await self._canonical_stt_busy(session_id, sequence,
                     ingress_guard=_ingress_guard, barge_in=audio_result.barge_in)
+            self._journal_asr(session_id, audio_result)
             if audio_result.stt is not None and audio_result.stt.text.strip():
                 logger.info(
                     "speech_received chars=%d conf=%.2f mode=%s",

@@ -2,25 +2,35 @@
 import asyncio
 import sys
 from importlib.machinery import ModuleSpec
+from contextvars import ContextVar
 from types import SimpleNamespace
 import pytest
 from app.foundation.config import Settings
 from app.foundation.domain import Event
-from app.foundation.s2s import SoundDevicePlaybackController
+from app.foundation.s2s import InputNormalizer, SoundDevicePlaybackController
+from app.foundation.scene_menus import SECTION_TEXTS
 from app.foundation.stand import HardwareIntegrationStand, HeadlessAudioOutput
 from test_personal_story_service import engine
+
+
+def streams_handle(stand, index):
+    return stand._test_native_streams[index].handle.response_id
 
 
 async def setup(monkeypatch):
     stand = HardwareIntegrationStand(Settings(profile='mock',runtime_mode='clinical'),background_scheduler=False)
     app, sid = stand.application, stand.active_session_id
     app.bounded_s2s = engine()
+    app.bounded_s2s.normalizer = InputNormalizer()
     app._owned_menu_voice_capable = lambda: False
     stand.hardware_mode = 'physical'
     stand.playback = playback = SoundDevicePlaybackController()
     writes, streams, handles = [], [], []
+    native_handle = ContextVar('synthetic_story_native_handle')
+    stand._test_native_streams = streams
     class Stream:
-        def __init__(self, **kwargs): self.index=len(streams); streams.append(self)
+        def __init__(self, **kwargs):
+            self.index=len(streams); self.handle=native_handle.get(); streams.append(self)
         def start(self): pass
         def write(self, values): writes.append((self.index,len(values)))
         def stop(self): self.drained = True
@@ -33,7 +43,9 @@ async def setup(monkeypatch):
     output.on_pause=stand._pause_story_playback
     def pcm(handle,audio):
         handles.append((handle,len(audio.samples)))
-        stand._headless_pcm_play(handle,audio)
+        binding = native_handle.set(handle)
+        try:stand._headless_pcm_play(handle,audio)
+        finally:native_handle.reset(binding)
     output.on_pcm_play=pcm
     app.audio=output
     seq=0
@@ -64,6 +76,9 @@ async def test_actual_generated_pause_resume_uses_owned_native_position(monkeypa
     playback._run_io=barrier
     try:
         assert (await send('ButtonPressed',{'button_id':1}))['reason']=='personal_story_ready'
+        generation_calls = list(app.bounded_s2s.llm.calls)
+        story_tts_calls = list(app.bounded_s2s.tts.calls)
+        assert len(generation_calls) == 1 and story_tts_calls
         await asyncio.wait_for(blocked.wait(),2)
         owner=app._personal_stories[sid]; original_audio=owner.audio
         generation=playback._generation
@@ -82,14 +97,22 @@ async def test_actual_generated_pause_resume_uses_owned_native_position(monkeypa
         assert owner.audio is original_audio
         await complete('PHRASE_062');await send('ButtonReleased',{'button_id':6})
         await send('ButtonPressed',{'button_id':6});await complete('PHRASE_064')
-        await asyncio.wait_for(asyncio.gather(*tuple(stand._response_audio_tasks)),2)
-        assert len(handles)==2 and handles[0][0].playback_id!=handles[1][0].playback_id
-        assert handles[1][1]==len(original_audio.samples)-written
-        assert sum(n for _,n in writes)==len(original_audio.samples)
-        assert not app.bounded_s2s.llm.calls
-        assert app.bounded_s2s.tts.calls
+        async with asyncio.timeout(4):
+            while stand._response_audio_tasks:
+                await asyncio.wait_for(asyncio.gather(*tuple(stand._response_audio_tasks)),2)
+        story_handles = [(handle, count) for handle, count in handles if handle.response_id == 'PERSONAL_STORY']
+        root_handles = [(handle, count) for handle, count in handles if handle.response_id == 'SECTION_ROOT']
+        assert len(story_handles)==2 and story_handles[0][0].playback_id!=story_handles[1][0].playback_id
+        assert story_handles[1][1]==len(original_audio.samples)-written
+        assert sum(n for index,n in writes if streams_handle(stand,index)=='PERSONAL_STORY')==len(original_audio.samples)
+        assert len(root_handles)==1 and sum(n for index,n in writes if streams_handle(stand,index)=='SECTION_ROOT')==root_handles[0][1]>0
+        assert app.bounded_s2s.llm.calls == generation_calls
+        assert app.bounded_s2s.tts.calls == story_tts_calls + [SECTION_TEXTS['SECTION_ROOT']]
         assert sid not in app._personal_stories
         assert state.mode=='root_menu'
+        assert state.active_audio_id is None
+        assert any(item.get('kind')=='private_pcm_finished' and item.get('response_id')=='SECTION_ROOT'
+                   for item in app.audio_runtime_diagnostics)
     finally:
         release.set();await stand.aclose()
 
@@ -176,8 +199,17 @@ async def test_pause_during_native_close_keeps_full_checkpoint_and_does_not_repl
         assert owner.checkpoint_ms==duration
         await complete('PHRASE_062');await send('ButtonReleased',{'button_id':6})
         await send('ButtonPressed',{'button_id':6}); result=await complete('PHRASE_064')
+        async with asyncio.timeout(4):
+            while stand._response_audio_tasks:
+                await asyncio.wait_for(asyncio.gather(*tuple(stand._response_audio_tasks)),2)
         assert state.mode=='root_menu' and sid not in app._personal_stories
-        assert len(handles)==1 and sum(n for _,n in writes)==total
+        story_handles = [(handle, count) for handle, count in handles if handle.response_id == 'PERSONAL_STORY']
+        root_handles = [(handle, count) for handle, count in handles if handle.response_id == 'SECTION_ROOT']
+        assert len(story_handles)==1 and sum(n for index,n in writes if streams_handle(stand,index)=='PERSONAL_STORY')==total
+        assert len(root_handles)==1 and sum(n for index,n in writes if streams_handle(stand,index)=='SECTION_ROOT')==root_handles[0][1]>0
+        assert state.active_audio_id is None
+        assert any(item.get('kind')=='private_pcm_finished' and item.get('response_id')=='SECTION_ROOT'
+                   for item in app.audio_runtime_diagnostics)
         assert result['reason']=='personal_story_finished'
     finally:
         release.set();await stand.aclose()
