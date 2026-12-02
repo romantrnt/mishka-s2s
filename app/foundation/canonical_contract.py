@@ -4283,7 +4283,18 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.story_menu_skip_button = button
                 state.state_version += 1
                 return self._decision(state, [{"type": "audio_stop"}], "story_menu_hint_skipped", clear_audio=True)
-            if self.exhibition_mode and state.mode in {"exhibition_name_question", "exhibition_name_capture"}:
+            if self.exhibition_mode and state.mode in {"exhibition_name_question", "exhibition_name_capture"} and button != 5:
+                if state.pending_name:
+                    if button == 7:
+                        if not fresh_button_press:
+                            return self._decision(state, [], "exhibition_name_button_release_required")
+                        state.pending_name = None
+                        state.name_confirmation_ready = False
+                        state.name_confirmation_attempts = 0
+                        return self._start_exhibition_age(state, "exhibition_name_skipped_to_age")
+                    if button == 1 and state.name_confirmation_ready and fresh_button_press:
+                        return self._commit_exhibition_name(state, state.pending_name, now)
+                    return self._decision(state, [], "exhibition_name_confirmation_waiting")
                 if not fresh_button_press:
                     return self._decision(state, [], "exhibition_name_button_release_required")
                 state.pending_name = None
@@ -4425,6 +4436,9 @@ class CanonicalRuntime(SceneMenuMixin):
                 and getattr(state.game_engine_state, 'immersive', False)
                 and button in game_answer_buttons(state.game_engine_state, include_narrowed=False)
             ) and not (self.exhibition_mode and state.mode == "exhibition_age_selection"):
+                state.pending_name = None
+                state.name_confirmation_ready = False
+                state.name_confirmation_attempts = 0
                 state.dialogue_memory.last_game = None
                 state.dialogue_memory.last_story = None
                 question = state.support_question_kind if state.mode == "wellbeing_check" else None
@@ -4718,6 +4732,9 @@ class CanonicalRuntime(SceneMenuMixin):
             if severity == "concern":
                 # A disclosure is never consumed as a name, age, story theme
                 # or ordinary scene command, even during onboarding.
+                state.pending_name = None
+                state.name_confirmation_ready = False
+                state.name_confirmation_attempts = 0
                 state.dialogue_memory.last_game = None
                 state.dialogue_memory.last_story = None
                 state.mode, state.safety_severity = "support_intake", "concern"

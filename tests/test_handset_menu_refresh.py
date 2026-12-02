@@ -192,11 +192,16 @@ async def test_pickup_for_ask_or_talk_replaces_only_its_invitation_and_hangup_re
         assert ring["content_id"] == "RINGTONE"
         await h.harness.advance(.8)
         await h.simulator.action({"action": "handset", "state": "up"})
+        assert h.state.mode == "awaiting_handset" and h.state.pending_mode == mode
+        welcome = dict(h.app._active_audio["stand"])
+        assert welcome["content_id"] == "WELCOME_RING"
+        await h.done(ring)
+        assert h.app._active_audio["stand"] == welcome and h.state.mode == "awaiting_handset"
+        await h.done(welcome)
         assert h.state.mode == mode and h.state.audio_open and h.state.pending_mode is None
         assert h.app.led.exhibition_effects.breathing_phase != "handset_required"
         current = dict(h.app._active_audio["stand"])
-        assert current["content_id"] != "RINGTONE"
-        await h.done(ring)
+        assert current["content_id"] != "RINGTONE" and current["content_id"] != "WELCOME_RING"
         assert h.app._active_audio["stand"] == current and h.state.mode == mode
         await h.simulator.action({"action": "handset", "state": "down"})
         await h.done(current)

@@ -10,8 +10,8 @@ import random
 from .game_content import GameChallenge, build_deck, normalize_band
 
 BUTTONS = (1, 2, 3, 4)
-EXIT_RECOGNITION_S = .35
-EXIT_READY_S = 1.40
+EXIT_RECOGNITION_S = .50
+EXIT_READY_S = 1.50
 
 @dataclass(frozen=True)
 class GameSpec:

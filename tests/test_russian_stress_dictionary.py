@@ -136,4 +136,14 @@ def test_prepare_provider_tts_text_preserves_route_formatting():
     vox = prepare_provider_tts_text("vox555", raw)
     assert "б+елки" in shtorm and "\u0301" not in shtorm
     assert "бе\u0301лки" in vox and "+" not in vox
+
+    addr = prepare_provider_tts_text("shtorm_ru", "Приём 1 дек. на ул. Парковая, д. 5, корп. 2, эт. 3, пр-т Мира.")
+    addr_plain = addr.replace("+", "")
+    assert "первого декабря" in addr_plain
+    assert "на улице Парковая" in addr_plain
+    assert "дом пять" in addr_plain
+    assert "корпус два" in addr_plain
+    assert "этаж три" in addr_plain
+    assert "проспект Мира" in addr_plain
+    assert "бе\u0301лки" in vox and "+" not in vox
     assert raw == "В парке бегают белки."

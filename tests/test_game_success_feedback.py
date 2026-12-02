@@ -3,7 +3,7 @@ import pytest
 
 from app.foundation.canonical_contract import PRAISE_PHRASES
 from app.foundation.domain import Event
-from app.foundation.game_engine import current_challenge, desired_buttons
+from app.foundation.game_engine import EXIT_READY_S, current_challenge, desired_buttons
 from app.foundation.lighting import BUTTON_FILL_ELEMENTS
 from test_panel_session_actions import PanelStand
 from test_scene_menu_runtime import Harness
@@ -31,10 +31,14 @@ async def test_handset_down_onhook_games_retry_blink_and_visual_only_success(tmp
             # After retry blink completes, active target buttons are cleanly restored.
             await h.harness.advance(0.45)
             h.app.led.advance_effects(h.harness.clock.now())
-            assert h.app.led.exhibition_effects.effect == "idle"
-            expected_elements = {BUTTON_FILL_ELEMENTS[b] for b in target}
-            lit = {int(el) for el, val in h.app.led.output.snapshot().items() if val}
-            assert lit == expected_elements
+            if game_id == "press_together":
+                assert h.app.led.exhibition_effects.effect == "breathing"
+                assert h.app.led.exhibition_effects.breathing_phase == "press_together"
+            else:
+                assert h.app.led.exhibition_effects.effect == "idle"
+                expected_elements = {BUTTON_FILL_ELEMENTS[b] for b in target}
+                lit = {int(el) for el, val in h.app.led.output.snapshot().items() if val}
+                assert lit == expected_elements
 
             # Complete one round silently -> synchronous visual success wave, ZERO audio.
             if game_id == "catch_light":
@@ -117,7 +121,7 @@ async def test_handset_up_visual_game_rotates_praise_and_cancels_cleanly_on_rapi
 
         # Rapid exit to game_menu via hold-7 cancels audio and rejects stale GAME_PRAISE completion.
         await h.edge(7, "press")
-        await h.harness.advance(1.45)
+        await h.harness.advance(EXIT_READY_S)
         await h.app.flush_game_timers()
         await h.edge(7, "release")
         assert h.state.mode == "game_menu"

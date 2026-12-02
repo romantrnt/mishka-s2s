@@ -56,9 +56,26 @@ _ABBREVIATION_REPLACEMENTS = (
     (re.compile(r"\bт\.\s*к\.", re.IGNORECASE), "так как"),
     (re.compile(r"\bи\s+др\.", re.IGNORECASE), "и другие"),
     (re.compile(r"\bнапр\.", re.IGNORECASE), "например"),
+    # Day + abbreviated month -> genitive month before spoken_numbers runs.
+    (re.compile(r"\b(\d{1,2})\s+янв\.(?!\w)", re.IGNORECASE), r"\1 января"),
+    (re.compile(r"\b(\d{1,2})\s+февр?\.(?!\w)", re.IGNORECASE), r"\1 февраля"),
+    (re.compile(r"\b(\d{1,2})\s+мар\.(?!\w)", re.IGNORECASE), r"\1 марта"),
+    (re.compile(r"\b(\d{1,2})\s+апр\.(?!\w)", re.IGNORECASE), r"\1 апреля"),
+    (re.compile(r"\b(\d{1,2})\s+июн\.(?!\w)", re.IGNORECASE), r"\1 июня"),
+    (re.compile(r"\b(\d{1,2})\s+июл\.(?!\w)", re.IGNORECASE), r"\1 июля"),
+    (re.compile(r"\b(\d{1,2})\s+авг\.(?!\w)", re.IGNORECASE), r"\1 августа"),
+    (re.compile(r"\b(\d{1,2})\s+сент?\.(?!\w)", re.IGNORECASE), r"\1 сентября"),
+    (re.compile(r"\b(\d{1,2})\s+окт\.(?!\w)", re.IGNORECASE), r"\1 октября"),
+    (re.compile(r"\b(\d{1,2})\s+нояб?\.(?!\w)", re.IGNORECASE), r"\1 ноября"),
+    (re.compile(r"\b(\d{1,2})\s+дек\.(?!\w)", re.IGNORECASE), r"\1 декабря"),
+    (re.compile(r"\b(на|по|в)\s+ул\.\s*", re.IGNORECASE), r"\1 улице "),
     (re.compile(r"\bкаб\.\s*", re.IGNORECASE), "кабинет "),
     (re.compile(r"\bул\.\s*", re.IGNORECASE), "улица "),
     (re.compile(r"\bкв\.\s*", re.IGNORECASE), "квартира "),
+    (re.compile(r"\bд\.\s*(?=\d)", re.IGNORECASE), "дом "),
+    (re.compile(r"\b(?:просп|пр-т)\.?\s*", re.IGNORECASE), "проспект "),
+    (re.compile(r"\bкорп\.\s*", re.IGNORECASE), "корпус "),
+    (re.compile(r"\bэт\.\s*", re.IGNORECASE), "этаж "),
 )
 
 # Silero's automatic accentor is good, but these high-frequency product

@@ -302,6 +302,30 @@ def _named_mentions(text, catalogue):
         for other_start, other_end, _ in hits)}
 
 
+_STRICT_UNCERTAINTY_OR_OPINION = re.compile(
+    r"\b(?:или|наверное|может|нравится|нравятся|понравил\w*|видел\w*|смотрел\w*|читал\w*|любил\w*|люблю|что\s+такое|кто\s+такой|зачем|почему|вчера|раньше|давно)\b"
+)
+_CHANGE_OF_MIND_VERB = r"(?:лучше\s+)?(?:включ\w*|откро\w*|запуст\w*|постав\w*|расскаж\w*|почита\w*|поигра\w*|сыгра\w*|послуша\w*|хочу|давай)"
+
+
+def _strip_self_correction(text: str) -> str:
+    """Remove the rejected prior option in explicit change-of-mind phrasing."""
+    value = re.sub(
+        rf"\bпередумал[аи]?\s+(?={_CHANGE_OF_MIND_VERB}\b)",
+        "",
+        text,
+        flags=re.I,
+    )
+    value = re.sub(
+        rf"\bвместо\s+\S+(?:\s+в\s+\S+)?(?=\s+{_CHANGE_OF_MIND_VERB}\b)",
+        "",
+        value,
+        flags=re.I,
+    )
+    value = re.sub(r"\bвместо\s+(?:игр[ыу]?\s+в\s+\S+|\S+)", "", value, flags=re.I)
+    return re.sub(r"\s+", " ", value).strip()
+
+
 def consistent_activity_evidence(text, action, target):
     """Constraints can reject a proposal; they never establish positive intent."""
     evidence = current_request_evidence(text, action)
@@ -310,10 +334,12 @@ def consistent_activity_evidence(text, action, target):
     joined = " ".join(evidence)
     if action not in {"offer_game", "play_story"}:
         return True
-    # Filter explicit past-tense or passive-opinion wishes ("Вчера я хотел послушать Айболита"),
-    # while allowing clause-scoped contrast ("Хочу не квиз, а слова").
-    if re.search(r"\b(?:или|вместо|наверное|может|передумал|передумала|нравится|нравятся|понравил\w*|видел\w*|смотрел\w*|читал\w*|любил\w*|люблю|что\s+такое|кто\s+такой|зачем|почему|вчера|раньше|давно)\b",
-                 joined.casefold().replace("ё", "е")):
+    # Filter explicit past-tense, uncertainty or passive-opinion phrasing while allowing explicit self-correction ("вместо X включи Y").
+    normalized_joined = joined.casefold().replace("ё", "е")
+    if _STRICT_UNCERTAINTY_OR_OPINION.search(normalized_joined):
+        return False
+    cleaned_joined = _strip_self_correction(normalized_joined)
+    if re.search(r"\b(?:передумал\w*|вместо)\b", cleaned_joined):
         return False
     if action == "offer_game":
         names = {game.game_id: (game.display_title, *GAME_ALIASES.get(game.game_id, ()))
@@ -324,11 +350,13 @@ def consistent_activity_evidence(text, action, target):
         names = {story: (title, *aliases) for story, (title, aliases) in STORY_TITLES.items()}
         scene = "fixed_story_menu"
         stories_view = _StoryCatalogueView()
-    mentions = _named_mentions(joined, names)
-    clauses = [re.sub(r"^(?:теперь|лучше)\s+", "", clause.strip(), flags=re.I)
+    mentions = _named_mentions(cleaned_joined, names)
+    clauses = [_strip_self_correction(re.sub(r"^(?:теперь|лучше)\s+", "", clause.strip(), flags=re.I))
                for clause in re.split(r"[,;.!?]|\b(?:а|но|зато)\b", joined, flags=re.I) if clause.strip()]
     choices = set()
     for clause in clauses:
+        if not clause:
+            continue
         chosen = catalogue_choice(clause, scene, "3-5", stories=stories_view,
                                   game_specs=IMMERSIVE_GAME_SPECS, dialogue_context=True)
         if chosen:
@@ -370,9 +398,10 @@ def catalogue_request_candidate(text, context=None):
     if not current_request_evidence(text, 'open_catalog'):
         return None
     from .voice_controls import navigation_intent
-    intent = navigation_intent(text, mode='root_menu')
+    cleaned = _strip_self_correction(str(text))
+    intent = navigation_intent(cleaned, mode='root_menu')
     if intent is None:
-        contrast = re.search(r"\bне\b[^,;.!?]{1,50}[,;]\s*(?:а|но|зато)\s+(.+)$", str(text), re.I)
+        contrast = re.search(r"\bне\b[^,;.!?]{1,50}[,;]\s*(?:а|но|зато)\s+(.+)$", cleaned, re.I)
         if contrast:
             intent = navigation_intent(contrast.group(1).strip(), mode='root_menu')
     target = {'open_game_menu': 'games', 'open_fixed_story_menu': 'stories',

@@ -127,11 +127,12 @@ async def test_playback_controller_prepends_leading_silence_in_both_play_and_str
         def close(self): pass
     monkeypatch.setitem(sys.modules, 'sounddevice', types.SimpleNamespace(OutputStream=Stream))
     monkeypatch.setattr(s, '_ensure_sounddevice_ready', lambda *args, **kwargs: None)
-    playback = s.SoundDevicePlaybackController(leading_silence_ms=60)
+    playback = s.SoundDevicePlaybackController(leading_silence_ms=60, trailing_silence_ms=50)
     playback.active_token = 1
     res_play = await playback.play(s.AudioChunk((0.5, -0.5), 1000, 1))
     assert res_play.completed and writes[0][1] == [0.0] * 60
     assert len(writes[1][1]) == 2 and writes[1][1][0] > 0.0 > writes[1][1][1]
+    assert writes[2][1] == [0.0] * 50
     writes.clear()
     playback.active_token = 2
     async def gen():
@@ -140,3 +141,4 @@ async def test_playback_controller_prepends_leading_silence_in_both_play_and_str
     res_stream = await playback.play_stream(gen())
     assert res_stream.completed and writes[0][1] == [0.0] * 60
     assert writes[1][1][0] > 0.0 and writes[2][1][0] < 0.0
+    assert writes[-1][1] == [0.0] * 50

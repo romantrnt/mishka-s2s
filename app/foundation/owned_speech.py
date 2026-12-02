@@ -264,7 +264,8 @@ class OwnedSpeechMixin:
                 return None
         engine = self.bounded_s2s
         if (engine is None or not getattr(self.audio, 'private_pcm_supported', False)
-                or not callable(getattr(self.audio, 'play_pcm_owned', None))):
+                or not callable(getattr(self.audio, 'play_pcm_owned', None))
+                or not callable(getattr(getattr(engine, 'normalizer', None), 'normalize', None))):
             return None
         # Native providers can resist cancellation. Keep a hard admission cap,
         # retaining their owner until actual completion instead of spawning more.

@@ -79,7 +79,8 @@ async def test_positive_request_receipt_uses_current_utterance_and_exact_target(
     assert text not in repr(result.activity_request)
     assert not activity_request_matches(result.activity_request, text, result.actions[0], object())
     assert not tts.texts and not e.playback.played
-    fast_request = 'type="offer_game"' in action or catalogue_request_candidate(text, context) is not None
+    fast_request = ('type="offer_game"' in action or 'type="play_story"' in action
+                    or catalogue_request_candidate(text, context) is not None)
     assert len(requests) == 1 and len(model.calls) == (0 if fast_request else 1) and context.turns == 0
     data = json.loads(requests[0]["messages"][1]["content"])
     assert data["utterance"] == text and data["target"] == result.activity_request.target

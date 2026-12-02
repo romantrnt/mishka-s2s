@@ -127,6 +127,7 @@ def _build_s2s(settings: Settings, root: Path, playback_override: PlaybackContro
     playback=playback_override or SoundDevicePlaybackController(
         settings.audio_output_device or None,
         leading_silence_ms=60 if settings.hardware_mode == "physical" else 0,
+        trailing_silence_ms=50 if settings.hardware_mode == "physical" else 0,
     )
     def resolved(value: str) -> str:
         return _project_path(value, keep_bare_command=True)

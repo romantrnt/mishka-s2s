@@ -2392,9 +2392,10 @@ def _ensure_sounddevice_ready(sd, device, kind: str, *, min_channels: int = 1) -
 class SoundDevicePlaybackController:
     """Lazy local speaker adapter with serialized, cancellation-safe PortAudio I/O."""
 
-    def __init__(self, device: str | int | None = None, *, leading_silence_ms: int = 0):
+    def __init__(self, device: str | int | None = None, *, leading_silence_ms: int = 0, trailing_silence_ms: int = 0):
         self.device = device
         self.leading_silence_ms = max(0, int(leading_silence_ms))
+        self.trailing_silence_ms = max(0, int(trailing_silence_ms))
         self.active_token = 0
         self._stream = None
         self._generation = 0
@@ -2586,6 +2587,12 @@ class SoundDevicePlaybackController:
                     written += len(chunk)
                     self.position_samples = offset + written  # Legacy diagnostics only.
                 completed = current()
+                if completed and self.trailing_silence_ms > 0:
+                    tail_count = int(round(audio.sample_rate * self.trailing_silence_ms / 1000.0))
+                    if tail_count > 0:
+                        tail_pad = np.zeros((tail_count, 1), dtype=np.float32)
+                        if not await self._run_io(lambda tail_pad=tail_pad: current() and (stream.write(tail_pad) or True)):
+                            completed = False
                 self.last_playback_completed = completed
                 return outcome(completed)
             except asyncio.CancelledError:
@@ -2681,6 +2688,12 @@ class SoundDevicePlaybackController:
                     if await self._run_io(lambda tail=tail: current(first_token) and (stream.write(tail) or True)):
                         written += len(tail)
                 completed = first_token is not None and current(first_token)
+                if completed and self.trailing_silence_ms > 0:
+                    tail_count = int(round(sample_rate * self.trailing_silence_ms / 1000.0))
+                    if tail_count > 0:
+                        tail_pad = np.zeros((tail_count, 1), dtype=np.float32)
+                        if not await self._run_io(lambda tail_pad=tail_pad: current(first_token) and (stream.write(tail_pad) or True)):
+                            completed = False
                 self.last_playback_completed = completed
                 return PCMPlaybackResult(0, written, bool(completed), stream_started)
             except asyncio.CancelledError:

@@ -1012,6 +1012,10 @@ class HardwareIntegrationStand:
             return self.application._game_voice_scope(self.active_session_id) is not None
         if state.mode in {"exhibition_age_prompt", "exhibition_age_hint"}:
             return False  # The existing age-selection scenario begins on completion.
+        if (state.mode in {"exhibition_name_capture", "exhibition_age_selection"}
+                and state.active_audio_id in {"NAME_BUTTON_HINT", "NAME_CONFIRMATION", "AGE_CLARIFY", "STT_BUSY", "PHRASE_074", "PHRASE_075"}
+                and state.playback_lease):
+            return False
         return True
 
     def _interaction_audio_accepting(self) -> bool:

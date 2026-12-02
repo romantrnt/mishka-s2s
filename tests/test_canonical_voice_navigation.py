@@ -115,6 +115,9 @@ async def test_observed_playback_before_pause_survives_the_announcement_lease(tm
         assert h.app._mark_audio_effect_lifecycle(story, 'playing',
             session_id=h.state.session_id, generation=lease['generation'],
             playback_id=lease['playback_id'], playback_lease=lease['playback_lease'])
+        async def fake_pause():
+            return {'story_id': story, 'offset_ms': 50}
+        h.app.audio.pause = fake_pause
         await h.send('SpeechReceived', text='Пауза')
         assert h.state.mode == 'story_pause_announcement'
         await h.done()
@@ -189,7 +192,7 @@ async def test_real_validated_authored_catalogue_action_preserves_conversation_c
         caller = h.app.conversation_contexts[h.state.session_id]
         history = list(caller.history)
         result = await h.send('SpeechReceived', text='Хочу новую сказку')
-        assert len(h.model.calls) == 2 and result['reason'] == 'voice_open_activity'
+        assert len(h.model.calls) == 1 and result['reason'] == 'voice_open_activity'
         assert h.state.mode == 'personal_story_theme' and h.state.activity_return_mode == 'bear_dialogue'
         assert h.state.scene_menu_descriptor['items']
         # Each accepted dialogue turn commits a copy; the caller to retain is

@@ -227,5 +227,15 @@ async def test_contrast_switch_and_cancel_clear_before_bare_davai(tmp_path):
         assert h.state.pending_initiative is None
         await h.send("SpeechReceived", text="Давай")
         assert h.state.mode == "bear_dialogue" and h.state.active_game_id is None
+
+        # Explicit "вместо" / "передумал" self-correction picks the new target cleanly,
+        # while hesitant "может, вместо..." or plain "передумал играть" stays blocked.
+        from app.foundation.activity_requests import catalogue_request_candidate
+        assert named_story_candidate("Давай вместо игр включим сказку про белочку", h.app._bounded_dialogue_context(h.sid)) == "fixed_squirrel_v1"
+        assert named_game_candidate("Хочу вместо квиза поиграть в слова") == "word_game"
+        assert named_game_candidate("Я передумал хочу квиз") == "quiz"
+        assert catalogue_request_candidate("Давай вместо сказок откроем игры", h.app._bounded_dialogue_context(h.sid)) == "games"
+        assert named_game_candidate("Может, вместо квиза?") is None
+        assert named_game_candidate("Я передумал играть в квиз") is None
     finally:
         await h.close()

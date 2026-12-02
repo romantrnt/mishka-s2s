@@ -27,13 +27,25 @@ class QueueBrowser(Browser):
 
 @pytest.mark.asyncio
 async def test_published_generating_state_allows_browser_cancel_before_provider_finishes():
-    api, stand, boundary, _render, _clock, writer, _observer = await setup_browser()
+    api, stand, boundary, render, _clock, writer, _observer = await setup_browser()
     app, sid = stand.application, stand.active_session_id
+    normalizer = app.bounded_s2s.normalizer
     app.bounded_s2s = engine()
+    app.bounded_s2s.normalizer = normalizer
+    from app.foundation.scene_menus import section_prompt
+    root_cue = normalizer.normalize(section_prompt("root_menu")["text"])
+    orig_synth = app.bounded_s2s.tts.synthesize
+    async def synth(text, token, cancelled):
+        if text == root_cue:
+            return await render.synthesize(text, token, cancelled)
+        return await orig_synth(text, token, cancelled)
+    app.bounded_s2s.tts.synthesize = synth
     app._owned_menu_voice_capable = lambda: False
     entered, cancelled, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
     original = app.bounded_s2s.response_validator.validate_trusted
     async def blocked(*args):
+        if entered.is_set():
+            return await original(*args)
         entered.set()
         try:
             await release.wait()
