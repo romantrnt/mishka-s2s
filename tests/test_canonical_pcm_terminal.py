@@ -193,7 +193,7 @@ async def test_closed_file_owner_does_not_feed_another_flush_frame():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('previous_owner',['live','missing','unknown_none','unknown_zero','raises','revoked'])
-async def test_finished_file_replaces_only_proven_revoked_active_capture(tmp_path,previous_owner):
+async def test_finished_file_replaces_only_proven_revoked_active_capture(tmp_path,previous_owner,caplog):
     h=PanelStand(tmp_path)
     class AnyVoicedSample:
         def speech_probability(self,samples,sample_rate):return float(any(samples))
@@ -229,9 +229,12 @@ async def test_finished_file_replaces_only_proven_revoked_active_capture(tmp_pat
         elif previous_owner=='revoked':
             h.stand._headless_output_finished(object())
             assert not private_owner() and private_owner.lifecycle_current()
+        caplog.set_level('INFO',logger='mishka.stand')
         result=await h.stand.inject_pcm((.25,)*4097,16000,sid)
         if previous_owner!='revoked':
             assert result['reason']=='audio_capture_busy'
+            busy_logs=[r.getMessage() for r in caplog.records if r.name=='mishka.stand' and r.getMessage().startswith('finished_upload_busy ')]
+            assert busy_logs==[f"finished_upload_busy cause=active_capture confirmed=False span_ms=64 owner_present={previous_owner != 'missing'}"]
             assert ingress.active and ingress.buffer.chunk(0).samples==prior
             assert not recognizer.calls
         else:
