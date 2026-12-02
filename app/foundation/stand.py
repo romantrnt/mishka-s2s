@@ -3304,8 +3304,16 @@ class HardwareIntegrationStand:
                     pipeline = getattr(getattr(self, 'application', None), 's2s_audio', None)
                     ingress = (pipeline.ingress.setdefault(sid, AudioIngressPipeline(pipeline.vad, pipeline.config))
                                if isinstance(pipeline, LocalS2SPipeline) else None)
-                    if sid in leases or (ingress is not None and ingress.active):
+                    if sid in leases:
                         return {'reason': 'audio_capture_busy', 'outputs': [], 'pending': False}
+                    if ingress is not None and ingress.active:
+                        previous_owner = getattr(ingress, '_canonical_private_owner', None)
+                        try:
+                            revoked = callable(previous_owner) and previous_owner() is False
+                        except Exception:
+                            revoked = False
+                        if not revoked:
+                            return {'reason': 'audio_capture_busy', 'outputs': [], 'pending': False}
                     if ingress is not None:
                         ingress.reset()
                     collection = {'token': object(), 'task': asyncio.current_task(), 'ingress': ingress}

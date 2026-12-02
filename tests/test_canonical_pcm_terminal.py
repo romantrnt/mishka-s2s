@@ -93,6 +93,56 @@ async def test_closed_file_owner_does_not_feed_another_flush_frame():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('previous_owner',['live','missing','unknown_none','unknown_zero','raises','revoked'])
+async def test_finished_file_replaces_only_proven_revoked_active_capture(tmp_path,previous_owner):
+    h=PanelStand(tmp_path)
+    class AnyVoicedSample:
+        def speech_probability(self,samples,sample_rate):return float(any(samples))
+    class RecordingRecognizer(DelayedRecognizer):
+        async def transcribe(self,audio,cancelled):
+            self.samples=audio.samples
+            return await super().transcribe(audio,cancelled)
+    recognizer=RecordingRecognizer('Где находится кабинет врача?')
+    recognizer.release.set()
+    try:
+        await dialogue(h)
+        h.app.s2s_audio.vad=AnyVoicedSample()
+        h.app.s2s_audio.ingress.clear()
+        h.app.s2s_audio.recognizer=recognizer
+        h.stand._headless_turn_taking_enabled=lambda:True
+        sid,owner=h.stand._headless_frame_owner()
+        assert owner()
+        await h.stand.inject_pcm((.5,)*1024,16000,sid,flush_silence=False,
+            wait_for_turn=False,_ingress_guard=owner)
+        ingress=h.app.s2s_audio.ingress[sid]
+        prior=ingress.buffer.chunk(0).samples
+        private_owner=ingress._canonical_private_owner
+        assert ingress.active and private_owner()
+        if previous_owner=='missing':
+            ingress._canonical_private_owner=None
+        elif previous_owner=='unknown_none':
+            ingress._canonical_private_owner=lambda:None
+        elif previous_owner=='unknown_zero':
+            ingress._canonical_private_owner=lambda:0
+        elif previous_owner=='raises':
+            def unavailable_owner():raise RuntimeError('synthetic unavailable owner')
+            ingress._canonical_private_owner=unavailable_owner
+        elif previous_owner=='revoked':
+            h.stand._headless_output_finished(object())
+            assert not private_owner() and private_owner.lifecycle_current()
+        result=await h.stand.inject_pcm((.25,)*4097,16000,sid)
+        if previous_owner!='revoked':
+            assert result['reason']=='audio_capture_busy'
+            assert ingress.active and ingress.buffer.chunk(0).samples==prior
+            assert not recognizer.calls
+        else:
+            assert result['reason']=='typed_info_requested' and result['audio_status']=='speech_end'
+            assert recognizer.calls==1 and recognizer.samples[:4097]==(.25,)*4097
+            assert not ingress.active and not h.stand._audio_collection_leases
+    finally:await h.close()
+
+
+@pytest.mark.asyncio
 async def test_finished_upload_owns_endpoint_but_releases_capture_before_recognition(tmp_path):
     h=PanelStand(tmp_path)
     class RecordingRecognizer(DelayedRecognizer):
