@@ -23,8 +23,8 @@
 - Root controls: 2 recorded stories, 3 local authored new stories, 4 tell-or-ask, 5 help. Keep recorded PHRASE_008, menu text, controls and timing aligned.
 - `start.sh` loads the same strict dotenv as the Python entrypoint before imports, respects explicit process overrides, checks single ownership/port, and never changes ALSA capture or gain.
 - Work against the connected old phone enclosure until Roman says otherwise. Do not assume a different board, firmware or pinout from historical profiles.
-- Local author-name library and synthetic integration profiles are allowed; visitor names/audio/UID/transcripts/secrets stay outside Git, logs and shared notes.
-- Operational INFO logs and the opt-in private session journal are separate. Keep `NO_VOICE_RECORDING=true` and journal disabled. Mandatory output safety/initiative validation must not be disabled as an optional quality check.
+- Local author-name library and synthetic integration profiles are allowed; visitor names/audio/UID/transcripts/secrets stay outside Git, operational logs and shared notes. The explicitly authorized private text journal below is separate; it never stores raw audio, UID or secrets.
+- Operational INFO logs and the opt-in private session journal are separate. Keep `NO_VOICE_RECORDING=true`. Journal collection defaults to off; Roman explicitly authorized `SESSION_JOURNAL_MODE=file` on the garage stand on 2026-12-02 for both-sided dialogue and action logs in private JSONL plus `/console/operator`. Preserve that current setting; never copy private journal files into Git, shared notes or recovery evidence. `MISHKA_LOG_LEVEL=info` is independent and must not be set to `file`. Mandatory output safety/initiative validation must not be disabled as an optional quality check.
 
 ## Current voice-navigation work
 - With the handset up, support contextual voice navigation, activity selection, pause/resume/exit alongside buttons. Ordinary conversation, quotes and negated requests must not become navigation commands.
