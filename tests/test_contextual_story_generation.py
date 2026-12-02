@@ -84,7 +84,7 @@ async def _make_verified_app():
     llm.stream_story_for_age = fake_stream_story
 
     async def synth(text, token, cancelled):
-        return AudioChunk((0.05,) * 24000 * 3, 24000, token)
+        return AudioChunk((0.05,) * 24000 * 3 * max(1,len(re.findall(r'[.!?]+',text))), 24000, token)
 
     app.bounded_s2s.llm = llm
     while isinstance(app.bounded_s2s.tts, CachedTTSProvider):

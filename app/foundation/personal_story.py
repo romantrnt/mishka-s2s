@@ -463,17 +463,24 @@ class PersonalStoryService:
         while isinstance(tts,CachedTTSProvider): tts=tts.delegate
         if isinstance(voice,ResilientVoiceProvider): voice=voice.primary
         chunks=[];sample_rate=None;sample_count=0
-        # Validate the entire plot first, then synthesize bounded sentences.
+        # Validate the entire plot first, then pack complete sentences for TTS.
         # Never request a full 6000-char native tuple or concatenate beyond
         # the age duration ceiling. A provider's own native allocations remain
         # its responsibility; this bounds accepted aggregate PCM in this owner.
         from .spoken_numbers import normalize_spoken_numbers
-        spoken=re.findall(r'[^.!?]+[.!?]+|[^.!?]+$',normalize_spoken_numbers(text))
-        self._diagnostic('tts','begin',sentences=len(spoken))
+        spoken=[part.strip() for part in re.findall(r'[^.!?]+[.!?]+|[^.!?]+$',normalize_spoken_numbers(text))]
+        blocks=[]
         for sentence in spoken:
+            if blocks and len(blocks[-1])+len(sentence)+1<=180:
+                blocks[-1]+=' '+sentence
+            else:
+                # Longer individual sentences keep the provider's existing admission limit.
+                blocks.append(sentence)
+        self._diagnostic('tts','begin',sentences=len(spoken),chunks=len(blocks))
+        for block in blocks:
             if not current():return self._reject('tts','owner_stale')
             self._stage='tts'
-            audio=await tts.synthesize(sentence.strip(),token,lambda:not current())
+            audio=await tts.synthesize(block,token,lambda:not current())
             if (not current() or not valid_pcm(audio) or audio.token!=token
                     or audio.sample_rate>192000 or len(audio.samples)>upper*audio.sample_rate):
                 return self._reject('tts','invalid_audio',chunks=len(chunks))

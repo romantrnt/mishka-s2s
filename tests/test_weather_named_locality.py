@@ -239,3 +239,112 @@ async def test_actual_app_named_weather_and_repeat_use_real_typed_provider_contr
         assert not h.model.calls
     finally:
         await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('question,available',[('А в Питере?',True),('А в Москве?',False)])
+async def test_heard_weather_city_followup_keeps_the_requested_place(question,available):
+    from test_support_information_gateway import support
+    h=support();weather,calls=service('Санкт-Петербург')
+    h.app.schedule_weather=weather
+    try:
+        await h.key(6)
+        await h.send('SpeechReceived',text='Какая сейчас погода?')
+        await h.done()
+        context=h.app.conversation_contexts[h.state.session_id]
+        result=await h.send('SpeechReceived',text=question)
+        assert result['reason']=='typed_info_requested'
+        assert any(e.get('type')=='typed_info_request' and e.get('kind')=='weather' for e in result['outputs'])
+        assert not h.model.calls and len(calls)==2
+        assert h.app.conversation_contexts[h.state.session_id] is context
+        spoken=h.app.bounded_s2s.tts.texts[-1]
+        assert ('+3 °C' in spoken)==available
+        if not available:assert spoken=='Погоду в этом месте проверить не могу.'
+        await h.done()
+        await h.send('SpeechReceived',text='Повтори')
+        assert h.app.bounded_s2s.tts.texts[-1]==spoken and not h.model.calls
+        assert len(calls)==3
+        assert 'weather_query' not in json.dumps(h.app._approved_information_facts(h.state.session_id))
+    finally:await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('question',[
+    'А в лесу?','А в моей комнате?','«А в Москве?»','Мама сказала «А в Москве?»',
+    'Не хочу в Москву','Мне нравится Москва','А в Москве завтра?',
+])
+async def test_weather_followup_does_not_infer_facts_from_ordinary_places_or_mentions(question):
+    from test_support_information_gateway import support
+    h=support();weather,calls=service('Санкт-Петербург')
+    h.app.schedule_weather=weather
+    try:
+        await h.key(6);await h.send('SpeechReceived',text='Какая сейчас погода?');await h.done()
+        result=await h.send('SpeechReceived',text=question)
+        assert not any(e.get('type')=='typed_info_request' for e in result['outputs'])
+        assert len(calls)==1 and len(h.model.calls)==1
+    finally:await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('boundary',[
+    'no_antecedent','unheard','failed','topic','proposal','expired','foreign_owner','safety','reset',
+])
+async def test_city_followup_requires_immediate_heard_weather_and_the_same_owner(boundary):
+    from test_support_information_gateway import support
+    h=support();weather,calls=service('Санкт-Петербург')
+    h.app.schedule_weather=weather
+    try:
+        await h.key(6)
+        if boundary!='no_antecedent':
+            await h.send('SpeechReceived',text='Какая сейчас погода?')
+            if boundary=='failed':
+                lease=dict(h.app._active_audio[h.state.session_id])
+                await h.send('AudioFailed',{**lease,'response_id':lease['content_id'],'error_code':'synthetic'})
+            elif boundary!='unheard':await h.done()
+        if boundary=='topic':await h.send('SpeechReceived',text='Расскажи про облака')
+        elif boundary=='proposal':
+            from test_activity_request_gate import JSONModel
+            from test_dialogue_initiative_app import proposal
+            h.model=JSONModel(proposal('game','quiz','Хочешь игру Вопросы Мишки?'),
+                json.dumps({'type':'say','text':'Продолжим разговор.'},ensure_ascii=False))
+            h.app.bounded_s2s.llm=h.model
+            await h.send('SpeechReceived',text='Мне нравится лес')
+            assert h.state.pending_initiative is not None
+        elif boundary=='expired':h.clock+=h.state.dialogue_memory.ttl_seconds+1
+        elif boundary=='foreign_owner':
+            sid=h.state.session_id
+            h.app._session_epochs[sid]=h.app._session_epochs.get(sid,0)+1
+        elif boundary=='safety':await h.send('SpeechReceived',text='Пожар')
+        elif boundary=='reset':await h.send('SessionReset')
+        result=await h.send('SpeechReceived',text='А в Питере?')
+        assert not any(e.get('type')=='typed_info_request' for e in result['outputs'])
+        assert len(calls)==(0 if boundary=='no_antecedent' else 1)
+    finally:await h.close()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_city_followup_cannot_render_late_provider_facts():
+    from test_support_information_gateway import support
+    h=support();weather,_=service('Санкт-Петербург')
+    h.app.schedule_weather=weather
+    entered,release=asyncio.Event(),asyncio.Event();task=None
+    original=weather.weather_for_city
+    async def delayed(*args,**kwargs):
+        entered.set()
+        try:await release.wait()
+        except asyncio.CancelledError:await release.wait()
+        return await original(*args,**kwargs)
+    try:
+        await h.key(6);await h.send('SpeechReceived',text='Какая сейчас погода?');await h.done()
+        spoken=list(h.app.bounded_s2s.tts.texts)
+        weather.weather_for_city=delayed
+        task=asyncio.create_task(h.send('SpeechReceived',text='А в Питере?'))
+        await asyncio.wait_for(entered.wait(),2)
+        await h.send('HandsetPlaced')
+        release.set();await asyncio.gather(task,return_exceptions=True)
+        assert h.app.bounded_s2s.tts.texts==spoken
+        assert not h.app._active_audio and not h.app._current_information(h.state.session_id)
+    finally:
+        release.set()
+        if task:await asyncio.gather(task,return_exceptions=True)
+        await h.close()

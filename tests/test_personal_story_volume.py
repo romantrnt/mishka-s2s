@@ -259,8 +259,8 @@ async def test_sufficient_text_does_not_override_exact_574375ms_pcm_rejection(ca
     e=engine('4-5');count=0;sentences=len(re.findall(r'[.!?]+',e.llm.text))
     async def synthesize(text,token,cancelled):
         nonlocal count
-        count+=1;size,remainder=divmod(2757000,sentences)
-        return AudioChunk((.01,)*(size+(count<=remainder)),48000,token,'')
+        first=count;count+=len(re.findall(r'[.!?]+',text));size,remainder=divmod(2757000,sentences)
+        return AudioChunk((.01,)*sum(size+(index<remainder) for index in range(first,count)),48000,token,'')
     e.tts.synthesize=synthesize
     assert await PersonalStoryService(e).render('лес','4-5',(),1,lambda:True) is None
     assert len(e.llm.calls)==1 and count==sentences

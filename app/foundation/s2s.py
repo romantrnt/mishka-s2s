@@ -4132,7 +4132,9 @@ class BoundedConversationEngine:
         inline_stop = inline_stop or initiative_continuation_requested(text, context)
         if (previous_initiative is not None and initiative_agreed(text, previous_initiative)
                 and (not previous_initiative.ready or initiative_input_scope != previous_initiative.nonce)
-                and initiative_button_nonce != previous_initiative.nonce):
+                and initiative_button_nonce != previous_initiative.nonce
+                and not (activities_allowed and context.node_id == "bear_dialogue"
+                         and catalogue_request_candidate(text, context) is not None)):
             return TurnResult((), (), False, "initiative_not_current")
         if initiative_button_nonce is not None and (previous_initiative is None
                 or initiative_button_nonce != previous_initiative.nonce):

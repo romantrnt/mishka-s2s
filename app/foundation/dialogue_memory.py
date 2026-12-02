@@ -50,7 +50,7 @@ class DialogueMemoryMixin:
                        if key in {"status", "text", "source", "question", "delivered", "private_values"}}
                 for kind, receipt in self._current_information(session_id).items()}
 
-    def _remember_typed_information(self, session_id, kind, question, info, *, available, weather_scope=None):
+    def _remember_typed_information(self, session_id, kind, question, info, *, available, weather_scope=None, weather_query=None):
         if kind not in _INFORMATION_CAPABILITIES:
             return
         state = self.canonical_runtime.sessions.get(session_id)
@@ -66,6 +66,8 @@ class DialogueMemoryMixin:
                    "expires_at": self.monotonic_now() + state.dialogue_memory.ttl_seconds,
                    "delivered": False, "content_id": state.active_audio_id, "lease": state.playback_lease,
                    "weather_scope": weather_scope}
+        if kind == "weather" and isinstance(weather_query, str) and 0 < len(weather_query) <= 512:
+            receipt["weather_query"] = weather_query
         if _INFORMATION_CAPABILITIES[kind]:
             # Doctor/appointment values remain in the typed renderer, never in
             # the general model's prompt or its conversational history.
@@ -108,6 +110,16 @@ class DialogueMemoryMixin:
                 # cannot turn an interrupted reply into a delivered one.
                 receipt.pop("lease", None)
 
+    @staticmethod
+    def _weather_followup_query(text):
+        value = " ".join(str(text or "").split()).strip(" .!?…")
+        place = re.fullmatch(r"(?:а )?((?:в|во) .+)", value, re.I)
+        if place is None:
+            return None
+        from .canonical_services import _named_weather_city
+        query = f"Какая погода {place[1]}?"
+        return query if _named_weather_city(query) is not None else None
+
     def _information_followup_kind(self, session_id, text):
         context = self._information_context(session_id)
         entries = self._current_information(session_id)
@@ -123,6 +135,8 @@ class DialogueMemoryMixin:
                                r"что ты (?:сказал|ответил)|я не (?:услышал|расслышал)а?)", value)
         if repeated:
             return kind
+        if kind == "weather" and context.initiative is None and self._weather_followup_query(value):
+            return "weather"
         if kind == "card_doctors" and re.fullmatch(r"(?:а )?(?:как (?:его|ее|их) зовут|какие имена)", value):
             return kind
         if kind in {"card_doctors", "schedule", "where_now", "what_next"}:

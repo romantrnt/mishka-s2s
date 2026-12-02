@@ -54,9 +54,12 @@ class LLM:
 class TTS:
     def __init__(self,duration,sentences=None):self.duration=duration;self.sentences=sentences or len(re.findall(r'[.!?]+',TEXT));self.calls=[]
     async def synthesize(self,text,token,cancelled):
+        first=sum(max(1,len(re.findall(r'[.!?]+',part))) for part in self.calls)
+        count=max(1,len(re.findall(r'[.!?]+',text)))
         self.calls.append(text)
         samples,remainder=divmod(round(self.duration*1000),self.sentences)
-        return AudioChunk((.01,)*(samples+((len(self.calls)-1)%self.sentences<remainder)),1000,token,'')
+        size=sum(samples+(index%self.sentences<remainder) for index in range(first,first+count))
+        return AudioChunk((.01,)*size,1000,token,'')
 class Voice:
     async def convert_private(self,audio,cancelled):return audio
 
@@ -137,11 +140,11 @@ async def test_declared_midpoint_still_requires_measured_pcm_after_semantic_vali
     samples_per_sentence=duration_ms
     async def synthesize(text,token,cancelled):
         e.tts.calls.append(text)
-        return AudioChunk((.01,)*samples_per_sentence,rate,token,'')
+        return AudioChunk((.01,)*(samples_per_sentence*len(re.findall(r'[.!?]+',text))),rate,token,'')
     e.llm.stream_story=candidate;e.response_validator.validate_story=observe;e.tts.synthesize=synthesize
     audio=await PersonalStoryService(e).render('лес','3-5',(),1,lambda:True)
     assert semantic and ' '.join(e.tts.calls)==TEXT
-    assert len(e.tts.calls)*samples_per_sentence/rate==duration_ms/1000
+    assert sum(len(re.findall(r'[.!?]+',part)) for part in e.tts.calls)*samples_per_sentence/rate==duration_ms/1000
     if allowed:
         assert audio and audio.duration_ms==duration_ms
     else:

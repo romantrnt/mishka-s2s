@@ -36,7 +36,7 @@ def chooser_lights(buttons):
 @pytest.mark.parametrize("root_button,mode,up_buttons,section", [
     (1, "game_menu", [1, 2, 3, 4, 5, 7], "MENU_GAME"),
     (2, "fixed_story_menu", [1, 2, 3, 4, 5, 7], "MENU_FIXED_STORY"),
-    (3, "personal_story_theme", [1, 2, 3, 4, 5, 7], "MENU_STORY_THEMES"),
+    (3, "personal_story_theme", [1, 2, 3, 4, 5, 6, 7], "MENU_STORY_THEMES"),
     (7, "schedule_weather", [1, 2, 3, 7], "MENU_DAY"),
 ])
 async def test_pickup_without_selection_relights_the_current_chooser_and_hangup_clears_it(

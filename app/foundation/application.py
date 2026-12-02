@@ -2336,8 +2336,10 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                         "outputs": [{"action": "audio_retry", "reason": "stt_low_confidence"}]}
             if (safety.verified and safety.severity == "none" and not explicit_help_request
                     and current.pending_initiative and not current.pending_initiative.ready):
-                from .activity_requests import initiative_agreed
-                if initiative_agreed(text, current.pending_initiative):
+                from .activity_requests import initiative_agreed, catalogue_request_candidate
+                if (initiative_agreed(text, current.pending_initiative)
+                        and not (current.mode == "bear_dialogue" and catalogue_request_candidate(
+                            text, self.conversation_contexts.get(event.session_id)) is not None)):
                     return self._identity_result(event.session_id, "initiative_offer_waiting")
             intent = parsed_intent
             if uncertain_stt or not safety.verified or stale_speech_phase:
@@ -2355,7 +2357,15 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     and self._information_followup_kind(event.session_id, text) == admitted_information_followup):
                 information_followup = admitted_information_followup
                 if information_followup == "weather":
-                    weather_scope = self._current_information(event.session_id)["weather"].get("weather_scope")
+                    query = self._weather_followup_query(text)
+                    if query is not None:
+                        _weather_query = query
+                        weather_scope = weather_request_scope(query)
+                    else:
+                        receipt = self._current_information(event.session_id)["weather"]
+                        _weather_query = receipt.get("weather_query")
+                        weather_scope = (weather_request_scope(_weather_query) if _weather_query
+                                         else receipt.get("weather_scope"))
             if (personal_welcome_answer_verified and reassurance and current.mode == "wellbeing_check"
                     and current.support_question_kind == wellbeing_question and current.safety_severity == "none"):
                 intent = "no"
@@ -3879,7 +3889,8 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                             fallback_reason = "activity_request_unverified"
                         if ordinary_dialogue and fallback_reason is None and turn.chunks:
                             state_owner.dialogue_recovery_count = 0
-                        effect["resolution"] = ("bounded_dialogue_completed" if fallback_reason is None
+                        effect["resolution"] = ("initiative_not_current" if turn.fallback_reason == "initiative_not_current" else
+                                                "bounded_dialogue_completed" if fallback_reason is None
                                                 else "bounded_dialogue_fallback")
                         effect["fallback_reason"] = fallback_reason
                         effect["chunks"] = list(turn.chunks)
@@ -4149,7 +4160,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     self._play_typed_audio(event.session_id, audio, effect, record.cancellation_token)
                     self._remember_typed_information(event.session_id, tool_kind, transient_text, info,
                         available=(not public_schedule and (tool_kind != "weather" or bool(info.get("source")))),
-                        weather_scope=info.get("weather_scope", request_scope))
+                        weather_scope=info.get("weather_scope", request_scope), weather_query=_weather_query or transient_text)
                     info = None  # Private values never enter public effects, history or model facts.
                     audio = None
                     _set_audio_effect_status(effect, asset_status="approved", queued=True,
@@ -4168,7 +4179,7 @@ class ScenarioApplication(EngagementIdleMixin, PrivateWelcomeMixin, OwnedSpeechM
                     fallback_asset = self.voice_manifest.resolve("PHRASE_100" if tool_kind == "weather" else "PHRASE_101")
                     self._remember_typed_information(event.session_id, tool_kind, transient_text,
                         {"text": (fallback_asset or {}).get("transcript", "")}, available=False,
-                        weather_scope=weather_scope)
+                        weather_scope=weather_scope, weather_query=_weather_query or transient_text)
                     deferred_effects.extend(fallback.get("outputs") or [])
                     snapshot = state_owner.snapshot()
 

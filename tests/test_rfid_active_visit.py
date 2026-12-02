@@ -543,7 +543,10 @@ async def authored_menu(h):
     await activity_guest(h, 'root_menu')
     await key(h, 3)
     await settle(h)
+    await key(h, 6)
+    await settle(h)
     assert h.state.mode == 'personal_story_theme'
+    assert h.state.scene_menu_descriptor['page'] == 1
 
 
 @pytest.mark.asyncio
@@ -594,6 +597,8 @@ async def test_guest_pending_authored_choice_survives_card_then_real_handset_lif
     h.app.audio.play_pcm_owned = lambda *args: None
     await h.app.session_action('software', 'start', ownership_guard=lambda: True)
     await key(h, 3)
+    await key(h, 6)
+    assert h.state.scene_menu_descriptor['page'] == 1
     chosen = deepcopy(h.state.personal_story_selection[0])
     await key(h, 1)
     assert h.state.mode == 'awaiting_handset'
@@ -679,6 +684,9 @@ async def test_an_authorized_childs_authored_story_is_not_rebound_to_an_unproven
     assert (await h.boundary.step())['reason'] == 'profile_adopted'
     await key(h, 3)
     await settle(h)
+    await key(h, 6)
+    await settle(h)
+    assert h.state.scene_menu_descriptor['page'] == 1
     assert (await key(h, 1))['reason'] == 'personal_story_ready'
     owner = h.app._personal_stories['software']
     old = owner.identity

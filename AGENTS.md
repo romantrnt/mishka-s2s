@@ -13,7 +13,7 @@
   - Validated RFID during an active guest visit overrides declared name/age without resetting the current activity. Failed/pending scans retain the guest visit; previous private identity and async facts must never leak across card replacement.
   - Name onboarding uses ambient breathing, with no separate help key. Any fresh button skips the name; its held/release edges never select age. Age selection keeps its existing behavior.
 - Recorded stories must play from verified assets, never improvised by LLM. Active playing story is not cut by idle timer; paused story ends after 120s idle.
-  - Button 7: short press performs contextual action (answer 7 in quiz, etc.); hold shows clear light progress and exits automatically when the last fill lights at 2.4s. Release after commitment cannot cancel or repeat the exit. Silent entry with held 6 commits at the same final-fill boundary.
+  - Button 7: short press performs contextual action (answer 7 in quiz, etc.); hold shows clear light progress and exits automatically when the last fill lights, using the current controller timing. Release after commitment cannot cancel or repeat the exit. Silent entry with held 6 commits at the same final-fill boundary.
   - 18-LED board logical state stays binary (`element_id,state,transition_ms`, IDs 0..17). Fill, digit, and emblem are independent; off-state is dim/gray. Serial digit wire state 2 is opt-in via LIGHTING_DIGIT_MODE=fill_color only; default legacy remains 0/1. See docs/digit-contract.md; physical firmware/color acceptance is separate.
 - **Coordination**: One writer per overlapping file set. Independent QA/reviewer inspects actual diffs and edge-case scenarios, not author summaries.
 
