@@ -32,8 +32,7 @@ async def test_exit_digit_is_dark_and_existing_menu_choices_fill_emblem_stay_exa
             assert frame(h)[str(BUTTON_DIGIT_ELEMENTS[item['slot']][1])]==1
         if button==7:
             assert [(item['slot'],item['id']) for item in page['items']]==[(1,'schedule'),(2,'date'),(3,'weather')]
-        if mode!='support_menu':
-            assert MENU_BACK_GUIDE in page['spoken_text']
+        assert MENU_BACK_GUIDE in page['spoken_text']
         await h.button(7)
         assert h.state.mode=='root_menu'
     finally:await h.close()
