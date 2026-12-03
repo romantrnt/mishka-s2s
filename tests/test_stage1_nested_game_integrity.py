@@ -152,10 +152,15 @@ async def test_real_root_offer_each_game_returns_exact_caller_by_buttons(game, p
         h.model.answers.append("<say>Можно нарисовать коту усы.</say>")
         await h.send("SpeechReceived", text="Что ещё нарисовать коту?")
         restored = h.app.conversation_contexts[h.sid]
-        assert restored.turns == turns + 1 and CALLER_TEXT in h.model.calls[-1][0]["content"]
+        assert restored.turns == turns + 1
+        assert any(message['role'] == 'user' and message['content'] == CALLER_TEXT
+                   for message in h.model.calls[-1])
         assert getattr(restored, "_game_id", None) is None
         await h.key(7)
-        assert h.state.mode == "root_menu" and not h.app._active_audio
+        assert h.state.mode == "root_menu"
+        assert h.app._active_audio[h.sid]['content_id'] == 'SECTION_ROOT'
+        await h.terminal()
+        assert not h.app._active_audio
     finally:
         await h.close()
 
@@ -183,7 +188,7 @@ async def test_real_root_word_completion_preserves_last_pcm_and_restores_caller(
         h.model.answers.append("<say>Коту можно нарисовать длинный хвост.</say>")
         await h.send("SpeechReceived", text="Продолжим рисунок")
         assert h.app.conversation_contexts[h.sid].turns == turns + 1
-        assert CALLER_TEXT in h.model.calls[-1][0]["content"]
+        assert any(CALLER_TEXT in message["content"] for message in h.model.calls[-1])
         await h.key(7)
         assert h.state.mode == "root_menu"
     finally:
@@ -213,7 +218,7 @@ async def test_late_word_tts_cannot_replace_restored_caller_or_its_return_prompt
         caller, history, turns, _ = await h.launch("word_game")
         await h.terminal()
         h.app.bounded_s2s.tts = LateTTS()
-        pending = asyncio.create_task(h.send("SpeechReceived", text="Кот"))
+        pending = asyncio.create_task(h.send("SpeechReceived", text="Трактор"))
         await asyncio.wait_for(entered.wait(), 2)
         await h.key(7, duration=6.)
         returned = dict(h.app._active_audio[h.sid])

@@ -35,7 +35,7 @@ _DIAGNOSTIC_REASONS={'begin','render_unavailable','owner_stale','invalid_part','
     'invalid_keys','invalid_plot','invalid_paragraph','duplicate_paragraph','body_limit','contract_rejected',
     'sentence_limit','markup_rejected','blocked','invalid_audio','sample_rate_changed','duration_ceiling',
     'duration_rejected','ready','admission_rejected','jobs_busy','job_started','job_timeout','job_cancelled',
-    'render_none','caller_cancelled','exception','volume_short','volume_rejected','sentence_long','duration_projection'}
+    'render_none','caller_cancelled','exception','volume_short','volume_rejected','sentence_long','duration_projection','stream_ready'}
 _DIAGNOSTIC_NUMBERS={'characters','sentences','chunks','samples','rate','jobs','jobs_done','jobs_cancelling',
                      'budget','private_pcm_available','service_capable','generator_capable','validator_capable',
                      'generator_receipt_matches','generator_receipt_observed','validator_receipt_matches',
@@ -367,7 +367,7 @@ class PersonalStoryService:
                 and callable(getattr(voice,'convert_private',None)) and callable(getattr(getattr(e,'response_validator',None),'validate',None))
                 and getattr(getattr(e,'response_validator',None),'supports_full_story',False) is True)
 
-    async def render(self, theme, band, constraints, token, current, *, custom_topic=None, session_context=(), profile_hints=None):
+    async def render(self, theme, band, constraints, token, current, *, custom_topic=None, session_context=(), profile_hints=None, on_chunk=None, on_text=None):
         from .canonical_contract import validate_generated_story
         from .validation import RegexSafetyFilter
         if not self.capable() or theme not in THEMES or band not in POLICIES:
@@ -442,7 +442,7 @@ class PersonalStoryService:
             long=max_words>POLICIES[band].max_words
             if contract_ok and not long and volume>=minimum and not short:
                 audio,projection=await self._render_pcm(candidate,band,token,current,
-                    allow_duration_repair=not duration_repairs)
+                    allow_duration_repair=not duration_repairs,on_chunk=on_chunk,on_text=on_text)
                 if projection is None:return audio
                 duration_repairs+=1
                 minimum=min(minimum,max(4*paragraph_minimum,math.ceil(volume*lower/projection)))
@@ -516,7 +516,7 @@ class PersonalStoryService:
             messages=messages+[{'role':'user','content':json.dumps(feedback,ensure_ascii=False)}]
         return None
 
-    async def _render_pcm(self,candidate,band,token,current,*,allow_duration_repair):
+    async def _render_pcm(self,candidate,band,token,current,*,allow_duration_repair,on_chunk=None,on_text=None):
         from .s2s import CachedTTSProvider, ResilientVoiceProvider
         e=self.engine;lower,upper=DURATION_BOUNDS[band]
         text=candidate['text'];sentences=[v for v in re.split(r'[.!?]+',text) if v.strip()]
@@ -530,7 +530,7 @@ class PersonalStoryService:
         tts,voice=e.tts,e.voice
         while isinstance(tts,CachedTTSProvider): tts=tts.delegate
         if isinstance(voice,ResilientVoiceProvider): voice=voice.primary
-        chunks=[];sample_rate=None;sample_count=0
+        chunks=[];sample_rate=None;sample_count=0;published=0
         # Validate the entire plot first, then pack complete sentences for TTS.
         # Never request a full 6000-char native tuple or concatenate beyond
         # the age duration ceiling. A provider's own native allocations remain
@@ -547,7 +547,7 @@ class PersonalStoryService:
                 # Longer individual sentences keep the provider's existing admission limit.
                 blocks.append(sentence)
         self._diagnostic('tts','begin',sentences=len(spoken),chunks=len(blocks))
-        for block in blocks:
+        for index,block in enumerate(blocks):
             if not current():return self._reject('tts','owner_stale'),None
             self._stage='tts'
             audio=await tts.synthesize(block,token,lambda:not current())
@@ -562,19 +562,37 @@ class PersonalStoryService:
             if audio.sample_rate!=sample_rate:return self._reject('pcm','sample_rate_changed'),None
             sample_count+=len(audio.samples)
             measured_characters+=len(' '.join(re.findall(r'[а-яё]+',block,re.I)))+bool(chunks)
-            if (allow_duration_repair and len(chunks) >= 1
-                    and measured_characters >= planned_characters / 4):
+            preflight=(len(chunks) >= 1 and measured_characters >= planned_characters / 4)
+            if not published and preflight and (allow_duration_repair or callable(on_chunk)):
                 projection=sample_count/sample_rate*planned_characters/measured_characters
                 # First-block prosody is not a reliable estimate of a whole story.
                 if projection>upper*1.1:
                     self._diagnostic('pcm','duration_projection',projected_duration_sec=projection,
                         samples=sample_count,rate=sample_rate)
-                    return None,projection
+                    if allow_duration_repair:return None,projection
+                    return self._reject('pcm','duration_rejected',samples=sample_count,rate=sample_rate),None
             if sample_count>upper*sample_rate:
-                if allow_duration_repair:
+                if allow_duration_repair and not published:
                     return None,sample_count/sample_rate*planned_characters/measured_characters
                 return self._reject('pcm','duration_ceiling',samples=sample_count,rate=sample_rate),None
-            chunks.append(audio.samples)
+            final=index==len(blocks)-1
+            # A streamed prefix is a commitment to this complete, safety-checked
+            # draft. Never rewrite it after publication. Actual total duration
+            # still gates its final block and successful completion; a later
+            # failure aborts the stream instead of presenting a false ending.
+            if final and not lower<=sample_count/sample_rate<=upper:
+                return self._reject('pcm','duration_rejected',samples=sample_count,rate=sample_rate),None
+            chunks.append(audio)
+            if callable(on_chunk) and (published or preflight or final):
+                if not published:
+                    self._diagnostic('pcm','stream_ready',samples=sample_count,rate=sample_rate,chunks=len(chunks))
+                for part in chunks[published:]:
+                    if not current():return self._reject('pcm','owner_stale'),None
+                    if callable(on_text):
+                        try:on_text(blocks[published])
+                        except (Exception,asyncio.CancelledError):pass
+                    on_chunk(part)
+                    published+=1
         if not chunks or not lower<=sample_count/sample_rate<=upper:
             return self._reject('pcm','duration_rejected',samples=sample_count,rate=sample_rate),None
         self._diagnostic('pcm','ready',samples=sample_count,rate=sample_rate,chunks=len(chunks))
@@ -584,7 +602,7 @@ class PersonalStoryService:
             except (Exception, asyncio.CancelledError):
                 pass  # An optional journal cannot change accepted story playback.
         from itertools import chain
-        return replace(audio,samples=tuple(chain.from_iterable(chunks))),None
+        return replace(audio,samples=tuple(chain.from_iterable(part.samples for part in chunks))),None
 
 @dataclass(repr=False)
 class StoryOwner:
@@ -678,7 +696,8 @@ class PersonalStoryMixin:
         owner=StoryOwner(self._session_epochs.get(sid,0),uuid.uuid4().hex,
                          (state.profile_ref,state.identity_request_id),band,self.monotonic_now()+budget)
         self._personal_stories[sid]=owner
-        owner.streaming = bool(local and getattr(self.audio, 'private_pcm_stream_supported', False))
+        owner.streaming = bool(getattr(self.audio, 'private_pcm_stream_supported', False)
+                               and callable(getattr(self.audio, 'play_pcm_stream_owned', None)))
         current=lambda:self._personal_story_scope(sid,owner,rendering=owner.streaming)
         def observe(stage, **fields):
             self.record_audio_diagnostic('story_prepare_'+stage, **fields)
@@ -710,15 +729,23 @@ class PersonalStoryMixin:
                                if state.dialogue_memory.status != 'expired' else [])
             visit_profile = state.visit_profile(self._canonical_profiles.get(sid))
             profile_hints = sanitize_profile_story_hints(visit_profile)
+            remember_text = None
             if getattr(self, '_dialogue_journal', None) is not None:
                 owner.journal_source = 'generated'
                 def remember_text(text):
-                    if current():
-                        owner.journal_text = text
-                service.validated_text_observer = remember_text
+                    if not current():return
+                    owner.journal_text = (' '.join(filter(None, (getattr(owner, 'journal_text', None), text)))
+                                          if owner.streaming else text)
+                    handle = getattr(owner, 'journal_handle', None)
+                    if owner.streaming and handle is not None:
+                        self._journal_emit(sid, {'kind': 'output', 'source': 'generated', 'state': 'planned',
+                            'response_id': handle['response_id'], 'text': text,
+                            'label': 'Подготовлен фрагмент сказки'}, visit=handle['visit'])
+                if not owner.streaming:service.validated_text_observer = remember_text
             coroutine = service.render(theme,band,brief.get('content_constraints',()),token,current,
                                        custom_topic=effective_topic,session_context=session_context,
-                                       profile_hints=profile_hints)
+                                       profile_hints=profile_hints,on_chunk=part_ready if owner.streaming else None,
+                                       on_text=remember_text if owner.streaming else None)
         async def bounded_render():
             async with asyncio.timeout(budget):
                 return await coroutine
@@ -736,9 +763,15 @@ class PersonalStoryMixin:
             if owner.streaming:
                 first = asyncio.create_task(owner.changed.wait())
                 try:
-                    await asyncio.wait({first, task}, timeout=budget, return_when=asyncio.FIRST_COMPLETED)
+                    while current():
+                        remaining=max(0,owner.deadline-self.monotonic_now())
+                        done,_=await asyncio.wait({first, task}, timeout=min(STORY_PROGRESS_AFTER_S,remaining),
+                                                  return_when=asyncio.FIRST_COMPLETED)
+                        if done or not current():break
+                        if not local and callable(progress):await progress(owner)
                     if not current() or owner.audio is None or owner.failed:
                         owner.close();return None
+                    service._diagnostic('prepare','ready')
                     return owner
                 finally:
                     first.cancel()

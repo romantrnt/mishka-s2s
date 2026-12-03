@@ -4055,9 +4055,9 @@ class HardwareIntegrationStand:
             return False
 
     def admission_dependencies_ready(self) -> bool:
-        # Only the explicit live-demo profile gains this new hardware gate.
+        # Both managed Max sources require actual hardware admission.
         # It does not depend on RFID availability: anonymous use is supported.
-        return (self.settings.max_client_source != "local_demo"
+        return (self.settings.max_client_source not in {"local_demo", "expo_phone"}
                 or self.hardware_mode != "physical"
                 or self.physical_hardware_ready())
 
@@ -4102,9 +4102,10 @@ class HardwareIntegrationStand:
         if last_error is None and lighting_state == "unavailable" and self.hardware_mode == "physical":
             last_error = "lighting_unavailable"
         local_demo = self.settings.max_client_source == "local_demo"
+        managed_max = self.settings.max_client_source in {"local_demo", "expo_phone"}
         hardware_ready = self.physical_hardware_ready()
         runtime_admitted = bool(self._admits_physical_users and self._admits_physical_users())
-        if local_demo:
+        if managed_max:
             degraded = degraded or not runtime_admitted
         return {
             "status": "degraded" if degraded else "ready",
@@ -4112,8 +4113,9 @@ class HardwareIntegrationStand:
             **({"software_runtime_usable": runtime_admitted,
                 "production_ready": False,
                 "identity": self.application.identity_status(),
-                "production_blockers": ["synthetic_demo_data", "max_client_production_acceptance_pending"]}
-               if local_demo else {}),
+                "production_blockers": (["synthetic_demo_data"] if local_demo else [])
+                    + ["max_client_production_acceptance_pending"]}
+               if managed_max else {}),
             "mode": self.settings.runtime_mode,
             "canonical_state": mode,
             "handset": handset,

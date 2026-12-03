@@ -525,8 +525,9 @@ def create_app(application=None, *, include_test_routes: bool = False, admission
         audio_content_ready = bool(voice_report.get("approved_recorded_count", 0) >= voice_report.get("required_recorded_count", 1))
         settings = getattr(application, "settings", None)
         local_demo = getattr(settings, "max_client_source", "disabled") == "local_demo"
+        managed_max = getattr(settings, "max_client_source", "disabled") in {"local_demo", "expo_phone"}
         physical_hardware_ready = not simulated_hardware
-        if local_demo:
+        if managed_max:
             owner = getattr(api.state, "stand", None)
             physical_hardware_ready = False
             if owner is not None:
@@ -545,7 +546,7 @@ def create_app(application=None, *, include_test_routes: bool = False, admission
         identity_status = application.identity_status() if hasattr(application, "identity_status") else {"identity_ready": False, "reader_ready": False, "synthetic": False}
         software_runtime_usable = bool(
             lifecycle_admission
-            and (not local_demo or physical_hardware_ready
+            and (not managed_max or physical_hardware_ready
                  or (simulated_hardware and getattr(settings, "max_synthetic_data", False)
                      and getattr(settings, "hardware_mode", "") == "simulator"))
             and (optional_identity or bool(profile_status.get("ready")))
@@ -565,7 +566,7 @@ def create_app(application=None, *, include_test_routes: bool = False, admission
             and content_production_ready
             and security_ready
             and launcher_provenance_ready
-            and (not optional_identity or bool(identity_status.get("identity_ready") and identity_status.get("reader_ready") and not identity_status.get("synthetic")))
+            and (not optional_identity or identity_status.get("production_ready") is True)
             and bool(profile_status.get("ready"))
             and bool(history_status.get("ready"))
             and bool(graph_status.get("ready"))
@@ -597,8 +598,8 @@ def create_app(application=None, *, include_test_routes: bool = False, admission
                 code for code, blocked in (
                     ("simulator_hardware", simulated_hardware),
                     ("synthetic_demo_data", local_demo),
-                    ("physical_hardware_unavailable", local_demo and not physical_hardware_ready),
-                    ("max_client_production_acceptance_pending", optional_identity and not bool(identity_status.get("reader_ready") and identity_status.get("identity_ready") and not identity_status.get("synthetic"))),
+                    ("physical_hardware_unavailable", managed_max and not physical_hardware_ready),
+                    ("max_client_production_acceptance_pending", optional_identity and identity_status.get("production_ready") is not True),
                     ("software_runtime_unusable", not software_runtime_usable),
                     ("content_not_production_ready", not content_production_ready),
                     ("mutation_policy_unconfigured_or_unsafe", not security_ready),

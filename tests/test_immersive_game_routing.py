@@ -27,8 +27,8 @@ class Route:
     def press(self,b):return self.send('ButtonPressed',{'button_id':b})
     def release(self,b):return self.send('ButtonReleased',{'button_id':b})
     def menu(self):
-        first=self.press(1);self.release(1)
         seen = 'game_menu' in self.state.scene_menu_seen
+        first=self.press(1);self.release(1)
         assert first['state']['scene_menu_phase'] == ('orienting' if seen else 'narrating')
         assert first['state']['active_audio_id'] == ('SECTION_GAME' if seen else 'MENU_GAME')
         self.done()

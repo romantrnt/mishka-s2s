@@ -30,8 +30,8 @@ class Client:
     def close(self): return True
 
 
-@pytest_asyncio.fixture
-async def rig(monkeypatch):
+@pytest_asyncio.fixture(params=["local_demo", "expo_phone"])
+async def rig(monkeypatch, request):
     client = Client()
     api = create_stand_app(Settings(identity_mode="max_json", stand_access_token=TOKEN), phone_client=client)
     stand = api.state.stand
@@ -40,7 +40,8 @@ async def rig(monkeypatch):
     status = dict(hid=True, level=True, lighting=True, playback=True, capture=True)
     try:
         with monkeypatch.context() as patch:
-            settings = replace(stand.settings, max_client_source="local_demo", max_synthetic_data=True)
+            settings = replace(stand.settings, max_client_source=request.param,
+                               max_synthetic_data=request.param == "local_demo")
             patch.setattr(stand, "settings", settings)
             patch.setattr(stand.application, "settings", settings)
             patch.setattr(stand, "hardware_mode", "physical")
@@ -103,7 +104,8 @@ async def test_loss_recloses_hid_json_and_http_without_waiting_for_health_poll(r
             assert not health["hid"]["physical_ready"]
         assert not health["physical_hardware_ready"]
         assert not health["production_ready"]
-        assert health["identity"]["source"] == "local_demo"
+        assert health["identity"]["source"] == stand.settings.max_client_source
+        assert health["identity"]["synthetic"] is (stand.settings.max_client_source == "local_demo")
         ready = (await http.get("/ready")).json()
         assert not ready["ready"] and not ready["physical_hardware_ready"]
         assert not ready["production_ready"]

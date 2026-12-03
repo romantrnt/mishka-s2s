@@ -64,6 +64,15 @@ def _card_doctor_facts(profile: Mapping[str, Any]) -> dict[str, Any]:
     fields = {"card_doctor_names", "card_visit_date", "card_doctors_source"}
     if not fields.intersection(profile):
         return {}
+    if profile.get("card_doctors_source") == "expo.phone.v1":
+        names = profile.get("card_doctor_names")
+        if "card_visit_date" in profile or not isinstance(names, list) or len(names) > 100:
+            raise IdentityValidationError("invalid Expo doctor list")
+        copied = [_bounded_text(name, "card_doctor_names", 200) for name in names]
+        if any(any(char in "<>&[]{}*_`#\\" or unicodedata.category(char) in {"Cf", "Zl", "Zp"}
+                   for char in name) for name in copied):
+            raise IdentityValidationError("invalid Expo doctor name")
+        return {"card_doctor_names": copied, "card_doctors_source": "expo.phone.v1"}
     names, visit_date = profile.get("card_doctor_names"), profile.get("card_visit_date")
     if (not fields.issubset(profile) or profile["card_doctors_source"] != "data14.v1"
             or not isinstance(names, list) or len(names) > 32
@@ -137,10 +146,13 @@ def normalize_profile(profile: Mapping[str, Any]) -> dict[str, Any]:
     if "age_years" in profile:
         age = profile["age_years"]
         if (type(age) is not int or not 0 <= age <= 130
-                or profile.get("age_source") != "data14_age_years"
-                or profile.get("birth_data_state") not in {"complete", "needs_clarification"}):
-            raise IdentityValidationError("invalid DATA-14 age provenance")
-        result.update(age_years=age, age_source="data14_age_years", birth_data_state=profile["birth_data_state"])
+                or profile.get("age_source") not in {"data14_age_years", "expo_phone_age_years"}
+                or (profile["age_source"] == "data14_age_years"
+                    and profile.get("birth_data_state") not in {"complete", "needs_clarification"})):
+            raise IdentityValidationError("invalid card age provenance")
+        result.update(age_years=age, age_source=profile["age_source"])
+        if profile["age_source"] == "data14_age_years":
+            result["birth_data_state"] = profile["birth_data_state"]
     if "grammatical_gender" in profile:
         if profile["grammatical_gender"] not in ("masculine", "feminine", "neutral"):
             raise IdentityValidationError("grammatical_gender is unsupported")

@@ -265,11 +265,12 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
     def identity_status(self) -> dict[str, Any]:
         """Safe readiness only; starting a client never implies a connected real reader."""
         if self.max_json:
+            synthetic = bool(self.settings.max_synthetic_data or self.settings.max_client_source != "expo_phone")
             return {"identity_ready": self._max_client_boundary is not None and self._max_client_boundary._healthy,
-                    "reader_ready": bool(self.settings.max_client_source == "local_demo"
+                    "reader_ready": bool(self.settings.max_client_source in {"local_demo", "expo_phone"}
                                          and self._max_client_boundary is not None
                                          and self._max_client_boundary._reader_ready),
-                    "synthetic": True, "synthetic_data": True, "pending": 0,
+                    "synthetic": synthetic, "synthetic_data": synthetic, "pending": 0,
                     "source": self.settings.max_client_source,
                     "production_ready": False, "provider": "max_json"}
         return {"identity_ready": False, "reader_ready": False, "synthetic": False,
@@ -2423,8 +2424,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             private_welcome_ready = self._choose_private_welcome(event.session_id, commit=False)
         self.canonical_runtime.menu_voice_capable = self._owned_menu_voice_capable()
         self.canonical_runtime.personal_story_capable = self.personal_story_available()
-        from .menu_capabilities import day_menu_items
+        from .menu_capabilities import day_menu_items, information_kind
         self.canonical_runtime.day_menu_items = lambda sid: day_menu_items(self,sid)
+        self.canonical_runtime.information_kind = lambda sid, kind: information_kind(self, sid, kind)
         if _action_guard is not None and not _action_guard():
             return self._identity_result(event.session_id, "stale_session_generation")
         if event.event_type == "SpeechStarted" and (_speech_interrupt_owner is None or not _speech_interrupt_owner.admitted()):
@@ -4549,8 +4551,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             owner += (game_id, getattr(getattr(state, "game_engine_state", None), "run_id", None))
         if game_id == "word_game":
             fresh._game_id = game_id
-            from .word_game import WordState
-            fresh._word_state = WordState()
+            from .word_game import opening_state
+            fresh._word_state = opening_state()
             fresh._word_return_to_dialogue = state.game_return_mode == "bear_dialogue"
             fresh._word_game_age_band = getattr(state.game_engine_state, 'age_band', fresh.profile.age_band)
             fresh.allowed_topics = ("__all__",)

@@ -24,13 +24,14 @@ async def test_first_audio_gate_timeout_does_not_reserve_a_word_before_pcm(monke
             expired.set()
         return ready
     monkeypatch.setattr(AudioSynthesisQueue, 'wait_first_audio', observed)
-    pending = asyncio.create_task(h.send('SpeechReceived', text='кот'))
+    pending = asyncio.create_task(h.send('SpeechReceived', text='трактор'))
     try:
         await asyncio.wait_for(expired.wait(), 1)
         context = h.app.conversation_contexts[sid]
         queue = e.active_queues[sid]
         calls = []
         reserve = queue.first_pcm_hook
+        assert callable(reserve)  # This is a valid move waiting for PCM, not a rejected repeat.
         def observed_reserve():
             calls.append(True)
             reserve()
@@ -94,7 +95,7 @@ async def test_pcm_arriving_after_gate_timeout_reserves_once_at_submission(monke
             expired.set()
         return ready
     monkeypatch.setattr(AudioSynthesisQueue,'wait_first_audio',observed)
-    pending = asyncio.create_task(h.send('SpeechReceived',text='кот'))
+    pending = asyncio.create_task(h.send('SpeechReceived',text='трактор'))
     try:
         await asyncio.wait_for(expired.wait(),1)
         context = h.app.conversation_contexts[sid]

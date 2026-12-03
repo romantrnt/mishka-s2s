@@ -172,9 +172,9 @@ def accessibility_policy_from_profile(profile: Mapping[str, Any] | None) -> dict
 def age_band_from_profile(profile: Mapping[str, Any] | None, *, now: datetime | None = None) -> tuple[str, str]:
     """Derive an operational band from a complete DOB; never guess sex/name."""
     if (type((profile or {}).get("age_years")) is int and 0 <= profile["age_years"] <= 130
-            and profile.get("age_source") == "data14_age_years"):
+            and profile.get("age_source") in {"data14_age_years", "expo_phone_age_years"}):
         years = profile["age_years"]
-        return ("1-3" if years <= 3 else "3-5" if years <= 5 else "5-7"), "data14_age_years"
+        return ("1-3" if years <= 3 else "3-5" if years <= 5 else "5-7"), profile["age_source"]
     raw = (profile or {}).get("date_of_birth")
     if not isinstance(raw, str):
         return "3-5", "profile_missing_default" if profile else "anonymous_default"
@@ -1237,7 +1237,7 @@ class CanonicalRuntime(SceneMenuMixin):
         state.reported_age = reported_age
         band = self._exhibition_age_band(age_years)
         policy = policy_for_band(band, source=source)
-        if not (state.profile_status == "identified" and state.age_band_source in {"profile_dob", "data14_age_years"}):
+        if not (state.profile_status == "identified" and state.age_band_source in {"profile_dob", "data14_age_years", "expo_phone_age_years"}):
             state.age_band, state.age_band_source = band, source
             state.age_policy, state.age_years = policy.as_dict(), age_years
         state.dialogue_memory.bounded_turns.append({"kind": "age_selection", "age": reported_age, "age_band": band, "source": source})
@@ -1753,7 +1753,9 @@ class CanonicalRuntime(SceneMenuMixin):
                                  [f"button_{i}" for i in range(1, 8)] + ["handset_down"])
         effects = [{"type":"audio_stop"}, {"type":"capture_close"},
                    {"type":"lighting_preset", "preset":"BEAR_DIALOGUE" if returning else "ROOT_MENU"}]
-        if returning:
+        if reason == "personal_story_playback_failed":
+            effects.append({"type": "speak", "phrase_id": "PHRASE_080"})
+        elif returning:
             effects.append(self._dialogue_prompt("DIALOGUE_RETURN", DEFAULT_DIALOGUE_RETURN))
         return self._decision(state, effects, reason, clear_audio=True)
 
@@ -1867,6 +1869,9 @@ class CanonicalRuntime(SceneMenuMixin):
         return self._decision(state, [{'type': 'support_question', 'question': question}], 'wellbeing_repeat')
 
     def _information_effect(self, state, kind, *, button_choice=False):
+        resolve = getattr(self, 'information_kind', None)
+        if callable(resolve):
+            kind = resolve(state.session_id, kind)
         # Only a menu button can retain authority for the configured weather point.
         if state.mode == 'schedule_weather' and not state.audio_open:
             state.pending_tool = kind
@@ -2012,7 +2017,7 @@ class CanonicalRuntime(SceneMenuMixin):
         challenge = current_challenge(engine)
         spec = next(item for item in ALL_GAME_SPECS if item.game_id == engine.game_id)
         from .word_game import introduction
-        word_prompt = introduction(engine.age_band)
+        word_prompt = introduction(engine.age_band, opening=engine.round == 0)
         prompt = text or (challenge.prompt if challenge else {
             "free_lights":"Нажимай кнопки и смотри, как расходится свет.",
             "repeat_pattern":"Посмотри на огоньки. Потом повтори их порядок.",
@@ -2077,13 +2082,32 @@ class CanonicalRuntime(SceneMenuMixin):
             value = match[1]
             candidates.add(value)
         candidates.update(value[:-8] for value in tuple(candidates) if value.endswith(' вариант'))
+        challenge = current_challenge(engine)
+        addressed_button = any(re.search(r'^(?:кнопк[ау]|номер|вариант)\s|\sвариант$', value)
+                               for value in candidates)
+        if engine.game_id == 'odd_one_out':
+            # Authored numeric content is independent of the five button addresses.
+            numeric_labels = {'один': '1', 'одна': '1', 'одно': '1', 'два': '2', 'две': '2',
+                'три': '3', 'четыре': '4', 'пять': '5', 'шесть': '6', 'семь': '7', 'восемь': '8',
+                'десять': '10', 'двенадцать': '12', 'двадцать': '20', 'тридцать': '30'}
+            if challenge is not None and not addressed_button:
+                content_candidates = set(candidates)
+                for value in candidates:
+                    match = re.fullmatch(r'(?:лишнее\s+)?(?:число\s+)?([а-я]+|\d+)(?:\s+лишнее)?', value)
+                    if match and (match[1] in numeric_labels or match[1].isdecimal()):
+                        content_candidates.add(match[1])
+                values = {numeric_labels.get(value, value) for value in content_candidates}
+                content = {button for button, label in challenge.options
+                           if numeric_labels.get(str(label).casefold(), str(label).casefold()) in values}
+                if content:
+                    return next(iter(content)) if len(content) == 1 and content <= allowed else None
         matches = {num_words[value] for value in candidates
                    if value in num_words and num_words[value] in allowed}
         if matches:
-            # Keep the existing button-number meaning even when an option's
-            # public label is itself a different number.
             return next(iter(matches)) if len(matches) == 1 else None
-        challenge = current_challenge(engine)
+        if engine.game_id == 'odd_one_out' and addressed_button and any(
+                value in num_words or value in numeric_labels or value.isdecimal() for value in candidates):
+            return None
         if challenge is not None:
             for btn, label in challenge.options:
                 if btn not in allowed:
@@ -2106,11 +2130,19 @@ class CanonicalRuntime(SceneMenuMixin):
                         tokens = re.findall(r'[а-яё]+|\d+', candidate)
                         if not tokens or re.search(r'\b(?:не|нет|или|сказал[аи]?|говорил[аи]?)\b', candidate):
                             continue
-                        numbers = [word for word in tokens if word in num_words]
-                        if (len(numbers) == 1 and num_words[numbers[0]] in allowed
+                        if engine.game_id == 'odd_one_out':
+                            numbers = [word for word in tokens if word in numeric_labels or word.isdecimal()]
+                        else:
+                            numbers = [word for word in tokens if word in num_words]
+                        if (len(numbers) == 1 and (engine.game_id == 'odd_one_out' or num_words[numbers[0]] in allowed)
                                 and all(word in numbers or word in grammar or bool(lemmas(word) & question_words)
                                         for word in tokens)):
-                            matches.add(num_words[numbers[0]])
+                            if engine.game_id == 'odd_one_out':
+                                value = numeric_labels.get(numbers[0], numbers[0])
+                                matches.update(button for button, label in challenge.options if button in allowed
+                                    and numeric_labels.get(str(label).casefold(), str(label).casefold()) == value)
+                            else:
+                                matches.add(num_words[numbers[0]])
                             continue
                         color_words = {'цвет', 'огонек'} if challenge.display == 'colors' else set()
                         answer = [lemmas(word) for word in tokens if not lemmas(word) & color_words]
@@ -3888,6 +3920,8 @@ class CanonicalRuntime(SceneMenuMixin):
             if (state.active_audio_id != "PERSONAL_STORY" or not event.payload.get("playback_lease")
                     or event.payload["playback_lease"] != state.playback_lease):
                 return self._decision(state, [], "personal_story_completion_stale")
+            if event.event_type == "AudioFailed":
+                return self._activity_back(state, "personal_story_playback_failed")
             if state.activity_return_mode == "bear_dialogue" and state.interaction_open:
                 return self._activity_back(
                     state,
@@ -3909,12 +3943,16 @@ class CanonicalRuntime(SceneMenuMixin):
             state.dialogue_information_kind = None
             state.state_version += 1
             return self._decision(state, [{'type':'capture_open'}], 'typed_information_finished', clear_audio=True)
-        if (event.event_type == "AudioCompleted" and state.mode == "fixed_story_menu"
+        if (event.event_type in {"AudioCompleted", "AudioFailed"}
+                and state.mode in {"fixed_story_menu", "root_menu", "bear_dialogue"}
                 and response_id == "PHRASE_080" and state.active_audio_id == "PHRASE_080"):
             if not event.payload.get("playback_lease") or event.payload["playback_lease"] != state.playback_lease:
                 return self._decision(state, [], "personal_story_failure_stale_audio")
             state.state_version += 1
-            return self._decision(state, [], "personal_story_failure_finished", clear_audio=True)
+            effects = [{"type": "capture_open"}] if state.mode == "bear_dialogue" and state.interaction_open else []
+            return self._decision(state, effects,
+                "personal_story_failure_finished" if event.event_type == "AudioCompleted"
+                else "personal_story_failure_audio_failed", clear_audio=True)
         if event.event_type == "AudioCompleted" and state.mode == "fixed_story_menu" and state.story_menu_hint_active:
             if (response_id != "PHRASE_075" or not event.payload.get("playback_lease")
                     or event.payload["playback_lease"] != state.playback_lease):

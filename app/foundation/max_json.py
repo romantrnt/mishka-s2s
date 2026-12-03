@@ -14,7 +14,48 @@ from datetime import datetime, timezone
 from .identity import IdentityValidationError, normalize_profile, active_guest_visit, _bounded_text, _card_doctor_facts
 
 
+def _map_expo_card(card, context_ref, now, monotonic_now):
+    if set(card) != {"contract_version", "patient_profile", "valid_until"}:
+        raise ValueError("invalid_expo_card")
+    value = card["patient_profile"]
+    if not isinstance(value, dict) or set(value) != {"name", "age_years", "sex", "schedule"}:
+        raise ValueError("invalid_expo_profile")
+    until = datetime.fromisoformat(card["valid_until"].replace("Z", "+00:00"))
+    remaining = (until - now).total_seconds()
+    if until.utcoffset() is None or not math.isfinite(remaining) or not 0 < remaining <= 120:
+        raise ValueError("invalid_expo_expiry")
+    name = _bounded_text(value["name"], "name", 200)
+    age = value["age_years"]
+    if age is not None and (type(age) is not int or not 0 <= age <= 130):
+        raise ValueError("invalid_expo_age")
+    gender = {"male": "masculine", "female": "feminine", "unknown": "neutral"}
+    if not isinstance(value["sex"], str) or value["sex"] not in gender:
+        raise ValueError("invalid_expo_sex")
+    rows = value["schedule"]
+    if not isinstance(rows, list) or len(rows) > 100:
+        raise ValueError("invalid_expo_schedule")
+    names, codes = [], set()
+    for position, row in enumerate(rows, 1):
+        if (not isinstance(row, dict) or set(row) != {"position", "code", "name"}
+                or type(row["position"]) is not int or row["position"] != position):
+            raise ValueError("invalid_expo_doctor")
+        code = _bounded_text(row["code"], "doctor_code", 100)
+        if code in codes:
+            raise ValueError("invalid_expo_doctor")
+        codes.add(code)
+        names.append(_bounded_text(row["name"], "doctor_name", 200))
+    profile = {"profile_ref": context_ref, "grammatical_gender": gender[value["sex"]],
+               "card_doctor_names": names, "card_doctors_source": "expo.phone.v1"}
+    if len(name) <= 80:
+        profile["display_name"] = name
+    if age is not None:
+        profile.update(age_years=age, age_source="expo_phone_age_years")
+    return normalize_profile(profile), monotonic_now + remaining, {}
+
+
 def _map_card(card, context_ref, now, monotonic_now):
+    if isinstance(card, dict) and card.get("contract_version") == "expo.phone.v1":
+        return _map_expo_card(card, context_ref, now, monotonic_now)
     if not isinstance(card, dict) or card.get("schema_version") != 1:
         raise ValueError("invalid_client_card")
     if card["record"]["state"] != "active" or card["rfid"]["state"] != "active" or card["visit"]["status"] != "open":

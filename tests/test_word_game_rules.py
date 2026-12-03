@@ -30,9 +30,9 @@ def test_terminal_letters_follow_announced_rules(word, letter):
     assert rules.next_letter(word) == letter
 
 
-def test_age_counterexample_monkey_to_elephant_is_not_a_universal_error():
+def test_chain_counterexample_monkey_to_elephant_is_an_error_at_every_age():
     young = rules.play('обезьяну', rules.WordState(), '4-5')
-    assert young.accepted and rules.play('слона', young.state, '4-5').accepted
+    assert young.accepted and not rules.play('слона', young.state, '4-5').accepted
     older = rules.play('обезьяну', rules.WordState(), '6-7')
     assert older.accepted
     bear = older.state.used[-1]
@@ -73,14 +73,14 @@ def test_ordinary_nouns_outside_authored_bank_are_valid_at_every_age(band, form,
     assert turn.accepted and turn.state.used[0] == rules.spelling(lemma)
 
 
-@pytest.mark.parametrize('band', ['1-3', '3-5', '4-5'])
-def test_alternating_words_can_cross_categories_without_a_letter_rule(band):
+@pytest.mark.parametrize('band', ['1-3', '3-5', '4-5', '5-7', '6-7'])
+def test_chain_words_can_cross_categories_under_the_same_letter_rule(band):
     state = rules.WordState()
-    for word in ('зонтик', 'мороженое', 'платье', 'слон'):
+    for word in ('кот', 'рыба', 'апельсин', 'груша'):
         result = rules.play(word, state, band)
         assert result.accepted, (word, result.text)
         state = result.state
-    assert state.required == ''
+    assert state.required == rules.next_letter(state.used[-1])
 
 
 @pytest.mark.parametrize('band', ['1-3', '3-5', '4-5', '5-7', '6-7'])
@@ -110,7 +110,7 @@ def test_missing_morphology_fails_closed_without_fake_word(monkeypatch):
     monkeypatch.setattr(rules, '_morphology', lambda: None)
     result = rules.play('кот', rules.WordState(), '1-3')
     assert not result.accepted and result.state == rules.WordState()
-    assert 'Не могу проверить' in result.text and 'семь' in result.text
+    assert 'Не могу проверить' in result.text and 'удерживай стрелочку' in result.text
     assert len(result.text.split()) <= 8
 
 
@@ -130,25 +130,25 @@ async def start(band='6-7'):
 
 
 @pytest.mark.asyncio
-async def test_actual_vad_inflected_monkey_never_speaks_illegal_elephant():
+async def test_actual_vad_inflected_tractor_never_speaks_an_illegal_reply():
     h, render = await start()
     try:
-        h.app.s2s_audio.recognizer = MockSpeechRecognizer('Обезьяну', .99)
+        h.app.s2s_audio.recognizer = MockSpeechRecognizer('Трактором', .99)
         h.seq += 1
         result = await h.app.receive_audio_async(h.state.session_id, SPEECH + SILENCE, h.seq)
         assert result['reason'] == 'word_game_turn_finished'
         context = h.app.conversation_contexts[h.state.session_id]
-        assert context._word_state.used == ('обезьяна', 'акула')
-        assert 'Акула' in ' '.join(render.texts) and 'Слон' not in ' '.join(render.texts)
+        assert context._word_state.used == ('кот', 'трактор', 'рысь')
+        assert 'Рысь' in ' '.join(render.texts) and 'Акула' not in ' '.join(render.texts)
         assert h.state.game_engine_state.round == context.turns == 1
-        assert 'обезьяна' not in json.dumps(h.state.snapshot(), ensure_ascii=False)
+        assert 'трактор' not in json.dumps(h.state.snapshot(), ensure_ascii=False)
     finally:
         await h.close()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('band,form,lemma', [('1-3', 'Моё слово зонтиком', 'зонтик'),
-    ('4-5', 'Я назову платье', 'платье'), ('6-7', 'Трактором', 'трактор')])
+@pytest.mark.parametrize('band,form,lemma', [('1-3', 'Моё слово тарелкой', 'тарелка'),
+    ('4-5', 'Я назову теплотрассу', 'теплотрасса'), ('6-7', 'Трактором', 'трактор')])
 async def test_general_word_reaches_real_rules_validator_and_owned_pcm(band, form, lemma):
     h, render = await start(band)
     try:
@@ -157,7 +157,7 @@ async def test_general_word_reaches_real_rules_validator_and_owned_pcm(band, for
         result = await h.app.receive_audio_async(h.state.session_id, SPEECH + SILENCE, h.seq)
         assert result['reason'] == 'word_game_turn_finished'
         context = h.app.conversation_contexts[h.state.session_id]
-        assert context._word_state.used[0] == lemma
+        assert context._word_state.used[1] == lemma
         assert h.state.game_engine_state.round == context.turns == 1
         assert len(render.texts) == 1 and context._word_state.used[-1].capitalize() in render.texts[0]
         assert lemma not in json.dumps(h.state.snapshot(), ensure_ascii=False)
@@ -169,10 +169,10 @@ async def test_general_word_reaches_real_rules_validator_and_owned_pcm(band, for
 async def test_wrong_repeat_and_uncertain_leave_round_and_word_state_unchanged():
     h, render = await start()
     try:
-        await h.send('SpeechReceived', text='обезьяна')
+        await h.send('SpeechReceived', text='трактор')
         context = h.app.conversation_contexts[h.state.session_id]
         committed = context._word_state
-        for wrong in ('слон', 'обезьяну', 'не знаю'):
+        for wrong in ('банан', 'трактором', 'не знаю'):
             render.texts.clear()
             result = await h.send('SpeechReceived', text=wrong)
             context = h.app.conversation_contexts[h.state.session_id]
@@ -180,7 +180,7 @@ async def test_wrong_repeat_and_uncertain_leave_round_and_word_state_unchanged()
             assert h.state.game_engine_state.round == context.turns == 1
             assert context._word_state == committed
             assert len(render.texts) == 1 and 'PHRASE_104' not in str(result['outputs'])
-        result = await h.send('SpeechReceived', text='апельсин')
+        result = await h.send('SpeechReceived', text='сыр')
         assert result['reason'] == 'word_game_turn_finished'
         assert h.state.game_engine_state.round == 2
     finally:
@@ -188,22 +188,22 @@ async def test_wrong_repeat_and_uncertain_leave_round_and_word_state_unchanged()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('band,elephant_accepted', [('4-5', True), ('6-7', False)])
-async def test_announced_mode_governs_actual_asr_monkey_then_elephant(band, elephant_accepted):
+@pytest.mark.parametrize('band', ['1-3', '4-5', '6-7'])
+async def test_announced_chain_governs_actual_asr_tractor_then_cheese(band):
     h = Harness(band=band)
     render = quick_public_audio(h)
     try:
         await h.launch('word_game')
         assert any(rules.introduction(band) in text for text in render.texts)
         h.app.bounded_s2s.llm = NoWordModel()
-        for word in ('Обезьяну', 'Слона'):
+        for word in ('Трактором', 'Сыр'):
             h.app.s2s_audio.recognizer = MockSpeechRecognizer(word, .99)
             h.seq += 1
             result = await h.app.receive_audio_async(h.state.session_id, SPEECH + SILENCE, h.seq)
         context = h.app.conversation_contexts[h.state.session_id]
-        assert result['reason'] == ('word_game_turn_finished' if elephant_accepted else 'word_game_retry_finished')
-        assert ('слон' in context._word_state.used) is elephant_accepted
-        assert context.turns == h.state.game_engine_state.round == (2 if elephant_accepted else 1)
+        assert result['reason'] == 'word_game_turn_finished'
+        assert context._word_state.used == ('кот', 'трактор', 'рысь', 'сыр', 'рак')
+        assert context.turns == h.state.game_engine_state.round == 2
     finally:
         await h.close()
 
@@ -238,10 +238,10 @@ async def test_blocked_output_never_commits_word_or_round(monkeypatch):
         return ValidationDecision('block', False, 'blocked', 1., 'test')
     monkeypatch.setattr(h.app.bounded_s2s.response_validator, 'validate', block)
     try:
-        result = await h.send('SpeechReceived', text='кот')
+        result = await h.send('SpeechReceived', text='трактор')
         effect = next(item for item in result['outputs'] if item.get('type') == 'bounded_dialogue_turn')
         assert effect['fallback']['reason'] == 'word_game_retry'
-        assert h.app.conversation_contexts[h.state.session_id]._word_state == rules.WordState()
+        assert h.app.conversation_contexts[h.state.session_id]._word_state == rules.opening_state()
         assert h.state.game_engine_state.round == 0
         assert not h.app.bounded_s2s.playback.played
     finally:
@@ -258,10 +258,10 @@ async def test_structured_provider_mode_still_validates_authored_word_before_pcm
             yield ''
     h.app.bounded_s2s.llm = StructuredNoWordModel()
     try:
-        result = await h.send('SpeechReceived', text='мышью')
+        result = await h.send('SpeechReceived', text='трактором')
         assert result['reason'] == 'word_game_turn_finished'
         assert len(render.texts) == 1 and len(render.texts[0].split()) <= 8
-        assert h.app.conversation_contexts[h.state.session_id]._word_state.used[0] == 'мышь'
+        assert h.app.conversation_contexts[h.state.session_id]._word_state.used[1] == 'трактор'
     finally:
         await h.close()
 
@@ -324,7 +324,7 @@ async def test_exit_during_pending_pcm_discards_word_state_and_late_owner():
     caller = h.app._game_callers[sid]['context']
     before = (list(caller.history), caller.turns)
     try:
-        pending = asyncio.create_task(h.send('SpeechReceived', text='кот'))
+        pending = asyncio.create_task(h.send('SpeechReceived', text='трактор'))
         await asyncio.wait_for(entered.wait(), 2)
         await h.key(7, duration=6.)
         returned_audio = dict(h.app._active_audio[sid])
@@ -349,13 +349,13 @@ async def test_missing_morph_hint_does_not_autoretry_or_extend_idle(monkeypatch)
     try:
         result = await h.send('SpeechReceived', text='кот')
         assert result['reason'] == 'word_game_retry_finished'
-        assert len(render.texts) == 1 and 'семь' in render.texts[0]
+        assert len(render.texts) == 1 and 'удерживай стрелочку' in render.texts[0]
         context = h.app.conversation_contexts[h.state.session_id]
         assert context.turns == h.state.game_engine_state.round == 0
         h.clock += 121
         await h.app.expire_engagement_sessions()
         assert h.state.mode == 'root_menu' and not h.app._game_callers
-        assert render.texts == ['Не могу проверить слово, для выхода держи семь.']
+        assert render.texts == ['Не могу проверить слово, для выхода удерживай стрелочку.']
     finally:
         await h.close()
 
@@ -381,7 +381,7 @@ async def test_reset_and_new_visit_forget_previous_private_words():
     h, render = await start()
     sid = h.state.session_id
     try:
-        await h.send('SpeechReceived', text='обезьяну')
+        await h.send('SpeechReceived', text='трактором')
         old = h.app.conversation_contexts[sid]
         assert old._word_state.used
         await h.app.reset_session(sid)

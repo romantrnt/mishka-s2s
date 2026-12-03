@@ -74,10 +74,10 @@ def test_uncertain_answers_give_bounded_specific_feedback_and_a_usable_example()
     assert 'Не понял слово' in first.text and first.hint_level == 1
     second = play('кот или слон', state, '1-3', hint_level=first.hint_level)
     final = play('кот или слон', state, '1-3', hint_level=second.hint_level)
-    assert 'Например,' in second.text and 'держи семь' in final.text
+    assert 'Например,' in second.text and 'удерживай стрелочку' in final.text
     assert first.hint_level == 1 and second.hint_level == final.hint_level == 2
     assert all(len(turn.text.split()) <= 8 for turn in (first, second, final))
-    word = second.text.split('Например, ', 1)[1].split('.', 1)[0]
+    word = second.text.split('Например, ', 1)[1].split(',', 1)[0]
     assert play(word, state, '1-3', hint_level=final.hint_level).accepted
 
 
@@ -89,8 +89,8 @@ async def test_natural_answer_advances_real_application_round_after_a_retry():
         assert retry['reason'] == 'word_game_retry_finished'
         context = h.app.conversation_contexts[h.state.session_id]
         assert context._word_hint_level == 1 and context.turns == 0
-        for phrase, word in [('Мишка моё слово машина', 'машина'), ('Я хочу сказать ложка', 'ложка'),
-                             ('Моё слово слово', 'слово')]:
+        for phrase, word in [('Мишка моё слово трактор', 'трактор'), ('Я хочу сказать сирень', 'сирень'),
+                             ('Моё слово город', 'город')]:
             result = await h.send('SpeechReceived', text=phrase)
             assert result['reason'] == 'word_game_turn_finished'
             context = h.app.conversation_contexts[h.state.session_id]

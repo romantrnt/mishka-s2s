@@ -17,11 +17,15 @@ CHAIN_WORDS = (*ANIMALS, *FOOD, *OBJECTS)
 WORDS = tuple(word for group in zip_longest(ANIMALS, FOOD, OBJECTS) for word in group if word)
 MAX_SEEN_WORDS = 24
 _FILLER = frozenset("я моё мое это называю назову выбираю скажу пусть будет тогда например".split())
-INTRO_WORDS = "Сыграем небольшую партию. Назови любое знакомое слово. Я назову другое. Не повторяем слова."
-INTRO_CHAIN = "Сыграем небольшую партию. Называем обычные существительные на последнюю букву, без имён и повторов. Слова берём в начальной форме. Мягкий и твёрдый знак, ы пропускаем. Назови первое слово."
+OPENING_WORD = "кот"
+INTRO_WORDS = f"Играем в слова на последнюю букву. Я начну: {OPENING_WORD}. Твоё слово на букву Т. Не повторяем слова."
+INTRO_CHAIN = f"Называем обычные слова на последнюю букву, без имён и повторов. Мягкий и твёрдый знак, ы пропускаем. Я начну: {OPENING_WORD}. Твоё слово на букву Т."
+CONTINUE_WORDS = "Продолжаем цепочку, слово на последнюю букву."
 
 
-def introduction(band):
+def introduction(band, *, opening=True):
+    if not opening:
+        return CONTINUE_WORDS
     return INTRO_CHAIN if band in {"5-7", "6-7"} else INTRO_WORDS
 
 
@@ -94,6 +98,10 @@ class WordState:
     pending: WordState | None = field(default=None, repr=False)
 
 
+def opening_state():
+    return WordState((spelling(OPENING_WORD),), next_letter(OPENING_WORD))
+
+
 @dataclass(frozen=True)
 class WordTurn:
     text: str
@@ -111,7 +119,6 @@ def play(text, state, band, *, final=False, return_to_dialogue=False, hint_level
     if local_hint_request(text):
         return assist()
     word, error = noun(text, band)
-    chain = band in {"5-7", "6-7"}
     if error == "unavailable":
         return WordTurn("Не могу проверить слово, для выхода удерживай стрелочку.", state, hint_level=hint_level)
     if error:
@@ -121,25 +128,24 @@ def play(text, state, band, *, final=False, return_to_dialogue=False, hint_level
         # PCM delivery cannot prove the word was heard. Accept a continuation
         # from the proposed word, or a correction under the previous rule.
         pending = state.pending
-        state = (pending if key not in pending.used and (not chain or key.startswith(pending.required))
+        state = (pending if key not in pending.used and key.startswith(pending.required)
                  else WordState(state.used, state.required))
     if key in state.used:
         return assist('repeat')
-    if chain and state.required and not key.startswith(state.required):
+    if state.required and not key.startswith(state.required):
         return assist('letter')
     used = (*state.used, key)
     if final:
         ending = "Спасибо, мы вернулись к разговору." if return_to_dialogue else "Спасибо за игру, теперь можно выбрать другое занятие."
         return WordTurn(ending, WordState(used, state.required), True)
-    letter = next_letter(word) if chain else ""
-    bank = CHAIN_WORDS if chain else WORDS
-    answer = next((candidate for candidate in bank if spelling(candidate) not in used
-                   and (not letter or spelling(candidate).startswith(letter))), None)
+    letter = next_letter(word)
+    answer = next((candidate for candidate in CHAIN_WORDS if spelling(candidate) not in used
+                   and spelling(candidate).startswith(letter)), None)
     if answer is None:
         # An authored vocabulary must not invent an answer to an uncovered letter.
         return WordTurn("Не нашёл подходящее слово, попробуй другое.", state, hint_level=hint_level)
-    required = next_letter(answer) if chain else ""
-    response = f"{answer.capitalize()}, теперь твоё слово на букву {required.upper()}." if chain else f"{answer.capitalize()}, теперь твоя очередь."
+    required = next_letter(answer)
+    response = f"{answer.capitalize()}, теперь твоё слово на букву {required.upper()}."
     return WordTurn(response, WordState((*used, spelling(answer)), required), True)
 
 

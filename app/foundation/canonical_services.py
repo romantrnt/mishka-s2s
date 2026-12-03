@@ -500,6 +500,17 @@ class TypedInfoRenderer:
     def _card_doctors_text(self):
         profile = self.profile or {}
         names, visit = profile.get('card_doctor_names'), profile.get('card_visit_date')
+        if profile.get('card_doctors_source') == 'expo.phone.v1':
+            from .identity import _card_doctor_facts, IdentityValidationError
+            try:
+                names = _card_doctor_facts(profile)['card_doctor_names']
+            except (IdentityValidationError, KeyError):
+                raise ScheduleWeatherProviderError('card_doctors_unavailable') from None
+            if not names:
+                return 'В твоей карточке пока не выбраны врачи. Даты и времени приёма у меня нет.'
+            preview = ', '.join(names[:2])
+            partial = ' Это часть списка.' if len(names) > 2 else ''
+            return f'В твоей карточке по порядку указаны: {preview}.{partial} Даты, времени и кабинета у меня нет.'
         if (profile.get('card_doctors_source') != 'data14.v1' or not isinstance(names, list)
                 or not 1 <= len(names) <= 32 or not all(isinstance(name, str) and 1 <= len(name) <= 160 for name in names)
                 or not isinstance(visit, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', visit)):

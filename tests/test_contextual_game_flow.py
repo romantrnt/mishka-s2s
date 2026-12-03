@@ -15,9 +15,9 @@ from app.foundation.activity_requests import ActivityRequestGate
 
 
 WORD_GAME_WORDS = {
-    '1-3': ('Кот', 'Лиса', 'Слон', 'Мышь'),
-    '4-5': ('Кот', 'Лиса', 'Слон', 'Мышь', 'Ёж'),
-    '6-7': ('Кот', 'Рыба', 'Апельсин', 'Груша', 'Телефон', 'Олень'),
+    '1-3': ('Трактор', 'Сыр', 'Каша', 'Арбуз'),
+    '4-5': ('Трактор', 'Сыр', 'Каша', 'Арбуз', 'Цветок'),
+    '6-7': ('Трактор', 'Сыр', 'Каша', 'Арбуз', 'Цветок', 'Носок'),
 }
 
 
@@ -143,9 +143,9 @@ async def test_word_game_return_restores_only_committed_caller_history_and_budge
         saved_history = list(caller.history)
         saved_started = caller.started_at
         h.clock += 75
-        await h.send('SpeechReceived', text='Кот')
+        await h.send('SpeechReceived', text='Трактор')
         h.clock += 75  # Active play spans 150s without 120s of user inactivity.
-        await h.send('SpeechReceived', text='Лиса')
+        await h.send('SpeechReceived', text='Сыр')
         assert h.state.mode == 'game_active'
         assert getattr(h.app.conversation_contexts[h.state.session_id], '_game_id') == 'word_game'
         await h.key(7, duration=6.)
@@ -158,7 +158,7 @@ async def test_word_game_return_restores_only_committed_caller_history_and_budge
         assert h.state.pending_game_offer is None and not h.app._game_callers
         caller_turns = restored.turns
         await h.send('SpeechReceived', text='Его зовут Барсик')
-        assert h.model.calls[-1][0]['content'].find('У меня живёт кот') >= 0
+        assert any('У меня живёт кот' in message['content'] for message in h.model.calls[-1])
         assert h.app.conversation_contexts[h.state.session_id].turns == caller_turns + 1
     finally:
         await h.close()
@@ -487,8 +487,8 @@ async def test_rejected_stale_lifecycle_edge_cannot_erase_saved_caller(kind):
         await h.close()
 
 
-@pytest.mark.parametrize('band,required', [('1-3', 'знакомое слово'),
-    ('4-5', 'знакомое слово'), ('6-7', 'последнюю букву')])
+@pytest.mark.parametrize('band,required', [('1-3', 'последнюю букву'),
+    ('4-5', 'последнюю букву'), ('6-7', 'последнюю букву')])
 def test_initial_word_rules_match_age_specific_voice_game(band, required):
     from app.foundation.canonical_contract import CanonicalRuntime
     from app.foundation.game_engine import start
@@ -497,7 +497,7 @@ def test_initial_word_rules_match_age_specific_voice_game(band, required):
         selection_button=0, age_band=band, immersive=True))
     effect = CanonicalRuntime()._game_prompt(state)
     assert required in effect['prompt']
-    assert effect['exit_hint'] == 'А если захочешь выйти, держи семёрку, пока не загорятся все кнопки.'
+    assert effect['exit_hint'] == 'А если захочешь выйти, удерживай стрелочку, пока не загорятся все кнопки.'
 
 
 def test_first_quiz_prompt_explains_hold_exit_even_when_correct_answer_is_not_seven():
@@ -509,7 +509,7 @@ def test_first_quiz_prompt_explains_hold_exit_even_when_correct_answer_is_not_se
     assert 7 in game_answer_buttons(engine)
     assert current_challenge(engine).answer != 7
     effect = CanonicalRuntime()._game_prompt(state)
-    assert 'держи семёрку, пока не загорятся все кнопки' in effect['rules_intro']
+    assert 'удерживай стрелочку, пока не загорятся все кнопки' in effect['rules_intro']
     assert effect['exit_hint'] is None  # The first owned rules already explain the exit.
 
 

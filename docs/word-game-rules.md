@@ -6,22 +6,19 @@ whether a child's answer is legal:
 - Every age accepts dictionary-known, unambiguous common nouns from different
   categories: objects, transport, food, animals and other ordinary words. The
   child's word is not restricted to Mishka's own small response bank.
-- Current working ages 1–3 and 4–5 alternate words without a letter constraint.
-  Ages 6–7 retain the existing last-letter chain. Terminal Ь, Ъ and Ы are skipped;
-  names and repeated lemmas are excluded. Legacy aliases 3–5 and 5–7 retain the
-  corresponding alternating/chain mechanics.
-- These age rules, turn limits and the exact response vocabulary are provisional
-  working settings, not an approved final dictionary or age curriculum. This
-  change removes the thematic restriction without redesigning those settings.
+- Every age uses the last-letter chain. Mishka opens with «кот», then the child
+  names a word starting with Т. Terminal Ь, Ъ and Ы are skipped; names and
+  repeated lemmas are excluded. Legacy aliases 3–5 and 5–7 use the same rule.
+- Age-specific 4/5/6-turn limits remain unchanged. The authored response
+  vocabulary remains bounded; it is not a complete dictionary or age curriculum.
 
 Thus `обезьяну` becomes `обезьяна`, and `зонтиком` becomes `зонтик` at every age.
-In alternating mode a subsequent `слон` can be valid. In chain mode the next
-word must start with the required letter. Uncertain ASR, negated alternatives,
+Each next word must start with the required letter: `банан` requires Mishka's
+word on Н, `сыр` requires one on Р. Uncertain ASR, negated alternatives,
 ambiguous names and unknown words receive a short clarification without consuming
 an accepted turn. Mishka's authored, bounded response bank and examples include
-existing animal, food and object words. Alternating turns interleave these groups;
-the letter chain retains its existing reply order. This is not a complete dictionary or a
-limit on the child's categories.
+existing animal, food and object words. The chain retains its existing reply order.
+This vocabulary does not limit the child's categories.
 
 The existing output validators, cancellation tokens and owned PCM queue still
 apply to authored replies. No LLM invents the next word. A first PCM delivery

@@ -2,7 +2,7 @@
 import re
 from dataclasses import replace
 import pytest
-from app.foundation.word_game import WORDS, WordState, noun, play, spelling
+from app.foundation.word_game import WORDS, WordState, noun, opening_state, play, spelling
 from app.foundation.word_game_hints import example_for, hint_for, local_hint_request
 
 @pytest.mark.parametrize('text',['Помоги.','Помоги мне, пожалуйста!','Мишка, подскажи','Дай подсказку','Не знаю слово'])
@@ -22,32 +22,31 @@ def test_help_escalates_without_playing_any_word_or_consuming_final_turn(band):
     assert first.state is state and second.state is state
     assert first.hint_level==1 and second.hint_level==2
     assert 'Например,' in second.text
-    word=second.text.split('Например, ',1)[1].split('.',1)[0]
+    word=second.text.split('Например, ',1)[1].split(',',1)[0]
     lemma,error=noun(word,band)
     assert not error and spelling(lemma) not in state.used
-    assert (not band in {'5-7','6-7'}) or spelling(lemma).startswith('л')
-    if band in {'1-3','3-5','4-5'}:
-        assert 'букв' not in first.text and not re.search(r'на [А-ЯЁ]\b',first.text)
+    assert spelling(lemma).startswith('л') and 'букву Л' in first.text
 
 @pytest.mark.parametrize('band',['1-3','3-5','4-5'])
-def test_general_words_example_has_no_hidden_letter_rule(band):
-    state=WordState(('кот',),'ъ')
+def test_general_words_example_follows_the_announced_letter_at_every_age(band):
+    state=WordState(('кот',),'ш')
     example=example_for(state,band)
     assert example and spelling(example) in {spelling(w) for w in WORDS}
-    assert example[0]!='ъ'
-    assert 'букв' not in hint_for(state,band)[0]
+    assert example[0]=='ш'
+    assert 'букву Ш' in hint_for(state,band)[0]
 
 @pytest.mark.parametrize('band',['1-3','3-5','4-5'])
 def test_own_words_and_examples_cross_categories_without_changing_child_rule(band):
-    state = WordState()
+    state = opening_state()
     replies = []
-    for child in ('зонтик', 'платье', 'музыка'):
+    for child in ('трактор', 'сыр', 'каша'):
         example = example_for(state, band)
         turn = play(child, state, band)
-        assert turn.accepted and turn.state.used[-1] == spelling(example)
+        assert play(example, state, band).accepted
+        assert turn.accepted and turn.state.used[-1].startswith(child[-1])
         replies.append(turn.state.used[-1])
         state = turn.state
-    assert replies == ['акула', 'абрикос', 'автобус']
+    assert replies == ['рысь', 'рак', 'акула']
 
 
 def test_repeated_wrong_word_gives_valid_required_letter_example_and_valid_move_resets():

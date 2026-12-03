@@ -140,7 +140,11 @@ class Settings:
     max_client_bundle: str = ""
     max_demo_state: str = ""
     max_demo_port: int = 19443
+    max_demo_profiles_bundle: str = ""
     max_synthetic_data: bool = False
+    max_server_url: str = ""
+    max_ca_certificate: str = ""
+    max_credential_file: str = ""
     profile_ready_ttl_s: float = 60.0
     host: str = "0.0.0.0"
     port: int = 8000
@@ -313,8 +317,30 @@ class Settings:
             raise SettingsError("MISHKA_IDENTITY_MODE must be guest_only or max_json")
         if self.identity_mode == "max_json" and self.runtime_mode != "exhibition":
             raise SettingsError("max_json currently requires the exhibition session policy")
-        if self.max_client_source not in {"disabled", "local_demo"}:
-            raise SettingsError("External Max service acceptance is pending; only local_demo is supported")
+        if self.max_client_source not in {"disabled", "local_demo", "expo_phone"}:
+            raise SettingsError("MISHKA_MAX_CLIENT_SOURCE must be disabled, local_demo or expo_phone")
+        from pathlib import Path
+        if self.max_demo_profiles_bundle and (self.max_client_source != "local_demo"
+                or not self.max_synthetic_data or not Path(self.max_demo_profiles_bundle).is_absolute()):
+            raise SettingsError("Local demo profiles require an explicit synthetic local_demo source and absolute ZIP path")
+        if self.max_client_source == "expo_phone":
+            from urllib.parse import urlsplit
+            try:
+                origin = urlsplit(self.max_server_url)
+                valid_origin = (origin.scheme == "https" and bool(origin.hostname)
+                    and origin.username is None and origin.password is None
+                    and origin.path in {"", "/"} and not origin.query and not origin.fragment
+                    and (origin.port is None or 1 <= origin.port <= 65535))
+            except ValueError:
+                valid_origin = False
+            if (self.identity_mode != "max_json" or self.runtime_mode != "exhibition"
+                    or self.profile not in {"mock", "local_cpu", "local_gpu"}
+                    or self.max_demo_state or not valid_origin
+                    or not all(value and Path(value).is_absolute() for value in (
+                        self.max_client_bundle, self.max_ca_certificate, self.max_credential_file))):
+                raise SettingsError("expo_phone requires explicit HTTPS origin, package, CA and private credential paths")
+        elif self.max_server_url or self.max_ca_certificate or self.max_credential_file:
+            raise SettingsError("Expo settings require an explicit expo_phone source")
         if self.max_client_source == "local_demo":
             if (self.identity_mode != "max_json" or self.runtime_mode != "exhibition"
                     or self.max_synthetic_data is not True
@@ -325,7 +351,7 @@ class Settings:
                 raise SettingsError("local_demo requires absolute package and existing state paths")
             if type(self.max_demo_port) is not int or not 1024 <= self.max_demo_port <= 65535:
                 raise SettingsError("local_demo requires a valid unprivileged loopback port")
-        elif self.max_synthetic_data or self.max_client_bundle or self.max_demo_state:
+        elif self.max_client_source != "expo_phone" and (self.max_synthetic_data or self.max_client_bundle or self.max_demo_state):
             raise SettingsError("Max client settings require an explicit local_demo source")
         if self.identity_mode == "max_json":
             injected_mock = self.profile == "mock" and self.hardware_mode in {"fake", "simulator"}
@@ -333,12 +359,14 @@ class Settings:
                          and self.profile in {"local_cpu", "local_gpu"} and self.hardware_mode == "physical")
             remote_demo = (self.max_client_source == "local_demo" and self.max_synthetic_data
                            and self.profile in {"local_cpu", "local_gpu"} and self.hardware_mode == "simulator")
-            if not (injected_mock or live_demo or remote_demo):
+            live_expo = (self.max_client_source == "expo_phone"
+                         and self.profile in {"local_cpu", "local_gpu"} and self.hardware_mode == "physical")
+            if not (injected_mock or live_demo or remote_demo or live_expo):
                 raise SettingsError("max_json requires mock injection or explicitly synthetic live-demo hardware")
             if remote_demo and (not self.stand_access_token or self.allow_query_token
                                 or self.mutation_auth_policy != "token_required"):
                 raise SettingsError("remote_demo requires token_required and header/cookie authentication")
-            if live_demo and (self.allow_degraded_hardware or not self.hid_device or not self.lighting_device
+            if (live_demo or live_expo) and (self.allow_degraded_hardware or not self.hid_device or not self.lighting_device
                               or not self.stand_access_token or self.allow_query_token):
                 raise SettingsError("live_demo requires explicit devices, fail-closed hardware and header/cookie authentication")
 
@@ -484,7 +512,7 @@ class Settings:
         # Keep location, local filesystem/device names and endpoint credentials
         # out of it; presence flags are sufficient for operational diagnostics.
         private = {"stand_access_token", "history_db", "story_backend_receipt_path", "yandex_weather_api_key", "dialogue_journal_dir",
-                   "content_root", "max_client_bundle", "max_demo_state", "host",
+                   "content_root", "max_client_bundle", "max_demo_state", "max_demo_profiles_bundle", "max_server_url", "max_ca_certificate", "max_credential_file", "host",
                    "audio_output_device", "audio_input_device", "lighting_device", "hid_device",
                    "ollama_base_url", "vllm_base_url", "weather_endpoint",
                    "yandex_weather_latitude", "yandex_weather_longitude",
@@ -533,7 +561,11 @@ class Settings:
             max_client_bundle=_text("MISHKA_MAX_CLIENT_BUNDLE", ""),
             max_demo_state=_text("MISHKA_MAX_DEMO_STATE", ""),
             max_demo_port=_int("MISHKA_MAX_DEMO_PORT", 19443),
+            max_demo_profiles_bundle=_text("MISHKA_MAX_DEMO_PROFILES_BUNDLE", ""),
             max_synthetic_data=_bool("MISHKA_MAX_SYNTHETIC_DATA", False),
+            max_server_url=_text("MISHKA_MAX_SERVER_URL", ""),
+            max_ca_certificate=_text("MISHKA_MAX_CA_CERTIFICATE", ""),
+            max_credential_file=_text("MISHKA_MAX_CREDENTIAL_FILE", ""),
             profile_ready_ttl_s=_float("MISHKA_PROFILE_READY_TTL_S", 60.0),
             policy_version=_text("MISHKA_POLICY_VERSION", CANONICAL_POLICY.version),
             no_voice_recording=_bool("NO_VOICE_RECORDING", True), content_root=_text("MISHKA_CONTENT_ROOT", "content"),

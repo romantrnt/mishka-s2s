@@ -12,7 +12,7 @@ async def test_current_word_help_and_idle_hint_do_not_consume_a_move(queued):
     game_voice(h)
     try:
         await h.launch('word_game')
-        await h.send('SpeechReceived', text='Кот')
+        await h.send('SpeechReceived', text='Трактор')
         sid = h.state.session_id
         context = h.app.conversation_contexts[sid]
         words = deepcopy(context._word_state)

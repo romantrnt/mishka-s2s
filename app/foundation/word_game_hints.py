@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from .word_game import CHAIN_WORDS, WORDS, noun, spelling
+from .word_game import CHAIN_WORDS, noun, spelling
 
 
 def local_hint_request(text: str) -> bool:
@@ -20,11 +20,9 @@ def example_for(state, band: str) -> str | None:
     # A partly emitted proposal can be continued without committing it as heard.
     current = state.pending or state
     used = set(state.used) | set(current.used)
-    chain = band in {'5-7', '6-7'}
-    bank = CHAIN_WORDS if chain else WORDS
-    for word in bank:
+    for word in CHAIN_WORDS:
         key = spelling(word)
-        if key in used or (chain and current.required and not key.startswith(current.required)):
+        if key in used or (current.required and not key.startswith(current.required)):
             continue
         lemma, error = noun(word, band)
         if error is None and spelling(lemma) == key:
@@ -34,18 +32,22 @@ def example_for(state, band: str) -> str | None:
 
 def hint_for(state, band: str, level: int = 0, *, reason: str | None = None) -> tuple[str, int]:
     level = hint_level(level)
-    chain = band in {'5-7', '6-7'}
+    required = (state.pending or state).required
     if level:
         example = example_for(state, band)
-        text = ((f'Например, {example}. Скажи его или удерживай стрелочку.' if level == 2
-                 else f'Например, {example}. Теперь твоя очередь.') if example
-                else 'Не могу проверить пример, для выхода удерживай стрелочку.')
+        if example is None:
+            text = 'Не могу проверить пример, для выхода удерживай стрелочку.'
+        elif required:
+            text = (f'На {required.upper()}, например {example}; выход — удерживай стрелочку.' if level == 2
+                    else f'Например, {example}, тебе на {required.upper()}.')
+        else:
+            text = (f'Например, {example}; для выхода удерживай стрелочку.' if level == 2
+                    else f'Например, {example}, теперь твоя очередь.')
     elif reason == 'repeat':
-        required = (state.pending or state).required
-        text = (f'Это слово уже было. Вспомни слово на букву {required.upper()}.' if chain and required
-                else 'Это слово уже было. Вспомни другое знакомое слово.')
-    elif chain and (state.pending or state).required:
-        letter = (state.pending or state).required.upper()
+        text = (f'Это уже было, вспомни на букву {required.upper()}.' if required
+                else 'Это уже было, вспомни другое знакомое слово.')
+    elif required:
+        letter = required.upper()
         text = f'Вспомни слово на букву {letter}.'
     elif reason == 'uncertain':
         text = 'Не понял слово. Назови его ещё раз.'
