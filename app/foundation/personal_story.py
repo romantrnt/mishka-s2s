@@ -65,6 +65,45 @@ async def _run_pcm_work(operation):
         raise
 
 
+def _story_tts_blocks(sentences, *, streaming=False):
+    def pack(parts):
+        blocks=[]
+        for sentence in parts:
+            if blocks and len(blocks[-1])+len(sentence)+1<=180:
+                blocks[-1]+=' '+sentence
+            else:
+                # An individual long sentence retains the provider admission limit.
+                blocks.append(sentence)
+        return blocks
+
+    blocks=pack(sentences)
+    if not streaming or len(blocks)<2 or len(sentences)<2:
+        return blocks
+    volume=lambda text:len(' '.join(re.findall(r'[а-яё]+',text,re.I)))
+    quarter=volume(' '.join(sentences))/4
+    if not quarter:
+        return blocks
+    end=next(i for i in range(2,len(sentences)+1)
+             if volume(' '.join(sentences[:i]))>=quarter)
+    choices=[]
+    for split in range(1,end):
+        left,right=' '.join(sentences[:split]),' '.join(sentences[split:end])
+        if ((len(left)<=180 or split==1)
+                and (len(right)<=180 or end-split==1)):
+            choices.append((left,right))
+    if not choices:
+        return blocks
+    prefix=min(choices,key=lambda pair:abs(len(pair[0])-len(pair[1])))
+    old_end=next(i for i in range(2,len(blocks)+1)
+                 if volume(' '.join(blocks[:i]))>=quarter)
+    if volume(' '.join(prefix))>=volume(' '.join(blocks[:old_end])):
+        return blocks
+    # Full text is already validated. Reduce only excess speech before the
+    # unchanged two-block/quarter duration preflight; preserve the whole tail.
+    candidate=[*prefix,*pack(sentences[end:])]
+    return candidate if len(candidate)<=len(blocks)+1 else blocks
+
+
 def story_theme(value):
     value = str(value or '').strip().casefold()
     aliases = {'динозавры':'dinosaurs', 'динозавров':'dinosaurs', 'динозаврах':'dinosaurs', 'космосе':'космос', 'лесе':'лес', 'машины':'дружелюбные машины', 'машинах':'дружелюбные машины'}
@@ -462,13 +501,7 @@ class PersonalStoryService:
         spoken=[part.strip() for part in re.findall(r'[^.!?]+[.!?]+|[^.!?]+$',normalize_spoken_numbers(text))]
         planned_characters=len(' '.join(re.findall(r'[а-яё]+',' '.join(spoken),re.I)))
         measured_characters=0
-        blocks=[]
-        for sentence in spoken:
-            if blocks and len(blocks[-1])+len(sentence)+1<=180:
-                blocks[-1]+=' '+sentence
-            else:
-                # Longer individual sentences keep the provider's existing admission limit.
-                blocks.append(sentence)
+        blocks=_story_tts_blocks(spoken,streaming=callable(on_chunk))
         self._diagnostic('tts','begin',sentences=len(spoken),chunks=len(blocks))
         for index,block in enumerate(blocks):
             if not current():return self._reject('tts','owner_stale'),None
