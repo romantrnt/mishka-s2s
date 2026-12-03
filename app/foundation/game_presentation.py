@@ -72,7 +72,8 @@ class GamePresentationMixin:
         if (state is None or state.mode != "game_active" or not state.interaction_open
                 or engine is None or engine.seven_exit_phase != 'idle'
                 or not (state.game_audio_stage == "playing"
-                        or (state.game_audio_stage == "prompt" and state.audio_status == "playing"))):
+                        or (state.game_audio_stage == "prompt" and state.active_audio_id == 'GAME_PROMPT'
+                            and state.playback_lease and state.audio_status in {'queued', 'playing'}))):
             return None
         question = (engine.run_id, engine.round_generation, engine.seven_gesture_generation)
         phase = (state.game_audio_stage, state.active_audio_id, state.playback_lease)
