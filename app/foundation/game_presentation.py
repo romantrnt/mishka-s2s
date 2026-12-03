@@ -65,6 +65,18 @@ def game_light_frame(buttons, display="digits"):
 
 
 class GamePresentationMixin:
+    def _game_capture_scope(self, session_id):
+        """PCM ownership; ordinary answers still belong to an exact question."""
+        state = self.canonical_runtime.sessions.get(session_id)
+        record = self.sessions.get(session_id)
+        engine = getattr(state, 'game_engine_state', None)
+        if (state is None or record is None or state.mode != 'game_active' or not state.interaction_open
+                or engine is None or engine.seven_exit_phase != 'idle'):
+            return None
+        return (id(state), id(record), self._session_epochs.get(session_id, 0),
+                self._profile_context_generations.get(session_id, 0), state.active_game_id,
+                engine.run_id, engine.seven_gesture_generation)
+
     def _game_voice_scope(self, session_id):
         """Ordinary key edges and pattern ticks keep one game's speech owner."""
         state = self.canonical_runtime.sessions.get(session_id)

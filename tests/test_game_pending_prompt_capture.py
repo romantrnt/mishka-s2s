@@ -209,5 +209,5 @@ async def test_pending_scope_requires_its_exact_reserved_question_and_live_statu
                     ('GAME_PROMPT', original[1], 'idle')]:
                 h.state.active_audio_id, h.state.playback_lease, h.state.audio_status = content, lease, status
                 assert h.app._game_voice_scope(h.sid) is None
-                assert not stand._headless_audio_accepting()
+                assert stand._headless_frame_owner()[1].game_voice_scope is None
             h.state.active_audio_id, h.state.playback_lease, h.state.audio_status = original

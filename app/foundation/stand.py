@@ -1032,7 +1032,7 @@ class HardwareIntegrationStand:
                 or getattr(session, "current_node", None) not in HEADLESS_AUDIO_NODES):
             return False
         if state.mode == "game_active":
-            return self.application._game_voice_scope(self.active_session_id) is not None
+            return self.application._game_capture_scope(self.active_session_id) is not None
         if state.mode in {"exhibition_age_prompt", "exhibition_age_hint"}:
             return False  # The existing age-selection scenario begins on completion.
         if (state.mode in {"exhibition_name_capture", "exhibition_age_selection"}
@@ -1198,6 +1198,11 @@ class HardwareIntegrationStand:
         scope = getattr(self.application, "_dialogue_initiative_scope", lambda _sid: None)
         current.initiative_scope = scope(sid)
         current.lifecycle_current = current
+        if getattr(state, 'mode', None) == 'game_active':
+            game_capture_scope = self.application._game_capture_scope(sid)
+            current.game_voice_scope = self.application._game_voice_scope(sid)
+            current.game_capture_current = lambda: (game_capture_scope is not None and current()
+                and self.application._game_capture_scope(sid) == game_capture_scope)
         return current
 
     def _headless_frame_owner(self):
@@ -1313,8 +1318,12 @@ class HardwareIntegrationStand:
             if not capture_current():
                 return False
             successor = successors.get(sid)
-            return ordinary_phase_current() or bool(accepting and owner_current() and successor
-                and successor[0] == frame_scope and successor[1].current())
+            return (bool(game_phase and accepting and game_capture_current() and self._native_duplex_ready()
+                         and self._headless_audio_accepting())
+                or ordinary_phase_current() or bool(accepting and owner_current() and successor
+                and successor[0] == frame_scope and successor[1].current()))
+        def game_capture_current():
+            return bool(capture_current() and getattr(owner_current, 'game_capture_current', lambda: False)())
         def accept_interruption(ticket):
             successors[sid] = (frame_scope, ticket, capture_token)
         def release_interruption():
@@ -1329,6 +1338,9 @@ class HardwareIntegrationStand:
         phase_current.capture_token = capture_token
         phase_current.capture_current = capture_current
         phase_current.name_capture_current = name_capture_current
+        if game_phase:
+            phase_current.game_voice_scope = game_scope
+            phase_current.game_capture_current = game_capture_current
         if age_origin is not None:
             phase_current.age_capture_origin = age_origin
         if catalogue_scope is not None:
@@ -1345,9 +1357,13 @@ class HardwareIntegrationStand:
             return original() and (collection is not None or (admitted and epochs.get(sid, 0) == epoch))
         current.lifecycle_current = getattr(original, 'lifecycle_current', original)
         current.initiative_scope = getattr(original, 'initiative_scope', None)
-        for name in ('accept_interruption', 'release_interruption', 'catalogue_descriptor', 'capture_token', 'capture_current', 'name_capture_current', 'age_capture_origin'):
+        for name in ('accept_interruption', 'release_interruption', 'catalogue_descriptor', 'capture_token', 'capture_current', 'name_capture_current', 'age_capture_origin', 'game_voice_scope', 'game_capture_current'):
             if hasattr(original, name):
                 setattr(current, name, getattr(original, name))
+        game_current = getattr(original, 'game_capture_current', None)
+        if callable(game_current):
+            current.game_capture_current = lambda: (game_current() and epochs.get(sid, 0) == epoch
+                and (collection is not None or admitted))
         current.collection_epoch = epoch
         current.collection_owner = collection
         return current
@@ -1371,12 +1387,12 @@ class HardwareIntegrationStand:
     def _enqueue_headless_audio_frame(self, values: Any, owner=None) -> None:
         queue = self._headless_audio_queue
         if queue is None or not self._headless_audio_accepting():
-            self._age_retry_capture_gap(owner)
+            self._headless_capture_gap(owner)
             self._headless_quiet_gap()
             return
         sid, guard = owner if owner is not None else self._headless_frame_owner()
         if not guard():
-            self._age_retry_capture_gap((sid, guard))
+            self._headless_capture_gap((sid, guard))
             self._headless_quiet_gap()
             return
         try:
@@ -1384,16 +1400,26 @@ class HardwareIntegrationStand:
         except asyncio.QueueFull:
             self._headless_audio_dropped += 1
 
-    def _age_retry_capture_gap(self, frame_owner):
+    def _headless_capture_gap(self, frame_owner):
         if (frame_owner is None or frame_owner[0] != self.active_session_id
                 or frame_owner[0] in self._audio_collection_leases):
             return
         owner = self._age_retry_capture_owner()
-        if (owner is not None and getattr(frame_owner[1], 'age_capture_origin', None)
-                == getattr(owner, 'age_capture_origin', None)):
+        same_age = (owner is not None and getattr(frame_owner[1], 'age_capture_origin', None)
+                    == getattr(owner, 'age_capture_origin', None))
+        same_game = getattr(frame_owner[1], 'game_capture_current', lambda: False)()
+        if same_age or same_game:
             # One real gated frame revokes the whole attempt, just like queue
             # loss; the existing worker then discards through measured quiet.
             self._headless_audio_dropped = min(2**63 - 1, self._headless_audio_dropped + 1)
+
+    @staticmethod
+    def _headless_frame_failed(result):
+        return isinstance(result, dict) and (isinstance(result.get('error'), dict)
+            or result.get('reason') in {'stale_session_generation', 'audio_capture_busy',
+                'profile_replacing', 'stale_profile_context', 'interaction_idle_button_required',
+                'audio_session_required', 'audio_unavailable', 'late_or_duplicate_audio',
+                'audio_not_listening', 'runtime_unavailable'})
 
     def _headless_quiet_gap(self):
         state = getattr(self, '_headless_capture_state', None)
@@ -1410,14 +1436,14 @@ class HardwareIntegrationStand:
                 return
             values, sid, guard = item
             if not guard() or not self._headless_audio_accepting():
-                self._age_retry_capture_gap((sid, guard))
+                self._headless_capture_gap((sid, guard))
                 self._headless_quiet_gap()
                 continue
             try:
                 async with self._audio_ingress_locks.setdefault(sid, asyncio.Lock()):
                     # Finished uploads own their buffer and the shared VAD.
                     if sid in self._audio_collection_leases or not guard():
-                        self._age_retry_capture_gap((sid, guard))
+                        self._headless_capture_gap((sid, guard))
                         self._headless_quiet_gap()
                         continue
                     token = getattr(guard, 'capture_token', self._headless_capture_token())
@@ -1484,12 +1510,8 @@ class HardwareIntegrationStand:
                     wait_for_turn=False,
                     _ingress_guard=guard,
                 )
-                if isinstance(result, dict) and (isinstance(result.get('error'), dict)
-                        or result.get('reason') in {'stale_session_generation', 'audio_capture_busy',
-                            'profile_replacing', 'stale_profile_context', 'interaction_idle_button_required',
-                            'audio_session_required', 'audio_unavailable', 'late_or_duplicate_audio',
-                            'audio_not_listening', 'runtime_unavailable'}):
-                    self._age_retry_capture_gap((sid, guard))
+                if self._headless_frame_failed(result):
+                    self._headless_capture_gap((sid, guard))
                     self._headless_quiet_gap()
                 if isinstance(result, dict) and isinstance(result.get("error"), dict):
                     self.errors.append({
@@ -1500,7 +1522,7 @@ class HardwareIntegrationStand:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self._age_retry_capture_gap((sid, guard))
+                self._headless_capture_gap((sid, guard))
                 self._headless_quiet_gap()
                 self.errors.append({
                     "at": time.time(),
@@ -3358,12 +3380,16 @@ class HardwareIntegrationStand:
                 if hasattr(prior_guard, "accept_interruption"):
                     _ingress_guard.accept_interruption = prior_guard.accept_interruption
                     _ingress_guard.release_interruption = prior_guard.release_interruption
-                for name in ('collection_epoch', 'collection_owner'):
+                for name in ('collection_epoch', 'collection_owner', 'game_voice_scope'):
                     if hasattr(prior_guard, name):
                         setattr(_ingress_guard, name, getattr(prior_guard, name))
                 lifecycle_guard = getattr(prior_guard, "lifecycle_current", prior_guard)
                 _ingress_guard.lifecycle_current = lambda: (remote.epoch == remote_epoch and remote.connected
                     and (lifecycle_guard is None or lifecycle_guard()))
+                game_current = getattr(prior_guard, 'game_capture_current', None)
+                if callable(game_current):
+                    _ingress_guard.game_capture_current = lambda: (remote.epoch == remote_epoch
+                        and remote.connected and game_current())
         if message_type == "audio_pcm":
             _ingress_guard = _ingress_guard or self._audio_owner_guard(sid)
             if not _ingress_guard():
@@ -3456,6 +3482,12 @@ class HardwareIntegrationStand:
                 ingress_guard.initiative_scope = getattr(audio_guard, "initiative_scope", None)
                 ingress_guard.lifecycle_current = lambda: (remote.epoch == remote_epoch and remote.connected
                     and getattr(audio_guard, "lifecycle_current", audio_guard)())
+                if hasattr(audio_guard, 'game_voice_scope'):
+                    ingress_guard.game_voice_scope = audio_guard.game_voice_scope
+                game_current = getattr(audio_guard, 'game_capture_current', None)
+                if callable(game_current):
+                    ingress_guard.game_capture_current = lambda: (remote.epoch == remote_epoch
+                        and remote.connected and game_current())
         started=time.perf_counter()
         try:
             async with self._transport_lock:
@@ -3588,7 +3620,7 @@ class HardwareIntegrationStand:
             nonlocal collection, _ingress_guard
             if collect_file and (collection is None or leases.get(sid) is not collection):
                 async with locks.setdefault(sid, asyncio.Lock()):
-                    if not original_guard():
+                    if (not original_guard() or not getattr(original_guard, 'game_capture_current', lambda: True)()):
                         return {'reason': 'stale_session_generation', 'outputs': []}
                     from .s2s import AudioIngressPipeline, LocalS2SPipeline
                     pipeline = getattr(getattr(self, 'application', None), 's2s_audio', None)
@@ -3600,7 +3632,8 @@ class HardwareIntegrationStand:
                     if ingress is not None and ingress.active:
                         previous_owner = getattr(ingress, '_canonical_private_owner', None)
                         try:
-                            revoked = callable(previous_owner) and previous_owner() is False
+                            revoked = (callable(previous_owner) and previous_owner() is False
+                                and not getattr(previous_owner, 'game_capture_current', lambda: False)())
                         except Exception:
                             revoked = False
                         if not revoked:
@@ -3614,8 +3647,17 @@ class HardwareIntegrationStand:
                     epochs[sid] = epochs.get(sid, 0) + 1
                     _ingress_guard = self._audio_capture_guard(sid, original_guard, collection=collection)
             raw=struct.pack("<"+"f"*len(chunk),*chunk)
-            return await self.inject("audio_pcm",{"encoding":"f32le","sample_rate":16000,"channels":1,
-                "data_b64":base64.b64encode(raw).decode()},sid,wait_for_audio=wait_for_turn, _ingress_guard=_ingress_guard)
+            try:
+                result = await self.inject("audio_pcm",{"encoding":"f32le","sample_rate":16000,"channels":1,
+                    "data_b64":base64.b64encode(raw).decode()},sid,wait_for_audio=wait_for_turn, _ingress_guard=_ingress_guard)
+            except Exception:
+                self._headless_capture_gap((sid, original_guard))
+                self._headless_quiet_gap()
+                raise
+            if self._headless_frame_failed(result):
+                self._headless_capture_gap((sid, original_guard))
+                self._headless_quiet_gap()
+            return result
         try:
             result=None
             turn_completed=False
@@ -5304,6 +5346,12 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
                 and stand.hub.owner_binding_current(binding)
                 and getattr(session_guard, 'lifecycle_current', session_guard)())
             current.initiative_scope = getattr(session_guard, "initiative_scope", None)
+            if hasattr(session_guard, 'game_voice_scope'):
+                current.game_voice_scope = session_guard.game_voice_scope
+            game_current = getattr(session_guard, 'game_capture_current', None)
+            if callable(game_current):
+                current.game_capture_current = lambda: (capture_current(sid, owned)
+                    and stand.hub.owner_binding_current(binding) and game_current())
             if current():
                 return await stand.inject_pcm(samples, sample_rate, sid, flush_silence,
                                               wait_for_turn=False, _ingress_guard=current, _finished_upload=False)

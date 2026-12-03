@@ -147,10 +147,10 @@ async def test_completion_receipt_never_grants_a_replaced_or_faulted_question(bo
         origin = h.app.s2s_audio.ingress[h.sid]._canonical_private_owner
         if boundary == 'failed_retry':
             await complete(h, stand, failed=True)
-            assert not owner() and h.state.game_audio_stage == 'prompt'
+            assert owner() and not origin() and h.state.game_audio_stage == 'prompt'
             await started(h)
             await complete(h, stand)
-            assert not owner()  # A later success belongs to the new attempt's lease.
+            assert owner() and not origin()  # PCM stays live; the later lease cannot authorize this answer.
             return
         if boundary == 'stale_callback':
             await h.send('AudioCompleted', {'response_id': 'GAME_PROMPT',
@@ -172,10 +172,10 @@ async def test_completion_receipt_never_grants_a_replaced_or_faulted_question(bo
             button = 2 if boundary == 'new_round' else 1
             await h.button(button)
             await h.release(button)
-            assert not owner()
+            assert owner() and not origin()
             await started(h)
             await complete(h, stand)
-            assert not owner()
+            assert owner() and not origin()
         elif boundary == 'profile':
             h.app._profile_context_generations[h.sid] = h.app._profile_context_generations.get(h.sid, 0) + 1
             assert not origin()  # The application wrapper owns profile authority.
@@ -189,7 +189,9 @@ async def test_completion_receipt_never_grants_a_replaced_or_faulted_question(bo
             await h.send('HandsetPlaced')
         else:
             stand.native_echo.resets += 1
-        assert not owner()
+        assert not origin()
+        if boundary not in {'new_round', 'wrong_answer'}:
+            assert not owner()
 
 
 @pytest.mark.asyncio
