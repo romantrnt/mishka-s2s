@@ -24,7 +24,7 @@ SECTION_TEXTS = {
 }
 SCENE_SECTION_AUDIO = {mode: audio for audio, modes in SECTION_PCM_MODES.items() for mode in modes}
 CATALOGUE_CLARIFY = 'CATALOGUE_CLARIFY'
-CATALOGUE_CLARIFY_TEXT = 'Выбери один вариант из меню. Скажи название или нажми кнопку.'
+CATALOGUE_CLARIFY_TEXT = 'Не расслышал. Скажи ещё раз своими словами или нажми кнопку.'
 
 
 def section_prompt(mode):
