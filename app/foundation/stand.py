@@ -987,7 +987,12 @@ class HardwareIntegrationStand:
             worker.add_done_callback(self._headless_output_finished)
         if sid == self.active_session_id and self._headless_turn_taking_enabled() and not self._native_duplex_ready():
             ingress = getattr(self.application.s2s_audio, "ingress", {}).get(sid)
-            if ingress is not None:
+            collection = self._audio_collection_leases.get(sid)
+            task = collection.get('task') if collection else None
+            # The active finished-upload lease owns this buffer through collection.
+            file_collecting = (collection is not None and collection.get('ingress') is ingress
+                               and isinstance(task, asyncio.Task) and not task.done())
+            if ingress is not None and not file_collecting:
                 ingress.reset()
         return owner
 
