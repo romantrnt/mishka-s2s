@@ -97,13 +97,12 @@ def navigation_intent(text, *, mode=None, descriptor=None):
         if mode == 'support_menu' and value == 'о клинике':
             return 'menu_select_1'
         if (mode == 'personal_story_theme' and isinstance(descriptor, dict)
-                and descriptor.get('scene') == mode and descriptor.get('page_count') == 2
+                and descriptor.get('scene') == mode
                 and 6 in descriptor.get('buttons', ())):
-            target = ('(?:придумать|придумай)(?: новую)?(?: сказку| историю)?'
-                      if descriptor.get('page') == 1 else 'готовые (?:истории|сказки)')
+            target = r'(?:(?:придумать|придумай)(?: новую)?(?: сказку| историю)?|(?:своя|свою|индивидуальная|индивидуальную) (?:сказка|сказку|история|историю))'
             if (re.fullmatch(r'(?:кнопк[ау] |номер )?(?:6|шесть|шестая|шестую)', value)
                     or re.fullmatch(r'(?:(?:покажи|открой|давай) )?' + target, value)):
-                return 'menu_next'
+                return 'menu_select_6'
         if (isinstance(descriptor, dict) and descriptor.get('scene') == mode
                 and type(descriptor.get('page_count')) is int and descriptor['page_count'] > 1
                 and isinstance(descriptor.get('buttons'), (list, tuple)) and 6 in descriptor['buttons']

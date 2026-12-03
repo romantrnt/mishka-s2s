@@ -151,11 +151,8 @@ def test_current_exhibition_onboarding_contract_reaches_age_completion():
         return CanonicalEvent(kind, "current-onboarding", sequence, version, source, payload or {}, f"{source}-{sequence}", 100.0, monotonic)
 
     assert runtime.handle(event("HandsetLifted", 1, 0))["reason"] == "exhibition_handset_lifted"
-    assert runtime.handle(event("WelcomeTimerFired", 2, 1, "timer", monotonic=15.0))["reason"] == "welcome_started"
-    started = runtime.handle(event("AudioCompleted", 3, 2, "audio", {"response_id": "PHRASE_001"}))
-    assert [x["phrase_id"] for x in started["effects"] if x["type"] == "speak"] == ["PHRASE_078"]
-    state = runtime.sessions["current-onboarding"]
-    started = runtime.handle(event("AudioCompleted", 4, state.state_version, "audio", {"response_id": "PHRASE_078"}))
+    started = runtime.handle(event("WelcomeTimerFired", 2, 1, "timer", monotonic=15.0))
+    assert started["reason"] == "exhibition_name_question_started"
     assert [x["phrase_id"] for x in started["effects"] if x["type"] == "speak"] == ["PHRASE_099"]
     state = runtime.sessions["current-onboarding"]
     assert runtime.handle(event("AudioCompleted", 5, state.state_version, "audio", {"response_id": "PHRASE_099"}))["state"]["mode"] == "exhibition_name_capture"

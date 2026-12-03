@@ -46,22 +46,24 @@ def test_simulator_audio_completion_carries_lease_and_rejects_old_playback():
         try:
             await harness.space_released()
             await harness.advance(5.0)
-            old = harness.audio_identity("PHRASE_001")
+            old = harness.audio_identity("PHRASE_099")
             assert set(old) == {"response_id", "token", "playback_id", "playback_lease", "generation"}
-            rejected = await harness.audio_completed("PHRASE_001", token=old["token"] + 1)
+            rejected = await harness.audio_completed("PHRASE_099", token=old["token"] + 1)
             assert rejected["reason"] == "stale_exhibition_audio_completion"
-            accepted = await harness.audio_completed("PHRASE_001", identity=old)
-            assert accepted["reason"] == "exhibition_introduction_started"
+            accepted = await harness.audio_completed("PHRASE_099", identity=old)
+            assert accepted["reason"] == "exhibition_name_hint_failed"
+            assert harness.snapshot()["canonical_state"]["mode"] == "exhibition_name_capture"
             await harness.space_pressed()
             await harness.space_released()
             await harness.advance(5.0)
-            current = harness.audio_identity("PHRASE_001")
+            current = harness.audio_identity("PHRASE_099")
             assert current["playback_id"] != old["playback_id"]
-            rejected = await harness.audio_completed("PHRASE_001", identity=old)
+            rejected = await harness.audio_completed("PHRASE_099", identity=old)
             assert rejected["reason"] == "stale_exhibition_audio_completion"
-            assert harness.snapshot()["canonical_state"]["mode"] == "voice_welcome"
-            accepted = await harness.audio_completed("PHRASE_001", identity=current)
-            assert accepted["reason"] == "exhibition_introduction_started"
+            assert harness.snapshot()["canonical_state"]["mode"] == "exhibition_name_question"
+            accepted = await harness.audio_completed("PHRASE_099", identity=current)
+            assert accepted["reason"] == "exhibition_name_hint_failed"
+            assert harness.snapshot()["canonical_state"]["mode"] == "exhibition_name_capture"
         finally:
             harness.close()
     asyncio.run(scenario())

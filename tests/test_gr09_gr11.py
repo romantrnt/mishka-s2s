@@ -97,7 +97,7 @@ def test_simulator_harness_is_deterministic_for_welcome_reset_and_stale_hid():
             assert sum(item.get("type") == "lighting_wave_intent" for item in first["outputs"]) == 1
             due = await harness.advance(5.0)
             assert len(due) == 1
-            assert sum(item.get("phrase_id") == "PHRASE_001" for item in due[0]["outputs"]) == 1
+            assert sum(item.get("phrase_id") == "PHRASE_099" for item in due[0]["outputs"]) == 1
             down = await harness.space_pressed(2)
             assert down["reason"] == "exhibition_reset"
             assert harness.health()["canonical_state"] == "idle"

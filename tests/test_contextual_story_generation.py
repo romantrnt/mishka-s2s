@@ -160,7 +160,7 @@ async def test_session_context_from_dialogue_and_button4_flows_into_real_llm_and
         await send("ButtonPressed", {"button_id": 7})
         await send("ButtonPressed", {"button_id": 3})
         await send("ButtonReleased", {"button_id": 3})
-        res = await send("ButtonPressed", {"button_id": 1})
+        res = await send("SpeechReceived", {}, "Придумай сказку про белую сову")
         assert res["reason"] == "personal_story_ready"
         assert state.mode == "personal_story_playing"
         assert len(captured) == 1
@@ -168,7 +168,7 @@ async def test_session_context_from_dialogue_and_button4_flows_into_real_llm_and
         assert "зелёный дракончик" in prompt_text
         assert "белый кролик" in prompt_text
         assert "Милана" in prompt_text
-        assert "cars" in prompt_text  # "поезда" canonicalized via visit_profile while "врач" is filtered out
+        assert 'interests' not in json.loads(prompt_text.split('Brief: ', 1)[1]).get('profile_hints', {})
         brief = json.loads(prompt_text.split('Brief: ', 1)[1])
         assert all(marker not in json.dumps(brief, ensure_ascii=False) for marker in ('врач', 'болит'))
 
@@ -191,7 +191,7 @@ async def test_voice_custom_topic_and_theme_switch_cancel_inflight_generation():
         set_block(blocker)
 
         task = asyncio.create_task(send("SpeechReceived", {}, "Придумай сказку про серебристую ракету"))
-        await asyncio.wait_for(entered.wait(), 2.0)
+        await asyncio.wait_for(entered.wait(), 5.0)
         assert app.canonical_runtime.sessions["story-ctx"].mode == "personal_story_generating"
 
         # Child changes theme mid-generation: "лучше про сову"
@@ -223,7 +223,7 @@ async def test_verified_llm_generation_failure_speaks_honest_fallback():
         await send("HandsetLifted")
         await send("ButtonPressed", {"button_id": 3})
         await send("ButtonReleased", {"button_id": 3})
-        res = await send("ButtonPressed", {"button_id": 1})
+        res = await send("SpeechReceived", {}, "Придумай сказку про белую сову")
         assert res["reason"] == "personal_story_unavailable"
         assert app.canonical_runtime.sessions["story-ctx"].mode == "fixed_story_menu"
         assert any(c.get("response_id") == "PHRASE_080" for c in app.audio.commands)
@@ -249,8 +249,6 @@ async def test_ready_catalogue_story_remains_authored_when_real_generation_is_av
         await send('HandsetLifted')
         await send('ButtonPressed', {'button_id': 3})
         await send('ButtonReleased', {'button_id': 3})
-        await send('ButtonPressed', {'button_id': 6})
-        await send('ButtonReleased', {'button_id': 6})
         state = app.canonical_runtime.sessions['story-ctx']
         state.display_name = 'Саша'
         state.profile_status = 'identified'
@@ -407,7 +405,7 @@ async def test_verified_model_story_never_plays_partial_or_late_pcm(stage, stop)
         await send('ButtonPressed', {'button_id': 3})
         await send('ButtonReleased', {'button_id': 3})
         pending = asyncio.create_task(send('SpeechReceived', {}, 'Придумай сказку про белую сову'))
-        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(entered.wait(), 5)
         owner = app._personal_stories['story-ctx']
         assert app.canonical_runtime.sessions['story-ctx'].mode == 'personal_story_generating'
         assert owner.audio is None

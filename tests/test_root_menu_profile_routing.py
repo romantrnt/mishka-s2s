@@ -16,7 +16,7 @@ async def menu(h, authorized, *, release_skip=True):
         assert h.state.mode == "exhibition_menu_tutorial_prompt"
     else:
         # Complete the existing guest interview through its actual app path.
-        await h.complete(); await h.complete()
+        assert h.state.mode == 'exhibition_name_capture' and h.state.active_audio_id == 'NAME_BUTTON_HINT'
         result = await h.app.receive_async(Event(
             "SpeechReceived", h.boundary.session_id, h.sequence + 1, 1., "test", {}, "guest-name", h.clock[0]), "Меня зовут Тест")
         h.sequence += 1

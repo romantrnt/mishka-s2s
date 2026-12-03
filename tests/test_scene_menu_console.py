@@ -30,9 +30,11 @@ def test_console_renders_each_real_descriptor_page(scene):
 
 
 @pytest.mark.asyncio
-async def test_story_guide_uses_both_actual_public_pages_without_private_context(tmp_path):
+async def test_story_guide_keeps_one_actual_public_set_before_and_after_topic_question(tmp_path, monkeypatch):
     node=shutil.which('node')
     if not node:pytest.skip('Node required for actual console renderer')
+    from app.foundation.personal_story import PersonalStoryService
+    monkeypatch.setattr(PersonalStoryService, 'capable', lambda self: True)
     h=PanelStand(tmp_path)
     try:
         await h.control('start')
@@ -45,22 +47,23 @@ async def test_story_guide_uses_both_actual_public_pages_without_private_context
         source=Path('app/foundation/console/console.js').read_text()
         function=(source[source.index('function interactionActive('):source.index('function sessionActionIsCurrent(')]
             + source[source.index('function interactionGuide('):source.index('\nfunction enqueuePCM(')])
-        for expected in (0,1):
+        for question in (False,True):
             internal=h.state.scene_menu_descriptor
-            assert internal['page']==expected and internal['page_count']==2
+            assert internal['page']==0 and internal['page_count']==1
             spoken=internal['spoken_text']
             internal['spoken_text']='PRIVATE_SPOKEN_SENTINEL'
             panel=h.stand.panel_snapshot()
             page=panel['canonical_state']['scene_menu_descriptor']
-            assert page['page']==expected and page['page_count']==2
+            assert page['page']==0 and page['page_count']==1
             assert set(page)=={'scene','items','buttons','page','page_count'}
             assert all(set(item)=={'slot','title'} for item in page['items'])
             assert 'PRIVATE_' not in json.dumps(panel,ensure_ascii=False)
             script='const mic=null,micStarting=false,audioRetry=null; const microphoneAccepting=()=>false; const elements={}; const $=id=>elements[id]??=( {} ); const document={querySelector:()=>null}; const buttonLegendSummary=()=>"root";\n'+function+'\nupdateGuide('+json.dumps(panel)+',{}); console.log(JSON.stringify(elements));'
             rendered=json.loads(subprocess.check_output([node,'-e',script],text=True))
             output=rendered['guide-text']['textContent']
-            assert ('6 — Придумать новую' if expected else '6 — Готовые истории') in output
-            assert ('6 — Готовые истории' if expected else '6 — Придумать новую') not in output
+            assert '6 — своя сказка' in output
+            assert 'Готовые истории' not in output and 'Придумать новую' not in output
+            if question: assert h.state.substate == 'individual_story_topic'
             internal['spoken_text']=spoken
-            await h.key(6)
+            if not question: await h.key(6)
     finally:await h.close()

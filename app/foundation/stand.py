@@ -4496,9 +4496,9 @@ class HardwareIntegrationStand:
             safe.append({"slot": item["slot"], "title": item["title"]})
         public = {"scene": mode, "items": safe, "buttons": list(buttons)}
         if (mode == 'personal_story_theme' and type(page.get('page')) is int
-                and page['page'] in (0, 1) and type(page.get('page_count')) is int
-                and page['page_count'] == 2):
-            public.update(page=page['page'], page_count=2)
+                and page['page'] == 0 and type(page.get('page_count')) is int
+                and page['page_count'] == 1):
+            public.update(page=0, page_count=1)
         return public
 
     def panel_snapshot(self) -> dict[str, Any]:

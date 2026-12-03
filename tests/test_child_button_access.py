@@ -36,10 +36,9 @@ class Flow:
 
     def name(self, phase='question'):
         self.send('HandsetLifted')
-        self.send('WelcomeTimerFired')
-        self.complete()  # greeting
-        self.complete()  # introduction
+        assert self.send('WelcomeTimerFired')['reason'] == 'exhibition_name_question_started'
         assert self.state.mode == 'exhibition_name_question'
+        assert self.state.active_audio_id == 'PHRASE_099'
         if phase != 'question':
             self.complete()
             assert self.state.mode == 'exhibition_name_capture'
@@ -169,10 +168,9 @@ class ChildHarness(MenuHarness):
     async def name(self, hint=True):
         await self.send('HandsetLifted')
         self.clock[0] += 5
-        await self.send('WelcomeTimerFired')
-        await self.complete()
-        await self.complete()
+        assert (await self.send('WelcomeTimerFired'))['reason'] == 'exhibition_name_question_started'
         assert self.state.mode == 'exhibition_name_question'
+        assert self.state.active_audio_id == 'PHRASE_099'
         if hint:
             await self.complete()
         return self

@@ -40,7 +40,7 @@ def test_space_edges_are_explicit_and_autorepeat_is_ignored() -> None:
 
 def test_canonical_exhibition_timer_is_monotonic_exact_and_cancelable() -> None:
     clock = [10.0]
-    runtime = CanonicalRuntime(monotonic_now=lambda: clock[0])
+    runtime = CanonicalRuntime(exhibition_mode=True, monotonic_now=lambda: clock[0])
 
     lifted = runtime.handle(canonical_event("HandsetLifted", 1, 0, 10.0))
     assert lifted["reason"] == "exhibition_handset_lifted"
@@ -56,10 +56,10 @@ def test_canonical_exhibition_timer_is_monotonic_exact_and_cancelable() -> None:
 
     clock[0] = 15.0
     due = runtime.handle(canonical_event("WelcomeTimerFired", 2, 1, 15.0, "timer"))
-    assert due["reason"] == "welcome_started"
-    assert [effect["type"] for effect in due["effects"]] == ["welcome_ring_stop", "speak"]
+    assert due["reason"] == "exhibition_name_question_started"
+    assert [effect["type"] for effect in due["effects"]] == ["welcome_ring_stop", "lighting_preset", "speak", "exhibition_onboarding_step"]
     speech = [effect for effect in due["effects"] if effect["type"] == "speak"]
-    assert [effect["phrase_id"] for effect in speech] == ["PHRASE_001"]
+    assert [effect["phrase_id"] for effect in speech] == ["PHRASE_099"]
     assert speech[0]["scheduled_deadline_monotonic"] == 15.0
 
     cancelled = CanonicalRuntime(monotonic_now=lambda: clock[0], exhibition_mode=True)
@@ -82,7 +82,7 @@ def test_application_headless_path_schedules_one_welcome_and_new_lift_gets_new_d
         lifted = await app.receive_async(Event("HandsetLifted", "app-gr01", 1, 100.0, "headless", {}, "lift", 20.0))
         assert lifted["reason"] == "exhibition_handset_lifted"
         assert sum(effect.get("type") == "welcome_timer_scheduled" for effect in lifted["outputs"]) == 1
-        assert not any(effect.get("type") == "speak" and effect.get("phrase_id") == "PHRASE_001" for effect in lifted["outputs"])
+        assert not any(effect.get("type") == "speak" and effect.get("phrase_id") == "PHRASE_099" for effect in lifted["outputs"])
         assert app.last_canonical_event["source"] == "headless"
 
         clock[0] = 24.999
@@ -90,8 +90,8 @@ def test_application_headless_path_schedules_one_welcome_and_new_lift_gets_new_d
         clock[0] = 25.0
         due = await app.flush_welcome_timers()
         assert len(due) == 1
-        assert app.last_canonical_state["welcome_status"] == "started"
-        assert any(effect.get("phrase_id") == "PHRASE_001" for effect in app.last_canonical_effects)
+        assert app.last_canonical_state["welcome_status"] == "completed"
+        assert any(effect.get("phrase_id") == "PHRASE_099" for effect in app.last_canonical_effects)
 
         await app.reset_session("app-gr01")
 
@@ -198,14 +198,14 @@ def test_full_exhibition_trace_has_one_wave_one_timer_and_phrase_at_deadline() -
         assert [item["type"] for item in lifted["outputs"]] == ["lighting_wave_intent", "play_asset", "welcome_timer_scheduled"]
         assert lifted["canonical_state"]["welcome_t0_monotonic"] == 100.0
         assert lifted["canonical_state"]["welcome_deadline_monotonic"] == 105.0
-        assert not any(item.get("type") == "speak" and item.get("phrase_id") == "PHRASE_001" for item in lifted["outputs"])
+        assert not any(item.get("type") == "speak" and item.get("phrase_id") == "PHRASE_099" for item in lifted["outputs"])
 
         clock[0] = 104.999
         assert await app.flush_welcome_timers() == []
         clock[0] = 105.0
         fired = await app.flush_welcome_timers()
         assert len(fired) == 1
-        assert [item.get("phrase_id") for item in fired[0]["outputs"] if item.get("type") == "speak"] == ["PHRASE_001"]
+        assert [item.get("phrase_id") for item in fired[0]["outputs"] if item.get("type") == "speak"] == ["PHRASE_099"]
         assert await app.flush_welcome_timers() == []
         trace = app.canonical_trace
         assert trace[0]["input"] == "SpaceReleased"
@@ -215,7 +215,7 @@ def test_full_exhibition_trace_has_one_wave_one_timer_and_phrase_at_deadline() -
         assert trace[0]["state_after"] == "voice_welcome"
         assert trace[0]["effects"] == ["lighting_wave_intent", "play_asset", "welcome_timer_scheduled"]
         assert trace[-1]["canonical_event"] == "WelcomeTimerFired"
-        assert trace[-1]["audio"] == "PHRASE_001"
+        assert trace[-1]["audio"] == "PHRASE_099"
 
     asyncio.run(scenario())
 
@@ -242,10 +242,10 @@ def test_timer_boundary_races_and_audio_failure_are_terminal() -> None:
         clock[0] = 5.0
         due = await app.flush_welcome_timers()
         assert len(due) == 1
-        assert [call[0] for call in calls] == ["WELCOME_RING", "PHRASE_001"]
+        assert [call[0] for call in calls] == ["WELCOME_RING", "PHRASE_099"]
         assert due[0]["outputs"][0]["type"] == "welcome_ring_stop"
         speech = [effect for effect in due[0]["outputs"] if effect.get("type") == "speak"]
-        assert len(speech) == 1 and speech[0]["phrase_id"] == "PHRASE_001"
+        assert len(speech) == 1 and speech[0]["phrase_id"] == "PHRASE_099"
         assert speech[0]["resolution"] == "audio_dispatch_failed"
         assert await app.flush_welcome_timers() == []
         assert app.canonical_diagnostics[-1]["kind"] == "audio_dispatch_failed"
@@ -331,10 +331,10 @@ def test_missing_phrase_asset_is_visual_only_and_diagnostic() -> None:
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("elapsed, expected", [(0.0, "welcome_not_due"), (4.0, "welcome_not_due"), (4.999999, "welcome_not_due"), (5.0, "welcome_started"), (5.000001, "welcome_started")])
+@pytest.mark.parametrize("elapsed, expected", [(0.0, "welcome_not_due"), (4.0, "welcome_not_due"), (4.999999, "welcome_not_due"), (5.0, "exhibition_name_question_started"), (5.000001, "exhibition_name_question_started")])
 def test_welcome_user_five_second_boundary_independent_of_constant(elapsed, expected):
     """Literal user contract: no imported production delay can mask a regression."""
-    runtime = CanonicalRuntime(monotonic_now=lambda: 100.0)
+    runtime = CanonicalRuntime(exhibition_mode=True, monotonic_now=lambda: 100.0)
     lifted = runtime.handle(canonical_event("HandsetLifted", 1, 0, 100.0))
     assert lifted["state"]["welcome_deadline_monotonic"] == 105.0
     scheduled = next(item for item in lifted["effects"] if item["type"] == "welcome_timer_scheduled")
@@ -342,4 +342,4 @@ def test_welcome_user_five_second_boundary_independent_of_constant(elapsed, expe
     result = runtime.handle(canonical_event("WelcomeTimerFired", 1, 1, 100.0 + elapsed, "timer"))
     assert result["reason"] == expected
     spoken = [item["phrase_id"] for item in result["effects"] if item["type"] == "speak"]
-    assert spoken == (["PHRASE_001"] if elapsed >= 5.0 else [])
+    assert spoken == (["PHRASE_099"] if elapsed >= 5.0 else [])

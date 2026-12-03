@@ -208,7 +208,9 @@ class DialogueMemoryMixin:
                 if current is not None:
                     current.greeting_exchanged = False
             elif (event_type == "AudioCompleted" and previous_state is not None
-                    and previous_state.active_audio_id in {"PHRASE_001", "PERSONAL_WELCOME"}
+                    and (previous_state.active_audio_id in {"PHRASE_001", "PERSONAL_WELCOME"}
+                         or (previous_state.mode == "exhibition_name_question"
+                             and previous_state.active_audio_id == "PHRASE_099"))
                     and previous_state.playback_lease
                     and payload.get("playback_lease") == previous_state.playback_lease
                     and payload.get("response_id", payload.get("content_id")) == previous_state.active_audio_id):

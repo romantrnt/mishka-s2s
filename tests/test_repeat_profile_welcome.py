@@ -149,8 +149,8 @@ async def test_hangup_fences_old_welcome_before_next_guest(stage):
         assert h.state.profile_status == "anonymous" and h.state.display_name is None
         assert (await h.send("AudioCompleted", old_callback))["reason"] == "stale_exhibition_audio_completion"
         h.clock[0] = h.state.welcome_deadline_monotonic
-        assert (await h.app.flush_welcome_timers())[0]["reason"] == "welcome_started"
-        assert (await h.complete())["reason"] == "exhibition_introduction_started"
-        assert len(h.pcm) == (1 if stage == "playing" else 0)
+        assert (await h.app.flush_welcome_timers())[0]["reason"] == "exhibition_name_question_started"
+        assert (await h.complete())["reason"] == "exhibition_name_capture_started"
+        assert [owner.response_id for owner in h.pcm] == (['PERSONAL_WELCOME'] if stage == 'playing' else []) + ['NAME_BUTTON_HINT']
     finally:
         await h.close()

@@ -170,6 +170,9 @@ class Settings:
     # Deprecated and ignored: SESSION_JOURNAL_MODE alone controls collection.
     dialogue_journal_enabled: bool = False
     dialogue_journal_dir: str = "runtime/private/session-journal"
+    # Independent opt-in archive of newly created, anonymized stories.
+    story_archive_mode: str = "off"
+    story_archive_dir: str = "runtime/private/story-archive"
     webpanel_enabled: bool = True
     diagnostics_level: str = "standard"
     allow_degraded_hardware: bool = True
@@ -389,6 +392,10 @@ class Settings:
             raise SettingsError("SESSION_JOURNAL_MODE must be off, session or file")
         if not isinstance(self.dialogue_journal_dir, str) or not self.dialogue_journal_dir.strip():
             raise SettingsError("DIALOGUE_JOURNAL_DIR must not be empty")
+        if type(self.story_archive_mode) is not str or self.story_archive_mode not in {"off", "file"}:
+            raise SettingsError("STORY_ARCHIVE_MODE must be off or file")
+        if not isinstance(self.story_archive_dir, str) or not self.story_archive_dir.strip():
+            raise SettingsError("STORY_ARCHIVE_DIR must not be empty")
         if self.diagnostics_level not in {"quiet", "standard", "verbose"}:
             raise SettingsError("MISHKA_DIAGNOSTICS_LEVEL is unsupported")
         if self.mutation_auth_policy != "token_required":
@@ -511,7 +518,7 @@ class Settings:
         # This projection is public (/ready), including on a mock runtime.
         # Keep location, local filesystem/device names and endpoint credentials
         # out of it; presence flags are sufficient for operational diagnostics.
-        private = {"stand_access_token", "history_db", "story_backend_receipt_path", "yandex_weather_api_key", "dialogue_journal_dir",
+        private = {"stand_access_token", "history_db", "story_backend_receipt_path", "yandex_weather_api_key", "dialogue_journal_dir", "story_archive_dir",
                    "content_root", "max_client_bundle", "max_demo_state", "max_demo_profiles_bundle", "max_server_url", "max_ca_certificate", "max_credential_file", "host",
                    "audio_output_device", "audio_input_device", "lighting_device", "hid_device",
                    "ollama_base_url", "vllm_base_url", "weather_endpoint",
@@ -612,6 +619,8 @@ class Settings:
         object.__setattr__(settings, "lighting_digit_mode", _text("LIGHTING_DIGIT_MODE", "legacy").lower())
         object.__setattr__(settings, "session_journal_mode", _text("SESSION_JOURNAL_MODE", "off").lower())
         object.__setattr__(settings, "dialogue_journal_dir", _text("DIALOGUE_JOURNAL_DIR", "runtime/private/session-journal"))
+        object.__setattr__(settings, "story_archive_mode", _text("STORY_ARCHIVE_MODE", "off").lower())
+        object.__setattr__(settings, "story_archive_dir", _text("STORY_ARCHIVE_DIR", "runtime/private/story-archive"))
         object.__setattr__(settings, "hid_device", _text("MISHKA_HID_DEVICE", ""))
         return settings.validate() if validate else settings
 

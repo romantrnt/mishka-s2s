@@ -70,9 +70,9 @@ def test_runtime_phrase_resolution_exposes_content_and_asset_diagnostics():
         await app.receive_async(Event("HandsetLifted", "audio", 1, 0.0, "hid", {}, "lift", 0.0))
         clock[0] = 5.0
         result = await app.flush_welcome_timers()
-        effect = next(item for item in result[0]["outputs"] if item.get("phrase_id") == "PHRASE_001")
-        assert effect["content_id"] == "PHRASE_001"
-        assert effect["asset_ref"] == "voice/PHRASE_001.wav"
+        effect = next(item for item in result[0]["outputs"] if item.get("phrase_id") == "PHRASE_099")
+        assert effect["content_id"] == "PHRASE_099"
+        assert effect["asset_ref"] == "voice/PHRASE_099.wav"
         assert effect["audio_status"] == "queued"
         await app.reset_session("audio")
         assert app.resource_snapshot()["audio_completion_registry"] == 0

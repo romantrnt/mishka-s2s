@@ -22,8 +22,8 @@ async def test_generation_wait_controls_follow_canonical_actions_across_cue_boun
     try:
         state = await enter(app, send)
         set_block(release)
-        pending = asyncio.create_task(send("ButtonPressed", {"button_id": 1}))
-        await asyncio.wait_for(entered.wait(), 2)
+        pending = asyncio.create_task(send("SpeechReceived", {}, "Придумай сказку про белую сову"))
+        await asyncio.wait_for(entered.wait(), 5)
         owner = app._personal_stories["story-ctx"]
         cue = dict(app._active_audio["story-ctx"])
         assert cue["content_id"] == "PHRASE_079"

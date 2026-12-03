@@ -55,7 +55,9 @@ async def scenario() -> dict[str, object]:
         clock[0] = 105.0
         due = await stand.application.flush_welcome_timers()
         check(len(due) == 1, "welcome deadline did not progress deterministically")
-        check(sum(item.get("phrase_id") == "PHRASE_001" for item in due[0].get("outputs", [])) == 1, "welcome was not emitted once")
+        check([item["phrase_id"] for item in due[0].get("outputs", []) if item.get("type") == "speak"]
+              == ["PHRASE_099"], "single guest intro was not emitted once")
+        check(due[0]["canonical_state"]["mode"] == "exhibition_name_question", "guest intro missed name entry")
 
         placed = await stand.inject_physical({"type": "SpacePressed", "_source": "clean_process_smoke", "_sequence": 2})
         check(placed.get("reason") == "exhibition_reset", "SpacePressed did not reset")

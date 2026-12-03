@@ -26,9 +26,7 @@ async def enter(app):
     result=await send(app,'ButtonPressed',{'button_id':3})
     assert app.canonical_runtime.sessions['story-test'].mode=='personal_story_theme',result
     await send(app,'ButtonReleased',{'button_id':3})
-    await send(app,'ButtonPressed',{'button_id':6})
-    await send(app,'ButtonReleased',{'button_id':6})
-    assert app.canonical_runtime.sessions['story-test'].scene_menu_descriptor['page'] == 1
+    assert app.canonical_runtime.sessions['story-test'].scene_menu_descriptor['page'] == 0
     assert len(app.canonical_runtime.sessions['story-test'].scene_menu_descriptor['items']) == 5
 
 @pytest.mark.asyncio

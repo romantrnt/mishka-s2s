@@ -10,10 +10,7 @@ def ce(kind, seq, version, source="test", payload=None, monotonic=10.0):
 
 def complete_current_onboarding(runtime):
     runtime.handle(ce("HandsetLifted", 1, 0, "hid"))
-    runtime.handle(ce("WelcomeTimerFired", 2, 1, "timer", monotonic=15.0))
-    runtime.handle(ce("AudioCompleted", 3, 2, "audio", {"response_id": "PHRASE_001"}))
-    state = runtime.sessions["gr04"]
-    runtime.handle(ce("AudioCompleted", 4, state.state_version, "audio", {"response_id": "PHRASE_078"}))
+    assert runtime.handle(ce("WelcomeTimerFired", 2, 1, "timer", monotonic=15.0))["reason"] == "exhibition_name_question_started"
     state = runtime.sessions["gr04"]
     runtime.handle(ce("AudioCompleted", 5, state.state_version, "audio", {"response_id": "PHRASE_099"}))
     state = runtime.sessions["gr04"]

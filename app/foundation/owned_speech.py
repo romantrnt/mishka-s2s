@@ -4,7 +4,7 @@ import asyncio
 from dataclasses import replace
 from .domain import PlaybackHandle
 from .private_welcome import valid_pcm
-from .scene_menus import MENU_PCM_MODES, SECTION_PCM_MODES, CATALOGUE_CLARIFY, CATALOGUE_CLARIFY_TEXT
+from .scene_menus import MENU_PCM_MODES, SECTION_PCM_MODES, CATALOGUE_CLARIFY, CATALOGUE_CLARIFY_TEXT, STORY_TOPIC_PROMPT
 from .clinic_content import (ASK_INTRO, CONCERN_GUIDE, DEFAULT_DIALOGUE_INTRO,
                              STORY_PAUSE_GUIDE, TELL_INTRO, clinic_intro)
 
@@ -14,6 +14,7 @@ PRIVATE_TYPED_AUDIO_IDS = frozenset({'TYPED_SCHEDULE','TYPED_WHAT_NEXT','TYPED_W
 MENU_AUDIO_IDS = frozenset(MENU_PCM_MODES)
 _PUBLIC_DIALOGUE_INTRO = DEFAULT_DIALOGUE_INTRO
 _PUBLIC_DIALOGUE_INTROS = frozenset({_PUBLIC_DIALOGUE_INTRO, TELL_INTRO, ASK_INTRO})
+TYPED_AUDIO_IDS |= {'PERSONAL_STORY_TOPIC'}
 OWNED_PCM_IDS = TYPED_AUDIO_IDS | MENU_AUDIO_IDS | {'PERSONAL_WELCOME', 'PERSONAL_STORY', 'GAME_PROMPT', 'GAME_HINT'}
 
 
@@ -398,7 +399,19 @@ class OwnedSpeechMixin:
         text = engine.normalizer.normalize(str(text or ''))
         render_limit = engine.config.max_response_chars
         literal_current = None
-        if effect.get('content_id') in {'CLINIC_INTRO', 'PHRASE_062', 'CONCERN_GUIDE'}:
+        if effect.get('content_id') == 'PERSONAL_STORY_TOPIC':
+            state = self.canonical_runtime.sessions.get(session_id)
+            owner_current = current
+            def literal_current():
+                return bool(owner_current() and self.canonical_runtime.sessions.get(session_id) is state
+                    and state is not None and state.audio_open and state.safety_severity == 'none'
+                    and state.mode == 'personal_story_theme' and state.substate == 'individual_story_topic'
+                    and state.active_audio_id == 'PERSONAL_STORY_TOPIC' and state.playback_lease
+                    and effect.get('playback_lease') == state.playback_lease)
+            if text != engine.normalizer.normalize(STORY_TOPIC_PROMPT) or not literal_current():
+                return None
+            current = literal_current
+        elif effect.get('content_id') in {'CLINIC_INTRO', 'PHRASE_062', 'CONCERN_GUIDE'}:
             content_id = effect['content_id']
             state = self.canonical_runtime.sessions.get(session_id)
             expected = {'CLINIC_INTRO': clinic_intro(state.accessibility_policy.get('content_constraints', ()) if state else ()),
@@ -540,6 +553,17 @@ class OwnedSpeechMixin:
                     key = cache.section_key(self, effect['content_id'], text)
             elif literal_current is not None:
                 validation = await engine.response_validator.validate_trusted(text)
+                if effect.get('content_id') == 'PHRASE_062':
+                    from .public_menu_audio import PublicMenuAudioCache, providers
+                    render_tts, render_voice = providers(self)
+                    render_convert = getattr(render_voice, 'convert_private', None)
+                    if not callable(render_convert):
+                        return None
+                    candidate = getattr(self, '_public_menu_audio_cache', None)
+                    if isinstance(candidate, PublicMenuAudioCache):
+                        cache = candidate
+                        key = cache.section_key(self, 'PHRASE_062', text)
+                        section_current = literal_current
             elif effect.get('content_id') == CATALOGUE_CLARIFY:
                 state = self.canonical_runtime.sessions.get(session_id)
                 if (cancelled() or self._catalogue_voice_scope(session_id) is None

@@ -166,7 +166,7 @@ async def test_actual_welcome_queued_stale_or_failed_is_not_a_completed_greeting
         h.clock += 6
         await h.app.flush_welcome_timers()
         owner = dict(h.app._active_audio[h.state.session_id])
-        assert owner["content_id"] == "PHRASE_001" and not h.state.dialogue_memory.greeting_exchanged
+        assert owner["content_id"] == "PHRASE_099" and not h.state.dialogue_memory.greeting_exchanged
         await h.send("AudioCompleted", {**owner, "response_id": owner["content_id"], "playback_lease": "stale"})
         assert not h.state.dialogue_memory.greeting_exchanged
         await h.send(terminal, {**owner, "response_id": owner["content_id"], "error_code": "synthetic_failure"})

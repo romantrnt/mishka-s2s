@@ -12,6 +12,8 @@ from time import monotonic
 from .age_policy import POLICIES
 from .private_welcome import valid_pcm
 from .domain import Event, PlaybackHandle
+from .story_creative_context import (extract_story_context_hint, record_story_context_hint,
+    sanitize_profile_story_hints, sanitize_story_hint, story_prompt_context)
 
 STORY_ID = 'PERSONAL_STORY'
 STORY_PROGRESS_AFTER_S = 15.0
@@ -60,21 +62,6 @@ _BLOCKED_HINT_RE = re.compile(
     re.I,
 )
 _QUOTES_OR_MARKUP_RE = re.compile(r'["\'«»“”‘’`<>]|https?://|\d')
-_PLACEHOLDER_NAMES = {'друг', 'гость', 'малыш', 'неизвестно', 'anon', 'guest'}
-
-
-def sanitize_story_hint(value: object) -> str | None:
-    """Keep only short, harmless, PII-free creative motifs for story prompting."""
-    if not isinstance(value, str):
-        return None
-    text = ' '.join(value.split()).strip(' .,:;!?—-')
-    if not text or len(text) > 55 or _QUOTES_OR_MARKUP_RE.search(text):
-        return None
-    if not re.fullmatch(r'[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё\s\-]{0,54}', text):
-        return None
-    if _BLOCKED_HINT_RE.search(text):
-        return None
-    return text
 
 
 def infer_story_theme_bucket(topic: str | None) -> str:
@@ -98,6 +85,7 @@ def parse_story_topic_request(
     text: str | None,
     *,
     allow_bare: bool = False,
+    allow_answer: bool = False,
     require_switch: bool = False,
     require_invent: bool = False,
 ) -> tuple[str, str] | None:
@@ -141,89 +129,11 @@ def parse_story_topic_request(
             topic = sanitize_story_hint(match.group(1))
         else:
             topic = None
+    if not topic and allow_answer and not require_switch and not require_invent:
+        topic = sanitize_story_hint(cleaned_yo)
     if not topic:
         return None
     return infer_story_theme_bucket(topic), topic
-
-
-def extract_story_context_hint(text: str | None) -> tuple[str, bool] | None:
-    """Extract a single sanitized harmless motif from dialogue for RAM story memory."""
-    if not isinstance(text, str):
-        return None
-    raw = ' '.join(text.split()).strip()
-    if not raw or len(raw) > 160 or _QUOTES_OR_MARKUP_RE.search(raw):
-        return None
-    low = raw.casefold().replace('ё', 'е')
-    if _BLOCKED_HINT_RE.search(low) or re.search(r'\b(?:не\s+люблю|не\s+хочу|не\s+нравится)\b', low):
-        return None
-    switched = parse_story_topic_request(raw, require_switch=True) or parse_story_topic_request(raw, require_invent=True)
-    if switched is not None:
-        return switched[1], True
-    patterns = (
-        r'(?:я\s+)?(?:очень\s+)?люблю\s+(.+)',
-        r'(?:мне\s+)?(?:очень\s+)?нрав(?:ится|ятся)\s+(.+)',
-        r'у\s+(?:меня|нас)(?:\s+\w+){0,2}\s+(?:есть|жив[её]т)\s+(.+)',
-        r'мо[йяеё]\s+любим(?:ый|ая|ое|ые)\s+(.+)',
-        r'(?:я\s+)?мечтаю\s+(?:о|об|про)\s+(.+)',
-        r'(?:интересно|расскажи)\s+про\s+(.+)',
-    )
-    stripped = raw.strip(' .!?…')
-    for pat in patterns:
-        m = re.search(pat, stripped, re.I)
-        if m:
-            hint = sanitize_story_hint(re.split(r'[,.!?]', m.group(1), maxsplit=1)[0])
-            if hint:
-                return hint, False
-    return None
-
-
-def record_story_context_hint(state: object, text: str | None) -> str | None:
-    """Record a safe RAM-only motif for the current session without retaining raw speech."""
-    if state is None or getattr(state, 'safety_severity', 'none') != 'none':
-        return None
-    memory = getattr(state, 'dialogue_memory', None)
-    notes = getattr(memory, 'story_context_notes', None)
-    if memory is None or notes is None:
-        return None
-    extracted = extract_story_context_hint(text)
-    if extracted is None:
-        return None
-    hint, is_override = extracted
-    if memory.status == 'expired':
-        notes.clear()
-        memory.status = 'active'
-    dedup = [item for item in notes if item.casefold() != hint.casefold()]
-    dedup.append(hint)
-    notes[:] = dedup[-4:]
-    return hint
-
-
-def sanitize_profile_story_hints(profile: object) -> dict[str, Any]:
-    """Return allowed non-sensitive profile hints (first name & safe interests only)."""
-    if not isinstance(profile, dict) and not hasattr(profile, 'get'):
-        from dataclasses import is_dataclass, asdict
-        if is_dataclass(profile):
-            profile = asdict(profile)
-        else:
-            return {}
-    if not hasattr(profile, 'get'):
-        return {}
-    hints: dict[str, Any] = {}
-    name = sanitize_story_hint(profile.get('display_name'))
-    if name and name.casefold() not in _PLACEHOLDER_NAMES and len(name.split()) == 1:
-        hints['display_name'] = name
-    raw_interests = profile.get('interests') or ()
-    safe_interests = []
-    if isinstance(raw_interests, (list, tuple)):
-        for item in raw_interests:
-            clean = sanitize_story_hint(item)
-            if clean and clean not in safe_interests:
-                safe_interests.append(clean)
-            if len(safe_interests) >= 4:
-                break
-    if safe_interests:
-        hints['interests'] = safe_interests
-    return hints
 
 
 def story_messages(theme,band,constraints,*,custom_topic=None,session_context=(),profile_hints=None,volume_bounds=None,minimum_volume=None):
@@ -255,26 +165,12 @@ def story_messages(theme,band,constraints,*,custom_topic=None,session_context=()
     # Only enums/sanitized motifs/non-sensitive profile hints reach generation.
     brief={'theme':theme,'age_band':band,'forbidden_topics':['diagnosis','treatment','real_schedule','secrets'],
            'content_constraints':[v for v in constraints if v in {'avoid_parent_assumptions','avoid_body_assumptions'}]}
-    clean_topic = sanitize_story_hint(custom_topic) if custom_topic else None
-    clean_notes = []
-    for item in (session_context or ()):
-        clean = sanitize_story_hint(item)
-        if clean and clean not in clean_notes:
-            clean_notes.append(clean)
-    clean_profile = sanitize_profile_story_hints(profile_hints) if profile_hints else {}
-    prompt_profile = {}
-    if clean_profile.get('display_name'):
-        prompt_profile['listener_name'] = clean_profile['display_name']
-    if clean_profile.get('interests'):
-        prompt_profile['interests'] = clean_profile['interests']
-    if clean_topic:
-        brief['topic_request'] = clean_topic
-    if clean_notes:
-        brief['session_context'] = clean_notes[-4:]
-    if prompt_profile:
-        brief['profile_hints'] = prompt_profile
+    brief.update(story_prompt_context(custom_topic, session_context, profile_hints))
+    clean_topic = brief.get('topic_request')
+    clean_notes = brief.get('session_context', ())
+    prompt_profile = brief.get('profile_hints', {})
     extra_ctx = (
-        ' Gently weave any optional topic_request, session_context motifs, or profile_hints into the plot without mentioning clinics, doctors, schedules, or quoting chat. '
+        ' The explicit topic_request MUST be the central subject of the complete story. Earlier session_context motifs are optional secondary details only when compatible with that subject; never replace the requested topic with an earlier motif or profile interest. Weave optional safe details naturally without quoting chat. '
         + (
             'The hero MUST be an original animal or fairy-tale character (e.g., медвежонок, ежонок, лисёнок), NEVER listener_name. Address listener_name at most ONCE in the opening or final sentence ONLY; zero times elsewhere and never in title.'
             if prompt_profile.get('listener_name')
@@ -303,6 +199,7 @@ class PersonalStoryService:
     def __init__(self, engine):
         self.engine = engine
         self.validated_text_observer = None
+        self.created_story_observer = None
         self._diagnostic_attempt=None
         self._diagnostic_started=None
         self._stage='admission'
@@ -443,7 +340,13 @@ class PersonalStoryService:
             if contract_ok and not long and volume>=minimum and not short:
                 audio,projection=await self._render_pcm(candidate,band,token,current,
                     allow_duration_repair=not duration_repairs,on_chunk=on_chunk,on_text=on_text)
-                if projection is None:return audio
+                if projection is None:
+                    if audio is not None and current() and callable(self.created_story_observer):
+                        try:
+                            self.created_story_observer(candidate['title'], candidate['text'])
+                        except Exception:
+                            pass  # Optional persistence cannot change spoken delivery.
+                    return audio
                 duration_repairs+=1
                 minimum=min(minimum,max(4*paragraph_minimum,math.ceil(volume*lower/projection)))
                 target=max(minimum,math.floor(volume*((lower+upper)/2)/projection))
@@ -729,6 +632,19 @@ class PersonalStoryMixin:
                                if state.dialogue_memory.status != 'expired' else [])
             visit_profile = state.visit_profile(self._canonical_profiles.get(sid))
             profile_hints = sanitize_profile_story_hints(visit_profile)
+            prompt_context = story_prompt_context(effective_topic, session_context, profile_hints)
+            prompt_profile = prompt_context.get('profile_hints', {})
+            creative_inputs = {
+                'theme': {'bucket': theme, 'motifs': [prompt_context['topic_request']] if prompt_context.get('topic_request') else []},
+                'profile': {'age_band': band, 'interests': prompt_profile.get('interests', [])},
+                'session': {'motifs': prompt_context.get('session_context', [])},
+            }
+            def remember_created(title, text):
+                if current():
+                    from .story_archive import enqueue_created_story
+                    enqueue_created_story(self, owner, source='individual', title=title, text=text,
+                        creative_inputs=creative_inputs, listener_name=prompt_profile.get('listener_name', ''))
+            service.created_story_observer = remember_created
             remember_text = None
             if getattr(self, '_dialogue_journal', None) is not None:
                 owner.journal_source = 'generated'

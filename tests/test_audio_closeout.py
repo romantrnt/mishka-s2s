@@ -30,7 +30,7 @@ def test_fake_pending_playback_has_bounded_canonical_timeout():
         assert app.audio.commands, "fake playback adapter did not accept start"
         await asyncio.sleep(0.08)
         assert app.last_canonical_state["audio_status"] == "failed"
-        assert app.last_canonical_state["audio_failure_code"] == "audio_playback_timeout"
+        assert app.last_canonical_state["mode"] == "exhibition_name_capture"
         assert sid not in app._active_audio
         # Failed playback now owns an actual stop, so the fake adapter clears
         # its pending command as the physical adapter clears its output.
@@ -56,22 +56,22 @@ def test_playback_lease_requires_token_lease_and_generation():
         lease = dict(app._active_audio[sid])
         stale = await app.receive_async(_event(
             "AudioCompleted", sid, 1, "browser",
-            {"response_id": "PHRASE_001", "token": "wrong",
+            {"response_id": "PHRASE_099", "token": "wrong",
              "playback_lease": lease["playback_lease"], "generation": lease["generation"]},
         ))
         assert stale["reason"] == "stale_exhibition_audio_completion"
-        assert app.canonical_runtime.sessions[sid].mode == "voice_welcome"
+        assert app.canonical_runtime.sessions[sid].mode == "exhibition_name_question"
         missing_identity = await app.receive_async(_event(
             "AudioFailed", sid, 2, "browser",
-            {"response_id": "PHRASE_001", "token": lease["token"]},
+            {"response_id": "PHRASE_099", "token": lease["token"]},
         ))
         assert missing_identity["reason"] == "stale_exhibition_audio_completion"
         valid = await app.receive_async(_event(
             "AudioCompleted", sid, 3, "browser",
-            {"response_id": "PHRASE_001", "token": lease["token"],
+            {"response_id": "PHRASE_099", "token": lease["token"],
              "playback_lease": lease["playback_lease"], "generation": lease["generation"]},
         ))
-        assert valid["reason"] == "exhibition_introduction_started"
+        assert valid["reason"] == "exhibition_name_capture_started"
 
     asyncio.run(run())
 

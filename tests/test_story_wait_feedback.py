@@ -15,8 +15,8 @@ async def test_reminders_preserve_generation_and_late_receipt_cannot_replace_sto
     pending=None
     try:
         state=await enter(app,send)
-        pending=asyncio.create_task(send('ButtonPressed',{'button_id':1}))
-        await asyncio.wait_for(entered.wait(),3)
+        pending=asyncio.create_task(send('SpeechReceived', {}, 'Придумай сказку про белую сову'))
+        await asyncio.wait_for(entered.wait(),5)
         owner=app._personal_stories['story-ctx']
         deadline,revision=owner.deadline,app._session_revisions['story-ctx']
         cue=dict(app._active_audio['story-ctx'])

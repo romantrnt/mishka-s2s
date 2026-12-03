@@ -181,15 +181,15 @@ async def test_stale_audio_from_previous_session_is_rejected():
     try:
         await simulator.action({"action": "handset", "state": "up"})
         await harness.advance(5.0)
-        old = harness.audio_identity("PHRASE_001")
+        old = harness.audio_identity("PHRASE_099")
         await simulator.action({"action": "handset", "state": "down"})
         await simulator.action({"action": "handset", "state": "up"})
         await harness.advance(5.0)
-        assert harness.audio_identity("PHRASE_001")["playback_lease"] != old["playback_lease"]
-        result = await harness.audio_completed("PHRASE_001", identity=old)
+        assert harness.audio_identity("PHRASE_099")["playback_lease"] != old["playback_lease"]
+        result = await harness.audio_completed("PHRASE_099", identity=old)
         assert result["reason"] == "stale_exhibition_audio_completion"
-        assert harness.snapshot()["canonical_state"]["mode"] == "voice_welcome"
-        assert harness.stand.panel_snapshot()["simulator"]["prompt"]["text"] == "Привет, я Мишка!"
+        assert harness.snapshot()["canonical_state"]["mode"] == "exhibition_name_question"
+        assert harness.stand.panel_snapshot()["simulator"]["prompt"]["text"] == "Привет! Я Мишка. Скажи, как тебя зовут?"
     finally:
         await harness.stand.aclose()
 

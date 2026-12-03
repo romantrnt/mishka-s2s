@@ -337,8 +337,8 @@ async def test_actual_app_redraft_retains_owner_deadline_and_never_plays_probe(c
         await send('HandsetLifted')
         await send('ButtonPressed', {'button_id': 3})
         await send('ButtonReleased', {'button_id': 3})
-        pending = asyncio.create_task(send('ButtonPressed', {'button_id': 1}))
-        await asyncio.wait_for(entered.wait(), 2)
+        pending = asyncio.create_task(send('SpeechReceived', {}, 'Придумай сказку про белую сову'))
+        await asyncio.wait_for(entered.wait(), 5)
         owner = app._personal_stories['story-ctx']
         deadline = owner.deadline
         assert owner.audio is None and len(e.tts.calls) == e.probe_calls

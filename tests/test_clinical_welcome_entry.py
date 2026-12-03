@@ -38,7 +38,8 @@ class Entry:
         assert self.state.mode == 'voice_welcome'
         self.clock += 6
         await self.app.flush_welcome_timers()
-        assert self.app._active_audio[self.sid]['content_id'] == 'PHRASE_001'
+        expected = 'PHRASE_099' if self.app.canonical_runtime.exhibition_mode else 'PHRASE_001'
+        assert self.app._active_audio[self.sid]['content_id'] == expected
         return dict(self.app._active_audio[self.sid])
 
     async def close(self):
@@ -68,13 +69,19 @@ async def test_clinical_current_welcome_terminal_commits_usable_menu(entry, term
             result = await h.send(terminal, {**owner, 'response_id':owner['content_id'],
                                             'error_code':'synthetic_audio_failure'})
             assert h.state.mode == 'root_menu', result
-            assert h.state.active_audio_id is None and h.sid not in h.app._active_audio
+            assert h.state.active_audio_id == 'SECTION_ROOT'
+            orientation = dict(h.app._active_audio[h.sid])
+            assert orientation['playback_lease'] != owner['playback_lease']
             assert h.state.welcome_status == 'completed'
-            assert h.state.audio_status == ('failed' if terminal == 'AudioFailed' else 'idle')
+            assert result['reason'] == ('clinical_welcome_failed' if terminal == 'AudioFailed' else 'clinical_welcome_finished')
+            assert any(effect.get('error_code') == 'synthetic_audio_failure' for effect in result['outputs']) is (terminal == 'AudioFailed')
             assert {f'button_{n}' for n in range(1,8)} <= set(h.state.expected_inputs)
             assert any(effect.get('preset') == 'ROOT_MENU' for effect in result['outputs'])
             assert h.lighting.snapshot() == {str(n):dict(LED_PRESETS['ROOT_MENU']).get(n,0) for n in range(18)}
             assert (await h.send(terminal, {**owner, 'response_id':owner['content_id']}))['reason'] == 'stale_audio_callback'
+            assert h.app._active_audio[h.sid] == orientation
+            await h.send('AudioCompleted', {**orientation, 'response_id':'SECTION_ROOT'})
+            assert h.state.active_audio_id is None and h.sid not in h.app._active_audio
             previous_owner = owner
             # The resulting menu routes a real button; no manual state seeding.
             await h.send('ButtonPressed', {'button_id':6})
@@ -94,8 +101,8 @@ async def test_exhibition_welcome_still_enters_guest_interview():
     try:
         owner = await h.welcome('physical_up')
         result = await h.send('AudioCompleted', {**owner, 'response_id':owner['content_id']})
-        assert result['reason'] == 'exhibition_introduction_started'
-        assert h.state.mode == 'exhibition_introduction' and h.state.active_audio_id == 'PHRASE_078'
+        assert result['reason'] == 'exhibition_name_capture_started'
+        assert h.state.mode == 'exhibition_name_capture' and h.state.active_audio_id == 'NAME_BUTTON_HINT'
     finally:
         await h.close()
 

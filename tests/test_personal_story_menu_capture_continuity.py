@@ -21,7 +21,7 @@ class ReadyEcho:
 
 
 @asynccontextmanager
-async def chooser(*, page=0, orientation=False, hold_stt=None):
+async def chooser(*, topic=False, orientation=False, hold_stt=None):
     app, send, _, _, _ = await _make_verified_app()
     stand = HardwareIntegrationStand(Settings(profile="mock"), background_scheduler=False)
     original_app = stand.application
@@ -55,11 +55,11 @@ async def chooser(*, page=0, orientation=False, hold_stt=None):
             await send("ButtonReleased", {"button_id": 7})
             await send("ButtonPressed", {"button_id": 3})
             await send("ButtonReleased", {"button_id": 3})
-        if page:
+        if topic:
             await send("ButtonPressed", {"button_id": 6})
             await send("ButtonReleased", {"button_id": 6})
         assert state.mode == "personal_story_theme" and state.audio_open
-        assert state.scene_menu_descriptor["page"] == page
+        assert state.scene_menu_descriptor["page"] == 0
         app.s2s_audio.vad = EnergyVADAdapter()
         app.s2s_audio.recognizer = Recognizer()
         app.s2s_audio.ingress.clear()
@@ -104,13 +104,13 @@ async def test_same_page_answer_keeps_exact_prefix_across_natural_menu_completio
         assert len(recognized) == len(briefs) == 1
         assert recognized[0][:len(prefix)] == prefix
         assert recognized[0][len(prefix):len(prefix) + 6144] == (.25,) * 6144
-        assert not briefs[0].get("force_local_catalog")
+        assert briefs[0]["force_local_catalog"] is True
         assert state.mode == "personal_story_generating"
 
 
 @pytest.mark.asyncio
-async def test_ready_page_answer_stays_local_across_the_same_listing_completion():
-    async with chooser(page=1) as (stand, app, send, state, recognized, briefs, entered):
+async def test_authored_choice_stays_local_across_topic_question_completion():
+    async with chooser(topic=True) as (stand, app, send, state, recognized, briefs, entered):
         await pcm(stand, (.125,) * 2048)
         await terminal(app, send)
         await pcm(stand, (.25,) * 6144)
@@ -121,12 +121,12 @@ async def test_ready_page_answer_stays_local_across_the_same_listing_completion(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("boundary", ["page_roundtrip", "back_reentry", "failed", "repeat", "profile", "gap", "hangup"])
+@pytest.mark.parametrize("boundary", ["question_replacement", "back_reentry", "failed", "repeat", "profile", "gap", "hangup"])
 async def test_old_story_page_owner_cannot_revive_after_replacement_or_capture_gap(boundary):
     async with chooser() as (stand, app, send, state, recognized, briefs, entered):
         origin = stand._headless_frame_owner()[1]
         await pcm(stand, (.125,) * 2048, origin)
-        if boundary == "page_roundtrip":
+        if boundary == "question_replacement":
             for _ in range(2):
                 await send("ButtonPressed", {"button_id": 6})
                 await send("ButtonReleased", {"button_id": 6})
@@ -155,7 +155,7 @@ async def test_old_story_page_owner_cannot_revive_after_replacement_or_capture_g
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("boundary", ["page_roundtrip", "failed", "gap"])
+@pytest.mark.parametrize("boundary", ["question_replacement", "failed", "gap"])
 async def test_recognized_old_page_answer_cannot_commit_after_await(boundary):
     stt_started, stt_release = asyncio.Event(), asyncio.Event()
     try:
@@ -165,7 +165,7 @@ async def test_recognized_old_page_answer_cannot_commit_after_await(boundary):
             await pcm(stand, (.25,) * 6144)
             await pcm(stand, (0.,) * 10240)
             await asyncio.wait_for(stt_started.wait(), 2)
-            if boundary == "page_roundtrip":
+            if boundary == "question_replacement":
                 for _ in range(2):
                     await send("ButtonPressed", {"button_id": 6})
                     await send("ButtonReleased", {"button_id": 6})

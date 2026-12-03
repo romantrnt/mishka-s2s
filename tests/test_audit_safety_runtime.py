@@ -243,7 +243,7 @@ def test_ringtone_failure_is_owned_and_does_not_cancel_welcome():
         calls = []
         def play(handle, asset, **kwargs):
             calls.append(handle)
-            if handle.response_id == "RINGTONE": raise OSError("device unavailable")
+            if handle.response_id == "WELCOME_RING": raise OSError("device unavailable")
             return original(handle, asset, **kwargs)
         app.audio.play_owned = play
         try:
@@ -253,7 +253,7 @@ def test_ringtone_failure_is_owned_and_does_not_cancel_welcome():
             assert app.canonical_runtime.sessions["audit"].welcome_status == "pending"
             clock[0] = 5.
             due = await app.flush_welcome_timers()
-            assert len(due) == 1 and calls[-1].response_id == "PHRASE_001"
+            assert len(due) == 1 and calls[-1].response_id == "PHRASE_099"
         finally: await app._cleanup_session_resources("audit")
     asyncio.run(run())
 
@@ -413,7 +413,9 @@ def test_owned_audio_dispatch_failure_is_terminal_even_during_completion(kind):
                 assert not app._active_audio and not app._audio_timeout_tasks
                 return
             assert calls and calls[0].playback_lease
-            assert result["reason"] == "audio_failed_safe_stop"
+            assert result["reason"] == ("exhibition_name_question_failed" if kind == "onboarding" else "audio_failed_safe_stop")
+            if kind == "onboarding":
+                assert state.mode == "exhibition_name_capture"
             assert state.audio_status == "failed" and state.active_audio_id is None
             assert not app._active_audio and not app._audio_timeout_tasks
             assert any(effect.get("resolution") == "audio_dispatch_failed" for effect in result["outputs"])

@@ -6,8 +6,7 @@ from test_panel_session_actions import PanelStand
 async def name_step(h,phase):
     await h.simulator.action({'action':'handset','state':'up'})
     await h.harness.advance(5)
-    await h.done();await h.done()
-    assert h.state.mode=='exhibition_name_question'
+    assert h.state.mode=='exhibition_name_question' and h.state.active_audio_id=='PHRASE_099'
     if phase!='asking': await h.done()
     if phase=='listening': await h.done()
     assert h.state.mode==('exhibition_name_question' if phase=='asking' else 'exhibition_name_capture')

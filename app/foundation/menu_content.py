@@ -387,6 +387,8 @@ class MenuPage:
         if button == 5:
             return "help", None
         if button == 6:
+            if self.scene == 'personal_story_theme':
+                return "individual_story", None
             return "next_page", None
         if button == 7:
             return "back", None
@@ -465,7 +467,7 @@ def build_menu_page(scene: str, band: str, page: int = 0, *,
     page %= count
     items = tuple(MenuItem(slot, item_id, title)
                   for slot, (item_id, title) in enumerate(choices[page * size:(page + 1) * size], 1))
-    buttons = tuple(item.slot for item in items) + ((6,) if count > 1 else ()) + (7,)
+    buttons = tuple(item.slot for item in items) + ((6,) if count > 1 or (scene == 'personal_story_theme' and personal_story_available) else ()) + (7,)
     parts = [f"{_BUTTON_WORDS[item.slot].capitalize()} — {item.title}." for item in items]
     if not items:
         parts.append("Сейчас здесь нет доступных вариантов.")
@@ -474,7 +476,8 @@ def build_menu_page(scene: str, band: str, page: int = 0, *,
     elif scene == "fixed_story_menu":
         parts.append("Назови сказку своими словами.")
     elif scene == "personal_story_theme":
-        parts.append("Скажи своими словами, про что придумать сказку.")
+        if personal_story_available:
+            parts.append("Шесть — своя сказка.")
     if count > 1:
         parts.append("Шесть — следующие варианты.")
     parts.append(MENU_BACK_GUIDE)

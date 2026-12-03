@@ -21,7 +21,7 @@ def event(kind, sequence, payload=None, source="phone", monotonic=15.0):
 async def name_capture(app):
     await app.receive_async(event("HandsetLifted", 1, monotonic=10.0))
     await app.receive_async(event("WelcomeTimerFired", 1, source="timer"))
-    for sequence, phrase in enumerate(("PHRASE_001", "PHRASE_078", "PHRASE_099"), 1):
+    for sequence, phrase in enumerate(("PHRASE_099",), 1):
         lease = app._active_audio["handoff-truth"]
         callback = {key: lease[key] for key in ("token", "generation", "playback_lease", "playback_id")}
         callback["response_id"] = phrase

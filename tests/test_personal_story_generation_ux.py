@@ -29,28 +29,24 @@ async def enter(app, send):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('forward,back', [(None, None), ('Кнопка шесть', 'Шесть'),
-    ('Дальше', 'Следующие варианты'), ('Готовые истории', 'Придумать новую')])
-async def test_story_toggle_keeps_titles_and_uses_the_same_button_and_voice_action(forward, back):
+@pytest.mark.parametrize('choice', [None, 'Кнопка шесть', 'Своя сказка', 'Придумать новую'])
+async def test_story_individual_question_keeps_the_same_five_authored_titles(choice):
     app, send, captured, _, _ = await _make_verified_app()
     try:
         state = await enter(app, send)
         first = deepcopy(state.scene_menu_descriptor)
-        assert first['page'] == 0 and first['page_count'] == 2
+        assert first['page'] == 0 and first['page_count'] == 1
         assert first['buttons'] == list(range(1, 8))
-        assert 'тему новой сказки' in first['spoken_text']
-        assert 'Шесть — Готовые истории.' in first['spoken_text']
-        for expected, text in [(1, forward), (0, back)]:
-            if text:
-                result = await send('SpeechReceived', {}, text)
-            else:
-                result = await send('ButtonPressed', {'button_id': 6})
-                await send('ButtonReleased', {'button_id': 6})
-            assert result['reason'] == 'scene_menu_page'
-            page = state.scene_menu_descriptor
-            assert page['page'] == expected and page['items'] == first['items']
-            assert page['buttons'] == first['buttons']
-            assert ('Шесть — Придумать новую.' if expected else 'Шесть — Готовые истории.') in page['spoken_text']
+        assert 'готовую историю' in first['spoken_text']
+        assert 'Шесть — своя сказка.' in first['spoken_text']
+        if choice:
+            result = await send('SpeechReceived', {}, choice)
+        else:
+            result = await send('ButtonPressed', {'button_id': 6})
+            await send('ButtonReleased', {'button_id': 6})
+        assert result['reason'] == 'personal_story_topic_requested'
+        assert state.scene_menu_descriptor == first
+        assert state.substate == 'individual_story_topic'
         assert not captured and state.mode == 'personal_story_theme'
     finally:
         await app.shutdown_identity()
@@ -64,8 +60,8 @@ async def test_preparing_cue_terminal_is_an_ack_and_old_cue_cannot_finish_the_st
     try:
         state = await enter(app, send)
         set_block(release)
-        pending = asyncio.create_task(send('ButtonPressed', {'button_id': 1}))
-        await asyncio.wait_for(entered.wait(), 2)
+        pending = asyncio.create_task(send('SpeechReceived', {}, 'Придумай сказку про белую сову'))
+        await asyncio.wait_for(entered.wait(), 5)
         assert state.mode == 'personal_story_generating'
         cue = dict(app._active_audio['story-ctx'])
         assert cue['content_id'] == 'PHRASE_079'
@@ -110,7 +106,7 @@ async def test_unavailable_preparing_cue_does_not_cancel_or_retry_generation(fai
                     raise OSError('synthetic unavailable cue')
                 return play(handle, *args, **kwargs)
             app.audio.play_owned = failing
-        result = await send('ButtonPressed', {'button_id': 1})
+        result = await send('SpeechReceived', {}, 'Придумай сказку про белую сову')
         assert result['reason'] == 'personal_story_ready' and len(captured) == 1
         assert app._active_audio['story-ctx']['content_id'] == STORY_ID
         assert 'PHRASE_079' not in app._ux_asset_plays
@@ -127,8 +123,8 @@ async def test_cancel_preparing_cue_and_generation_cannot_restart_from_its_callb
     try:
         state = await enter(app, send)
         set_block(release)
-        pending = asyncio.create_task(send('ButtonPressed', {'button_id': 1}))
-        await asyncio.wait_for(entered.wait(), 2)
+        pending = asyncio.create_task(send('SpeechReceived', {}, 'Придумай сказку про белую сову'))
+        await asyncio.wait_for(entered.wait(), 5)
         cue = dict(app._active_audio['story-ctx'])
         if cancel == 'hangup':
             await send('HandsetPlaced')
@@ -157,11 +153,11 @@ async def test_custom_request_on_ready_page_generates_and_offline_new_page_has_h
             if offline:
                 app.bounded_s2s.llm.stream_story = None
                 app.bounded_s2s.llm.stream_story_for_age = None
-                result = await send('ButtonPressed', {'button_id': 1})
-                assert result['reason'] == 'personal_story_unavailable'
-                assert state.mode == 'fixed_story_menu' and not captured
+                result = await send('ButtonPressed', {'button_id': 6})
+                assert result['reason'] == 'personal_story_individual_unavailable'
+                assert state.mode == 'personal_story_theme' and not captured
                 assert not any(c.get('response_id') == STORY_ID for c in app.audio.commands)
-                assert sum(c.get('response_id') == 'PHRASE_080' for c in app.audio.commands) == 1
+                assert app._active_audio['story-ctx']['content_id'] == 'DIALOGUE_FINISH'
             else:
                 await send('ButtonPressed', {'button_id': 6})
                 await send('ButtonReleased', {'button_id': 6})
@@ -204,8 +200,8 @@ async def test_ack_barge_in_keeps_generation_owner_but_real_cancel_still_revokes
     try:
         state=await enter(app,send)
         set_block(release)
-        pending=asyncio.create_task(send('ButtonPressed',{'button_id':1}))
-        await asyncio.wait_for(entered.wait(),2)
+        pending=asyncio.create_task(send('SpeechReceived', {}, 'Придумай сказку про белую сову'))
+        await asyncio.wait_for(entered.wait(),5)
         owner=app._personal_stories['story-ctx'];deadline=owner.deadline
         cue=dict(app._active_audio['story-ctx'])
         await send('AudioStarted',{**cue,'response_id':'PHRASE_079'})

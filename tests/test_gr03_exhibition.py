@@ -17,10 +17,9 @@ def ce(kind, seq, version, source="test", payload=None, monotonic=10.0):
 
 def to_name_capture(runtime):
     assert runtime.handle(ce("HandsetLifted", 1, 0, "hid"))["reason"] == "exhibition_handset_lifted"
-    assert runtime.handle(ce("WelcomeTimerFired", 2, 1, "timer", monotonic=15.0))["reason"] == "welcome_started"
-    assert runtime.handle(ce("AudioCompleted", 3, 2, "audio", {"response_id": "PHRASE_001"}))["reason"] == "exhibition_introduction_started"
-    state = runtime.sessions["gr03"]
-    assert runtime.handle(ce("AudioCompleted", 4, state.state_version, "audio", {"response_id": "PHRASE_078"}))["reason"] == "exhibition_name_question_started"
+    started = runtime.handle(ce("WelcomeTimerFired", 2, 1, "timer", monotonic=15.0))
+    assert started["reason"] == "exhibition_name_question_started"
+    assert [x["phrase_id"] for x in started["effects"] if x["type"] == "speak"] == ["PHRASE_099"]
     state = runtime.sessions["gr03"]
     result = runtime.handle(ce("AudioCompleted", 5, state.state_version, "audio", {"response_id": "PHRASE_099"}))
     assert result["reason"] == "exhibition_name_capture_started"
@@ -73,14 +72,14 @@ def test_speech_pipeline_privacy_reset_and_stale_audio():
         token = app.sessions.get(sid).cancellation_token
         lease = dict(app._active_audio[sid])
         callback = {
-            "response_id": "PHRASE_001",
+            "response_id": "PHRASE_099",
             "token": token,
             "playback_lease": lease["playback_lease"],
             "generation": lease["generation"],
         }
         result = await app.receive_async(Event("AudioCompleted", sid, 1, 101.0, "audio", callback, "welcome", 15.0))
-        assert result["canonical_state"]["mode"] == "exhibition_introduction"
-        assert result["reason"] == "exhibition_introduction_started"
+        assert result["canonical_state"]["mode"] == "exhibition_name_capture"
+        assert result["reason"] == "exhibition_name_capture_started"
         assert app.canonical_runtime.sessions[sid].display_name is None
         bad = await app.receive_async(
             Event("AudioCompleted", sid, 2, 104.0, "audio", {"response_id": "PHRASE_001", "token": "invalid"}, "bad-token", 15.25)
@@ -135,13 +134,15 @@ def test_webpanel_audio_completion_uses_current_canonical_path():
             route = next(route.endpoint for route in api.routes if route.path == "/stand/audio/completed")
             result = await route({
                 "session_id": sid,
-                "response_id": "PHRASE_001",
+                "response_id": "PHRASE_099",
                 "token": token,
                 "playback_lease": lease["playback_lease"],
                 "generation": lease["generation"],
             })
-            assert result["reason"] == "exhibition_introduction_started"
-            assert result["canonical_state"]["mode"] == "exhibition_introduction"
+            # This route-only stand has no private PCM owner for NAME_BUTTON_HINT.
+            assert result["reason"] == "exhibition_name_hint_failed"
+            assert result["canonical_state"]["mode"] == "exhibition_name_capture"
+            assert result["canonical_state"]["active_audio_id"] is None
         finally:
             stand.close()
 
@@ -181,8 +182,7 @@ def test_age_question_completion_starts_real_stand_age_digit_wave():
             await send("HandsetLifted")
             clock[0] = 15.0
             await app.flush_welcome_timers()
-            await complete("PHRASE_001")
-            await complete("PHRASE_078")
+            assert app.canonical_runtime.sessions[sid].active_audio_id == "PHRASE_099"
             await complete("PHRASE_099")
             result = await send("SpeechReceived", text="Меня зовут Аня")
             assert result["reason"] == "exhibition_age_question_started"
@@ -206,7 +206,7 @@ def test_button_before_welcome_cannot_enter_age_flow():
     early = runtime.handle(ce("ButtonPressed", 2, 1, "hid", {"button_id": 5}))
     assert early["reason"] == "exhibition_age_not_ready"
     assert early["state"]["mode"] == "voice_welcome"
-    assert runtime.handle(ce("WelcomeTimerFired", 3, 1, "timer", monotonic=15.0))["reason"] == "welcome_started"
+    assert runtime.handle(ce("WelcomeTimerFired", 3, 1, "timer", monotonic=15.0))["reason"] == "exhibition_name_question_started"
 
 
 def test_name_and_spoken_age_extract_slots_from_natural_answers():

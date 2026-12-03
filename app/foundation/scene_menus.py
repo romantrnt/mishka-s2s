@@ -25,6 +25,7 @@ SECTION_TEXTS = {
 SCENE_SECTION_AUDIO = {mode: audio for audio, modes in SECTION_PCM_MODES.items() for mode in modes}
 CATALOGUE_CLARIFY = 'CATALOGUE_CLARIFY'
 CATALOGUE_CLARIFY_TEXT = 'Не расслышал. Скажи ещё раз своими словами или нажми кнопку.'
+STORY_TOPIC_PROMPT = 'Про что хочешь сказку?'
 
 
 def section_prompt(mode):
@@ -50,7 +51,11 @@ class SceneMenuMixin:
         if state.mode == 'personal_story_theme':
             from .demo_story_catalog import select_stories
             if not state.personal_story_selection:
-                state.personal_story_selection = select_stories(state.visit_profile(), seed=state.personal_story_seed)
+                profile = state.visit_profile()
+                # Supported age/gender change visit variety, never exclude a category.
+                gender = profile.grammatical_gender if profile.grammatical_gender in {'masculine', 'feminine'} else 'neutral'
+                state.personal_story_selection = select_stories(profile,
+                    seed=f'{state.personal_story_seed}:{profile.age_band}:{gender}')
             self._refresh_story_variant(state)
             story_items = tuple((item['id'], item['title']) for item in state.personal_story_selection)
         page = build_menu_page(state.mode, state.age_band,
@@ -60,14 +65,8 @@ class SceneMenuMixin:
             personal_story_items=story_items,
             day_items=getattr(self,'day_menu_items',lambda sid:(('date','Дата'),))(state.session_id))
         if state.mode == 'personal_story_theme' and page.items:
-            story_page = state.scene_menu_pages.get(state.mode, 0) % 2
-            ready = story_page == 1
-            prefix = 'Выбери готовую историю.' if ready else 'Выбери тему новой сказки.'
-            switch = 'Придумать новую' if ready else 'Готовые истории'
-            page = replace(page, page=story_page, page_count=2,
-                buttons=tuple(b for b in page.buttons if b not in {6, 7}) + (6, 7),
-                spoken_text=prefix + ' ' + page.spoken_text.replace(MENU_BACK_GUIDE,
-                    f'Шесть — {switch}. {MENU_BACK_GUIDE}'))
+            page = replace(page, page=0, page_count=1,
+                spoken_text='Выбери готовую историю. ' + page.spoken_text)
         return replace(page, buttons=tuple(button for button in page.buttons
             if self.handset_button_available(state, button)))
 
@@ -125,7 +124,8 @@ class SceneMenuMixin:
                        {'narrate_scene_menu', 'typed_info_request', 'speak', 'capture_open'}]
             effects = [{'type':'audio_stop'}, {'type':'capture_close'}] + effects
         if state.mode == 'personal_story_theme' and (redraw or reason in {
-                'scene_menu_repeat_yes', 'scene_menu_audio_failed', 'scene_menu_orientation_failed'}):
+                'scene_menu_repeat_yes', 'scene_menu_audio_failed', 'scene_menu_orientation_failed',
+                'personal_story_topic_requested', 'personal_story_topic_failed'}):
             # Only replacement choices/questions revoke this page's capture.
             # Natural listing/repeat completion keeps an already-started answer.
             state._personal_story_menu_generation = getattr(state, '_personal_story_menu_generation', 0) + 1
@@ -193,7 +193,7 @@ class SceneMenuMixin:
             if action and (action[0] == 'back' or not state.scene_menu_refresh_required):
                 state.scene_menu_answers[state.mode]='skipped'
                 state.scene_menu_phase='ready'
-                if action[0] != 'next_page':return None
+                if action[0] not in {'next_page', 'individual_story'}:return None
                 # Paging below owns its replacement narration on this edge.
             else:
                 state.scene_menu_phase='ready'
@@ -207,6 +207,8 @@ class SceneMenuMixin:
                                   'scene_menu_refresh',clear_audio=True)
         if button==6:
             page=self._menu_page(state)
+            if state.mode == 'personal_story_theme' and page.action_for(6) == ('individual_story', None):
+                return self._request_story_topic(state)
             if page.page_count<=1:return self._decision(state,[],'scene_menu_no_next_page')
             state.scene_menu_pages[state.mode]=(page.page+1)%page.page_count
             state.state_version+=1
@@ -302,6 +304,8 @@ class SceneMenuMixin:
                     or admitted_descriptor != state.scene_menu_descriptor):
                 return self._decision(state, [], 'scene_menu_choice_stale')
             if intent in {'menu_next', 'menu_select_6'}:
+                if state.mode == 'personal_story_theme' and page.action_for(6) == ('individual_story', None):
+                    return self._request_story_topic(state)
                 if page.page_count <= 1:
                     return self._decision(state, [], 'scene_menu_no_next_page')
                 state.scene_menu_pages[state.mode] = (page.page + 1) % page.page_count

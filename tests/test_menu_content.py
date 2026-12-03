@@ -97,7 +97,7 @@ def test_descriptors_are_immutable_and_json_values_do_not_mutate_them():
 def test_existing_story_themes_all_have_page_slots():
     first=build_menu_page('personal_story_theme','1-3')
     assert [item.id for item in first.items]==[value[0] for value in STORY_THEME_ITEMS]
-    assert first.buttons==(1,2,3,4,5,7)
+    assert first.buttons==(1,2,3,4,5,6,7)
 
 
 @pytest.mark.parametrize('scene,band,page',[('unknown','3-5',0),('game_menu','8-9',0),('game_menu','3-5',-1),('game_menu','3-5',True)])

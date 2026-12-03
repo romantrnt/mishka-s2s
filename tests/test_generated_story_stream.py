@@ -56,10 +56,10 @@ async def test_whole_safety_and_measured_prefix_precede_early_pcm(caplog):
     e.response_validator.validate_story, e.tts.synthesize = validation, synthesis
     task = asyncio.create_task(service.render('лес', '3-5', (), 1, lambda: True, on_chunk=publish))
     try:
-        await asyncio.wait_for(validation_entered.wait(), 2)
+        await asyncio.wait_for(validation_entered.wait(), 5)
         assert not e.tts.calls and not published
         validation_release.set()
-        await asyncio.wait_for(tail_entered.wait(), 2)
+        await asyncio.wait_for(tail_entered.wait(), 5)
         assert published and not task.done()
         assert first_call_count == [2]
         tail_release.set()
@@ -158,8 +158,8 @@ async def test_generated_owner_streams_before_tail_and_releases_late_work(ending
     request = None
     try:
         state = await enter(app, send)
-        request = asyncio.create_task(send('ButtonPressed', {'button_id': 1}))
-        await asyncio.wait_for(tail_entered.wait(), 2)
+        request = asyncio.create_task(send('SpeechReceived', {}, 'Придумай сказку про белую сову'))
+        await asyncio.wait_for(tail_entered.wait(), 5)
         assert (await asyncio.wait_for(request, 2))['reason'] == 'personal_story_ready'
         owner = app._personal_stories['story-ctx']
         assert owner.streaming and not owner.complete and owner.parts

@@ -95,10 +95,11 @@ def test_guest_keeps_existing_onboarding_and_no_borrowed_profile():
         h = Harness(None)
         try:
             await h.lift()
-            assert (await h.complete())["reason"] == "exhibition_introduction_started"
+            assert h.state.mode == "exhibition_name_question" and h.state.active_audio_id == "PHRASE_099"
+            assert (await h.complete())["reason"] == "exhibition_name_capture_started"
             assert h.state.profile_status == "anonymous" and h.state.display_name is None
             assert h.state.age_band == "3-5" and h.state.age_years is None
-            assert "PHRASE_078" in h.played
+            assert "PHRASE_099" in h.played and not set(h.played) & {"PHRASE_001", "PHRASE_078"}
         finally: await h.close()
     asyncio.run(run())
 
@@ -138,8 +139,8 @@ def test_hangup_resets_profile_and_stale_welcome_cannot_personalize_next_guest()
             assert h.client.patient() is None and not h.app._canonical_profiles
             await h.lift()
             await h.send("AudioCompleted", old)
-            assert h.state.mode == "voice_welcome" and h.state.profile_status == "anonymous"
-            assert (await h.complete())["reason"] == "exhibition_introduction_started"
+            assert h.state.mode == "exhibition_name_question" and h.state.profile_status == "anonymous"
+            assert (await h.complete())["reason"] == "exhibition_name_capture_started"
             assert "PHRASE_007" not in h.played
         finally: await h.close()
     asyncio.run(run())
@@ -158,7 +159,8 @@ def test_invalid_card_never_authorizes_interview_bypass(section, field, bad):
         try:
             assert (await h.ready())["reason"] == "invalid_client_profile"
             await h.lift()
-            assert (await h.complete())["reason"] == "exhibition_introduction_started"
+            assert h.state.active_audio_id == "PHRASE_099"
+            assert (await h.complete())["reason"] == "exhibition_name_capture_started"
             assert h.state.profile_ref is None and h.state.display_name is None
         finally: await h.close()
     asyncio.run(run())

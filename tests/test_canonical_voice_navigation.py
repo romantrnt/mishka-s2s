@@ -393,7 +393,6 @@ async def test_explicit_main_menu_does_not_mean_the_nested_conversation_caller(n
                    'game': 'Хочу поиграть', 'menu': 'Хочу послушать сказки'}[nested]
         await h.send('SpeechReceived', text=request)
         if nested == 'authored':
-            await h.send('SpeechReceived', text='Готовые истории')
             await h.send('SpeechReceived', text='Один')
             assert h.state.mode == 'personal_story_playing'
         caller = h.app._game_callers[h.state.session_id]['context']

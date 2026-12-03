@@ -12,6 +12,11 @@ from pathlib import Path
 from .menu_content import MenuPage, build_menu_page
 from .private_welcome import valid_pcm
 from .scene_menus import MENU_PCM_MODES, SECTION_PCM_MODES, SECTION_TEXTS
+from .clinic_content import STORY_PAUSE_GUIDE
+
+
+# Warm this exact public guide without changing its canonical completion routing.
+PUBLIC_CUE_TEXTS = {**SECTION_TEXTS, 'PHRASE_062': STORY_PAUSE_GUIDE}
 
 
 def providers(application):
@@ -230,8 +235,8 @@ class PublicMenuAudioCache:
         return self._key(application, [text, page.as_dict()])
 
     def section_key(self, application, content_id, text):
-        if (content_id not in SECTION_TEXTS
-                or text != application.bounded_s2s.normalizer.normalize(SECTION_TEXTS[content_id])):
+        if (content_id not in PUBLIC_CUE_TEXTS
+                or text != application.bounded_s2s.normalizer.normalize(PUBLIC_CUE_TEXTS[content_id])):
             return None
         return self._key(application, [content_id, text])
 
@@ -307,7 +312,7 @@ class PublicMenuAudioCache:
 
     def section_readiness(self, application):
         expected = tuple((content_id, application.bounded_s2s.normalizer.normalize(text))
-                         for content_id, text in SECTION_TEXTS.items())
+                         for content_id, text in PUBLIC_CUE_TEXTS.items())
         missing = sum(self.section_key(application, content_id, text) not in self._entries
                       for content_id, text in expected)
         return {'ok': self._expected_sections == expected and missing == 0,
@@ -328,7 +333,7 @@ def public_menu_audio_readiness(application):
 def public_section_audio_readiness(application):
     cache = getattr(application, '_public_menu_audio_cache', None)
     return (cache.section_readiness(application) if isinstance(cache, PublicMenuAudioCache)
-            else {'ok': False, 'sections': len(SECTION_TEXTS), 'missing': len(SECTION_TEXTS)})
+            else {'ok': False, 'sections': len(PUBLIC_CUE_TEXTS), 'missing': len(PUBLIC_CUE_TEXTS)})
 
 
 def _weather_voice_idle(application):
@@ -374,14 +379,14 @@ async def warm_public_weather_audio(application, *, current=lambda: True):
 
 
 async def warm_public_section_audio(application, *, progress=None):
-    """Prepare only five exact public cues, without sessions or playback authority."""
+    """Prepare exact public cues, without sessions or playback authority."""
     cache = getattr(application, '_public_menu_audio_cache', None)
     if not isinstance(cache, PublicMenuAudioCache):
         return {**public_section_audio_readiness(application), 'rendered': 0, 'hits': 0, 'failed': 0}
     from .name_audio import synthesize_private_text
     engine = application.bounded_s2s
     cache._expected_sections = tuple((content_id, engine.normalizer.normalize(text))
-                                    for content_id, text in SECTION_TEXTS.items())
+                                    for content_id, text in PUBLIC_CUE_TEXTS.items())
     task = asyncio.current_task()
     cancelled = lambda: bool(task and task.cancelling())
     rendered = hits = failed = 0

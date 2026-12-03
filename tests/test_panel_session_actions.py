@@ -53,7 +53,7 @@ class PanelStand(MenuStand):
         await self.harness.advance(5)
         await self.done()  # Real owned welcome completion; no fabricated slot.
         if self.state.profile_status != "identified":
-            assert self.state.mode == "exhibition_introduction"
+            assert self.state.mode == "exhibition_name_capture"
             await self.control("skip_interview")
         await self.done()
         assert self.state.mode == 'exhibition_menu_tutorial_buttons'
@@ -142,8 +142,7 @@ async def test_optional_guest_skip_is_scoped_and_late_old_audio_cannot_advance_i
     try:
         await h.simulator.action({"action": "handset", "state": "up"})
         await h.harness.advance(5)
-        await h.done()
-        assert h.state.mode == "exhibition_introduction"
+        assert h.state.mode == "exhibition_name_question" and h.state.active_audio_id == "PHRASE_099"
         if age_step:
             await h.done()
             await h.done()
@@ -153,7 +152,7 @@ async def test_optional_guest_skip_is_scoped_and_late_old_audio_cannot_advance_i
         old = dict(h.app._active_audio["stand"])
         payload = {"action": "skip_interview", **h.scope(), "state_version": h.state.state_version}
         await h.done()
-        assert h.state.mode == ("exhibition_age_selection" if age_step else "exhibition_name_question")
+        assert h.state.mode == ("exhibition_age_selection" if age_step else "exhibition_name_capture")
         current_audio = h.app._active_audio.get("stand")
         current = dict(current_audio) if current_audio is not None else None
         if age_step:
@@ -162,7 +161,7 @@ async def test_optional_guest_skip_is_scoped_and_late_old_audio_cannot_advance_i
         assert (await h.simulator.action(payload))["reason"] == "stale_state_version"
         assert h.app._active_audio.get("stand") == current
         assert h.state.state_version == current_version
-        assert h.state.mode == ("exhibition_age_selection" if age_step else "exhibition_name_question")
+        assert h.state.mode == ("exhibition_age_selection" if age_step else "exhibition_name_capture")
         assert "skip_interview" in h.stand.panel_snapshot()["simulator"]["session"]["session_actions"]
         nonce = h.app._engagement_owners["stand"]["nonce"]
         assert (await h.control("skip_interview"))["reason"] == "exhibition_interview_skipped"

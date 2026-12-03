@@ -520,6 +520,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             self.cancel_identity_work()
             if self._journal_shutdown_task is not None:
                 await asyncio.shield(self._journal_shutdown_task)
+            from .story_archive import close_story_archive
+            await close_story_archive(self)
         if tasks:
             _, pending = await asyncio.wait(tasks, timeout=self.audio_cleanup_timeout_seconds)
         else:
@@ -1565,8 +1567,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         # still verifies the exact asset; paging keeps named choices current.
         story_page = None
         if state.mode == 'personal_story_theme':
-            # The same five titles mean generate on page zero and authored
-            # playback on page one. A page round trip must not revive old PCM.
+            # A replacement question or menu entry must not revive old PCM.
             story_page = (getattr(state, '_personal_story_menu_generation', 0),
                 self._profile_context_generations.get(session_id, 0), descriptor.get('page'),
                 descriptor.get('page_count'), tuple(descriptor.get('buttons', ())),
@@ -2379,20 +2380,22 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if (current.mode == "personal_story_theme"
                     and not str(payload.get("intent", "")).startswith(("menu_", "open_"))):
                 from .menu_content import catalogue_choice
-                matched = catalogue_choice(transient_text, 'personal_story_theme', current.age_band,
-                    descriptor=current.scene_menu_descriptor)
+                capable = PersonalStoryService(self.bounded_s2s).capable()
+                explicit = parse_story_topic_request(transient_text, require_invent=True) if capable else None
+                answer = (parse_story_topic_request(transient_text, allow_bare=True, allow_answer=True)
+                    if capable and current.substate == 'individual_story_topic' else None)
+                matched = None if explicit or answer else catalogue_choice(
+                    transient_text, 'personal_story_theme', current.age_band, descriptor=current.scene_menu_descriptor)
+                custom = explicit or answer or (parse_story_topic_request(transient_text, allow_bare=True) if capable else None)
                 if matched:
                     payload["intent"] = matched
+                elif custom:
+                    bucket, topic = custom
+                    payload["intent"] = "__custom_story__"
+                    payload["custom_story_theme"] = bucket
+                    payload["custom_story_topic"] = topic
                 else:
-                    custom = parse_story_topic_request(transient_text, allow_bare=True) if PersonalStoryService(self.bounded_s2s).capable() else None
-                    if custom:
-                        bucket, topic = custom
-                        payload["intent"] = "__custom_story__"
-                        payload["custom_story_theme"] = bucket
-                        payload["custom_story_topic"] = topic
-                        record_story_context_hint(current, transient_text)
-                    else:
-                        payload["intent"] = "unsupported_story_theme"
+                    payload["intent"] = "unsupported_story_theme"
             elif current.mode in {"personal_story_generating", "personal_story_validating", "personal_story_playing"}:
                 switched = parse_story_topic_request(transient_text, require_switch=True)
                 if switched and PersonalStoryService(self.bounded_s2s).capable():
@@ -2401,7 +2404,6 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     payload["intent"] = "__switch_story__"
                     payload["custom_story_theme"] = bucket
                     payload["custom_story_topic"] = topic
-                    record_story_context_hint(current, transient_text)
             elif current.mode == "bear_dialogue":
                 invented = parse_story_topic_request(transient_text, require_invent=True)
                 if invented and PersonalStoryService(self.bounded_s2s).capable():
@@ -2409,7 +2411,6 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     payload["intent"] = "__invent_story__"
                     payload["custom_story_theme"] = bucket
                     payload["custom_story_topic"] = topic
-                    record_story_context_hint(current, transient_text)
         # Transport-supplied timestamps cannot make the real welcome clock due.
         if (event.event_type == "WelcomeTimerFired" and current is not None
                 and current.welcome_deadline_monotonic is not None
@@ -2424,6 +2425,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             private_welcome_ready = self._choose_private_welcome(event.session_id, commit=False)
         self.canonical_runtime.menu_voice_capable = self._owned_menu_voice_capable()
         self.canonical_runtime.personal_story_capable = self.personal_story_available()
+        self.canonical_runtime.personal_story_individual_capable = PersonalStoryService(self.bounded_s2s).capable()
         from .menu_capabilities import day_menu_items, information_kind
         self.canonical_runtime.day_menu_items = lambda sid: day_menu_items(self,sid)
         self.canonical_runtime.information_kind = lambda sid, kind: information_kind(self, sid, kind)
@@ -2431,6 +2433,12 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             return self._identity_result(event.session_id, "stale_session_generation")
         if event.event_type == "SpeechStarted" and (_speech_interrupt_owner is None or not _speech_interrupt_owner.admitted()):
             return self._identity_result(event.session_id, "stale_session_generation")
+        if (event.event_type == "SpeechReceived" and current is not None and transient_text
+                and payload.get("safety_severity") == "none" and personal_welcome_answer_verified
+                and payload.get("intent") != "help_request"
+                and not current.mode.startswith("exhibition_")
+                and current.mode not in {"voice_welcome", "personal_welcome_listen"}):
+            record_story_context_hint(current, transient_text)
         activity_notice_choice_authorized = False
         if (current is not None and event.event_type in {"AudioCompleted", "AudioFailed"}
                 and current.active_audio_id == "ACTIVITY_UNAVAILABLE"
@@ -3955,8 +3963,6 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                             state_owner.dialogue_memory.greeting_exchanged = bool(
                                 state_owner.dialogue_memory.greeting_exchanged
                                 or getattr(turn_context, "greeting_exchanged", False))
-                            if state_owner.safety_severity == "none":
-                                record_story_context_hint(state_owner, transient_text)
                         offers = [item for item in turn.actions if item.value == "offer_game"]
                         requests = [item for item in turn.actions if item.value in {'open_catalog','play_story','request_information'}]
                         if fallback_reason is None and snapshot.get('mode') == 'bear_dialogue' and len(requests) == 1 and not turn.chunks:

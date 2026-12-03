@@ -34,7 +34,7 @@ async def question_stand(*, echo_ready=True, turn_taking=True, text='Меня з
         stand.application, stand.active_session_id = h.app, h.sid
         stand.hardware_mode = 'physical'
         if echo_ready:
-            stand.native_echo = SimpleNamespace(ready=True)
+            stand.native_echo = SimpleNamespace(ready=True, close=lambda:None)
         yield h, stand, captured
     finally:
         stand.hardware_mode = 'simulator'

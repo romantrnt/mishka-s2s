@@ -249,7 +249,7 @@ async def test_old_full_menu_warmup_leaves_all_section_cues_cold():
     try:
         assert (await h.app.warm_public_menu_audio())['ok']
         status = public_section_audio_readiness(h.app)
-        assert not status['ok'] and status['sections'] == status['missing'] == 6
+        assert not status['ok'] and status['sections'] == status['missing'] == len(SECTION_TEXTS) + 1
         h.state.mode, h.state.active_audio_id, h.state.playback_lease = 'game_menu', 'SECTION_GAME', 'cold'
         calls = voice.tts_calls
         assert await h.app._render_typed_audio(h.sid, SECTION_TEXTS['SECTION_GAME'],
@@ -260,7 +260,7 @@ async def test_old_full_menu_warmup_leaves_all_section_cues_cold():
 
 
 @pytest.mark.asyncio
-async def test_six_section_warmup_uses_no_session_then_first_actual_entry_needs_no_inference():
+async def test_public_cue_warmup_uses_no_session_then_first_actual_entry_needs_no_inference():
     h, voice, cache, _ = setup()
     state = h.state
     h.app.canonical_runtime.sessions.clear()
@@ -273,8 +273,8 @@ async def test_six_section_warmup_uses_no_session_then_first_actual_entry_needs_
     try:
         updates = []
         result = await warm_public_section_audio(h.app, progress=updates.append)
-        assert result['ok'] and result['sections'] == result['rendered'] == result['entries'] == 6
-        assert voice.tts_calls == voice.voice_calls == 6 and len(updates) == 6
+        assert result['ok'] and result['sections'] == result['rendered'] == result['entries'] == len(SECTION_TEXTS) + 1
+        assert voice.tts_calls == voice.voice_calls == len(SECTION_TEXTS) + 1 and len(updates) == len(SECTION_TEXTS) + 1
         assert public_section_audio_readiness(h.app)['ok']
         assert not h.app.canonical_runtime.sessions and not h.app._active_audio
         h.app.canonical_runtime.sessions[h.sid] = state
@@ -286,9 +286,9 @@ async def test_six_section_warmup_uses_no_session_then_first_actual_entry_needs_
         await h.button(1)
         assert h.played[-1].response_id == 'SECTION_GAME'
         assert h.state.active_audio_id == 'SECTION_GAME' and cache.hits == 1
-        assert voice.tts_calls == voice.voice_calls == 6
+        assert voice.tts_calls == voice.voice_calls == len(SECTION_TEXTS) + 1
         again = await warm_public_section_audio(h.app)
-        assert again['ok'] and again['rendered'] == 0 and again['hits'] == 6
+        assert again['ok'] and again['rendered'] == 0 and again['hits'] == len(SECTION_TEXTS) + 1
         assert cache.max_entries == 32 and cache.max_bytes == 64 * 1024 * 1024
     finally:
         h.app._canonical_profiles = {}
@@ -307,12 +307,12 @@ async def test_blocked_section_is_not_cached_and_retry_only_fills_the_missing_cu
     try:
         result = await warm_public_section_audio(h.app)
         assert not result['ok'] and result['failed'] == result['missing'] == 1
-        assert voice.tts_calls == voice.voice_calls == result['entries'] == 5
+        assert voice.tts_calls == voice.voice_calls == result['entries'] == len(SECTION_TEXTS)
         h.app.bounded_s2s.response_validator.validate_trusted = original
         again = await warm_public_section_audio(h.app)
-        assert again['ok'] and again['rendered'] == 1 and again['hits'] == 5
+        assert again['ok'] and again['rendered'] == 1 and again['hits'] == len(SECTION_TEXTS)
         voice.model_sha256 = 'b' * 64
-        assert public_section_audio_readiness(h.app)['missing'] == 6
+        assert public_section_audio_readiness(h.app)['missing'] == len(SECTION_TEXTS) + 1
         assert cache.bytes == 0
     finally:
         await h.close()
@@ -331,7 +331,7 @@ async def test_cancelled_section_warmup_cannot_fill_cache_late():
         voice.release.set()
         with pytest.raises(asyncio.CancelledError):
             await pending
-        assert cache.bytes == 0 and public_section_audio_readiness(h.app)['missing'] == 6
+        assert cache.bytes == 0 and public_section_audio_readiness(h.app)['missing'] == len(SECTION_TEXTS) + 1
     finally:
         voice.release.set()
         await asyncio.gather(pending, return_exceptions=True)

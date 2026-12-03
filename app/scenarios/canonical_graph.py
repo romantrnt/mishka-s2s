@@ -108,6 +108,8 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
             return True
     if event_type == 'SpeechStarted' and safety_level == 'none':
         return current == 'exhibition_name_question' and target == 'exhibition_name_capture'
+    if event_type == 'WelcomeTimerFired':
+        return current == 'voice_welcome' and target == 'exhibition_name_question'
     if event_type == 'VoiceIntentReady' and safety_level == 'none':
         if current == 'support_intake' and intent == 'return_to_menu' and target == 'root_menu':
             return True
@@ -216,7 +218,7 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
         return True
     if event_type == "AudioCompleted":
         return (
-            (current == "voice_welcome" and target in {"exhibition_introduction", "exhibition_menu_tutorial_prompt", "personal_welcome_listen"})
+            (current == "voice_welcome" and target in {"exhibition_introduction", "exhibition_name_question", "exhibition_menu_tutorial_prompt", "personal_welcome_listen"})
             or (current == "exhibition_introduction" and target == "exhibition_name_question")
             or (current == "exhibition_name_question" and target == "exhibition_name_capture")
             or (current == "exhibition_name_capture" and target == "exhibition_name_capture")
