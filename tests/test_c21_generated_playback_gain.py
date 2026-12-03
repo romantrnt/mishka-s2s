@@ -30,7 +30,7 @@ def native(monkeypatch):
     streams = []
     class Stream:
         def __init__(self, **kwargs):
-            self.writes = [];streams.append(self)
+            self.writes = [];self.options=kwargs;streams.append(self)
         def start(self): pass
         def write(self, values): self.writes.append(np.array(values, copy=True).reshape(-1));return False
         def stop(self): pass
@@ -221,3 +221,39 @@ def test_approved_continuation_uses_exact_gain_and_bad_identity_never_normalizes
         assert engine.playback.generated_gain == GAIN
         if override:
             assert engine.playback is playback
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('method',['play_owned_pcm','play_recorded_pcm','play_stream'])
+@pytest.mark.parametrize('gain',[None,GAIN])
+async def test_c21_full_and_stream_use_the_same_device_latency(native,method,gain):
+    controller=s2s.SoundDevicePlaybackController(generated_gain=gain);controller.active_token=1
+    audio=s2s.AudioChunk((.05,)*800,8000,1)
+    if method=='play_stream':
+        async def frames():yield audio
+        result=await controller.play_stream(frames())
+    else:result=await getattr(controller,method)(audio,lambda:True)
+    assert result.completed
+    assert native[-1].options.get('latency') == (.1 if gain==GAIN else None)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('revoke',[False,True])
+async def test_full_pcm_is_ready_before_device_start_and_rechecks_owner(monkeypatch,revoke):
+    events=[];current=[True]
+    class Stream:
+        def __init__(self,**kw):events.append('open')
+        def start(self):events.append('start')
+        def write(self,values):return False
+        def stop(self):pass
+        def abort(self):pass
+        def close(self):pass
+    monkeypatch.setitem(sys.modules,'sounddevice',SimpleNamespace(OutputStream=Stream))
+    monkeypatch.setattr(s2s,'_ensure_sounddevice_ready',lambda *a,**k:None)
+    player=s2s.SoundDevicePlaybackController(generated_gain=GAIN);player.active_token=1
+    normalize=player._normalize_pcm
+    def prepare(*a,**kw):
+        events.append('prepared');current[0]=not revoke
+        return normalize(*a,**kw)
+    monkeypatch.setattr(player,'_normalize_pcm',prepare)
+    result=await player.play_owned_pcm(s2s.AudioChunk((.05,)*800,8000,1),lambda:current[0])
+    assert result.completed is (not revoke)
+    assert events==(['prepared'] if revoke else ['prepared','open','start'])

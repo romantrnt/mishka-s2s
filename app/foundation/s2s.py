@@ -2623,12 +2623,24 @@ class SoundDevicePlaybackController:
                 import sounddevice as sd
                 if not current():
                     return outcome()
+                samples = np.array(audio.samples, dtype=np.float32, copy=True).reshape(-1, 1)
+                samples, _ = self._normalize_pcm(samples, np,
+                    gain_override=None if _recorded else self.generated_gain)
+                fade_len = min(len(samples) // 4, max(1, int(audio.sample_rate * 0.003)))
+                if len(samples) >= 2 * fade_len and fade_len > 1:
+                    if abs(float(samples[0, 0])) > 0.002:
+                        samples[:fade_len, 0] *= np.linspace(0.0, 1.0, fade_len, dtype=np.float32)
+                    if abs(float(samples[-1, 0])) > 0.002:
+                        samples[-fade_len:, 0] *= np.linspace(1.0, 0.0, fade_len, dtype=np.float32)
+                if not current():
+                    return outcome()
                 _ensure_sounddevice_ready(sd, self._device_arg(), "output")
                 stream = sd.OutputStream(
                     samplerate=audio.sample_rate,
                     channels=1,
                     dtype="float32",
                     device=self._device_arg(),
+                    **({"latency": .1} if self.generated_gain == self.C21_GENERATED_GAIN else {}),
                 )
                 self._stream = stream
                 def guarded_start():
@@ -2643,15 +2655,6 @@ class SoundDevicePlaybackController:
                     on_started()
                 if not current():
                     return outcome()
-                samples = np.array(audio.samples, dtype=np.float32, copy=True).reshape(-1, 1)
-                samples, _ = self._normalize_pcm(samples, np,
-                    gain_override=None if _recorded else self.generated_gain)
-                fade_len = min(len(samples) // 4, max(1, int(audio.sample_rate * 0.003)))
-                if len(samples) >= 2 * fade_len and fade_len > 1:
-                    if abs(float(samples[0, 0])) > 0.002:
-                        samples[:fade_len, 0] *= np.linspace(0.0, 1.0, fade_len, dtype=np.float32)
-                    if abs(float(samples[-1, 0])) > 0.002:
-                        samples[-fade_len:, 0] *= np.linspace(1.0, 0.0, fade_len, dtype=np.float32)
                 self.position_samples = offset
                 self.start_position_samples = 0
                 self.last_playback_completed = False
