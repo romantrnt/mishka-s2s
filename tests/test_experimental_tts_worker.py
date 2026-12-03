@@ -323,8 +323,35 @@ def test_shtorm_ru_uses_ref_only_for_ultra_short_utterances():
         "prompt_wav_path": "/p.wav", "prompt_text": "пример текста. ", "reference_wav_path": "/r.wav",
     }
     model = SimpleNamespace(_mishka_prompt_cache="MODE_B", _mishka_short_prompt_cache="MODE_A")
-    assert worker._select_prompt_cache(model, "Да!") == "MODE_A"
-    assert worker._select_prompt_cache(model, "Хорош+о, дав+ай поигр+аем!") == "MODE_B"
+    assert worker._select_prompt_cache(cfg, model, "Да!") == "MODE_A"
+    assert worker._select_prompt_cache(cfg, model, "Хорош+о, дав+ай поигр+аем!") == "MODE_B"
+
+
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("cached", [False, True])
+def test_short_continuation_uses_exact_paired_cache_or_kwargs(native, cached):
+    config, model, torch, calls, _ = setup_stream([[.25, -.25]])
+    config.update(route="shtorm_ru", conditioning_mode="continuation_only",
+                  prompt_wav="/private/prompt.wav", prompt_text="Публичная фраза")
+    paired_cache = {"kind": "paired"}
+    model._mishka_prompt_cache = paired_cache if cached else None
+    model._mishka_short_prompt_cache = {"kind": "reference_only"}
+    model.tts_model.generate = lambda **kwargs: (calls.append(kwargs) or Tensor([.25, -.25]))
+    model.tts_model.generate_with_prompt_cache = lambda **kwargs: (calls.append(kwargs) or Tensor([.25, -.25]))
+    model.tts_model.generate_with_prompt_cache_streaming = lambda **kwargs: (
+        calls.append(kwargs) or iter([Tensor([.25, -.25])]))
+    if native:
+        list(worker.synthesize_stream(config, model, np, torch, "Прив+ет!"))
+    else:
+        worker.synthesize(config, model, np, torch, "Прив+ет!")
+    generated = calls[-1]
+    assert generated["target_text"] == "Прив+ет!"
+    if cached:
+        assert generated["prompt_cache"] is paired_cache
+    else:
+        assert generated["prompt_wav_path"] == "/private/prompt.wav"
+        assert generated["prompt_text"] == "Публичная фраза. "
+    assert "reference_wav_path" not in generated
 
 
 def test_shtorm_ru_omits_normalize_when_underlying_tts_model_forbids_it():

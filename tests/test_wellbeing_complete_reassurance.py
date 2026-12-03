@@ -3,6 +3,7 @@ import pytest
 
 from app.foundation.input_safety import InputSafetyGate
 from app.foundation.config import Settings
+from app.foundation.canonical_services import wellbeing_reassurance
 from test_contextual_game_flow import Harness
 from test_stage1_product_paths import Semantic
 
@@ -46,8 +47,6 @@ async def test_compound_reassurance_cannot_lower_semantic_safety_or_authorize_un
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('question,text', [
-    ('fear','Всё хорошо, у меня ничего не болит'),
-    (None,'Всё хорошо, у меня ничего не болит'),
     ('pain_or_discomfort','Всё хорошо, у меня ничего не болит?'),
     ('pain_or_discomfort','Всё хорошо, у меня ничего не болит, но мне страшно'),
     ('pain_or_discomfort','Всё хорошо, у меня ничего не болит, меня бьют'),
@@ -57,3 +56,37 @@ async def test_complete_answer_exception_is_question_bound_and_forbids_added_cla
     gate = InputSafetyGate(Settings(profile='mock'), semantic=semantic)
     result = await gate.classify(text, wellbeing_question=question)
     assert result.severity in {'concern','urgent'}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('question', ['fear', None])
+async def test_clear_pain_denial_is_harmless_but_does_not_answer_another_question(question):
+    text = 'Всё хорошо, у меня ничего не болит'
+    semantic = Semantic()
+    result = await InputSafetyGate(Settings(profile='mock'), semantic).classify(text, wellbeing_question=question)
+    assert result.severity == 'none' and result.verified
+    assert semantic.seen == [text]
+    assert not wellbeing_reassurance(text, question)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('question,text', [
+    ('pain_or_discomfort', 'Нет, мне не страшно'),
+    ('fear', 'Нет, ничего не болит'),
+])
+async def test_harmless_answer_to_another_question_does_not_advance_actual_wellbeing(question, text):
+    h = Harness(mode='root_menu')
+    semantic = Semantic()
+    try:
+        await h.key(5)
+        await h.done()
+        if question == 'fear':
+            await h.send('SpeechReceived', text='Нет, ничего не болит')
+            await h.done()
+        h.app.safety_classifier = InputSafetyGate(Settings(profile='mock'), semantic=semantic)
+        await h.send('SpeechReceived', text=text)
+        assert h.state.mode == 'wellbeing_check'
+        assert h.state.support_question_kind == question and h.state.safety_severity == 'none'
+        assert semantic.seen == [text]
+    finally:
+        await h.close()

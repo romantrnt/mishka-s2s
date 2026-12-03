@@ -877,6 +877,9 @@ class HardwareIntegrationStand:
                 channels=1,
                 blocksize=512,
             )
+            from .native_echo import NativeEchoFrontend
+            self.native_echo = NativeEchoFrontend(sample_rate=self.settings.audio_sample_rate)
+            self.playback.native_echo = self.audio_input.native_echo = self.native_echo
             self.audio_output = HeadlessAudioOutput()
             try:
                 if not getattr(self.settings, "lighting_device", ""):
@@ -4391,6 +4394,9 @@ class HardwareIntegrationStand:
             raise failures[0]
 
     def close(self, *, cancel_tasks: bool = True, hardware_stopped: bool = False):
+        frontend = getattr(self, "native_echo", None)
+        if frontend is not None:
+            frontend.close()
         if getattr(self, "_closed", False):
             return
         self._closed = True

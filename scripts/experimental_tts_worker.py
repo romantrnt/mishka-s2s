@@ -18,7 +18,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.foundation.conditioning_recipe import (
-    identity_fields, is_ultra_short_text as _is_ultra_short_text,
+    identity_fields, use_short_reference,
     request_recipe_identity, separated_prompt_text, validate_recipe,
 )
 
@@ -30,7 +30,7 @@ ROUTES = {"qwen765"} | _VOX_ROUTES
 
 def _vox_prompt_kwargs(config, text=None):
     if config.get("prompt_wav") and config.get("prompt_text"):
-        if config.get("reference_audio") and _is_ultra_short_text(text):
+        if config.get("reference_audio") and use_short_reference(config, text):
             return {"reference_wav_path": config["reference_audio"]}
         kwargs = {
             "prompt_wav_path": config["prompt_wav"],
@@ -42,8 +42,8 @@ def _vox_prompt_kwargs(config, text=None):
     return {"reference_wav_path": config["reference_audio"]}
 
 
-def _select_prompt_cache(model, text):
-    if _is_ultra_short_text(text):
+def _select_prompt_cache(config, model, text):
+    if use_short_reference(config, text):
         short_cache = getattr(model, "_mishka_short_prompt_cache", None)
         if short_cache is not None:
             return short_cache
@@ -233,9 +233,8 @@ def synthesize(config, model, np, torch, text):
                 raise ValueError("Qwen output contract")
             audio = np.asarray(wavs[0], dtype=np.float32)
         else:
-            # The exact trained-model API/settings used by the preserved
-            # post-training comparison; no continuation prompt/normalizer.
-            prompt_cache = _select_prompt_cache(model, text)
+            # Keep the trained-model settings and verified conditioning recipe.
+            prompt_cache = _select_prompt_cache(config, model, text)
             with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
                 cached_fn = getattr(model.tts_model, "generate_with_prompt_cache", None)
                 if prompt_cache is not None and callable(cached_fn):
@@ -280,7 +279,7 @@ def synthesize_stream(config, model, np, torch, text, is_cancelled=None):
     total = 0
     nonzero = False
     cancelled = False
-    prompt_cache = _select_prompt_cache(model, text)
+    prompt_cache = _select_prompt_cache(config, model, text)
     with torch.inference_mode(), torch.autocast(device_type="cuda", dtype=torch.bfloat16):
         cached_fn = getattr(model.tts_model, "generate_with_prompt_cache_streaming", None)
         if prompt_cache is not None and callable(cached_fn):

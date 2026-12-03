@@ -1,5 +1,6 @@
 """Conditioning identity and CPU contracts; no model, device or network work."""
 import importlib.util
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -7,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.foundation import experimental_voice as voice
+from app.foundation.conditioning_recipe import VOICE_IDENTITY_FIELDS, recipe_sha256
 from test_experimental_voice import configured
 
 
@@ -27,6 +29,22 @@ def load_worker():
     return module
 
 
+def previous_continuation_recipe(config, monkeypatch):
+    from app.foundation import conditioning_recipe
+    dumps = json.dumps
+    payloads = []
+
+    def capture(payload, **kwargs):
+        payloads.append(dict(payload))
+        return dumps(payload, **kwargs)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(conditioning_recipe.json, 'dumps', capture)
+        recipe_sha256(config)
+    payload = dict(payloads[0], short_text_policy='alnum_lt8_reference_only_v1')
+    return hashlib.sha256(dumps(payload, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
+
+
 def test_legacy_recipe_identifies_prompt_and_is_not_just_model_reference(configured):
     _, manifest, _ = configured('shtorm_ru')
     manifest_prompt(manifest)
@@ -37,14 +55,26 @@ def test_legacy_recipe_identifies_prompt_and_is_not_just_model_reference(configu
     assert before['recipe_sha256'] != after['recipe_sha256']
 
 
-def test_explicit_continuation_drops_reference_only_for_long_text():
+@pytest.mark.parametrize('text', ['Прив+ет!', 'четыре', '12345678', 'Полная связная фраза'])
+def test_explicit_continuation_uses_paired_prompt_for_every_text_length(text):
     worker = load_worker()
     config = dict(route='shtorm_ru', conditioning_mode='continuation_only',
                   reference_audio='/private/reference.wav', prompt_wav='/private/prompt.wav',
                   prompt_text='Публичная фраза')
-    assert worker._vox_prompt_kwargs(config, 'Полная связная фраза') == {
+    assert worker._vox_prompt_kwargs(config, text) == {
         'prompt_wav_path': '/private/prompt.wav', 'prompt_text': 'Публичная фраза. '}
-    assert worker._vox_prompt_kwargs(config, 'четыре') == {'reference_wav_path': '/private/reference.wav'}
+
+
+@pytest.mark.parametrize('mode,old_hash', [
+    ('reference_only', '074d43db463e307da7044e08e6d37d58b5c6341e56dc9ff136983ba9d30f01a6'),
+    ('combined', '9ba00c01bfa485ff1dc5a46154531cef1e7c6ee6ea836b1deb3e974637fdaed3'),
+    ('continuation_only', 'd5f29f3d49987f5907e904a2e2ee3caef2444bdda7bf57b91bab5c1230850183'),
+])
+def test_short_policy_invalidates_only_continuation_recipe_identity(mode, old_hash):
+    config = {name: f'fixed-{name}' for name in VOICE_IDENTITY_FIELDS}
+    config.update(sample_rate=48000, route='shtorm_ru', conditioning_mode=mode,
+                  prompt_wav_sha256='p' * 64, prompt_text_sha256='t' * 64)
+    assert (recipe_sha256(config) == old_hash) is (mode != 'continuation_only')
 
 
 @pytest.mark.parametrize('mode', ['combined', 'reference_only', '', 'invalid', None, 1])
@@ -97,7 +127,7 @@ def test_worker_rechecks_recipe_and_its_verified_prompt_inventory(configured):
 @pytest.mark.parametrize('target,short', [('1234567', True), ('12345678', False),
                                          ('чет+ыре!', True), ('од+ин раз', True),
                                          ('нажм+и од+ин раз', False)])
-def test_legacy_and_continuation_preserve_short_boundary(target, short):
+def test_legacy_keeps_short_boundary_but_continuation_uses_every_length(target, short):
     worker = load_worker()
     legacy = dict(route='shtorm_ru', reference_audio='/r.wav', prompt_wav='/p.wav',
                   prompt_text='Публичная фраза  ')
@@ -106,9 +136,8 @@ def test_legacy_and_continuation_preserve_short_boundary(target, short):
         expected.update(prompt_wav_path='/p.wav', prompt_text='Публичная фраза. ')
     assert worker._vox_prompt_kwargs(legacy, target) == expected
     explicit = dict(legacy, conditioning_mode='continuation_only')
-    if not short:
-        expected.pop('reference_wav_path')
-    assert worker._vox_prompt_kwargs(explicit, target) == expected
+    assert worker._vox_prompt_kwargs(explicit, target) == {
+        'prompt_wav_path': '/p.wav', 'prompt_text': 'Публичная фраза. '}
 
 
 def test_ready_and_request_metadata_are_path_free_and_recipe_specific(configured):
@@ -135,15 +164,26 @@ def test_ready_and_request_metadata_are_path_free_and_recipe_specific(configured
 
 
 @pytest.mark.parametrize('phase', ['ready', 'audio', 'stream', 'effective'])
-def test_forged_recipe_ipc_fails_closed(configured, phase):
+@pytest.mark.parametrize('identity', ['forged', 'previous_short_policy'])
+def test_forged_or_previous_recipe_ipc_fails_closed(configured, monkeypatch, phase, identity):
     import asyncio
     async def scenario():
-        provider, _, worker_path = configured('shtorm_ru')
+        provider, manifest, worker_path = configured('shtorm_ru')
+        wrong = 'bad'
+        if identity == 'previous_short_policy':
+            await provider.close()
+            manifest_prompt(manifest, mode='continuation_only')
+            provider = voice.create_experimental_tts_provider('shtorm_ru', manifest)
+            previous = previous_continuation_recipe(provider._config, monkeypatch)
+            assert previous != provider._config['recipe_sha256']
+            with pytest.raises(ValueError):
+                load_worker().validate_recipe(dict(provider._config, recipe_sha256=previous))
+            wrong = 'reference_only' if phase == 'effective' else previous
         source = worker_path.read_text()
         op = {'ready': 'ready', 'audio': 'audio', 'stream': 'audio_chunk', 'effective': 'audio_chunk'}[phase]
         key = 'effective_conditioning_mode' if phase == 'effective' else 'recipe_sha256'
         source = source.replace('    sys.stdout.buffer.write(json.dumps(value)',
-            f'    if value.get("op") == "{op}": value["{key}"] = "bad"\n    sys.stdout.buffer.write(json.dumps(value)')
+            f'    if value.get("op") == "{op}": value["{key}"] = "{wrong}"\n    sys.stdout.buffer.write(json.dumps(value)')
         assert source != worker_path.read_text()
         compile(source, str(worker_path), 'exec')
         worker_path.write_text(source)
@@ -152,10 +192,10 @@ def test_forged_recipe_ipc_fails_closed(configured, phase):
                 if phase == 'ready':
                     await provider.start()
                 elif phase in {'stream', 'effective'}:
-                    async for _ in provider.synthesize_audio_stream('Связная фраза', 1, lambda: False, first_chunk=True):
+                    async for _ in provider.synthesize_audio_stream('Прив+ет!', 1, lambda: False, first_chunk=True):
                         pass
                 else:
-                    await provider.synthesize('Связная фраза', 1, lambda: False)
+                    await provider.synthesize('Прив+ет!', 1, lambda: False)
             expected = ('worker identity mismatch' if phase == 'ready' else
                         'stream identity mismatch' if phase in {'stream', 'effective'} else
                         'worker conditioning recipe mismatch')
@@ -187,11 +227,11 @@ def test_uncalibrated_candidate_cannot_fall_back_to_rms_normalization(monkeypatc
 async def test_cached_public_pcm_invalidates_when_only_recipe_changes():
     from test_public_menu_audio import setup, render
     h, provider, cache, page = setup()
-    state = {'model_sha256': provider.model_sha256, 'conditioning_mode': 'combined', 'recipe_sha256': 'a' * 64}
+    state = {'model_sha256': provider.model_sha256, 'conditioning_mode': 'continuation_only', 'recipe_sha256': 'a' * 64}
     provider.configuration_readiness = lambda: dict(state)
     try:
         await render(h, page)
-        state.update(conditioning_mode='continuation_only', recipe_sha256='b' * 64)
+        state.update(recipe_sha256='b' * 64)
         await render(h, page)
         assert provider.tts_calls == 2
         assert cache.hits == 0
@@ -201,7 +241,7 @@ async def test_cached_public_pcm_invalidates_when_only_recipe_changes():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('native', [False, True])
-@pytest.mark.parametrize('text,effective', [('Привет', 'reference_only'), ('Проверочная фраза', 'continuation_only')])
+@pytest.mark.parametrize('text,effective', [('Привет', 'continuation_only'), ('Проверочная фраза', 'continuation_only')])
 async def test_request_receipt_shows_actual_short_or_continuation_conditioning(configured, native, text, effective):
     _, manifest, _ = configured('shtorm_ru')
     manifest_prompt(manifest, mode='continuation_only')

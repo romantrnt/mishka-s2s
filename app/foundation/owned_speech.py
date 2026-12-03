@@ -5,8 +5,8 @@ from dataclasses import replace
 from .domain import PlaybackHandle
 from .private_welcome import valid_pcm
 from .scene_menus import MENU_PCM_MODES, SECTION_PCM_MODES, CATALOGUE_CLARIFY, CATALOGUE_CLARIFY_TEXT
-from .clinic_content import (ASK_INTRO, CLINIC_INTRO, CONCERN_GUIDE, DEFAULT_DIALOGUE_INTRO,
-                             STORY_PAUSE_GUIDE, TELL_INTRO)
+from .clinic_content import (ASK_INTRO, CONCERN_GUIDE, DEFAULT_DIALOGUE_INTRO,
+                             STORY_PAUSE_GUIDE, TELL_INTRO, clinic_intro)
 
 TYPED_AUDIO_IDS = frozenset({'TYPED_MENU','TYPED_SCHEDULE','TYPED_DATE','TYPED_WEATHER','TYPED_WHAT_NEXT','TYPED_WHERE_NOW', 'TYPED_CARD_DOCTORS',
     'DIALOGUE_INTRO', 'DIALOGUE_OFFER', 'DIALOGUE_RETURN', 'DIALOGUE_FINISH', 'DIALOGUE_RECOVERY', 'CONCERN_GUIDE', 'CLINIC_INTRO', 'PHRASE_062', 'NAME_BUTTON_HINT', 'NAME_CONFIRMATION', 'NAME_ANSWER', 'AGE_ACCEPTED', 'AGE_CLARIFY', 'STT_BUSY', 'ACTIVITY_UNAVAILABLE', 'INITIATIVE_OFFER', 'GAME_PRAISE', CATALOGUE_CLARIFY}) | frozenset(SECTION_PCM_MODES)
@@ -389,9 +389,9 @@ class OwnedSpeechMixin:
         literal_current = None
         if effect.get('content_id') in {'CLINIC_INTRO', 'PHRASE_062', 'CONCERN_GUIDE'}:
             content_id = effect['content_id']
-            expected = {'CLINIC_INTRO': CLINIC_INTRO, 'PHRASE_062': STORY_PAUSE_GUIDE,
-                        'CONCERN_GUIDE': CONCERN_GUIDE}[content_id]
             state = self.canonical_runtime.sessions.get(session_id)
+            expected = {'CLINIC_INTRO': clinic_intro(state.accessibility_policy.get('content_constraints', ()) if state else ()),
+                        'PHRASE_062': STORY_PAUSE_GUIDE, 'CONCERN_GUIDE': CONCERN_GUIDE}[content_id]
             owner_current = current
             def literal_current():
                 return bool(owner_current() and self.canonical_runtime.sessions.get(session_id) is state
@@ -399,6 +399,8 @@ class OwnedSpeechMixin:
                     and state.safety_severity == ('concern' if content_id == 'CONCERN_GUIDE' else 'none')
                     and state.active_audio_id == content_id and state.playback_lease
                     and effect.get('playback_lease') == state.playback_lease
+                    and (content_id != 'CLINIC_INTRO' or text == engine.normalizer.normalize(
+                        clinic_intro(state.accessibility_policy.get('content_constraints', ()))))
                     and (state.mode == 'support_intake' if content_id == 'CONCERN_GUIDE' else
                          state.mode == 'bear_dialogue' if content_id == 'CLINIC_INTRO' else
                          state.mode == 'story_pause_announcement' or

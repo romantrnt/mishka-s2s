@@ -447,7 +447,11 @@ def build_menu_page(scene: str, band: str, page: int = 0, *,
     if not items:
         parts.append("Сейчас здесь нет доступных вариантов.")
     if scene == "game_menu":
-        parts.append("Можно сказать: не хочу играть.")
+        parts.append("Скажи своими словами, во что хочешь играть, или откажись.")
+    elif scene == "fixed_story_menu":
+        parts.append("Назови сказку своими словами.")
+    elif scene == "personal_story_theme":
+        parts.append("Скажи своими словами, про что придумать сказку.")
     if count > 1:
         parts.append("Шесть — следующие варианты.")
     parts.append(MENU_BACK_GUIDE)

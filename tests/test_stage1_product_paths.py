@@ -79,13 +79,14 @@ class Semantic:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('question,text', [('pain_or_discomfort', 'Нет, ничего не болит'), ('fear', 'Нет, мне не страшно!')])
-async def test_scoped_reassurance_exempts_only_deterministic_concern_before_semantic_merge(question, text):
+async def test_reassurance_is_not_a_disclosure_and_still_requires_semantic_merge(question, text):
     semantic = Semantic()
     gate = InputSafetyGate(Settings(profile='mock'), semantic=semantic)
     result = await gate.classify(text, wellbeing_question=question)
     assert result.severity == 'none' and result.verified
     assert semantic.seen == [text]  # No rewritten shortcut is classified.
-    assert (await gate.classify(text)).severity == 'concern'
+    assert (await gate.classify(text)).severity == 'none'
+    assert not wellbeing_reassurance(text, None)  # No unrelated question is answered.
     for severity in ('concern', 'urgent'):
         semantic.severity = severity
         result = await gate.classify(text, wellbeing_question=question)

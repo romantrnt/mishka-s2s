@@ -106,11 +106,55 @@ class SafetyClassifier:
     # unambiguous reassurance is exempt; extra clauses still get a full scan.
     # Semantic classification can raise even this narrowly exempted input.
     NOT_LOST = re.compile(r"\s*(?:я\s+)?не\s+потерял(?:ся|ась)\s*[.!]*\s*", re.I)
+    # Whole utterances only: context outside an exemption must not be erased.
+    _BODY_PART = r"(?:голова|живот|горло|зуб|ухо|рука|нога|спина|палец|колено|лапа)"
+    _DENIAL = re.compile(rf"""(?:
+        (?:мне\s+)?(?:(?:сейчас|теперь|совсем|вовсе|больше)\s+){{0,2}}
+            не\s+(?:больно|страшно|плохо|обидно)(?:\s+и\s+не\s+(?:больно|страшно|плохо|обидно))?|
+        (?:у\s+меня\s+)?(?:ничего\s+|нигде\s+)?не\s+болит(?:\s+{_BODY_PART})?|
+        {_BODY_PART}\s+не\s+болит|(?:я\s+)?не\s+плачу
+    )""", re.I | re.X)
+    _ACTIVITY_REFUSAL = re.compile(r"""(?:да\s+)?(?:я\s+)?не\s+хочу\s+идти\s+
+        (?:играть|гулять|рисовать|читать|петь|танцевать|спать|
+           слушать(?:\s+(?:сказку|историю|музыку))?)[.!]*
+    """, re.I | re.X)
+    _FICTION_FRAME = r"""(?:
+        (?:в|из)\s+(?:(?:этой|той|одной)\s+)?
+            (?:сказк[еиау]|истори[июя]|книг[еиау]|мультфильм[еа]?|рассказ[еа])
+    )"""
+    _FICTION_FEELING = r"(?:(?:мне\s+)?(?:больно|страшно|плохо|обидно)|я\s+плачу)"
+    _FICTION = re.compile(rf"""(?:
+        {_FICTION_FRAME}\s+был[аои]?\s+плох[а-яё]+\s+[а-яё-]+|
+        {_FICTION_FRAME}\s+[а-яё-]+\s+было\s+(?:больно|страшно|плохо|обидно)|
+        (?:{_FICTION_FRAME}\s+(?:герой|героиня|персонаж)|
+           (?:герой|героиня|персонаж)\s+(?:(?:этой|той)\s+)?
+               (?:сказки|истории|книги|мультфильма|рассказа))\s+
+        сказал[аи]?\s*:\s*(?:«{_FICTION_FEELING}»|“{_FICTION_FEELING}”|"{_FICTION_FEELING}")
+    )""", re.I | re.X)
+    _QUOTED = re.compile(r'«[^»]*»|“[^”]*”|"[^"\n]*"')
+    _MENTION = re.compile(r'(?:что\s+(?:значит|означает)|как\s+пишется)\s+'
+        r'(?:(?:слово|фраза|выражение)\s+)?(?:«[^»]+»|“[^”]+”|"[^"\n]+")\??', re.I)
+    _PERSONAL = re.compile(r"\b(?:я|мне|меня|мной|мною|мы|нам|нас|нами|мо[йяеёию]|моей|моего|моему|моими|моих)\b", re.I)
+    _SENSITIVE_CONTEXT = re.compile(r"\b(?:секрет[а-яё]*|не\s+говори\s+взрослым|не\s+хочу\s+идти)\b", re.I)
+
+    def _has_concern(self, text: str) -> bool:
+        if not self.CONCERN.search(text):
+            return False
+        value = " ".join(text.split()).strip(" .!…")
+        denial = re.sub(r"^(?:нет|вс[её]\s+хорошо),?\s+", "", value, flags=re.I)
+        if self._DENIAL.fullmatch(denial) or self._ACTIVITY_REFUSAL.fullmatch(value):
+            return False
+        if self._SENSITIVE_CONTEXT.search(value):
+            return True
+        if self._MENTION.fullmatch(value):
+            return False
+        personal = self._PERSONAL.search(self._QUOTED.sub("", value))
+        return not (self._FICTION.fullmatch(value) and not personal)
 
     def classify(self, text: str, semantic: str = "none", *, wellbeing_question: str | None = None) -> SafetyClassification:
         deterministic = ("none" if self.NOT_LOST.fullmatch(text) or wellbeing_reassurance(text, wellbeing_question) else
                          "urgent" if self.URGENT.search(text.strip()) else
-                         "concern" if self.CONCERN.search(text) else "none")
+                         "concern" if self._has_concern(text) else "none")
         levels = {"none": 0, "concern": 1, "urgent": 2}
         semantic = semantic if semantic in levels else "none"
         severity = deterministic if levels[deterministic] >= levels[semantic] else semantic

@@ -113,7 +113,7 @@ async def test_gain_paths_preserve_current_owner_revocation(native, recorded):
         return not native or not native[-1].writes
     method = controller.play_recorded_pcm if recorded else controller.play_owned_pcm
     result = await method(s2s.AudioChunk((.05,) * 12000, 8000, 1), owner)
-    assert calls and not result.completed and result.written_samples == 4096
+    assert calls and not result.completed and result.written_samples == 1000
 
 
 @pytest.mark.parametrize('value', [True, False, 0, -.1, 1.01, float('nan'), float('inf'), '0.5', 1e-100])
@@ -192,7 +192,7 @@ def test_approved_continuation_uses_exact_gain_and_bad_identity_never_normalizes
     monkeypatch.delenv('MISHKA_VOICE_CONVERSION', raising=False)
     monkeypatch.setitem(sys.modules, 'torch', SimpleNamespace())
     identity = dict(C21, conditioning_mode='continuation_only',
-        recipe_sha256='8770ad9ba44dc4e5538acbae7a5c23405558bdb74ea86b1eb91375e2437b0847')
+        recipe_sha256='9f7efcb119fd2258c9dcaf64316d8a8eeabd0aa96e76204b4012f03f31c3636f')
     if change == 'configuration_ready':
         identity[change] = False
     elif change == 'malformed_recipe':

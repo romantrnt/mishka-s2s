@@ -16,11 +16,16 @@ def is_ultra_short_text(text) -> bool:
     return bool(text) and sum(ch.isalnum() for ch in str(text)) < 8
 
 
+def use_short_reference(config: dict, text) -> bool:
+    return is_ultra_short_text(text) and not (
+        config.get('route') == 'shtorm_ru' and config.get('conditioning_mode') == 'continuation_only')
+
+
 def request_recipe_identity(config: dict, text: str) -> dict:
     if config['route'] != 'shtorm_ru':
         return {}
     return {**{key: config[key] for key in RECIPE_IDENTITY_FIELDS},
-            'effective_conditioning_mode': ('reference_only' if is_ultra_short_text(text)
+            'effective_conditioning_mode': ('reference_only' if use_short_reference(config, text)
                                             else config['conditioning_mode'])}
 
 
@@ -43,7 +48,8 @@ def recipe_sha256(config: dict) -> str:
         prompt_wav_sha256=config.get('prompt_wav_sha256'),
         prompt_text_sha256=config.get('prompt_text_sha256'),
         separator_policy='terminal_punctuation_then_space_v1',
-        short_text_policy='alnum_lt8_reference_only_v1',
+        short_text_policy=('continuation_for_all_lengths_v2' if config['conditioning_mode'] == 'continuation_only'
+                           else 'alnum_lt8_reference_only_v1'),
         generation=dict(seed=42, cfg_value=2.0, inference_timesteps=10, max_len=300,
                         streaming_prefix_len=4, normalize=False, retry_badcase=False,
                         denoising=False),

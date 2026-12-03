@@ -1700,7 +1700,7 @@ class CanonicalRuntime(SceneMenuMixin):
             self._dialogue_prompt("DIALOGUE_INTRO", f"Давай поговорим. Чтобы вернуться {back}, нажми стрелочку.")]
 
     def _start_support_conversation(self, state, choice, *, current_question=None):
-        from .clinic_content import ASK_INTRO, CLINIC_INTRO, TELL_INTRO
+        from .clinic_content import ASK_INTRO, TELL_INTRO, clinic_intro
         state.mode = 'bear_dialogue'
         state.activity_return_mode = None
         state.pending_initiative = None
@@ -1719,7 +1719,8 @@ class CanonicalRuntime(SceneMenuMixin):
                 {'type':'bounded_dialogue_turn','intent':'free_speech'})
         else:
             effects.append(self._dialogue_prompt('CLINIC_INTRO' if choice == 'clinic' else 'DIALOGUE_INTRO',
-                {'clinic':CLINIC_INTRO,'tell':TELL_INTRO,'ask':ASK_INTRO}[choice]))
+                {'clinic':clinic_intro(state.accessibility_policy.get('content_constraints', ())),
+                 'tell':TELL_INTRO,'ask':ASK_INTRO}[choice]))
         return self._decision(state, effects, 'support_conversation_started', clear_audio=True)
 
     def _activity_back(self, state, reason):
@@ -2823,6 +2824,10 @@ class CanonicalRuntime(SceneMenuMixin):
                 return self._decision(state, [], "profile_active_session_ignored")
             if not profile or float(event.payload.get("expires_monotonic") or 0) <= monotonic_now:
                 return self._decision(state, [], "profile_expired")
+            from .clinic_content import clinic_intro
+            previous_clinic_intro = (clinic_intro(state.accessibility_policy.get('content_constraints', ()))
+                if adopting and state.mode == 'bear_dialogue' and state.audio_open
+                and state.active_audio_id == 'CLINIC_INTRO' else None)
             if adopting and state.profile_ref:
                 checkpoint = state.dialogue_memory.story_checkpoint
                 self._clear_identity_only(state)
@@ -2863,6 +2868,12 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.dialogue_memory.bounded_turns[:] = [item for item in state.dialogue_memory.bounded_turns
                     if not isinstance(item, dict) or item.get('kind') not in {'name', 'age_selection'}]
                 state.state_version += 1
+                if previous_clinic_intro is not None and previous_clinic_intro != clinic_intro(
+                        state.accessibility_policy.get('content_constraints', ())):
+                    return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_open'},
+                        self._dialogue_prompt('CLINIC_INTRO', clinic_intro(
+                            state.accessibility_policy.get('content_constraints', ())))],
+                        'profile_adopted', clear_audio=True)
                 if stricter_story:
                     state.mode, state.substate = 'root_menu', None
                     state.active_story_id = state.pending_mode = state.pending_story_theme = None

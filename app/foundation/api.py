@@ -144,7 +144,7 @@ def _build_s2s(settings: Settings, root: Path, playback_override: PlaybackContro
         identity = tts.configuration_readiness()
         recipes = {
             "combined": "547b2ca1f4ad57c7407448918a4270fa9fbd99bed7e2dfbd9a4223761366a5f9",
-            "continuation_only": "8770ad9ba44dc4e5538acbae7a5c23405558bdb74ea86b1eb91375e2437b0847",
+            "continuation_only": "9f7efcb119fd2258c9dcaf64316d8a8eeabd0aa96e76204b4012f03f31c3636f",
         }
         c21 = {
             "model_sha256": "5c61cb1e9090a852c0f282a6bdd1be31f0c79ad94849f6376f8e6ea312f8d3b1",

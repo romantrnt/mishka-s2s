@@ -3299,7 +3299,12 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     self._schedule_game_prompt_prewarm(event.session_id, state_owner)
             elif kind == "dialogue_prompt":
                 def prompt_current():
-                    return bool(still_current() and state_owner.audio_open
+                    clinic_current = True
+                    if effect.get('content_id') == 'CLINIC_INTRO':
+                        from .clinic_content import clinic_intro
+                        clinic_current = effect.get('text') == clinic_intro(
+                            state_owner.accessibility_policy.get('content_constraints', ()))
+                    return bool(clinic_current and still_current() and state_owner.audio_open
                         and state_owner.active_audio_id == effect.get("content_id")
                         and state_owner.playback_lease == effect.get("playback_lease"))
                 streamed = None

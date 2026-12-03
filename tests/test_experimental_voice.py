@@ -22,7 +22,8 @@ fields = ("model_sha256", "model_inventory_sha256", "adapter_sha256", "reference
 if config["route"] == "shtorm_ru": fields += ("conditioning_mode", "recipe_sha256")
 def header(value):
     if config["route"] == "shtorm_ru" and value.get("op") != "ready":
-        value["effective_conditioning_mode"] = ("reference_only" if sum(ch.isalnum() for ch in text) < 8
+        value["effective_conditioning_mode"] = ("reference_only" if config["conditioning_mode"] != "continuation_only"
+                                                  and sum(ch.isalnum() for ch in text) < 8
                                                   else config["conditioning_mode"])
     sys.stdout.buffer.write(json.dumps(value).encode() + b"\n")
     sys.stdout.buffer.flush()

@@ -2411,6 +2411,7 @@ class SoundDevicePlaybackController:
         self.last_playback_completed = True
         self.last_stream_stats = None
         self._stream_stats_sequence = 0
+        self.native_echo = None
         self.configure_generated_gain(generated_gain)
 
     def configure_generated_gain(self, value: float | None) -> None:
@@ -2490,6 +2491,24 @@ class SoundDevicePlaybackController:
             if self._io_future is future:
                 self._io_future = None
 
+    def _write_pcm(self, stream, values, rate):
+        # Reference the samples that reach the device, including gain and fades.
+        frontend = self.native_echo
+        if frontend is not None:
+            try:
+                frontend.render(values, rate, stream.time)
+            except Exception:
+                frontend.reset("output_status")
+        try:
+            underflowed = stream.write(values)
+        except BaseException:
+            if frontend is not None:
+                frontend.reset("output_status")
+            raise
+        if underflowed is True and frontend is not None:
+            frontend.reset("output_status")
+        return underflowed
+
     async def _close_stream(self, stream, *, drain: bool = False) -> None:
         async with self._close_lock:
             if self._stream is not stream:
@@ -2500,6 +2519,8 @@ class SoundDevicePlaybackController:
                         # A failed drain cannot certify that the final PCM was played.
                         await self._run_io(stream.stop)
                     else:
+                        if self.native_echo is not None:
+                            self.native_echo.reset("cancelled")
                         with contextlib.suppress(Exception):
                             await self._run_io(stream.abort)
                 finally:
@@ -2622,8 +2643,8 @@ class SoundDevicePlaybackController:
                     pad_count = int(round(audio.sample_rate * self.leading_silence_ms / 1000.0))
                     if pad_count > 0:
                         pad = np.zeros((pad_count, 1), dtype=np.float32)
-                        await self._run_io(lambda pad=pad: current() and (stream.write(pad) or True))
-                block = max(4096, int(audio.sample_rate) // 8)
+                        await self._run_io(lambda pad=pad: current() and (self._write_pcm(stream, pad, audio.sample_rate) or True))
+                block = max(64, int(audio.sample_rate) // 8)
                 for offset_in_audio in range(0, len(samples), block):
                     if not current():
                         return outcome()
@@ -2631,7 +2652,7 @@ class SoundDevicePlaybackController:
                     def guarded_write(chunk=chunk):
                         if not current():
                             return False
-                        stream.write(chunk)
+                        self._write_pcm(stream, chunk, audio.sample_rate)
                         return True
                     if not await self._run_io(guarded_write):
                         return outcome()
@@ -2642,7 +2663,7 @@ class SoundDevicePlaybackController:
                     tail_count = int(round(audio.sample_rate * self.trailing_silence_ms / 1000.0))
                     if tail_count > 0:
                         tail_pad = np.zeros((tail_count, 1), dtype=np.float32)
-                        if not await self._run_io(lambda tail_pad=tail_pad: current() and (stream.write(tail_pad) or True)):
+                        if not await self._run_io(lambda tail_pad=tail_pad: current() and (self._write_pcm(stream, tail_pad, audio.sample_rate) or True)):
                             completed = False
                 self.last_playback_completed = completed
                 return outcome(completed)
@@ -2682,7 +2703,7 @@ class SoundDevicePlaybackController:
             stream_started = False
             stream_started_at = None
             def write(values):
-                underflowed = stream.write(values)
+                underflowed = self._write_pcm(stream, values, sample_rate)
                 stats["device_written_samples"] += len(values)
                 stats["underflow_writes"] += int(underflowed is True)
             try:
@@ -2757,7 +2778,7 @@ class SoundDevicePlaybackController:
                             samples[:fade_len, 0] *= np.linspace(0.0, 1.0, fade_len, dtype=np.float32)
                     if len(samples):
                         last_sample = float(samples[-1, 0])
-                    block = max(4096, int(sample_rate) // 8)
+                    block = max(64, int(sample_rate) // 8)
                     for offset_in_audio in range(0, len(samples), block):
                         if not current(first_token):
                             return PCMPlaybackResult(0, written, False, stream_started)
@@ -2844,6 +2865,7 @@ class SoundDeviceCaptureController:
         self._loop = None
         self._on_frame = None
         self._frame_context = None
+        self.native_echo = None
         self._frames = 0
         self._last_status = None
         self._last_error = None
@@ -2914,11 +2936,15 @@ class SoundDeviceCaptureController:
         if loop is None or on_frame is None or loop.is_closed():
             return
         try:
-            context = frame_context() if frame_context is not None else None
             values = np.asarray(indata, dtype=np.float32)
             values = values.mean(axis=1, dtype=np.float32) if values.ndim == 2 and values.shape[1] > 1 else values.reshape(-1)
             # PortAudio owns indata and may reuse it immediately on return.
             values = np.array(values, dtype=np.float32, copy=True)
+            if self.native_echo is not None:
+                values = self.native_echo.capture(values,
+                    getattr(_time_info, "inputBufferAdcTime", None),
+                    getattr(_time_info, "currentTime", None), status)
+            context = frame_context() if frame_context is not None else None
             if self.gain != 1.0:
                 values = np.clip(values * self.gain, -1.0, 1.0)
             if frame_context is None:
@@ -2927,9 +2953,13 @@ class SoundDeviceCaptureController:
                 loop.call_soon_threadsafe(on_frame, values, context)
             self._frames += 1
         except Exception as exc:
+            if self.native_echo is not None:
+                self.native_echo.reset("device_changed")
             self._last_error = {"exception_type": type(exc).__name__, "detail": str(exc)[:180]}
 
     def stop(self) -> None:
+        if self.native_echo is not None:
+            self.native_echo.reset("device_changed")
         stream, self._stream = self._stream, None
         self._on_frame = None
         self._frame_context = None
@@ -2946,6 +2976,8 @@ class SoundDeviceCaptureController:
                   "sample_rate": self.sample_rate, "channels": self.channels,
                   "blocksize": self.blocksize, "frames": self._frames,
                   "last_status": self._last_status, "last_error": self._last_error}
+        if self.native_echo is not None:
+            result["echo_frontend"] = self.native_echo.diagnostics()
         if not self.is_ready():
             result.update({key: value for key, value in self.readiness().items() if key not in result})
         return result
