@@ -2476,6 +2476,36 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 "outputs": [{"type": "transition_rejected", "authorization": authorization}],
                 "canonical_state": rejected_state,
             }
+        name_capture_handoff = False
+        if (event.event_type == 'AudioCompleted' and previous_state is not None
+                and decision['reason'] in {'exhibition_name_capture_started', 'exhibition_name_hint_finished'}
+                and self._audio_callback_is_current(event)):
+            completed = self._active_audio[event.session_id]
+            next_state = self.canonical_runtime.sessions[event.session_id]
+            if (decision['reason'] == 'exhibition_name_capture_started'
+                    and previous_state.mode == 'exhibition_name_question'
+                    and previous_state.active_audio_id == completed['content_id'] == 'PHRASE_099'
+                    and previous_state.playback_lease == completed['playback_lease']
+                    and next_state.mode == 'exhibition_name_capture' and next_state.active_audio_id == 'NAME_BUTTON_HINT'
+                    and next_state.state_version == previous_state.state_version + 1):
+                next_state._name_question_completed = (previous_state.state_version, previous_state.playback_lease,
+                                                       next_state.state_version, next_state.playback_lease)
+                ingress = getattr(self.s2s_audio, 'ingress', {}).get(event.session_id)
+                capture_owner = getattr(ingress, '_canonical_private_owner', None)
+                name_capture_handoff = bool(capture_owner and capture_owner()
+                    and getattr(capture_owner, 'name_capture_current', lambda: False)())
+            elif (decision['reason'] == 'exhibition_name_hint_finished'
+                    and previous_state.mode == next_state.mode == 'exhibition_name_capture'
+                    and previous_state.active_audio_id == completed['content_id'] == 'NAME_BUTTON_HINT'
+                    and previous_state.playback_lease == completed['playback_lease']
+                    and next_state.state_version == previous_state.state_version + 1):
+                next_state._name_hint_completed = (previous_state.state_version, previous_state.playback_lease,
+                                                   next_state.state_version)
+                # Finalize this exact callback before any observer/provider await;
+                # capture must not see a completed canonical hint with a live APP lease.
+                self._cancel_audio_timeout(event.session_id)
+                completed['status'] = 'finished'
+                self._active_audio.pop(event.session_id, None)
         speech_interrupted = (event.event_type == "SpeechStarted" and decision["reason"] in
             {"speech_started_interrupted", "story_speech_started_paused"})
         if speech_interrupted:
@@ -3150,9 +3180,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     continue
                 if hasattr(self, "_cancel_game_prewarm"):
                     self._cancel_game_prewarm(event.session_id)
-                if speech_interrupted and self.s2s_audio is not None:
+                if (speech_interrupted or name_capture_handoff) and self.s2s_audio is not None:
                     effect["audio_cleanup"] = await self._cancel_audio_owner(
-                        self.s2s_audio, event.session_id, operation="speech_started",
+                        self.s2s_audio, event.session_id,
+                        operation="speech_started" if speech_interrupted else "name_capture_handoff",
                         ownership_guard=still_current, preserve_capture=True)
                 elif self.bounded_s2s is not None:
                     effect["audio_cleanup"] = await self._cancel_audio_owner(
@@ -3162,7 +3193,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     )
                 if not still_current():
                     return stale_result()
-                if not speech_interrupted and self.s2s_audio is not None and self.s2s_audio is not self.bounded_s2s:
+                if not (speech_interrupted or name_capture_handoff) and self.s2s_audio is not None and self.s2s_audio is not self.bounded_s2s:
                     effect["s2s_cleanup"] = await self._cancel_audio_owner(
                         self.s2s_audio, event.session_id, operation="audio_stop",
                         ownership_guard=still_current,
@@ -4860,7 +4891,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             and (not menu_repeat_phase or (self.canonical_runtime.sessions.get(session_id) is state
                 and state.state_version == version))
             and (onboarding_mode is None or (self.canonical_runtime.sessions.get(session_id) is state
-                and state.mode == onboarding_mode and state.state_version == version))
+                and state.mode == onboarding_mode and state.state_version == version)
+                or getattr(transport_guard, 'name_capture_current', lambda: False)())
             # A yes/no answer belongs to the particular wellbeing question,
             # including a repeated question with a fresh playback owner.
             and (not wellbeing_phase or (self.canonical_runtime.sessions.get(session_id) is state
@@ -4886,6 +4918,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             and self._profile_context_generations.get(session_id, 0) == profile_generation)
         phase_guard.admitted_mode = getattr(transport_guard, "admitted_mode", getattr(state, "mode", None))
         phase_guard.initiative_scope = initiative_scope
+        phase_guard.name_capture_current = getattr(transport_guard, 'name_capture_current', lambda: False)
         if wellbeing_phase and state.safety_severity == 'none':
             phase_guard.wellbeing_question = wellbeing_question
         if catalogue_scope is not None:

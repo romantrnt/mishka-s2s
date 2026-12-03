@@ -1038,7 +1038,9 @@ class HardwareIntegrationStand:
         if (state.mode in {"exhibition_name_capture", "exhibition_age_selection"}
                 and state.active_audio_id in {"NAME_BUTTON_HINT", "NAME_CONFIRMATION", "AGE_CLARIFY", "STT_BUSY", "PHRASE_074", "PHRASE_075"}
                 and state.playback_lease):
-            return False
+            return bool(state.mode == "exhibition_name_capture"
+                        and state.active_audio_id == "NAME_BUTTON_HINT"
+                        and self.hardware_mode == "physical" and self._native_duplex_ready())
         return True
 
     def _interaction_audio_accepting(self) -> bool:
@@ -1202,6 +1204,14 @@ class HardwareIntegrationStand:
         state = runtime.sessions.get(sid) if runtime is not None else None
         version = getattr(state, "state_version", None)
         lease = self.application._active_audio.get(sid)
+        name_mode = getattr(state, 'mode', None)
+        name_content = (getattr(state, 'active_audio_id', None)
+            if state is not None and self.hardware_mode == 'physical' and self._native_duplex_ready()
+            and ((name_mode == 'exhibition_name_question' and state.active_audio_id == 'PHRASE_099')
+                 or (name_mode == 'exhibition_name_capture' and state.active_audio_id == 'NAME_BUTTON_HINT'))
+            and state.playback_lease and not state.pending_name else None)
+        name_lease = getattr(state, 'playback_lease', None)
+        profile_generation = self.application._profile_context_generations.get(sid, 0)
         catalogue_scope = self.application._catalogue_voice_scope(sid)
         initiative_scope = owner_current.initiative_scope
         private_phase = (node in {"personal_welcome_listen","fixed_story_menu","game_menu","personal_story_theme","schedule_weather","support_menu",
@@ -1218,25 +1228,57 @@ class HardwareIntegrationStand:
                     if phase else None)
         story_owner = story_scope(state)
         frame_scope = (output_epoch, node, version, id(lease), game_scope, story_owner, catalogue_scope)
+        if name_content is not None:
+            name_scope = (version, name_lease)
+            handoff = getattr(state, '_name_question_completed', None)
+            if name_content == 'NAME_BUTTON_HINT' and handoff is not None and handoff[2:] == name_scope:
+                name_scope = handoff[:2]
+            frame_scope = ('name_capture', id(state), profile_generation, *name_scope)
         successors = getattr(self, "_capture_successors", None)
         if successors is None:
             self._capture_successors = successors = {}
 
+        def capture_current():
+            token = self._headless_capture_token()
+            return token[0] is capture_token[0] and token[1:] == capture_token[1:]
+        def name_capture_current():
+            current = runtime.sessions.get(sid) if runtime is not None else None
+            if (name_content is None or not accepting or not owner_current() or not capture_current()
+                    or current is not state or state.pending_name or state.safety_severity != 'none'
+                    or self.application._profile_context_generations.get(sid, 0) != profile_generation
+                    or not self._native_duplex_ready() or not self._headless_audio_accepting()):
+                return False
+            # Canonical leases survive synthesis registration. Only these accepted
+            # natural completions may carry the same answer into its listener.
+            if (state.state_version == version and state.mode == name_mode
+                    and state.active_audio_id == name_content and state.playback_lease == name_lease):
+                return True
+            hint_version, hint_lease = version, name_lease
+            if name_content == 'PHRASE_099':
+                handoff = getattr(state, '_name_question_completed', None)
+                if handoff is None or handoff[:2] != (version, name_lease):
+                    return False
+                hint_version, hint_lease = handoff[2:]
+            if state.mode != 'exhibition_name_capture':
+                return False
+            if state.state_version == hint_version:
+                return state.active_audio_id == 'NAME_BUTTON_HINT' and state.playback_lease == hint_lease
+            return (getattr(state, '_name_hint_completed', None) == (hint_version, hint_lease, hint_version + 1)
+                    and state.state_version == hint_version + 1 and state.substate == 'exhibition_name_hint_finished'
+                    and state.active_audio_id is None and state.playback_lease is None
+                    and self.application._active_audio.get(sid) is None)
         def ordinary_phase_current():
             current = runtime.sessions.get(sid) if runtime is not None else None
             return (accepting and owner_current() and self._headless_audio_accepting()
                     and (not turn_taking or getattr(self, "_headless_output_epoch", 0) == output_epoch)
                     and (catalogue_scope is None or self.application._catalogue_voice_scope(sid) == catalogue_scope)
                     and (story_owner is None or story_scope(current) == story_owner)
-                    and (not private_phase or catalogue_scope is not None or (
+                    and (not private_phase or catalogue_scope is not None or name_capture_current() or (name_content is None and
                         getattr(record, "current_node", None) == node
                         and getattr(current, "state_version", None) == version
                         and self.application._active_audio.get(sid) is lease))
                     and (not game_phase or (game_scope is not None
                         and self.application._game_voice_scope(sid) == game_scope)))
-        def capture_current():
-            token = self._headless_capture_token()
-            return token[0] is capture_token[0] and token[1:] == capture_token[1:]
         def phase_current():
             if not capture_current():
                 return False
@@ -1256,6 +1298,7 @@ class HardwareIntegrationStand:
         phase_current.initiative_scope = initiative_scope
         phase_current.capture_token = capture_token
         phase_current.capture_current = capture_current
+        phase_current.name_capture_current = name_capture_current
         if catalogue_scope is not None:
             import copy
             phase_current.catalogue_descriptor = copy.deepcopy(state.scene_menu_descriptor)
@@ -1270,7 +1313,7 @@ class HardwareIntegrationStand:
             return original() and (collection is not None or (admitted and epochs.get(sid, 0) == epoch))
         current.lifecycle_current = getattr(original, 'lifecycle_current', original)
         current.initiative_scope = getattr(original, 'initiative_scope', None)
-        for name in ('accept_interruption', 'release_interruption', 'catalogue_descriptor', 'capture_token', 'capture_current'):
+        for name in ('accept_interruption', 'release_interruption', 'catalogue_descriptor', 'capture_token', 'capture_current', 'name_capture_current'):
             if hasattr(original, name):
                 setattr(current, name, getattr(original, name))
         current.collection_epoch = epoch
