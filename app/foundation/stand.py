@@ -1768,6 +1768,9 @@ class HardwareIntegrationStand:
         if handle.response_id == "PERSONAL_STORY":
             owner = self.application._personal_stories.get(handle.session_id)
             return self.application._personal_story_scope(handle.session_id, owner, playback=True)
+        if handle.response_id == "PERSONAL_STORY_TOPIC":
+            return (state.mode == "personal_story_theme" and state.substate == "individual_story_topic"
+                    and state.safety_severity == "none")
         if handle.response_id == "NAME_CONFIRMATION":
             return (state.mode == "exhibition_name_capture" and bool(state.pending_name)
                     and not state.name_confirmation_ready and state.safety_severity == "none")
@@ -1828,7 +1831,9 @@ class HardwareIntegrationStand:
         if handle.response_id == "DIALOGUE_RETURN":
             return state.mode == "bear_dialogue"
         if handle.response_id == "DIALOGUE_FINISH":
-            return state.mode == "root_menu"
+            return (state.mode == "root_menu" or (state.mode == "personal_story_theme"
+                and state.scene_menu_phase == "ready" and state.substate != "individual_story_topic"
+                and state.safety_severity == "none"))
         if handle.response_id in {"GAME_PROMPT", "GAME_HINT"}:
             return state.mode == "game_active" and state.game_audio_stage == "prompt"
         from .scene_menus import MENU_PCM_MODES, SECTION_PCM_MODES, CATALOGUE_CLARIFY
