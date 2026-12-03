@@ -113,7 +113,7 @@ _PIPELINE_EVENTS = frozenset({
     "audio_cancelled", "audio_cleanup_failed", "audio_cleanup_timeout", "audio_dropped", "audio_ready", "audio_generation_failed", "barge_in", "chunk_closed",
     "first_audio_gate_entered", "first_audio_gate_released", "input_completed",
     "json_complete", "json_validated", "llm_clean_terminal",
-    "playback_cancelled", "playback_finished", "playback_started", "rvc_v2_fallback",
+    "playback_cancelled", "playback_finished", "playback_started", "rvc_v2_fallback", "public_weather_audio_stage",
     "speech_end", "spoken_semantic_finished", "spoken_semantic_started", "spoken_quality_repair",
     "token_received", "tts_started", "turn_started", "vad_failure",
     "validation_block", "validation_error", "validation_failure", "voice_conversion_bypassed",
@@ -4368,6 +4368,14 @@ class HardwareIntegrationStand:
                 for field in ("at", "timestamp", "token_index", "chunk_index"):
                     if _diagnostic_number(event.get(field)):
                         projected[field] = event[field]
+                if name == "public_weather_audio_stage":
+                    for field, allowed in (
+                        ("stage", {"data_start", "data_ready", "validation_start", "validation_ready",
+                                   "cache_hit", "voice_idle_wait", "voice_idle_ready", "first_pcm", "pcm_ready"}),
+                        ("origin", {"request", "warmup"}),
+                    ):
+                        if isinstance(event.get(field), str) and event[field] in allowed:
+                            projected[field] = event[field]
                 if name == "audio_generation_failed":
                     for field, allowed in (("stage", AUDIO_FAILURE_STAGES),
                                            ("exception_class", AUDIO_FAILURE_EXCEPTION_CLASSES),
