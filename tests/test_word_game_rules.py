@@ -76,7 +76,7 @@ def test_ordinary_nouns_outside_authored_bank_are_valid_at_every_age(band, form,
 @pytest.mark.parametrize('band', ['1-3', '3-5', '4-5', '5-7', '6-7'])
 def test_chain_words_can_cross_categories_under_the_same_letter_rule(band):
     state = rules.WordState()
-    for word in ('кот', 'рыба', 'апельсин', 'груша'):
+    for word in ('кот', 'рыба', 'самолёт', 'носок'):
         result = rules.play(word, state, band)
         assert result.accepted, (word, result.text)
         state = result.state
@@ -96,9 +96,9 @@ def test_pending_pcm_does_not_prove_a_word_was_heard():
     previous = rules.WordState(('кот', 'тигр'), 'р')
     proposal = rules.play('рыба', previous, '6-7')
     pending = replace(previous, pending=proposal.state)
-    assert proposal.accepted and proposal.state.required == 'а'
+    assert proposal.accepted and proposal.state.required == 'с'
     # The old emitted word was heard: continue on its last letter.
-    continuation = rules.play('апельсин', pending, '6-7')
+    continuation = rules.play('самолёт', pending, '6-7')
     assert continuation.accepted and 'рыба' in continuation.state.used
     # It was interrupted before the word: another legal R answer is still valid.
     correction = rules.play('робот', pending, '6-7')
@@ -202,7 +202,7 @@ async def test_announced_chain_governs_actual_asr_tractor_then_cheese(band):
             result = await h.app.receive_audio_async(h.state.session_id, SPEECH + SILENCE, h.seq)
         context = h.app.conversation_contexts[h.state.session_id]
         assert result['reason'] == 'word_game_turn_finished'
-        assert context._word_state.used == ('кот', 'трактор', 'рысь', 'сыр', 'рак')
+        assert context._word_state.used == ('кот', 'трактор', 'рысь', 'сыр', 'рис')
         assert context.turns == h.state.game_engine_state.round == 2
     finally:
         await h.close()
@@ -267,7 +267,7 @@ async def test_structured_provider_mode_still_validates_authored_word_before_pcm
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('word,old_accepted', [('апельсин',True), ('робот',False)])
+@pytest.mark.parametrize('word,old_accepted', [('самолёт',True), ('робот',False)])
 async def test_barge_in_can_continue_pending_word_or_correct_unheard_word(word, old_accepted):
     h, render = await start()
     sid = h.state.session_id
@@ -300,7 +300,7 @@ async def test_barge_in_can_continue_pending_word_or_correct_unheard_word(word, 
         assert ('рыба' in current._word_state.used) is old_accepted
         assert current._word_state.pending is None
         assert current.turns == h.state.game_engine_state.round == 1
-        assert word in current._word_state.used
+        assert rules.spelling(word) in current._word_state.used
     finally:
         block.set()
         if pending is not None:

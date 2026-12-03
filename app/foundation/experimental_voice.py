@@ -72,6 +72,25 @@ class ExperimentalVoiceUnavailable(RuntimeError):
         super().__init__(reason)
 
 
+async def _run_pcm_work(operation):
+    # A full native block can contain seconds of PCM. Cancellation must drain
+    # this bounded CPU task before exchange/recovery ownership is released.
+    task = asyncio.create_task(asyncio.to_thread(operation))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                break
+        if not task.cancelled():
+            task.exception()
+        raise
+
+
 def _sha(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -811,16 +830,19 @@ class ExperimentalTTSProvider:
                             or reply.get("format") != "f32le"):
                         raise ValueError("invalid worker audio")
                     raw = await self._process.stdout.readexactly(size * 4)
-                    pcm = array.array("f")
-                    pcm.frombytes(raw)
-                    if sys.byteorder != "little":
-                        pcm.byteswap()
-                    if any(not math.isfinite(v) for v in pcm) or not any(pcm):
-                        raise ValueError("invalid worker PCM")
+                    def decode_pcm():
+                        pcm = array.array("f")
+                        pcm.frombytes(raw)
+                        if sys.byteorder != "little":
+                            pcm.byteswap()
+                        if any(not math.isfinite(v) for v in pcm) or not any(pcm):
+                            raise ValueError("invalid worker PCM")
+                        return tuple(pcm)
+                    samples = await _run_pcm_work(decode_pcm)
                     elapsed = reply.get("inference_ms")
                     if type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed < 0:
                         raise ValueError("invalid worker timing")
-                    return tuple(pcm), float(elapsed)
+                    return samples, float(elapsed)
                 timeout = self._config["limits"]["inference_timeout_s"]
                 exchange_deadline = asyncio.get_running_loop().time() + timeout
                 exchange_task = asyncio.create_task(exchange())

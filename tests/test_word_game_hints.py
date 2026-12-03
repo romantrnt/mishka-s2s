@@ -39,14 +39,14 @@ def test_general_words_example_follows_the_announced_letter_at_every_age(band):
 def test_own_words_and_examples_cross_categories_without_changing_child_rule(band):
     state = opening_state()
     replies = []
-    for child in ('трактор', 'сыр', 'каша'):
+    for child in ('трактор', 'сыр', 'сахар'):
         example = example_for(state, band)
         turn = play(child, state, band)
         assert play(example, state, band).accepted
         assert turn.accepted and turn.state.used[-1].startswith(child[-1])
         replies.append(turn.state.used[-1])
         state = turn.state
-    assert replies == ['рысь', 'рак', 'акула']
+    assert replies == ['рысь', 'рис', 'робот']
 
 
 def test_repeated_wrong_word_gives_valid_required_letter_example_and_valid_move_resets():

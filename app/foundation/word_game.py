@@ -139,8 +139,13 @@ def play(text, state, band, *, final=False, return_to_dialogue=False, hint_level
         ending = "Спасибо, мы вернулись к разговору." if return_to_dialogue else "Спасибо за игру, теперь можно выбрать другое занятие."
         return WordTurn(ending, WordState(used, state.required), True)
     letter = next_letter(word)
-    answer = next((candidate for candidate in CHAIN_WORDS if spelling(candidate) not in used
-                   and spelling(candidate).startswith(letter)), None)
+    groups = (ANIMALS, FOOD, OBJECTS)
+    # Existing chain pairs rotate categories; rejected answers/hints cannot advance them.
+    offset = len(state.used) // 2 % len(groups)
+    groups = groups[offset:] + groups[:offset]
+    answer = next((candidate for group in groups for candidate in group
+                   if spelling(candidate) not in used and spelling(candidate).startswith(letter)
+                   and noun(candidate, band)[1] is None), None)
     if answer is None:
         # An authored vocabulary must not invent an answer to an uncovered letter.
         return WordTurn("Не нашёл подходящее слово, попробуй другое.", state, hint_level=hint_level)

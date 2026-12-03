@@ -1032,11 +1032,18 @@ def normalize_exhibition_name(value: str) -> str | None:
     # truncating punctuation, which would otherwise promote a leading word.
     if (any(mark in text for mark in ('"', "'", '«', '»', '“', '”', '‘', '’', '`'))
             or re.search(r"\b(?:сказал[аи]?|говорил[аи]?|говорит|говорят|прочитал[аи]?|"
-                         r"написал[аи]?|(?:его|е[её]|их)\s+зовут)\b", text, re.I)):
+                         r"написал[аи]?|спросил[аи]?|попросил[аи]?|(?:его|е[её]|их)\s+зовут)\b", text, re.I)):
         return None
     if exhibition_name_cue_only(text):
         return None
     candidate, cue, _ = _exhibition_name_body(text)
+    if cue in {"", "я", "это я"} and re.match(
+            r"^(?:как|почему|зачем|где|когда|кто|что|сколько|какой|какая|какие|если|"
+            r"скажи(?:те)?|расскажи(?:те)?|подскажи(?:те)?|объясни(?:те)?|повтори(?:те)?|"
+            r"позови(?:те)?|позвать|"
+            r"(?:(?:хочу|можно|могу)(?:\s+я)?\s+)?(?:узнать|спросить)|спрашиваю)\b",
+            candidate, re.I):
+        return None  # A question or metarequest cannot nominate its first word.
     if (re.search(r"\bили\b", candidate, re.I)
             or re.search(r"[,;.!?…—–]\s*(?:нет|точнее|вернее)\b", candidate, re.I)
             or re.search(r"\b(?:меня\s*зовут|мо[её]\s+имя|зови\s+меня)\b", candidate, re.I)

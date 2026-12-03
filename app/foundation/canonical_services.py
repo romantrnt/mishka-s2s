@@ -170,12 +170,48 @@ _CAREGIVER_REQUEST = re.compile(r"""
     (?:[,\s]+пожалуйста)?[.!?]*
 """, re.I | re.X)
 
+_ADULT_REQUEST = re.compile(r"\b(?:(?:позови(?:те)?|позвать)(?:\s*,?\s*пожалуйста,?)?\s+"
+    r"взросл(?:ого|ую|ых)|(?:мне\s+)?(?:(?:очень|сейчас|срочно)\s+){0,2}нужен\s+взрослый)\b", re.I)
+_ADULT_QUOTED = re.compile(r'''«[^»]*»|“[^”]*”|„[^“]*“|"[^"\n]*"|'[^'\n]*' ''', re.X)
+_ADULT_REPORTED = r"(?:сказал[аи]?|говорил[аи]?|говоришь|говорит|говорят|попросил[аи]?|просил[аи]?|спросил[аи]?|прочитал[аи]?|написал[аи]?)"
+_ADULT_NON_REQUEST = re.compile(rf"\b(?:{_ADULT_REPORTED}|скажи(?:те)?|говори(?:те)?|повтори(?:те)?|"
+    r"произнеси(?:те)?|напиши(?:те)?|фраз[а-яё]*|выражени[а-яё]*|значит|означает|пишется)\b|"
+    r"\b(?:в|из)\s+(?:сказк[а-яё]*|истори[а-яё]*|рассказ[а-яё]*|книг[а-яё]*|мультфильм[а-яё]*)\b", re.I)
+
+
+def _direct_adult_request(text: str) -> bool:
+    # Keep a separate current request after a quote; quoted instructions own no intent.
+    value = _ADULT_QUOTED.sub(lambda match: " " * len(match[0]), text)
+    if any(mark in value for mark in ('"', "'", '«', '»', '“', '”', '„', '‘', '’', '`')):
+        return False
+    for part in re.split(r"[.!?;…]+|,?\s+\b(?:а|но|зато)\b\s+", value, flags=re.I):
+        for request in _ADULT_REQUEST.finditer(part):
+            prefix, suffix = part[:request.start()], part[request.end():]
+            framed = _ADULT_NON_REQUEST.search(prefix)
+            prior_request = _ADULT_REQUEST.search(prefix)
+            current_after_mention = (
+                re.search(r",\s*(?:просто|теперь)\s*$", prefix, re.I)
+                and (prior_request or not re.search(rf"\b{_ADULT_REPORTED}\b", prefix, re.I))
+                or prior_request and prior_request[0].casefold().startswith('позвать')
+                and re.match(r"позови", request[0], re.I) and re.search(r",\s*$", prefix))
+            if ((framed and not current_after_mention) or re.match(
+                    rf"\s*[,—–-]?\s*(?:так\s+)?{_ADULT_REPORTED}\b", suffix, re.I)):
+                continue
+            head = re.split(r"[,:]|\bи\b", prefix, flags=re.I)[-1]
+            tail = re.split(r"[,:]|\bи\b", suffix, flags=re.I)[0]
+            if (not re.search(r"\b(?:не(?:\s+(?:надо|нужно|стоит|следует|хочу))?"
+                    r"(?:\s+(?:сейчас|пока|больше|вообще))*|как|почему|зачем|где|когда|если)\s*$", head, re.I)
+                    and not re.match(r"\s*(?:как|почему|зачем|где|когда|если)\b", head, re.I)
+                    and re.fullmatch(r"\s*(?:(?:сюда|ко\s+мне|пожалуйста|сейчас|сразу|скорее)\s*)*", tail, re.I)):
+                return True
+    return False
+
 
 def classify_intent(text: str, *, mode=None, descriptor=None) -> str:
     value = text.casefold().strip()
     if _CAREGIVER_REQUEST.fullmatch(value): return "help_request"
     # An explicit request for an adult outranks ordinary navigation/mood.
-    if re.search(r"(позвать\s+взросл|позови(?:те)?\s+взросл|нужен\s+взросл)", value): return "help_request"
+    if _direct_adult_request(text): return "help_request"
     from .voice_controls import command_text, navigation_intent
     navigation = navigation_intent(text, mode=mode, descriptor=descriptor)
     if navigation:

@@ -45,6 +45,26 @@ _DIAGNOSTIC_NUMBERS={'characters','sentences','chunks','samples','rate','jobs','
                      'identity_current','owner_current','handset_up','spoken_characters',
                      'minimum_characters','short_paragraphs','max_sentence_words','projected_duration_sec'}
 
+
+async def _run_pcm_work(operation):
+    # PCM scans/copies can exceed the native output buffer. Keep them off the
+    # event loop, retaining this owner's job until even cancelled work drains.
+    task = asyncio.create_task(asyncio.to_thread(operation))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                break
+        if not task.cancelled():
+            task.exception()
+        raise
+
+
 def story_theme(value):
     value = str(value or '').strip().casefold()
     aliases = {'динозавры':'dinosaurs', 'динозавров':'dinosaurs', 'динозаврах':'dinosaurs', 'космосе':'космос', 'лесе':'лес', 'машины':'дружелюбные машины', 'машинах':'дружелюбные машины'}
@@ -454,12 +474,16 @@ class PersonalStoryService:
             if not current():return self._reject('tts','owner_stale'),None
             self._stage='tts'
             audio=await tts.synthesize(block,token,lambda:not current())
-            if (not current() or not valid_pcm(audio) or audio.token!=token
+            if not current():return self._reject('tts','owner_stale'),None
+            valid = await _run_pcm_work(lambda: valid_pcm(audio))
+            if (not current() or not valid or audio.token!=token
                     or audio.sample_rate>192000 or len(audio.samples)>upper*audio.sample_rate):
                 return self._reject('tts','invalid_audio',chunks=len(chunks)),None
             self._stage='voice'
             audio=await voice.convert_private(audio,lambda:not current())
-            if (not current() or not valid_pcm(audio) or audio.token!=token
+            if not current():return self._reject('voice','owner_stale'),None
+            valid = await _run_pcm_work(lambda: valid_pcm(audio))
+            if (not current() or not valid or audio.token!=token
                     or audio.sample_rate>192000):return self._reject('voice','invalid_audio',chunks=len(chunks)),None
             if sample_rate is None:sample_rate=audio.sample_rate
             if audio.sample_rate!=sample_rate:return self._reject('pcm','sample_rate_changed'),None
@@ -498,14 +522,16 @@ class PersonalStoryService:
                     published+=1
         if not chunks or not lower<=sample_count/sample_rate<=upper:
             return self._reject('pcm','duration_rejected',samples=sample_count,rate=sample_rate),None
+        from itertools import chain
+        samples = await _run_pcm_work(lambda: tuple(chain.from_iterable(part.samples for part in chunks)))
+        if not current():return self._reject('pcm','owner_stale'),None
         self._diagnostic('pcm','ready',samples=sample_count,rate=sample_rate,chunks=len(chunks))
         if callable(self.validated_text_observer):
             try:
                 self.validated_text_observer(' '.join(spoken))
             except (Exception, asyncio.CancelledError):
                 pass  # An optional journal cannot change accepted story playback.
-        from itertools import chain
-        return replace(audio,samples=tuple(chain.from_iterable(part.samples for part in chunks))),None
+        return replace(audio,samples=samples),None
 
 @dataclass(repr=False)
 class StoryOwner:

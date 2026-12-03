@@ -9,8 +9,8 @@ cd ~/mishka
 ./start.sh
 ```
 
-The checkout must match its published GitHub working branch with no tracked
-local changes. Current development uses only `mishka-after-25-11`; publishing
+The checkout must match a verified working-branch commit with no tracked
+local changes. Current development uses only `ag/mishka-polish-20261201`; publishing
 new work to `main` requires Roman's separate instruction. Keep the
 private `.env` (mode 600), `.venv`, models, runtime data and local integration
 files in this checkout. Do not launch an old sibling release or use its
@@ -54,10 +54,13 @@ hardware paths, model manifest and external-service settings. Never source it
 as a shell script. An explicitly declared missing, malformed or insecure secret
 file fails before application startup.
 
-- Primary voice: VoxCPM2 `vox555`, RVC off, with a private verified manifest at
-  `models/vox555/MODEL_MANIFEST.json`. Its model, adapter, source, reference and
-  dedicated environment live below `models/vox555`. Preserve exact inventories
-  and license files; see [experimental-voice.md](experimental-voice.md).
+- The template preserves VoxCPM2 `vox555` and
+  `models/vox555/MODEL_MANIFEST.json` as the protected baseline/rollback route.
+  The garage explicitly selects `TTS_PROVIDER=shtorm_ru` with the verified C21
+  `continuation_only` recipe in its private `EXPERIMENTAL_VOICE_MANIFEST`.
+  Preserve the exact model, adapter, reference and recipe identities, dedicated
+  environment and license files; RVC stays off. Do not copy template defaults
+  over the working profile. See [experimental-voice.md](experimental-voice.md).
 - ASR: Whisper `large-v3-turbo`, local cached weights. LLM: system Ollama with
   `qwen3:14b`. System services and their stores are separate from old app copies.
 - Max: existing external client contract. Local integration bundle/state live
@@ -93,6 +96,19 @@ enclosure changes; do not copy an unrelated hardware profile.
 emblems 4/17 follow fills 3/1 on the wire; legacy and compensation channels 5/16
 retain their contracts. Web lighting does not prove firmware/color behavior.
 
+## WSL time synchronization
+
+With Hyper-V implicit time synchronization enabled, Ubuntu recommends disabling
+`systemd-timesyncd.service` on Ubuntu 24.04 to avoid competing clock corrections:
+[Ubuntu WSL time synchronization](https://ubuntu.com/wsl/docs/latest/explanation/time-sync/).
+The garage now has this unit inactive/disabled; Windows Time and Hyper-V
+synchronization remain enabled. This host policy is separate from application
+source and `.env`. Its private rollback script records the original unit state;
+use that saved rollback when restoring the policy, rather than assuming a source
+rollback also restores system services. A new `wsl.exe` session confirmed the
+disabled state; a full WSL reboot has not been acceptance-tested. This change
+alone does not establish zero capture-clock rejections or human conversation.
+
 ## Readiness and scenarios
 
 - `/live` checks process liveness.
@@ -106,8 +122,12 @@ retain their contracts. Web lighting does not prove firmware/color behavior.
   recorded/authored stories, conversation, cancellation and return. Host audio
   completion, a simulated HID edge and browser playback are different evidence
   from physically pressing the phone and hearing the receiver.
-- Technical logs are INFO/standard. Keep `NO_VOICE_RECORDING=true` and
-  `DIALOGUE_JOURNAL_ENABLED=false`; do not retain child audio, transcripts or UID.
+- Technical logs are INFO/standard. Keep `NO_VOICE_RECORDING=true`; raw visitor
+  audio and UID must not be retained. `SESSION_JOURNAL_MODE=off` is the template
+  default. The garage's separately authorized `SESSION_JOURNAL_MODE=file` keeps
+  dialogue text in the private session journal, never in INFO logs or Git;
+  see [session-journal.md](session-journal.md). `DIALOGUE_JOURNAL_ENABLED` is ignored.
+  The separate story archive remains off unless explicitly enabled locally.
   Output safety and contextual action validation share a mandatory gate. An
   unavailable selected voice fails closed; there is no automatic voice fallback.
 
@@ -120,14 +140,22 @@ that copy before deleting older releases. Never stop RunPod or remove remote
 branches as part of application cleanup. Preserve unrelated directories and
 sole data copies.
 
-Fetch `origin`, switch the clean canonical checkout to `mishka-after-25-11`
-(track `origin/mishka-after-25-11` on first use), and update it with
-`git merge --ff-only origin/mishka-after-25-11`. Restore
+Fetch `origin`, switch the clean canonical checkout to `ag/mishka-polish-20261201`
+(track `origin/ag/mishka-polish-20261201` on first use), and update it with
+`git merge --ff-only origin/ag/mishka-polish-20261201`. Restore
 its local profile, then launch **that checkout** with `./start.sh`. Recheck
 source hashes, readiness, connected devices and meaningful scenarios. After
 acceptance, remove proven obsolete sibling app copies and temporary test
 wrappers. Current snapshot location and the actual running SHA belong in the
 external handoff, not hardcoded historical instructions in source.
+
+For an unpublished candidate, verify its bundle before a fast-forward install.
+The current candidate bundle requires commit
+`b5ef81d56d70c888dba45253f1a591b77b1f1429`; it is not a bootstrap bundle for a
+checkout containing only the older `main`. Obtain the prerequisite history first
+and use `git bundle verify` to check it. The bundle carries tracked source/assets,
+not `.env`, environments, model weights, private Max bundle/state or host service policy;
+preserve those separately. Installing the candidate does not publish it to `main`.
 
 To roll back: stop `MISHKA-Stand`/its owned process, restore the saved checkout
 and private runtime files to `/home/server/mishka`, then run `./start.sh` there.
