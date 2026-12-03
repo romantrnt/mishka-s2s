@@ -1106,7 +1106,7 @@ def normalize_exhibition_age(value: str) -> int | float | None:
     word = r"(?:[1-7]|один|одна|два|две|три|четыре|пять|шесть|семь)"
     unit = r"(?:год|года|лет|годик|годика|годиков)"
     match = re.fullmatch(
-        rf"(?:(?:мне(?: (?:уже|исполнилось|сейчас))?|я) )?({word})(?:([.,]5)|(?: {unit})? с половин(?:ой|кой))?(?: {unit})?", text)
+        rf"(?:(?:мне(?: (?:уже|исполнилось|сейчас|всего|только)){{0,3}}|я) )?({word})(?:([.,]5)|(?: {unit})? с половин(?:ой|кой))?(?: {unit})?", text)
     if not match:
         return None
     raw = match[1]
@@ -2006,6 +2006,7 @@ class CanonicalRuntime(SceneMenuMixin):
 
     def _game_prompt(self, state: CanonicalState, text: str | None = None, feedback_id: str | None = None) -> dict[str, Any]:
         engine = state.game_engine_state
+        state._game_prompt_completed = None
         if text == 'Я рядом. Можно назвать слово или нажать семь, чтобы закончить.':
             text = 'Я рядом. Можно назвать слово. Чтобы закончить, удерживай стрелочку.'
         challenge = current_challenge(engine)
@@ -3827,6 +3828,8 @@ class CanonicalRuntime(SceneMenuMixin):
                     state.game_prompt_retry_count = 0
                     outcome = finish_prompt(state.game_engine_state, monotonic_now)
                     state.game_engine_state = outcome.state
+                    state._game_prompt_completed = (outcome.state.run_id, outcome.state.round_generation,
+                        outcome.state.seven_gesture_generation, state.playback_lease)
                     state.game_audio_stage = 'playing'
                     state.expected_inputs = ['button','speech','handset_down']
                     state.state_version += 1

@@ -123,6 +123,14 @@ def navigation_intent(text, *, mode=None, descriptor=None):
     if mode in ROOT_MODES | MENU_MODES:
         if menu_help_requested(text):
             return 'menu_repeat'
+        if mode in ROOT_MODES:
+            from .menu_content import numbered_choice
+            number = numbered_choice(text)
+            if number is not None:
+                return {1: 'open_game_menu', 2: 'open_fixed_story_menu',
+                        3: 'open_personal_story_theme', 4: 'open_support_menu',
+                        5: 'open_wellbeing_check', 6: 'open_bear_dialogue',
+                        7: 'open_schedule_weather'}[number]
         choices = (
             ('open_game_menu', r'(?:игры|меню игр|играть|поиграем|давай(?:те)? (?:играть|поиграем|сыграем)(?: в игру)?|(?:я )?хочу (?:играть|поиграть|сыграть)(?: в (?:(?:какую-нибудь|любую) )?игру)?|можно(?: мне)? (?:поиграть|сыграть)(?: в игру)?|(?:давай(?:те)? )?(?:открой|откроем|включи|включим|покажи|покажем|запусти|запустим)(?: мне)? (?:игры|меню игр))'),
             ('open_personal_story_theme', r'(?:(?:новые|авторские) (?:сказки|истории)|новая (?:сказка|история)|новую (?:сказку|историю)|(?:я )?хочу (?:новую|авторскую) (?:сказку|историю)|(?:расскажи|сочини|придумай)(?: мне)? новую (?:сказку|историю)|(?:давай(?:те)? )?(?:открой|откроем|включи|включим|покажи|покажем|запусти|запустим)(?: мне)? (?:новые|авторские) (?:сказки|истории))'),

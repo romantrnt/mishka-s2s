@@ -1038,10 +1038,24 @@ class HardwareIntegrationStand:
         if (state.mode in {"exhibition_name_capture", "exhibition_age_selection"}
                 and state.active_audio_id in {"NAME_BUTTON_HINT", "NAME_CONFIRMATION", "AGE_CLARIFY", "STT_BUSY", "PHRASE_074", "PHRASE_075"}
                 and state.playback_lease):
+            if state.mode == 'exhibition_age_selection' and state.active_audio_id == 'PHRASE_075':
+                return bool(self.hardware_mode == 'physical' and self._native_duplex_ready()
+                            and self._age_retry_capture_owner())
             return bool(state.mode == "exhibition_name_capture"
                         and state.active_audio_id == "NAME_BUTTON_HINT"
                         and self.hardware_mode == "physical" and self._native_duplex_ready())
         return True
+
+    def _age_retry_capture_owner(self):
+        state = self.application.canonical_runtime.sessions.get(self.active_session_id)
+        if getattr(state, 'mode', None) != 'exhibition_age_selection':
+            return None
+        ingress = getattr(self.application.s2s_audio, 'ingress', {}).get(self.active_session_id)
+        owner = getattr(ingress, '_canonical_private_owner', None)
+        return (owner if owner and getattr(owner, 'lifecycle_current', lambda: False)()
+            and getattr(owner, 'capture_current', lambda: False)()
+            and self.application._age_retry_capture_current(self.active_session_id,
+                getattr(owner, 'age_capture_origin', None)) else None)
 
     def _interaction_audio_accepting(self) -> bool:
         if self._native_duplex_ready() or self.hardware_mode != "physical":
@@ -1212,6 +1226,15 @@ class HardwareIntegrationStand:
             and state.playback_lease and not state.pending_name else None)
         name_lease = getattr(state, 'playback_lease', None)
         profile_generation = self.application._profile_context_generations.get(sid, 0)
+        age_ingress = getattr(self.application.s2s_audio, 'ingress', {}).get(sid)
+        age_origin = ((age_ingress, age_ingress.speech_confirmations, version)
+            if name_mode == 'exhibition_age_selection' and age_ingress is not None
+            and state.active_audio_id is None else None)
+        if name_mode == 'exhibition_age_selection':
+            prefix_owner = getattr(age_ingress, '_canonical_private_owner', None)
+            prefix_origin = getattr(prefix_owner, 'age_capture_origin', None)
+            if self.application._age_retry_capture_current(sid, prefix_origin):
+                age_origin = prefix_origin
         catalogue_scope = self.application._catalogue_voice_scope(sid)
         initiative_scope = owner_current.initiative_scope
         private_phase = (node in {"personal_welcome_listen","fixed_story_menu","game_menu","personal_story_theme","schedule_weather","support_menu",
@@ -1234,6 +1257,9 @@ class HardwareIntegrationStand:
             if name_content == 'NAME_BUTTON_HINT' and handoff is not None and handoff[2:] == name_scope:
                 name_scope = handoff[:2]
             frame_scope = ('name_capture', id(state), profile_generation, *name_scope)
+        elif age_origin is not None:
+            frame_scope = ('age_capture', id(state), profile_generation,
+                           id(age_origin[0]), *age_origin[1:])
         successors = getattr(self, "_capture_successors", None)
         if successors is None:
             self._capture_successors = successors = {}
@@ -1269,11 +1295,15 @@ class HardwareIntegrationStand:
                     and self.application._active_audio.get(sid) is None)
         def ordinary_phase_current():
             current = runtime.sessions.get(sid) if runtime is not None else None
+            age_retry_current = (age_origin is not None and current is state
+                and self.application._profile_context_generations.get(sid, 0) == profile_generation
+                and self._native_duplex_ready()
+                and self.application._age_retry_capture_current(sid, age_origin))
             return (accepting and owner_current() and self._headless_audio_accepting()
                     and (not turn_taking or getattr(self, "_headless_output_epoch", 0) == output_epoch)
                     and (catalogue_scope is None or self.application._catalogue_voice_scope(sid) == catalogue_scope)
                     and (story_owner is None or story_scope(current) == story_owner)
-                    and (not private_phase or catalogue_scope is not None or name_capture_current() or (name_content is None and
+                    and (not private_phase or catalogue_scope is not None or name_capture_current() or age_retry_current or (name_content is None and
                         getattr(record, "current_node", None) == node
                         and getattr(current, "state_version", None) == version
                         and self.application._active_audio.get(sid) is lease))
@@ -1299,6 +1329,8 @@ class HardwareIntegrationStand:
         phase_current.capture_token = capture_token
         phase_current.capture_current = capture_current
         phase_current.name_capture_current = name_capture_current
+        if age_origin is not None:
+            phase_current.age_capture_origin = age_origin
         if catalogue_scope is not None:
             import copy
             phase_current.catalogue_descriptor = copy.deepcopy(state.scene_menu_descriptor)
@@ -1313,7 +1345,7 @@ class HardwareIntegrationStand:
             return original() and (collection is not None or (admitted and epochs.get(sid, 0) == epoch))
         current.lifecycle_current = getattr(original, 'lifecycle_current', original)
         current.initiative_scope = getattr(original, 'initiative_scope', None)
-        for name in ('accept_interruption', 'release_interruption', 'catalogue_descriptor', 'capture_token', 'capture_current', 'name_capture_current'):
+        for name in ('accept_interruption', 'release_interruption', 'catalogue_descriptor', 'capture_token', 'capture_current', 'name_capture_current', 'age_capture_origin'):
             if hasattr(original, name):
                 setattr(current, name, getattr(original, name))
         current.collection_epoch = epoch
@@ -1339,16 +1371,29 @@ class HardwareIntegrationStand:
     def _enqueue_headless_audio_frame(self, values: Any, owner=None) -> None:
         queue = self._headless_audio_queue
         if queue is None or not self._headless_audio_accepting():
+            self._age_retry_capture_gap(owner)
             self._headless_quiet_gap()
             return
         sid, guard = owner if owner is not None else self._headless_frame_owner()
         if not guard():
+            self._age_retry_capture_gap((sid, guard))
             self._headless_quiet_gap()
             return
         try:
             queue.put_nowait((values, sid, guard))
         except asyncio.QueueFull:
             self._headless_audio_dropped += 1
+
+    def _age_retry_capture_gap(self, frame_owner):
+        if (frame_owner is None or frame_owner[0] != self.active_session_id
+                or frame_owner[0] in self._audio_collection_leases):
+            return
+        owner = self._age_retry_capture_owner()
+        if (owner is not None and getattr(frame_owner[1], 'age_capture_origin', None)
+                == getattr(owner, 'age_capture_origin', None)):
+            # One real gated frame revokes the whole attempt, just like queue
+            # loss; the existing worker then discards through measured quiet.
+            self._headless_audio_dropped = min(2**63 - 1, self._headless_audio_dropped + 1)
 
     def _headless_quiet_gap(self):
         state = getattr(self, '_headless_capture_state', None)
@@ -1365,12 +1410,14 @@ class HardwareIntegrationStand:
                 return
             values, sid, guard = item
             if not guard() or not self._headless_audio_accepting():
+                self._age_retry_capture_gap((sid, guard))
                 self._headless_quiet_gap()
                 continue
             try:
                 async with self._audio_ingress_locks.setdefault(sid, asyncio.Lock()):
                     # Finished uploads own their buffer and the shared VAD.
                     if sid in self._audio_collection_leases or not guard():
+                        self._age_retry_capture_gap((sid, guard))
                         self._headless_quiet_gap()
                         continue
                     token = getattr(guard, 'capture_token', self._headless_capture_token())
@@ -1437,6 +1484,13 @@ class HardwareIntegrationStand:
                     wait_for_turn=False,
                     _ingress_guard=guard,
                 )
+                if isinstance(result, dict) and (isinstance(result.get('error'), dict)
+                        or result.get('reason') in {'stale_session_generation', 'audio_capture_busy',
+                            'profile_replacing', 'stale_profile_context', 'interaction_idle_button_required',
+                            'audio_session_required', 'audio_unavailable', 'late_or_duplicate_audio',
+                            'audio_not_listening', 'runtime_unavailable'}):
+                    self._age_retry_capture_gap((sid, guard))
+                    self._headless_quiet_gap()
                 if isinstance(result, dict) and isinstance(result.get("error"), dict):
                     self.errors.append({
                         "at": time.time(),
@@ -1446,6 +1500,8 @@ class HardwareIntegrationStand:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                self._age_retry_capture_gap((sid, guard))
+                self._headless_quiet_gap()
                 self.errors.append({
                     "at": time.time(),
                     "stage": "headless_audio_input",
@@ -3733,6 +3789,10 @@ class HardwareIntegrationStand:
             return [button for button in buttons
                     if type(button) is int and 1 <= button <= 7
                     and f"button_{button}" in state.expected_inputs]
+        if mode in {"personal_story_generating", "personal_story_validating"}:
+            if state is None or state.mode != mode or state.safety_severity != "none":
+                return []
+            return [button for button in range(1, 8) if f"button_{button}" in state.expected_inputs]
         if mode in {"fixed_story_playing", "personal_story_playing", "story_speech_analysis",
                     "story_pause_announcement", "story_paused", "story_resume_announcement"}:
             state = self.application.canonical_runtime.sessions.get(session.session_id)
@@ -3832,6 +3892,24 @@ class HardwareIntegrationStand:
     def _safe_diagnostic_item(item: dict[str, Any]) -> dict[str, Any]:
         if item.get("type") == "cleanup_failed":
             return HardwareIntegrationStand._safe_cleanup_failure(item)
+        if item.get('kind') == 'audio_admission_rejected':
+            result = {'kind': 'audio_admission_rejected'}
+            enums = {
+                'stage': {'lifecycle_before_safety', 'reservation', 'lifecycle_after_safety',
+                          'phase_after_safety', 'stt_untrusted'},
+                'code': {'stale_session_generation', 'stale_state_version', 'stale_sequence',
+                         'handset_changed', 'stt_low_confidence', 'idempotent_duplicate'},
+            }
+            for key, values in enums.items():
+                result[key] = item.get(key) if isinstance(item.get(key), str) and item[key] in values else 'unknown'
+            for key in ('capture_current', 'phase_current', 'revision_current',
+                        'sequence_current', 'lifecycle_current', 'stt_trusted'):
+                if type(item.get(key)) is bool:
+                    result[key] = item[key]
+            at = item.get('at_monotonic')
+            if type(at) in (int, float) and math.isfinite(at) and at >= 0:
+                result['at_monotonic'] = at
+            return result
         allowed = {
             "kind", "code", "status", "component", "stage", "error_code",
             "content_id", "asset_ref", "operation", "source",

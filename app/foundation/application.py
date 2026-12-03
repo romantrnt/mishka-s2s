@@ -14,7 +14,7 @@ from collections import deque
 from dataclasses import replace
 from functools import wraps
 from typing import Any, Callable
-from weakref import WeakSet
+from weakref import WeakSet, ref
 
 from .game_engine import next_deadline as game_deadline, cancel_exit_gesture
 from .engagement_idle import EngagementIdleMixin
@@ -1555,16 +1555,25 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
     def _catalogue_voice_scope(self, session_id):
         state = self.canonical_runtime.sessions.get(session_id) if self.canonical_runtime else None
         descriptor = state.scene_menu_descriptor if state is not None else {}
-        if (state is None or state.mode not in {'game_menu','fixed_story_menu'} or not state.interaction_open
+        if (state is None or state.mode not in {'game_menu','fixed_story_menu','personal_story_theme'} or not state.interaction_open
                 or state.safety_severity != 'none' or state.scene_menu_refresh_required
                 or state.scene_menu_active != state.mode or descriptor.get('scene') != state.mode
                 or not descriptor.get('items')):
             return None
         # Capture owns this committed entry, not asset authorization. Selection
         # still verifies the exact asset; paging keeps named choices current.
+        story_page = None
+        if state.mode == 'personal_story_theme':
+            # The same five titles mean generate on page zero and authored
+            # playback on page one. A page round trip must not revive old PCM.
+            story_page = (getattr(state, '_personal_story_menu_generation', 0),
+                self._profile_context_generations.get(session_id, 0), descriptor.get('page'),
+                descriptor.get('page_count'), tuple(descriptor.get('buttons', ())),
+                tuple((item.get('slot'), item.get('id'), item.get('title')) for item in descriptor['items']),
+                descriptor.get('spoken_text'))
         return (id(state), self._session_epochs.get(session_id, 0), state.mode, state.scene_menu_generation, state.profile_ref,
                 state.identity_request_id, state.age_band,
-                id(self.canonical_runtime.stories) if state.mode == 'fixed_story_menu' else None)
+                id(self.canonical_runtime.stories) if state.mode == 'fixed_story_menu' else None, story_page)
 
     def _finish_game_audio_wait(self, wait) -> None:
         if wait is not None and self._game_audio_waits.pop(wait["token"], None) is wait:
@@ -2175,12 +2184,15 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         weather_scope = _weather_scope
         if event.event_type == "SpeechReceived":
             if _speech_lifecycle_guard is not None and not _speech_lifecycle_guard():
+                self.record_audio_diagnostic('audio_admission_rejected',
+                    stage='lifecycle_before_safety', code='stale_session_generation', lifecycle_current=False)
                 return self._identity_result(event.session_id, "stale_session_generation")
             voice_admission, rejected = self.canonical_runtime.reserve_voice(CanonicalEvent(
                 event_type, event.session_id, event.sequence, state_version, event.source,
                 payload, event.correlation_id, event.timestamp, accepted_monotonic,
             ))
             if rejected:
+                self.record_audio_diagnostic('audio_admission_rejected', stage='reservation', code=rejected)
                 return self._identity_result(event.session_id, rejected)
             text = transient_text or ""
             admitted_initiative_scope = getattr(_speech_ingress_guard, "initiative_scope",
@@ -2239,9 +2251,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if (self._session_epochs.get(event.session_id, 0) != epoch
                     or self._profile_context_generations.get(event.session_id, 0) != profile_generation
                     or (_speech_lifecycle_guard is not None and not _speech_lifecycle_guard())):
+                self.record_audio_diagnostic('audio_admission_rejected',
+                    stage='lifecycle_after_safety', code='stale_session_generation')
                 return self._identity_result(event.session_id, "stale_session_generation")
             current = self.canonical_runtime.sessions.get(event.session_id)
             if current is None or current.interaction_open != admitted_handset:
+                self.record_audio_diagnostic('audio_admission_rejected',
+                    stage='lifecycle_after_safety', code='handset_changed')
                 return self._identity_result(event.session_id, "stale_session_generation")
             stale_speech_phase = ((_speech_ingress_guard is not None and not _speech_ingress_guard())
                 or self._dialogue_initiative_scope(event.session_id) != admitted_initiative_scope)
@@ -2253,6 +2269,12 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     or current.last_sequence_by_source.get(event.source) != event.sequence
                     or stale_speech_phase):
                 if safety.severity == "none" and not explicit_help_request:
+                    self.record_audio_diagnostic('audio_admission_rejected',
+                        stage='phase_after_safety', code='stale_session_generation',
+                        capture_current=getattr(_speech_ingress_guard, 'last_capture_current', None),
+                        phase_current=getattr(_speech_ingress_guard, 'last_phase_current', None),
+                        revision_current=self._session_revisions.get(event.session_id, 0) == revision,
+                        sequence_current=current.last_sequence_by_source.get(event.source) == event.sequence)
                     return self._identity_result(event.session_id, "stale_session_generation")
                 # A welcome timer or other ordinary transition must not erase
                 # a possible disclosure from the same physical session.
@@ -2268,6 +2290,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             uncertain_stt = payload.pop("_stt_untrusted", False)
             verified_voice_activity = bool(safety.verified and not uncertain_stt and not stale_speech_phase and text.strip())
             if uncertain_stt and safety.severity == "none" and not explicit_help_request:
+                self.record_audio_diagnostic('audio_admission_rejected',
+                    stage='stt_untrusted', code='stt_low_confidence', stt_trusted=False)
                 if (current.mode == "bear_dialogue" and current.active_audio_id is None
                         and not (self.bounded_s2s is not None and self.bounded_s2s.is_active(event.session_id))):
                     await self._set_dialogue_lighting_phase(event.session_id, "listening")
@@ -2476,6 +2500,34 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 "outputs": [{"type": "transition_rejected", "authorization": authorization}],
                 "canonical_state": rejected_state,
             }
+        if decision['reason'] in {'exhibition_age_unrecognized', 'exhibition_age_button_hint'}:
+            next_state = self.canonical_runtime.sessions[event.session_id]
+            ingress = getattr(self.s2s_audio, 'ingress', {}).get(event.session_id)
+            origin = getattr(_speech_ingress_guard, 'age_capture_origin', None)
+            next_state._age_retry_started = next_state._age_retry_completed = None
+            if (previous_state is not None and previous_state.mode == next_state.mode == 'exhibition_age_selection'
+                    and origin is not None and origin[0] is ingress
+                    and ingress.speech_confirmations == origin[1] + 1
+                    and next_state.active_audio_id == 'PHRASE_075' and next_state.playback_lease):
+                # The rejected utterance owns N; only a new post-endpoint
+                # capture owner at N+1 may survive this exact retry.
+                next_state._age_retry_started = (ref(ingress), ingress.speech_confirmations, previous_state.state_version,
+                    next_state.state_version, next_state.playback_lease)
+        age_retry_handoff = False
+        if (event.event_type == 'AudioCompleted' and previous_state is not None
+                and decision['reason'] == 'exhibition_age_retry_ready' and self._audio_callback_is_current(event)):
+            next_state = self.canonical_runtime.sessions[event.session_id]
+            retry = getattr(next_state, '_age_retry_started', None)
+            ingress = getattr(self.s2s_audio, 'ingress', {}).get(event.session_id)
+            if (retry is not None and ingress is not None and retry[0]() is ingress
+                    and retry[3:] == (previous_state.state_version, previous_state.playback_lease)
+                    and previous_state.active_audio_id == 'PHRASE_075'
+                    and next_state.state_version == previous_state.state_version + 1):
+                next_state._age_retry_completed = (*retry, next_state.state_version)
+                self._cancel_audio_timeout(event.session_id)
+                self._active_audio[event.session_id]['status'] = 'finished'
+                self._active_audio.pop(event.session_id, None)
+                age_retry_handoff = True
         name_capture_handoff = False
         if (event.event_type == 'AudioCompleted' and previous_state is not None
                 and decision['reason'] in {'exhibition_name_capture_started', 'exhibition_name_hint_finished'}
@@ -2516,7 +2568,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         # Internal completions may enrich their owning decision without
         # replacing its ingress revision.
         child_ack = (
-            (event.event_type == "StoryPositionUpdated" and event.source == "audio_pause")
+            age_retry_handoff
+            or (event.event_type == "StoryPositionUpdated" and event.source == "audio_pause")
             or (event.event_type in {"PersonalStoryReady", "PersonalStoryProgress", "AudioCompleted"} and personal_story_authorized)
             or (event.event_type == "DialogueFallback" and dialogue_fallback_authorized)
             or (speech_interrupted and previous_state is not None
@@ -4708,6 +4761,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         if isinstance(self.s2s_audio, LocalS2SPipeline):
             pipeline = self.s2s_audio.ingress.setdefault(session_id,
                 AudioIngressPipeline(self.s2s_audio.vad, self.s2s_audio.config))
+            age_origin = getattr(_ingress_guard, 'age_capture_origin', None)
+            if age_origin is not None:
+                _ingress_guard.age_capture_origin = (pipeline, pipeline.speech_confirmations, age_origin[2])
             buffered = pipeline.active or bool(pipeline._vad_pending) or bool(pipeline._pre_roll)
             prior_owner = getattr(pipeline, "_canonical_private_owner", None)
             state = self.canonical_runtime.sessions.get(session_id)
@@ -4825,6 +4881,24 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             self.sessions.save(session)
             return {**self._result(session, barge_outputs, audio_result.ingress_status), "audio_status": audio_result.ingress_status, "pending": False, "barge_in": audio_result.barge_in}
 
+    def _age_retry_capture_current(self, session_id, origin):
+        state = self.canonical_runtime.sessions.get(session_id)
+        retry = getattr(state, '_age_retry_started', None)
+        if not (origin is not None and retry is not None and retry[0]() is origin[0]
+            and retry[1:3] == origin[1:]
+            and getattr(self.s2s_audio, 'ingress', {}).get(session_id) is origin[0]
+            and state.mode == 'exhibition_age_selection' and state.age_years is None
+            and state.safety_severity == 'none'):
+            return False
+        if (state.state_version == retry[3] and state.active_audio_id == 'PHRASE_075'
+                and state.playback_lease == retry[4]):
+            return True
+        completed = getattr(state, '_age_retry_completed', None)
+        return bool(completed is not None and completed[:5] == retry
+            and state.state_version == completed[5]
+            and state.active_audio_id is None and state.playback_lease is None
+            and self._active_audio.get(session_id) is None)
+
     @_runtime_ingress_guard
     async def receive_audio_async(self, session_id: str, samples: tuple[float, ...], sequence: int, *, wait_for_turn: bool = True, _ingress_guard=None, _on_ingress_end=None) -> dict[str, Any]:
         if _ingress_guard is None:
@@ -4892,7 +4966,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 and state.state_version == version))
             and (onboarding_mode is None or (self.canonical_runtime.sessions.get(session_id) is state
                 and state.mode == onboarding_mode and state.state_version == version)
-                or getattr(transport_guard, 'name_capture_current', lambda: False)())
+                or getattr(transport_guard, 'name_capture_current', lambda: False)()
+                or (onboarding_mode == 'exhibition_age_selection'
+                    and self._age_retry_capture_current(session_id, phase_guard.age_capture_origin)))
             # A yes/no answer belongs to the particular wellbeing question,
             # including a repeated question with a fresh playback owner.
             and (not wellbeing_phase or (self.canonical_runtime.sessions.get(session_id) is state
@@ -4904,8 +4980,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         interruption = [None]
         capture_current = getattr(transport_guard, 'capture_current', lambda: True)
         def phase_guard():
-            return capture_current() and (ordinary_phase_guard()
+            phase_guard.last_capture_current = bool(capture_current())
+            phase_guard.last_phase_current = None
+            if not phase_guard.last_capture_current:
+                return False
+            phase_guard.last_phase_current = bool(ordinary_phase_guard()
                 or bool(interruption[0] and interruption[0].current()))
+            return phase_guard.last_phase_current
         def accept_interruption(ticket):
             interruption[0] = ticket
             accept = getattr(transport_guard, "accept_interruption", None)
@@ -4918,7 +4999,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             and self._profile_context_generations.get(session_id, 0) == profile_generation)
         phase_guard.admitted_mode = getattr(transport_guard, "admitted_mode", getattr(state, "mode", None))
         phase_guard.initiative_scope = initiative_scope
+        phase_guard.capture_current = capture_current
         phase_guard.name_capture_current = getattr(transport_guard, 'name_capture_current', lambda: False)
+        if onboarding_mode == 'exhibition_age_selection':
+            phase_guard.age_capture_origin = (None, 0, version)
         if wellbeing_phase and state.safety_severity == 'none':
             phase_guard.wellbeing_question = wellbeing_question
         if catalogue_scope is not None:

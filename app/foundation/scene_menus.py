@@ -124,6 +124,11 @@ class SceneMenuMixin:
             effects = [e for e in effects if e.get('type') not in
                        {'narrate_scene_menu', 'typed_info_request', 'speak', 'capture_open'}]
             effects = [{'type':'audio_stop'}, {'type':'capture_close'}] + effects
+        if state.mode == 'personal_story_theme' and (redraw or reason in {
+                'scene_menu_repeat_yes', 'scene_menu_audio_failed', 'scene_menu_orientation_failed'}):
+            # Only replacement choices/questions revoke this page's capture.
+            # Natural listing/repeat completion keeps an already-started answer.
+            state._personal_story_menu_generation = getattr(state, '_personal_story_menu_generation', 0) + 1
         state.scene_menu_descriptor = page.as_dict()
         # Legacy recordings and broad presets must not contradict this page.
         effects = [e for e in effects if e.get('phrase_id') not in {'PHRASE_054','PHRASE_055','PHRASE_075'}

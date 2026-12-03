@@ -74,8 +74,16 @@ class GamePresentationMixin:
                 or not (state.game_audio_stage == "playing"
                         or (state.game_audio_stage == "prompt" and state.audio_status == "playing"))):
             return None
+        question = (engine.run_id, engine.round_generation, engine.seven_gesture_generation)
+        phase = (state.game_audio_stage, state.active_audio_id, state.playback_lease)
+        completed = getattr(state, '_game_prompt_completed', None)
+        if (phase == ('playing', None, None) and completed is not None
+                and completed[:3] == question):
+            # Natural completion keeps the whole same-question utterance,
+            # including low-VAD words already present in its bounded preroll.
+            phase = ('prompt', 'GAME_PROMPT', completed[3])
         return (id(state), self._session_epochs.get(session_id, 0), state.active_game_id,
-                engine.run_id, state.game_audio_stage, state.active_audio_id, state.playback_lease)
+                *question, *phase)
 
     def _game_prompt_segments(self, effect):
         prompt = str(effect.get("prompt") or "").strip()

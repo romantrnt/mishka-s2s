@@ -119,9 +119,14 @@ def _choice_text(text):
     return value
 
 
-_SLOT_WORDS = {'один':1, 'первый':1, 'первую':1, 'два':2, 'второй':2, 'вторую':2,
-               'три':3, 'третий':3, 'третью':3, 'четыре':4, 'четвертый':4, 'четвертую':4,
-               'пять':5, 'пятый':5, 'пятую':5}
+_SLOT_WORDS = {
+    word: number for number, words in enumerate((
+        'один одна первый первая первую первое', 'два две второй вторая вторую второе',
+        'три третий третья третью третье', 'четыре четвертый четвертая четвертую четвертое',
+        'пять пятый пятая пятую пятое', 'шесть шестой шестая шестую шестое',
+        'семь седьмой седьмая седьмую седьмое',
+    ), 1) for word in words.split()
+}
 _CHOICE_PREFIX = (
     r'(?:(?:мишка|здоровяк|пожалуйста)[, ]+)*'
     r'(?:(?:я )?(?:хочу|бы хотел[а]?|хотел[а]? бы|хотелось бы) )?'
@@ -260,15 +265,33 @@ def _fuzzy_catalogue_choice(value: str, scene: str, choices: tuple[tuple[str, st
     return winners[0] if len(winners) == 1 else None
 
 
-def catalogue_slot(text, descriptor):
-    """A full numeric choice names an actual item on the admitted page."""
-    if not isinstance(descriptor, Mapping) or any(mark in str(text or '') for mark in ('"', "'", '«', '»', '“', '”', '‘', '’', '`')):
+def numbered_choice(text, *, objects=()):
+    """Parse a complete choice; the caller must authorize its current number."""
+    if any(mark in str(text or '') for mark in ('"', "'", '«', '»', '“', '”', '‘', '’', '`')):
         return None
     value = _choice_text(text)
-    slot = re.fullmatch(_CHOICE_PREFIX + r'(?:кнопк[ау]|вариант|номер)?\s*([1-5]|' + '|'.join(_SLOT_WORDS) + r')(?:,? пожалуйста)?', value)
+    if not set(re.findall(r'\b(?:игру|сказку|историю|тему)\b', value)).issubset(objects):
+        return None
+    slot = re.fullmatch(_CHOICE_PREFIX
+        + r'(?:(?:ну|да)[, ]+)?(?:(?:я )?(?:выбираю|беру|возьму) )?'
+        + r'(?:кнопк[ау]|вариант|номер)?\s*([1-7]|' + '|'.join(_SLOT_WORDS) + r')'
+        + r'(?: (?:вариант|кнопк[ау]|игру|сказку|историю|тему))?(?:,? пожалуйста)?', value)
     if not slot:
         return None
-    number = int(slot[1]) if slot[1].isdigit() else _SLOT_WORDS[slot[1]]
+    return int(slot[1]) if slot[1].isdigit() else _SLOT_WORDS[slot[1]]
+
+
+def catalogue_slot(text, descriptor):
+    """A full numeric choice names an actual item on the admitted page."""
+    if not isinstance(descriptor, Mapping):
+        return None
+    scene = descriptor.get('scene')
+    number = numbered_choice(text, objects={
+        'game_menu': ('игру',), 'fixed_story_menu': ('сказку', 'историю'),
+        'personal_story_theme': ('сказку', 'историю', 'тему'),
+    }.get(scene, ()) if isinstance(scene, str) else ())
+    if number not in range(1, 6):
+        return None
     items = descriptor.get('items')
     buttons = descriptor.get('buttons')
     if (not isinstance(items, (list, tuple))

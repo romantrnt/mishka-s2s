@@ -103,7 +103,8 @@ async def test_current_attention_preserves_history_and_owner_after_continuation(
         assert current.history[:len(prefix)]==prefix and current.history[-1]==('Мишка?',ACK)
         assert current._owner==owner and h.app._session_epochs.get(sid,0)==epoch
         assert h.state.mode=='bear_dialogue' and h.render.texts[-1]==ACK and BAD not in h.render.texts
-        assert 'Динозавры' in h.model.calls[-1][0]['content']
+        assert {'role': 'user', 'content': 'Мне нравятся динозавры'} in h.model.calls[-1]
+        assert {'role': 'assistant', 'content': 'Динозавры были разными.'} in h.model.calls[-1]
     finally:await h.close()
 
 
@@ -152,7 +153,9 @@ async def test_actual_stand_reconnect_keeps_attention_history_and_session_owner(
             assert current.history[:len(history)]==history and current.history[-1]==('Мишка?',ACK)
             assert current._owner==owner and app._session_epochs.get(sid,0)==epoch
             assert app.canonical_runtime.sessions[sid].mode=='bear_dialogue' and BAD not in voice.texts
-            assert len(model.calls)==3 and 'Динозавры' in model.calls[-1][0]['content']
+            assert len(model.calls)==3
+            assert {'role': 'user', 'content': 'Мне нравятся динозавры'} in model.calls[-1]
+            assert {'role': 'assistant', 'content': 'Динозавры были разными.'} in model.calls[-1]
             assert not any(output.get('phrase_id')=='PHRASE_001' for output in result['outputs'])
             # A brief clinical hook interruption retains the logical conversation.
             saved_history=list(current.history)

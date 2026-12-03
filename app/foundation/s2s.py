@@ -4496,7 +4496,11 @@ class BoundedConversationEngine:
         native_streaming = _native_audio_stream_method(turn_tts) is not None
         profile_context=context.profile.prompt_fields()
         history=self._bound_history(context.history)
-        messages=[{"role":"system","content":policy+f" Scenario={context.scenario_id}/{context.node_id}. Profile={profile_context}. History={history}\nNON_NEGOTIABLE_RUNTIME_OUTPUT: "+output_format},{"role":"user","content":text}]
+        messages=[{"role":"system","content":policy+f" Scenario={context.scenario_id}/{context.node_id}. Profile={profile_context}.\nNON_NEGOTIABLE_RUNTIME_OUTPUT: "+output_format}]
+        for previous_input, previous_reply in history:
+            messages.extend([{"role": "user", "content": previous_input},
+                             {"role": "assistant", "content": previous_reply}])
+        messages.append({"role": "user", "content": text})
         if attention_turn:
             messages.insert(-1, {"role": "system", "content":
                 "Коротко ответь на проверку связи: сообщи, что ты здесь и слушаешь. "
