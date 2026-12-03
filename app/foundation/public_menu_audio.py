@@ -150,6 +150,27 @@ def current_section_cue(application, session_id, content_id, text, playback_leas
         and text == application.bounded_s2s.normalizer.normalize(SECTION_TEXTS[content_id]))
 
 
+def _public_weather(application):
+    from .canonical_services import TypedInfoRenderer
+    from .schedule_weather import (ProductionScheduleWeatherService, WeatherCacheStore,
+                                   ScheduleWeatherProviderError, validate_weather)
+    service = getattr(application, 'schedule_weather', None)
+    if (not isinstance(service, ProductionScheduleWeatherService)
+            or service.weather_provider is None or not isinstance(service.cache_store, WeatherCacheStore)):
+        return None
+    try:
+        weather = validate_weather(service.cache_store.read_weather())
+        text = application.bounded_s2s.normalizer.normalize(TypedInfoRenderer._weather_text(weather))
+        provider = service.weather_provider
+        source = [id(service), id(service.cache_store), id(provider),
+                  getattr(provider, 'latitude', None), getattr(provider, 'longitude', None),
+                  getattr(provider, 'endpoint', None)]
+        return text, [source, {key: weather.get(key) for key in (
+            'kind', 'source', 'observed_at', 'date', 'temperature_c', 'condition')}, text]
+    except (OSError, ValueError, TypeError, KeyError, ScheduleWeatherProviderError):
+        return None
+
+
 class PublicMenuAudioCache:
     """Compact final PCM, with no stored child/session/playback identity."""
     def __init__(self, max_entries=32, max_bytes=64 * 1024 * 1024):
@@ -165,6 +186,7 @@ class PublicMenuAudioCache:
         self._expected = ()
         self._expected_sections = ()
         self._expected_contract = None
+        self._weather_warming = False
         self.bytes = self.hits = self.misses = 0
 
     def _provider_fingerprint(self, provider):
@@ -212,6 +234,12 @@ class PublicMenuAudioCache:
                 or text != application.bounded_s2s.normalizer.normalize(SECTION_TEXTS[content_id])):
             return None
         return self._key(application, [content_id, text])
+
+    def weather_key(self, application, text):
+        current = _public_weather(application)
+        if current is None or text != current[0]:
+            return None
+        return self._key(application, ['TYPED_WEATHER', current[1]])
 
     def _key(self, application, descriptor):
         engine = application.bounded_s2s
@@ -301,6 +329,48 @@ def public_section_audio_readiness(application):
     cache = getattr(application, '_public_menu_audio_cache', None)
     return (cache.section_readiness(application) if isinstance(cache, PublicMenuAudioCache)
             else {'ok': False, 'sections': len(SECTION_TEXTS), 'missing': len(SECTION_TEXTS)})
+
+
+def _weather_voice_idle(application):
+    tts, _ = providers(application)
+    snapshot = getattr(tts, 'native_worker_snapshot', None)
+    jobs = snapshot() if callable(snapshot) else None
+    readiness = getattr(tts, 'readiness', None)
+    status = readiness() if callable(readiness) else {}
+    return bool(isinstance(jobs, dict) and jobs.get('active_jobs') == 0 and jobs.get('queued_jobs') == 0
+                and isinstance(status, dict) and status.get('ready', True)
+                and not status.get('recovering') and not status.get('closed'))
+
+
+async def warm_public_weather_audio(application, *, current=lambda: True):
+    """Use the existing bounded render owner only while the voice is idle."""
+    cache = getattr(application, '_public_menu_audio_cache', None)
+    def idle():
+        return bool(current() and not getattr(application, '_identity_shutdown', False)
+            and all(state.mode in {'idle', 'session_closed', 'soft_end'} and state.handset == 'down'
+                    for state in application.canonical_runtime.sessions.values()))
+    if (not isinstance(cache, PublicMenuAudioCache) or cache._weather_warming
+            or not idle() or application._owned_text_jobs or application._personal_story_jobs):
+        return {'ok': False, 'reason': 'weather_audio_busy'}
+    if not _weather_voice_idle(application):
+        return {'ok': False, 'reason': 'weather_voice_busy'}
+    weather = _public_weather(application)
+    if weather is None:
+        return {'ok': False, 'reason': 'weather_data_unavailable'}
+    text = weather[0]
+    key = cache.weather_key(application, text)
+    if key is None:
+        return {'ok': False, 'reason': 'weather_data_unavailable'}
+    cache._weather_warming = True
+    try:
+        def live():
+            return bool(idle() and application._public_menu_audio_cache is cache
+                        and cache.weather_key(application, text) == key)
+        audio = await application._render_typed_audio(None, text,
+            {'content_id': 'TYPED_WEATHER', '_weather_warmup': True}, 0, live)
+        return {'ok': audio is not None and live()}
+    finally:
+        cache._weather_warming = False
 
 
 async def warm_public_section_audio(application, *, progress=None):

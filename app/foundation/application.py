@@ -4213,9 +4213,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         await self._set_dialogue_lighting_phase(event.session_id, "processing", current=still_current)
                         if not still_current():
                             return stale_result()
+                    if tool_kind == 'weather':
+                        self._weather_audio_stage('data_start')
                     info = await TypedInfoRenderer(self.schedule_weather, profile, schedule_ref).render(
                         tool_kind, allow_demo=getattr(self.settings, "profile", "") == "mock",
                         weather_scope=request_scope, weather_query=_weather_query or transient_text)
+                    if tool_kind == 'weather':
+                        self._weather_audio_stage('data_ready')
                     def audio_current():
                         return bool(still_current() and state_owner.audio_open
                             and (state_owner.mode == "schedule_weather" or (is_information_dialogue(

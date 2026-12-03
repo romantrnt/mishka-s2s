@@ -18,6 +18,17 @@ OWNED_PCM_IDS = TYPED_AUDIO_IDS | MENU_AUDIO_IDS | {'PERSONAL_WELCOME', 'PERSONA
 
 
 class OwnedSpeechMixin:
+    def _weather_audio_stage(self, stage, *, warmup=False):
+        if stage not in {'data_start', 'data_ready', 'validation_start', 'validation_ready',
+                         'cache_hit', 'voice_idle_wait', 'voice_idle_ready', 'first_pcm', 'pcm_ready'}:
+            return
+        event = getattr(getattr(getattr(self, 'bounded_s2s', None), 'metrics', None), 'event', None)
+        if callable(event):
+            try:
+                event('public_weather_audio_stage', stage=stage, origin='warmup' if warmup else 'request')
+            except Exception:
+                pass  # Diagnostics must not change weather admission or playback.
+
     def _remember_public_menu_audio(self, cache, key, page, text, session_id):
         # A small index of already validated public pages, never visit identity.
         if page.scene != 'fixed_story_menu' or type(page.page) is not int or not 0 <= page.page < 32:
@@ -446,7 +457,11 @@ class OwnedSpeechMixin:
         if not callable(convert):
             return None
         cancelled = lambda: not current()
+        weather_guard = weather_receipt = None
+        weather_stage = (lambda stage: self._weather_audio_stage(stage,
+            warmup=effect.get('_weather_warmup') is True)) if effect.get('content_id') == 'TYPED_WEATHER' else None
         async def render():
+            nonlocal weather_guard, weather_receipt
             if cancelled():return None
             render_tts, render_convert = tts, convert
             validation_text = text
@@ -455,6 +470,35 @@ class OwnedSpeechMixin:
             if initiative_current is not None:
                 # The exact private offer already passed its full semantic contract upstream.
                 validation = await engine.response_validator.validate_trusted(text)
+            elif effect.get('content_id') == 'TYPED_WEATHER':
+                from .public_menu_audio import PublicMenuAudioCache, providers, _weather_voice_idle
+                from .schedule_weather import ProductionScheduleWeatherService, WeatherCacheStore
+                candidate = getattr(self, '_public_menu_audio_cache', None)
+                if isinstance(candidate, PublicMenuAudioCache):
+                    key = candidate.weather_key(self, text)
+                    if key is not None:
+                        cache = candidate
+                        weather_guard = lambda: (self._public_menu_audio_cache is cache
+                            and cache.weather_key(self, text) == key)
+                        weather_receipt = (key[0], key[1].hex())
+                    elif (isinstance(self.schedule_weather, ProductionScheduleWeatherService)
+                            and isinstance(self.schedule_weather.cache_store, WeatherCacheStore)
+                            and text.startswith(tuple(engine.normalizer.normalize(prefix) for prefix in (
+                                'Прогноз погоды на сегодня:', 'По прогнозу на сегодня:')))):
+                        # A fact can expire between the typed renderer and audio admission.
+                        return None
+                # Weather keeps its existing mandatory semantic validation on hits.
+                weather_stage('validation_start')
+                validation = await engine.response_validator.validate(text)
+                weather_stage('validation_ready')
+                if weather_guard is not None and not weather_guard():
+                    return None
+                if effect.get('_weather_warmup') is True and not _weather_voice_idle(self):
+                    return None
+                render_tts, render_voice = providers(self)
+                render_convert = getattr(render_voice, 'convert_private', None)
+                if not callable(render_convert):
+                    return None
             elif effect.get('content_id') in MENU_AUDIO_IDS:
                 from .public_menu_audio import PublicMenuAudioCache, current_menu_page
                 page = current_menu_page(self, session_id, text)
@@ -555,23 +599,32 @@ class OwnedSpeechMixin:
                     self._remember_public_menu_audio(cache, key, page, text, session_id)
                 cached = cache.get(key, token, session_id)
                 if cached is not None:
+                    if weather_stage is not None:
+                        weather_stage('cache_hit')
+                        weather_stage('pcm_ready')
                     return cached
             from .name_audio import synthesize_private_text
-            audio = await synthesize_private_text(render_tts, text, token, cancelled)
-            if cancelled() or not valid_pcm(audio):return None
-            audio = await render_convert(audio, cancelled)
-            if cancelled() or not valid_pcm(audio):return None
+            render_cancelled = lambda: cancelled() or (weather_guard is not None and not weather_guard())
+            audio = await synthesize_private_text(render_tts, text, token, render_cancelled,
+                observe=weather_stage)
+            if render_cancelled() or not valid_pcm(audio):return None
+            audio = await render_convert(audio, render_cancelled)
+            if render_cancelled() or not valid_pcm(audio):return None
             if section_current is not None and not section_current():
                 return None
             if cache is not None:
                 # A cancellation-resistant provider cannot populate a menu
                 # after a timeout, remapping or revoked semantic owner.
                 if (asyncio.current_task().cancelling()
-                        or (section_current is None and current_menu_page(self, session_id, text) != page)
-                        or (cache.section_key(self, effect['content_id'], text) if section_current is not None
-                            else cache.key(self, page, text)) != key):
+                        or (weather_guard is not None and not weather_guard())
+                        or (weather_guard is None and (
+                            (section_current is None and current_menu_page(self, session_id, text) != page)
+                            or (cache.section_key(self, effect['content_id'], text) if section_current is not None
+                                else cache.key(self, page, text)) != key))):
                     return None
                 cache.put(key, audio)
+            if weather_stage is not None:
+                weather_stage('pcm_ready')
             return audio
         task = asyncio.create_task(render(),name='mishka-typed-audio')
         task._mishka_session_id = session_id
@@ -587,7 +640,12 @@ class OwnedSpeechMixin:
             if not done:
                 task.cancel()
                 return None
-            return task.result() if current() and not task.cancelled() else None
+            if not current() or task.cancelled() or (weather_guard is not None and not weather_guard()):
+                return None
+            result = task.result()
+            if result is not None and weather_receipt is not None:
+                effect['_weather_audio_key'] = weather_receipt
+            return result
         except asyncio.CancelledError:
             task.cancel()
             raise
@@ -596,6 +654,14 @@ class OwnedSpeechMixin:
 
     def _play_typed_audio(self, session_id, audio, effect, token, *, journal_text=None):
         response_id = effect['content_id']
+        if response_id == 'TYPED_WEATHER' and '_weather_audio_key' in effect:
+            # Recheck after caller awaits (such as dialogue lighting), before a lease exists.
+            expected = effect.pop('_weather_audio_key')
+            cache = getattr(self, '_public_menu_audio_cache', None)
+            text = self.bounded_s2s.normalizer.normalize(journal_text or '')
+            key = cache.weather_key(self, text) if cache is not None else None
+            if key is None or (key[0], key[1].hex()) != expected:
+                raise ValueError('weather_audio_stale')
         if response_id not in TYPED_AUDIO_IDS | MENU_AUDIO_IDS:
             raise ValueError('typed_audio_invalid_owner')
         import uuid

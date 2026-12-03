@@ -656,6 +656,7 @@ class ProductionScheduleWeatherService:
         self.timeout_s = timeout_s
         self.cache_store = cache_store
         self._refresh_task: asyncio.Task[None] | None = None
+        self.weather_audio_refresh = None
 
     async def refresh_weather_cache(self, *, force: bool = False) -> bool:
         if self.weather_provider is None or self.cache_store is None:
@@ -671,6 +672,9 @@ class ProductionScheduleWeatherService:
             while True:
                 try:
                     await self.refresh_weather_cache(force=False)
+                    # Also prepare an existing offline cache; this hook must never fetch data.
+                    if callable(self.weather_audio_refresh):
+                        await self.weather_audio_refresh()
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
