@@ -2475,8 +2475,11 @@ class SoundDevicePlaybackController:
         try:
             return await asyncio.shield(future)
         except asyncio.CancelledError:
+            while not future.done():
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await asyncio.shield(future)
             with contextlib.suppress(asyncio.CancelledError, Exception):
-                await asyncio.shield(future)
+                future.result()
             raise
         finally:
             if stream_stats is not None:
@@ -2713,7 +2716,8 @@ class SoundDevicePlaybackController:
                      "device_written_samples": 0, "underflow_writes": 0,
                      "producer_wait_max_ms": 0.0, "stream_elapsed_ms": 0.0, "completed": 0,
                      "requested_latency_ms": 100.0 if requested_latency else 0.0, "actual_latency_ms": 0.0,
-                     "io_dispatch_max_ms": 0.0, "io_operation_max_ms": 0.0, "io_resume_max_ms": 0.0}
+                     "io_dispatch_max_ms": 0.0, "io_operation_max_ms": 0.0, "io_resume_max_ms": 0.0,
+                     "io_write_max_ms": 0.0}
             self.last_stream_stats = stats
             stream = None
             completed = False
@@ -2723,7 +2727,12 @@ class SoundDevicePlaybackController:
             stream_started = False
             stream_started_at = None
             def write(values):
-                underflowed = self._write_pcm(stream, values, sample_rate)
+                started_at = time.perf_counter()
+                try:
+                    underflowed = self._write_pcm(stream, values, sample_rate)
+                finally:
+                    stats["io_write_max_ms"] = max(stats["io_write_max_ms"],
+                        (time.perf_counter() - started_at) * 1000)
                 stats["device_written_samples"] += len(values)
                 stats["underflow_writes"] += int(underflowed is True)
             try:
@@ -2801,19 +2810,20 @@ class SoundDevicePlaybackController:
                                 pad = np.zeros((pad_count, 1), dtype=np.float32)
                                 await self._run_io(lambda pad=pad: current(first_token) and (write(pad) or True), stream_stats=stats)
                     block = max(64, int(sample_rate) // 8)
-                    for offset_in_audio in range(0, len(samples), block):
-                        if not current(first_token):
-                            return PCMPlaybackResult(0, written, False, stream_started)
-                        part = samples[offset_in_audio:offset_in_audio + block]
-                        def guarded_write(part=part):
+                    # Refill each block without depending on main-loop dispatch.
+                    def guarded_chunk():
+                        nonlocal written
+                        for offset_in_audio in range(0, len(samples), block):
                             if not current(first_token):
                                 return False
+                            part = samples[offset_in_audio:offset_in_audio + block]
                             write(part)
-                            return True
-                        if not await self._run_io(guarded_write, stream_stats=stats):
-                            return PCMPlaybackResult(0, written, False, stream_started)
-                        written += len(part)
-                        stats["pcm_written_samples"] = written
+                            written += len(part)
+                            stats["pcm_written_samples"] = written
+                        return True
+                    # io_operation covers a whole chunk; io_write retains per-write timing.
+                    if not await self._run_io(guarded_chunk, stream_stats=stats):
+                        return PCMPlaybackResult(0, written, False, stream_started)
                     chunk_idx += 1
                     stats["chunks_written"] = chunk_idx
                 if first_token is not None and current(first_token) and abs(last_sample) > 0.002:
@@ -2850,19 +2860,21 @@ class SoundDevicePlaybackController:
                         durations = tuple(min(86_400_000.0, max(0.0, value)) if math.isfinite(value) else 0.0
                             for value in (stats["producer_wait_max_ms"], stats["stream_elapsed_ms"],
                                           stats["requested_latency_ms"], stats["actual_latency_ms"],
-                                          stats["io_dispatch_max_ms"], stats["io_operation_max_ms"], stats["io_resume_max_ms"]))
+                                          stats["io_dispatch_max_ms"], stats["io_operation_max_ms"], stats["io_resume_max_ms"],
+                                          stats["io_write_max_ms"]))
                         logger.info("playback_stream_diagnostics stream_index=%d sample_rate_hz=%d "
                             "stream_started=%d chunks_written=%d pcm_written_samples=%d "
                             "device_written_samples=%d underflow_writes=%d completed=%d "
                             "producer_wait_max_ms=%.3f stream_elapsed_ms=%.3f "
                             "requested_latency_ms=%.3f actual_latency_ms=%.3f "
-                            "io_dispatch_max_ms=%.3f io_operation_max_ms=%.3f io_resume_max_ms=%.3f", *counts, *durations)
+                            "io_dispatch_max_ms=%.3f io_operation_max_ms=%.3f io_resume_max_ms=%.3f "
+                            "io_write_max_ms=%.3f", *counts, *durations)
 
     async def stop(self):
         self._generation += 1
         stream = self._stream
         io_future = self._io_future
-        if io_future is not None and not io_future.done():
+        while io_future is not None and not io_future.done():
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await asyncio.shield(io_future)
         if stream is not None:
