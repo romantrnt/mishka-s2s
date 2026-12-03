@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import fcntl
+import math
 import os
 import struct
 import threading
@@ -66,6 +67,29 @@ class KeyboardHIDInputAdapter:
         self._unknown_level_blocked = False
         self._unverified_events = 0
         self._desynchronized = False
+        self._reset_reader_stats()
+
+    def _reset_reader_stats(self) -> None:
+        self._reader_stats = dict.fromkeys(("raw_presses", "raw_releases", "raw_repeats",
+            "suppressed_duplicates", "read_attempts", "read_batches", "full_read_batches"), 0)
+        self._reader_stats.update(read_attempt_gap_max_ms=0.0, sleep_overshoot_max_ms=0.0)
+        self._last_read_attempt = None
+
+    def _count_reader_stat(self, key: str) -> None:
+        self._reader_stats[key] = min(2**63 - 1, self._reader_stats[key] + 1)
+
+    @staticmethod
+    def _reader_now() -> float | None:
+        try:
+            value = time.monotonic()
+            return float(value) if type(value) in (int, float) and math.isfinite(value) else None
+        except Exception:
+            return None  # An optional observation cannot change reader authority.
+
+    def _observe_reader_interval(self, key: str, start, end, *, expected_s=0.0) -> None:
+        if start is not None and end is not None:
+            elapsed_ms = max(0.0, min(60000.0, (end - start - expected_s) * 1000))
+            self._reader_stats[key] = max(self._reader_stats[key], elapsed_ms)
 
     @classmethod
     def _ev_iocgkey(cls) -> tuple[int, int]:
@@ -100,6 +124,7 @@ class KeyboardHIDInputAdapter:
         with self._lock:
             if self._ready:
                 return
+            self._reset_reader_stats()
             try:
                 self._fd = os.open(self.device_path, os.O_RDONLY | os.O_NONBLOCK)
             except OSError as exc:
@@ -165,6 +190,8 @@ class KeyboardHIDInputAdapter:
         # or proof of current physical levels after a stalled device.
         if int(key_code) in self.SUPPORTED_KEY_CODES and value in (0, 1, 2):
             self._raw_key_events += 1
+            if not self._desynchronized:
+                self._count_reader_stat({0: "raw_releases", 1: "raw_presses", 2: "raw_repeats"}[value])
             self._last_raw_key = {
                 "kind": {0: "release", 1: "press", 2: "repeat"}[value],
                 "control": "handset" if int(key_code) == self.KEY_SPACE else "button",
@@ -188,6 +215,7 @@ class KeyboardHIDInputAdapter:
         if button_id is not None:
             if value == 1:
                 if button_id in self._pressed:
+                    self._count_reader_stat("suppressed_duplicates")
                     return
                 if now - self._last_edge.get(button_id, -1e9) < self.debounce_s:
                     return
@@ -197,6 +225,7 @@ class KeyboardHIDInputAdapter:
                 self._emit("ButtonPressed", {"button_id": button_id})
             elif value == 0:
                 if button_id not in self._pressed and int(key_code) in self._known_levels:
+                    self._count_reader_stat("suppressed_duplicates")
                     return
                 self._pressed.discard(button_id)
                 self._known_levels.add(int(key_code))
@@ -209,6 +238,7 @@ class KeyboardHIDInputAdapter:
             # deliberately ignored and cannot create another lifecycle edge.
             if value == 1:
                 if self.KEY_SPACE in self._pressed:
+                    self._count_reader_stat("suppressed_duplicates")
                     return
                 self._pressed.add(self.KEY_SPACE)
                 self._known_levels.add(self.KEY_SPACE)
@@ -216,6 +246,7 @@ class KeyboardHIDInputAdapter:
                 self._emit("SpacePressed", {})
             elif value == 0:
                 if self.KEY_SPACE not in self._pressed and self.KEY_SPACE in self._known_levels:
+                    self._count_reader_stat("suppressed_duplicates")
                     return
                 self._pressed.discard(self.KEY_SPACE)
                 self._known_levels.add(self.KEY_SPACE)
@@ -230,12 +261,19 @@ class KeyboardHIDInputAdapter:
             if fd is None:
                 break
             try:
+                now = self._reader_now()
+                self._observe_reader_interval("read_attempt_gap_max_ms", self._last_read_attempt, now)
+                self._last_read_attempt = now
+                self._count_reader_stat("read_attempts")
                 chunk = os.read(fd, event_size * 32)
                 if not chunk:
                     self._report_error("device_disconnected")
                     self._stop.set()
                     self._ready = False
                     break
+                self._count_reader_stat("read_batches")
+                if len(chunk) == event_size * 32:
+                    self._count_reader_stat("full_read_batches")
                 buffer += chunk
                 while len(buffer) >= event_size:
                     raw, buffer = buffer[:event_size], buffer[event_size:]
@@ -254,7 +292,10 @@ class KeyboardHIDInputAdapter:
                     if event_type == self.EV_KEY and value in (0, 1, 2):
                         self.feed_key(code, value)
             except BlockingIOError:
+                before_sleep = self._reader_now()
                 time.sleep(self.poll_s)
+                self._observe_reader_interval("sleep_overshoot_max_ms", before_sleep,
+                                              self._reader_now(), expected_s=self.poll_s)
             except OSError as exc:
                 if exc.errno in (errno.EBADF, errno.EIO) and self._stop.is_set():
                     break
@@ -286,4 +327,5 @@ class KeyboardHIDInputAdapter:
             "input_desynchronized": self._desynchronized,
             "semantic_input_accepted": bool(self.is_ready() and not self._unknown_level_blocked),
             "physical_ready": bool(self.is_ready() and not self._unknown_level_blocked and self._initial_level_sync.get("status") == "synced"),
+            **self._reader_stats,
         }

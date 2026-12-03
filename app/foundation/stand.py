@@ -4057,9 +4057,15 @@ class HardwareIntegrationStand:
                     "semantic_input_accepted", "physical_ready"):
             if type(value.get(key)) is bool:
                 result[key] = value[key]
-        for key in ("events", "raw_key_events", "errors", "unverified_events"):
+        for key in ("events", "raw_key_events", "errors", "unverified_events", "raw_presses",
+                    "raw_releases", "raw_repeats", "suppressed_duplicates", "read_attempts",
+                    "read_batches", "full_read_batches"):
             item = value.get(key)
             if type(item) is int and 0 <= item < 2 ** 63:
+                result[key] = item
+        for key in ("read_attempt_gap_max_ms", "sleep_overshoot_max_ms"):
+            item = value.get(key)
+            if type(item) in (int, float) and 0 <= item <= 60000 and math.isfinite(item):
                 result[key] = item
         status = value.get("status")
         if isinstance(status, str) and status in {"active", "stopped", "device_unavailable", "device_disconnected",
