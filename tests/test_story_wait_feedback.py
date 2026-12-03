@@ -1,4 +1,4 @@
-"""One waiting reminder shares the generation deadline and cannot outlive cancellation."""
+"""Waiting reminders share the generation deadline and cannot outlive cancellation."""
 import asyncio
 import pytest
 from app.foundation import personal_story
@@ -7,7 +7,7 @@ from test_personal_story_generation_ux import enter
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('boundary',[None,'back','hangup'])
-async def test_one_reminder_preserves_generation_and_late_receipt_cannot_replace_story(monkeypatch,boundary):
+async def test_reminders_preserve_generation_and_late_receipt_cannot_replace_story(monkeypatch,boundary):
     monkeypatch.setattr(personal_story,'STORY_PROGRESS_AFTER_S',.15)
     app,send,_,entered,set_block=await _make_verified_app()
     gate=asyncio.Event()
@@ -29,12 +29,22 @@ async def test_one_reminder_preserves_generation_and_late_receipt_cannot_replace
         assert reminder['playback_lease']!=cue['playback_lease']
         assert app._session_revisions['story-ctx']==revision and owner.deadline==deadline
         await send('AudioCompleted',{**reminder,'response_id':'PHRASE_079'})
-        await asyncio.sleep(.04)
-        assert app._ux_asset_plays.count('PHRASE_079')==2 and not pending.done()
+        until=asyncio.get_running_loop().time()+2
+        while app._ux_asset_plays.count('PHRASE_079')<3 and asyncio.get_running_loop().time()<until:
+            await asyncio.sleep(.005)
+        assert app._ux_asset_plays.count('PHRASE_079')==3 and not pending.done()
+        second=dict(app._active_audio['story-ctx'])
+        assert second['playback_lease']!=reminder['playback_lease']
+        await send('AudioCompleted',{**reminder,'response_id':'PHRASE_079'})
+        assert app._active_audio['story-ctx']==second
+        assert app._session_revisions['story-ctx']==revision and owner.deadline==deadline
         if boundary=='back':await send('ButtonPressed',{'button_id':7})
         elif boundary=='hangup':await send('HandsetPlaced')
         gate.set();await asyncio.wait_for(pending,2)
         await send('AudioCompleted',{**reminder,'response_id':'PHRASE_079'})
+        count=app._ux_asset_plays.count('PHRASE_079')
+        await asyncio.sleep(.2)
+        assert app._ux_asset_plays.count('PHRASE_079')==count
         assert owner.deadline==deadline
         if boundary is None:
             assert state.mode=='personal_story_playing' and state.active_audio_id=='PERSONAL_STORY'

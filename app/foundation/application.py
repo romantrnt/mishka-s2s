@@ -3972,12 +3972,17 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         logger.error("personal story state update hook failed type=%s", type(exc).__name__)
                 if not still_current():
                     return stale_result()
+                progress_number = 0
                 async def story_progress(owner):
-                    if not still_current():
+                    nonlocal progress_number
+                    if not still_current() or owner.task is None or owner.task.done():
                         return
+                    progress_number += 1
                     feedback = await self._receive_canonical_event(self._internal_followup(
                         event, 'PersonalStoryProgress', 'internal_personal_story',
-                        {'request_id': owner.request_id}, 'story-progress'), personal_story_authorized=True)
+                        {'request_id': owner.request_id}, f'story-progress:{progress_number}'), personal_story_authorized=True,
+                        _action_guard=lambda: still_current() and owner.task is not None and not owner.task.done()
+                            and self._personal_story_scope(event.session_id, owner))
                     deferred_effects.extend(feedback.get('outputs') or [])
                 owner = await self._prepare_personal_story(event.session_id, effect.get("brief") or {},
                     record.cancellation_token, progress=story_progress)

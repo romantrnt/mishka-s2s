@@ -744,8 +744,11 @@ class PersonalStoryMixin:
                     first.cancel()
                     await asyncio.gather(first, return_exceptions=True)
             if not local and callable(progress):
-                done,_=await asyncio.wait({task},timeout=min(STORY_PROGRESS_AFTER_S,budget))
-                if not done and current():
+                while current():
+                    done,_=await asyncio.wait({task},timeout=min(STORY_PROGRESS_AFTER_S,
+                        max(0,owner.deadline-self.monotonic_now())))
+                    if done or not current():
+                        break
                     await progress(owner)
             done,_=await asyncio.wait({task},timeout=max(0,owner.deadline-self.monotonic_now()))
             if not done or task.cancelled() or not current():
