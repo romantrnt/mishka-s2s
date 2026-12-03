@@ -70,3 +70,57 @@ def test_api_without_runtime_manager_fails_closed():
             assert snapshot["reason"] == "runtime:manager_unavailable"
 
     run(scenario())
+
+
+@pytest.mark.parametrize('case', ['reader_exception', 'failed_warmup', 'shutdown',
+                                  'simulator', 'other_fault', 'restart_failed'])
+def test_boot_hid_retry_is_once_after_successful_warmup_and_resets_only_active(case):
+    async def scenario():
+        entered, release = asyncio.Event(), asyncio.Event()
+        calls = []
+        fault = 'input_desynchronized' if case == 'failed_warmup' else (
+            'device_disconnected' if case == 'other_fault' else 'reader_exception')
+        owner = SimpleNamespace(hardware_mode='simulator' if case == 'simulator' else 'physical',
+                                _hid_status={'state': 'starting'})
+
+        async def start_hardware():
+            calls.append('start')
+            owner._hid_status = {'state': fault if case == 'restart_failed' and calls.count('start') == 2 else 'active'}
+
+        async def reset():
+            calls.append('reset')
+
+        async def warmup():
+            entered.set()
+            await release.wait()
+            owner._hid_status = {'state': fault}
+            return {'ok': case != 'failed_warmup', 'e2e': {'ok': case != 'failed_warmup'}}
+
+        async def close():
+            calls.append('close')
+
+        owner.start_hardware, owner.reset = start_hardware, reset
+        owner.runtime_manager = SimpleNamespace(warmup=warmup, close=close)
+        app = create_app(application=owner,
+                         admission_guard=lambda: owner._hid_status['state'] == 'active')
+        async with app.router.lifespan_context(app):
+            boot = next(task for task in asyncio.all_tasks() if task.get_name() == 'mishka-boot-hid-recovery')
+            await entered.wait()
+            if case != 'shutdown':
+                release.set()
+                await asyncio.wait_for(boot, 1)
+                assert calls == (['start', 'start', 'reset'] if case == 'reader_exception'
+                                 else ['start', 'start'] if case == 'restart_failed' else ['start'])
+                if case == 'reader_exception':
+                    # A later runtime fault never reuses this boot-only attempt.
+                    owner._hid_status = {'state': fault}
+                    await asyncio.sleep(0)
+                    assert calls == ['start', 'start', 'reset']
+                if case == 'failed_warmup':
+                    assert app.state.lifecycle.snapshot()['state'] == RuntimeState.DEGRADED.value
+        if case == 'shutdown':
+            assert calls == ['start', 'close']
+        else:
+            assert calls[-1] == 'close'
+
+    run(scenario())

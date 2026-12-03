@@ -22,7 +22,7 @@ from .observability import Metrics, StructuredEventPublisher
 from .repositories import HistoryProviderError, InMemoryHistoryRepository, InMemorySessionRepository, SQLiteRepository
 from .runtime import S2SRuntimeManager
 from .tts_engine import SileroTTSEngine
-from .lifecycle import RuntimeBusyError, StartupLifecycle
+from .lifecycle import RuntimeBusyError, RuntimeState, StartupLifecycle
 from .s2s import (BoundedConversationEngine, CachedTTSProvider, EnergyVADAdapter,
                   FasterWhisperRecognizer, LocalS2SPipeline,
                   OllamaLLMProvider, SileroTTSProvider,
@@ -313,10 +313,11 @@ def create_app(application=None, *, include_test_routes: bool = False, admission
                                 await asyncio.shield(warmup_task)
                             except BaseException:
                                 return
-                        if getattr(lifecycle, "_stopping", False):
+                        if (getattr(lifecycle, "_stopping", False)
+                                or lifecycle.snapshot()["state"] != RuntimeState.READY.value):
                             return
                         if (getattr(hardware_owner, "hardware_mode", None) == "physical"
-                                and getattr(hardware_owner, "_hid_status", {}).get("state") == "input_desynchronized"
+                                and getattr(hardware_owner, "_hid_status", {}).get("state") in {"input_desynchronized", "reader_exception"}
                                 and hasattr(hardware_owner, "start_hardware")):
                             await hardware_owner.start_hardware()
                             if getattr(hardware_owner, "_hid_status", {}).get("state") == "active":

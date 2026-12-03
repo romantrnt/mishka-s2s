@@ -112,7 +112,7 @@ def test_lifespan_recovers_boot_time_input_desynchronized_after_async_warmup(tmp
             await asyncio.sleep(0.01)
             # Simulate SYN_DROPPED occurring during CPU/GIL warmup load.
             stand._hid_status = {'state': 'input_desynchronized', 'generation': 1}
-            return {'ok': True}
+            return {'ok': True, 'e2e': {'ok': True}}
         async def close(self): return None
     stand.application.runtime_manager = FakeManager()
     app = api_module.create_app(stand.application)
