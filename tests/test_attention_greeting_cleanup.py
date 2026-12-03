@@ -24,7 +24,7 @@ async def test_complete_attention_reply_keeps_substance_without_regreeting(reply
         assert ''.join(result.chunks) == expected and ''.join(tts.texts) == expected
         assert len(model.calls) == 1 and not context.greeting_exchanged
         assert model.calls[0][-2]['role'] == 'system'
-        assert 'подтверди присутствие' in model.calls[0][-2]['content']
+        assert 'Начни сразу с ответа о своём присутствии.' in model.calls[0][-2]['content']
         assert model.calls[0][-1] == {'role':'user','content':'Мишка.'}
         assert context.history == [('Мишка.', expected)]
     finally:

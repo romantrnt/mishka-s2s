@@ -4499,8 +4499,8 @@ class BoundedConversationEngine:
         messages=[{"role":"system","content":policy+f" Scenario={context.scenario_id}/{context.node_id}. Profile={profile_context}. History={history}\nNON_NEGOTIABLE_RUNTIME_OUTPUT: "+output_format},{"role":"user","content":text}]
         if attention_turn:
             messages.insert(-1, {"role": "system", "content":
-                "Текущая реплика — только обращение к Мишке, а не новое приветствие. "
-                "Ответь одним коротким самостоятельным предложением: подтверди присутствие и готовность слушать. "
+                "Коротко ответь на проверку связи: сообщи, что ты здесь и слушаешь. "
+                "Начни сразу с ответа о своём присутствии. Ответь одним коротким самостоятельным предложением. "
                 "Не здоровайся, не представляйся, не называй имя собеседника, не предлагай меню или действие. "
                 + ("Сохрани обязательный формат JSON say" if structured else "Сохрани обязательный формат SPEECH_FORM")
                 + " и все правила безопасности."})
