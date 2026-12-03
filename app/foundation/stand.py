@@ -830,6 +830,8 @@ class HardwareIntegrationStand:
         self._headless_audio_queue: asyncio.Queue[Any] | None = None
         self._headless_audio_task: asyncio.Task[Any] | None = None
         self._headless_audio_dropped = 0
+        self._headless_capture_baseline = self._headless_capture_state = None
+        self._headless_capture_discontinuities = self._headless_quarantined_frames = 0
         self._headless_output_epoch = 0
         self._headless_output_owners: set[Any] = set()
         self._headless_output_resume_at = 0.0
@@ -1014,8 +1016,10 @@ class HardwareIntegrationStand:
         if getattr(frontend, "ready", False):
             return True
         successor = getattr(self, "_capture_successors", {}).get(self.active_session_id)
+        token = self._headless_capture_token()
         # Only the already-admitted utterance survives the cancellation tail.
-        return bool(getattr(frontend, "continuation_ready", False) and successor
+        return bool(getattr(frontend, "continuation_ready", False) and successor and len(successor) == 3
+                    and successor[2][0] is token[0] and successor[2][1:] == token[1:]
                     and successor[1].current())
 
     def _duplex_audio_accepting(self) -> bool:
@@ -1188,6 +1192,11 @@ class HardwareIntegrationStand:
         accepting = self._headless_audio_accepting()
         turn_taking = self._headless_turn_taking_enabled() and not self._native_duplex_ready()
         record = self.application.sessions.get(sid)
+        capture_token = self._headless_capture_token()
+        capture_scope = (sid, self.application._session_epochs.get(sid, 0), getattr(self, '_capture_generation', 0))
+        baseline = getattr(self, '_headless_capture_baseline', None)
+        if baseline is None or baseline[0] != capture_scope:
+            self._headless_capture_baseline = (capture_scope, capture_token)
         node = getattr(record, "current_node", None)
         runtime = getattr(self.application, "canonical_runtime", None)
         state = runtime.sessions.get(sid) if runtime is not None else None
@@ -1225,12 +1234,17 @@ class HardwareIntegrationStand:
                         and self.application._active_audio.get(sid) is lease))
                     and (not game_phase or (game_scope is not None
                         and self.application._game_voice_scope(sid) == game_scope)))
+        def capture_current():
+            token = self._headless_capture_token()
+            return token[0] is capture_token[0] and token[1:] == capture_token[1:]
         def phase_current():
+            if not capture_current():
+                return False
             successor = successors.get(sid)
             return ordinary_phase_current() or bool(accepting and owner_current() and successor
                 and successor[0] == frame_scope and successor[1].current())
         def accept_interruption(ticket):
-            successors[sid] = (frame_scope, ticket)
+            successors[sid] = (frame_scope, ticket, capture_token)
         def release_interruption():
             successor = successors.get(sid)
             if successor and successor[0] == frame_scope:
@@ -1240,6 +1254,8 @@ class HardwareIntegrationStand:
         # Distinguish a closed listening phase from a revoked physical owner.
         phase_current.lifecycle_current = owner_current
         phase_current.initiative_scope = initiative_scope
+        phase_current.capture_token = capture_token
+        phase_current.capture_current = capture_current
         if catalogue_scope is not None:
             import copy
             phase_current.catalogue_descriptor = copy.deepcopy(state.scene_menu_descriptor)
@@ -1254,12 +1270,18 @@ class HardwareIntegrationStand:
             return original() and (collection is not None or (admitted and epochs.get(sid, 0) == epoch))
         current.lifecycle_current = getattr(original, 'lifecycle_current', original)
         current.initiative_scope = getattr(original, 'initiative_scope', None)
-        for name in ('accept_interruption', 'release_interruption', 'catalogue_descriptor'):
+        for name in ('accept_interruption', 'release_interruption', 'catalogue_descriptor', 'capture_token', 'capture_current'):
             if hasattr(original, name):
                 setattr(current, name, getattr(original, name))
         current.collection_epoch = epoch
         current.collection_owner = collection
         return current
+
+    def _headless_capture_token(self):
+        frontend = getattr(self, 'native_echo', None)
+        diagnostics = getattr(frontend, 'diagnostics', None)
+        resets = diagnostics().get('resets', 0) if callable(diagnostics) else 0
+        return frontend, resets, self._headless_audio_dropped
 
     def _release_audio_collection(self, sid, owned, *, abort=False):
         leases = self.__dict__.setdefault('_audio_collection_leases', {})
@@ -1274,14 +1296,21 @@ class HardwareIntegrationStand:
     def _enqueue_headless_audio_frame(self, values: Any, owner=None) -> None:
         queue = self._headless_audio_queue
         if queue is None or not self._headless_audio_accepting():
+            self._headless_quiet_gap()
             return
         sid, guard = owner if owner is not None else self._headless_frame_owner()
         if not guard():
+            self._headless_quiet_gap()
             return
         try:
             queue.put_nowait((values, sid, guard))
         except asyncio.QueueFull:
             self._headless_audio_dropped += 1
+
+    def _headless_quiet_gap(self):
+        state = getattr(self, '_headless_capture_state', None)
+        if state is not None and state['hold']:
+            state.update(quiet=0, pending=[])
 
     async def _headless_audio_worker(self) -> None:
         queue = self._headless_audio_queue
@@ -1293,8 +1322,70 @@ class HardwareIntegrationStand:
                 return
             values, sid, guard = item
             if not guard() or not self._headless_audio_accepting():
+                self._headless_quiet_gap()
                 continue
             try:
+                async with self._audio_ingress_locks.setdefault(sid, asyncio.Lock()):
+                    # Finished uploads own their buffer and the shared VAD.
+                    if sid in self._audio_collection_leases or not guard():
+                        self._headless_quiet_gap()
+                        continue
+                    token = getattr(guard, 'capture_token', self._headless_capture_token())
+                    scope = (sid, self.application._session_epochs.get(sid, 0), getattr(self, '_capture_generation', 0))
+                    state = self._headless_capture_state
+                    if state is None or state['scope'] != scope:
+                        baseline = self._headless_capture_baseline
+                        state = self._headless_capture_state = {
+                            'scope': scope, 'token': baseline[1] if baseline and baseline[0] == scope else token,
+                            'hold': False, 'quiet': 0, 'pending': [], 'collection_epoch': None}
+                    changed = state['token'][0] is not token[0] or state['token'][1:] != token[1:]
+                    pipeline = self.application.s2s_audio
+                    ingress = pipeline.ingress.get(sid)
+                    if changed:
+                        if ingress is not None:
+                            ingress.reset()
+                        successor = self._capture_successors.get(sid)
+                        if successor and (len(successor) != 3 or successor[2][0] is not token[0]
+                                          or successor[2][1:] != token[1:]):
+                            self._capture_successors.pop(sid, None)
+                        state.update(token=token, hold=True, quiet=0, pending=[])
+                        self._headless_capture_discontinuities = min(2**63 - 1, self._headless_capture_discontinuities + 1)
+                    collection_epoch = self._audio_collection_epochs.get(sid, 0)
+                    if state['collection_epoch'] != collection_epoch:
+                        state.update(collection_epoch=collection_epoch, quiet=0, pending=[])
+                    if state['hold']:
+                        self._headless_quarantined_frames = min(2**63 - 1, self._headless_quarantined_frames + 1)
+                        from .s2s import AudioIngressPipeline
+                        if ingress is None:
+                            ingress = pipeline.ingress.setdefault(sid, AudioIngressPipeline(pipeline.vad, pipeline.config))
+                        try:
+                            frame = np.asarray(values, dtype=np.float32).reshape(-1)
+                        except Exception:
+                            state.update(quiet=0, pending=[])
+                            raise
+                        if (not 0 < frame.size <= 512 or not np.isfinite(frame).all()
+                                or np.max(np.abs(frame)) > 1):
+                            state.update(quiet=0, pending=[])
+                            continue
+                        state['pending'].extend(float(value) for value in frame)
+                        if len(state['pending']) >= 512:
+                            window = tuple(state['pending'][:512])
+                            del state['pending'][:512]
+                            acquire = getattr(ingress.vad, 'acquire_capture', None)
+                            try:
+                                if callable(acquire):
+                                    acquire(ingress._vad_capture_owner)
+                                probability = ingress.vad.speech_probability(window, pipeline.config.sample_rate)
+                            except Exception:
+                                state.update(quiet=0, pending=[])
+                                raise
+                            quiet = (isinstance(probability, (int, float)) and math.isfinite(probability)
+                                     and 0 <= probability < pipeline.config.vad_continue_threshold)
+                            state['quiet'] = state['quiet'] + 512 if quiet else 0
+                            if state['quiet'] * 1000 >= pipeline.config.vad_silence_ms * pipeline.config.sample_rate:
+                                ingress.reset()
+                                state.update(hold=False, quiet=0, pending=[])
+                        continue  # Discard the whole interrupted utterance and its quiet boundary.
                 result = await self.inject_pcm(
                     tuple(float(value) for value in np.asarray(values, dtype=np.float32).reshape(-1)),
                     self.settings.audio_sample_rate,
@@ -3934,6 +4025,8 @@ class HardwareIntegrationStand:
         audio_input = dict(self.audio_input.diagnostics()) if self.audio_input is not None else {"ready": True, "backend": "browser", "direction": "input", "state": "webpanel"}
         audio_input["stand_status"] = dict(self._headless_audio_status)
         audio_input["dropped_frames"] = int(self._headless_audio_dropped)
+        audio_input['capture_discontinuities'] = int(self._headless_capture_discontinuities)
+        audio_input['quarantined_frames'] = int(self._headless_quarantined_frames)
         audio_readiness["runtime_diagnostics"] = [
             self._safe_diagnostic_item(item) for item in
             list(getattr(self.application, "audio_runtime_diagnostics", ()))[-20:]

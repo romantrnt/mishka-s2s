@@ -4870,8 +4870,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 and self._game_speech_check_owner(session_id) == game_owner
                 and self._game_voice_scope(session_id) == game_scope)))
         interruption = [None]
+        capture_current = getattr(transport_guard, 'capture_current', lambda: True)
         def phase_guard():
-            return ordinary_phase_guard() or bool(interruption[0] and interruption[0].current())
+            return capture_current() and (ordinary_phase_guard()
+                or bool(interruption[0] and interruption[0].current()))
         def accept_interruption(ticket):
             interruption[0] = ticket
             accept = getattr(transport_guard, "accept_interruption", None)
