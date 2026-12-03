@@ -2195,6 +2195,20 @@ class HardwareIntegrationStand:
             recorder = getattr(self.application, "record_audio_diagnostic", None)
             if callable(recorder):
                 recorder(code, session_id=handle.session_id, response_id=handle.response_id)
+        async def drain(work, *, cancel=False):
+            if cancel and not work.done():
+                work.cancel()
+            interrupted = False
+            while not work.done():
+                try:
+                    await asyncio.shield(work)
+                except asyncio.CancelledError:
+                    interrupted |= bool(asyncio.current_task().cancelling())
+                except Exception:
+                    break
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                work.result()
+            return interrupted
         journal_handle = None
         try:
             if not current():
@@ -2217,16 +2231,46 @@ class HardwareIntegrationStand:
             async def audio_chunks():
                 nonlocal sent_any
                 idx = 0
-                async for chunk_audio, cue_buttons in stream_aiter:
+                iterator = stream_aiter.__aiter__()
+                async def checked_next():
                     if not current():
-                        return
-                    if not valid_pcm(chunk_audio):
+                        return None
+                    try:
+                        chunk_audio, cue_buttons = await anext(iterator)
+                    except StopAsyncIteration:
+                        return None
+                    if not current():
+                        return None
+                    # The exact strict scan can exceed the DAC buffer. Validate
+                    # one next chunk while the previous chunk is being written.
+                    check = asyncio.get_running_loop().run_in_executor(
+                        self._audio_executor, valid_pcm, chunk_audio)
+                    try:
+                        valid = await asyncio.shield(check)
+                    except asyncio.CancelledError:
+                        await drain(check)
+                        raise
+                    if not current():
+                        return None
+                    if not valid:
                         raise RuntimeError("invalid_stream_game_pcm")
-                    cues_by_idx[idx] = tuple(cue_buttons or ())
-                    idx += 1
-                    sent_any = True
-                    yield replace(chunk_audio, token=handle.token, session_id=handle.session_id,
-                                  generation_id=handle.generation)
+                    return chunk_audio, cue_buttons
+                pending = asyncio.create_task(checked_next())
+                try:
+                    while current():
+                        item = await asyncio.shield(pending)
+                        if item is None or not current():
+                            return
+                        chunk_audio, cue_buttons = item
+                        pending = asyncio.create_task(checked_next())
+                        cues_by_idx[idx] = tuple(cue_buttons or ())
+                        idx += 1
+                        sent_any = True
+                        yield replace(chunk_audio, token=handle.token, session_id=handle.session_id,
+                                      generation_id=handle.generation)
+                finally:
+                    if await drain(pending, cancel=True):
+                        raise asyncio.CancelledError
 
             async def on_chunk(idx, _audio):
                 if idx == 0 and handle.response_id in {"GAME_PROMPT", "GAME_HINT"} and current():
@@ -2236,7 +2280,8 @@ class HardwareIntegrationStand:
                 if callable(on_cue) and (idx == 0 or btns) and current():
                     on_cue(btns)
 
-            result = await play_stream(audio_chunks(), on_chunk=on_chunk, owner_current=current)
+            async with contextlib.aclosing(audio_chunks()) as chunks:
+                result = await play_stream(chunks, on_chunk=on_chunk, owner_current=current)
             if (story_owner is not None and isinstance(result, PCMPlaybackResult)
                     and getattr(self, '_story_pause_requested', False)
                     and self._personal_story_checkpoint_current(handle, story_owner, hid_generation)):
@@ -2274,8 +2319,9 @@ class HardwareIntegrationStand:
         finally:
             aclose = getattr(stream_aiter, "aclose", None)
             if callable(aclose):
-                with contextlib.suppress(Exception):
-                    await aclose()
+                closing = asyncio.ensure_future(aclose())
+                if await drain(closing) or closing.cancelled():
+                    raise asyncio.CancelledError
 
     def _headless_pcm_play(self, handle: PlaybackHandle, audio: AudioChunk) -> None:
         from .owned_speech import OWNED_PCM_IDS

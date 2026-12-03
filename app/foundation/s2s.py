@@ -2756,6 +2756,19 @@ class SoundDevicePlaybackController:
                         await on_chunk(chunk_idx, audio)
                     if not current(first_token):
                         return PCMPlaybackResult(0, written, False, stream_started)
+                    last_sample = 0.0
+                    samples = np.array(audio.samples, dtype=np.float32, copy=True).reshape(-1, 1)
+                    samples, computed_gain = self._normalize_pcm(samples, np, gain_override=stream_gain)
+                    if stream_gain is None:
+                        stream_gain = computed_gain
+                    if chunk_idx == 0:
+                        fade_len = min(len(samples) // 4, max(1, int(sample_rate * 0.003)))
+                        if len(samples) >= 2 * fade_len and fade_len > 1 and abs(float(samples[0, 0])) > 0.002:
+                            samples[:fade_len, 0] *= np.linspace(0.0, 1.0, fade_len, dtype=np.float32)
+                    if len(samples):
+                        last_sample = float(samples[-1, 0])
+                    if not current(first_token):
+                        return PCMPlaybackResult(0, written, False, stream_started)
                     if stream is None:
                         _ensure_sounddevice_ready(sd, self._device_arg(), "output")
                         stream = sd.OutputStream(
@@ -2787,17 +2800,6 @@ class SoundDevicePlaybackController:
                             if pad_count > 0:
                                 pad = np.zeros((pad_count, 1), dtype=np.float32)
                                 await self._run_io(lambda pad=pad: current(first_token) and (write(pad) or True), stream_stats=stats)
-                    last_sample = 0.0
-                    samples = np.array(audio.samples, dtype=np.float32, copy=True).reshape(-1, 1)
-                    samples, computed_gain = self._normalize_pcm(samples, np, gain_override=stream_gain)
-                    if stream_gain is None:
-                        stream_gain = computed_gain
-                    if chunk_idx == 0:
-                        fade_len = min(len(samples) // 4, max(1, int(sample_rate * 0.003)))
-                        if len(samples) >= 2 * fade_len and fade_len > 1 and abs(float(samples[0, 0])) > 0.002:
-                            samples[:fade_len, 0] *= np.linspace(0.0, 1.0, fade_len, dtype=np.float32)
-                    if len(samples):
-                        last_sample = float(samples[-1, 0])
                     block = max(64, int(sample_rate) // 8)
                     for offset_in_audio in range(0, len(samples), block):
                         if not current(first_token):
