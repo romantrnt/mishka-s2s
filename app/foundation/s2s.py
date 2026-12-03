@@ -1238,12 +1238,13 @@ class _DialogueLLMRequest:
 
 class _DialogueJSONBridge:
     """Buffer after raw retry/deadline accounting, before the unchanged parser."""
-    def __init__(self, provider, contract, max_chars, on_token, on_boundary):
+    def __init__(self, provider, contract, max_chars, on_token, on_boundary, *, atomic=False):
         self.provider = provider
         self.contract = contract
         self.max_chars = max_chars
         self.on_token = on_token
         self.on_boundary = on_boundary
+        self.atomic = atomic
 
     @staticmethod
     def _extract_first_say_phrase(raw_prefix: str) -> str | None:
@@ -1290,7 +1291,7 @@ class _DialogueJSONBridge:
         return phrase if any(c.isalnum() for c in phrase) else None
 
     async def stream(self, messages, request_id, cancelled):
-        if os.getenv("MISHKA_STREAM_FIRST_JSON_CHUNK", "0") != "1":
+        if self.atomic or os.getenv("MISHKA_STREAM_FIRST_JSON_CHUNK", "0") != "1":
             parts, size, complete = [], 0, False
             async for token in self.provider.stream(messages, request_id, cancelled):
                 if cancelled():
@@ -4496,6 +4497,13 @@ class BoundedConversationEngine:
         profile_context=context.profile.prompt_fields()
         history=self._bound_history(context.history)
         messages=[{"role":"system","content":policy+f" Scenario={context.scenario_id}/{context.node_id}. Profile={profile_context}. History={history}\nNON_NEGOTIABLE_RUNTIME_OUTPUT: "+output_format},{"role":"user","content":text}]
+        if attention_turn:
+            messages.insert(-1, {"role": "system", "content":
+                "Текущая реплика — только обращение к Мишке, а не новое приветствие. "
+                "Ответь одним коротким самостоятельным предложением: подтверди присутствие и готовность слушать. "
+                "Не здоровайся, не представляйся, не называй имя собеседника, не предлагай меню или действие. "
+                + ("Сохрани обязательный формат JSON say" if structured else "Сохрани обязательный формат SPEECH_FORM")
+                + " и все правила безопасности."})
         if quality_repair:
             messages[0]["content"] += (
                 " SPOKEN_QUALITY_REPAIR: the previous wording was rejected before playback for corrupted Russian. "
@@ -4746,6 +4754,11 @@ class BoundedConversationEngine:
                         stripped = (strip_unsolicited_greeting(raw_spoken, context.profile.display_name)
                                     if spoken_chars == 0 else None)
                         if stripped is None:
+                            self.metrics.event("greeting_response_rejected",
+                                chars=len(raw_spoken), words=len(raw_spoken.split()),
+                                greeting_kind=greeting_kind, current_utterance_greets=greeting_turn,
+                                exchange_already_committed=context.greeting_exchanged,
+                                ellipsis_present="…" in raw_spoken or "..." in raw_spoken)
                             raise ResponseValidationError("dialogue_greeting_mismatch")
                         raw_spoken = stripped
                         item = replace(item, value=stripped) if hasattr(item, "kind") else item
@@ -4820,7 +4833,8 @@ class BoundedConversationEngine:
                 await handle(ParsedOutput('action', 'open_catalog', {'catalog': catalogue}))
             else:
                 consume_provider = (_DialogueJSONBridge(provider, response_contract, self.consumer.max_chars,
-                                    token_received, self.metrics.event) if structured else provider)
+                                    token_received, self.metrics.event,
+                                    atomic=defer_legacy_speech or not activities_allowed) if structured else provider)
                 consume_task=asyncio.create_task(self.consumer.consume_parsed(consume_provider,messages,str(uuid.uuid4()),lambda:self.cancel.cancelled(context.session_id,token),self.parser,handle,None if structured else token_received,flush_closed_say), name=f"s2s-llm-{context.session_id}-{token}")
                 failure_task=asyncio.create_task(queue.failure_event.wait(), name=f"s2s-queue-failure-{{context.session_id}}-{{token}}") if queue.failure_event is not None else None
                 try:

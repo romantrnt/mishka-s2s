@@ -56,7 +56,8 @@ def strip_unsolicited_greeting(text: str, name=None) -> str | None:
         return None
     # Split after the first greeting sentence ("Привет, Рома! У кота четыре лапы.")
     # or comma/dash-separated greeting prefix ("Привет, Рома, я тут!").
-    m = re.match(r"^(?:[^.!?]{1,60}[.!?]\s+)(.+)$", raw)
+    m = re.match(r"^(?:[^.!?…]{1,60}[.!?…]+\s+)(.+)$", raw)
+    sentence = m is not None
     if m is None:
         clean_name = " ".join(str(name or "").split())
         name_pat = re.escape(clean_name) if clean_name else None
@@ -69,7 +70,9 @@ def strip_unsolicited_greeting(text: str, name=None) -> str | None:
     if m is None:
         return None
     rest = m.group(1).strip()
-    if (len(rest.split()) < 2
+    if (not re.search(r"\w", rest)
+            or (not sentence and len(rest.split()) < 2)
+            or (name and rest.strip(" .!?…").casefold() == str(name).casefold())
             or re.match(r"(?:ещ[её]\s+раз|снова)\b", rest, re.I)
             or re.search(r"давай знакомиться|меня зовут|я\s+мишка|рад(?:а)? тебя слышать", rest, re.I)
             or greeting_response_kind(rest, name) is not None):

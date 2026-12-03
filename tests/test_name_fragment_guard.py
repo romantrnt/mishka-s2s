@@ -14,8 +14,8 @@ async def test_actual_name_slot_never_autocommits_a_grammatical_fragment_or_inst
         await speech(h,route,text,.99)
         assert h.state.display_name is None and not h.state.onboarding_name_collected
         assert not h.state.dialogue_memory.bounded_turns
-        if text in {'На','Меня зовут открой'}:
-            assert h.state.pending_name==('На' if text=='На' else 'Открой') and h.state.active_audio_id=='NAME_CONFIRMATION'
+        if text == 'Меня зовут открой':
+            assert h.state.pending_name=='Открой' and h.state.active_audio_id=='NAME_CONFIRMATION'
             context=h.app._canonical_audio_context(h.sid)
             assert context.profile.display_name is None and '"display_name": "На"' not in context.system_prompt
         else:
@@ -29,8 +29,8 @@ def test_bare_grammatical_or_incomplete_replies_are_contextually_ambiguous(text)
     assert exhibition_name_uncertain(text)
 
 
-@pytest.mark.parametrize('text,name',[('Ли','Ли'),('Ия','Ия'),('Ян','Ян'),('Эн','Эн'),('Ару','Ару'),
-    ('Вера','Вера'),('Любовь','Любовь'),('Роза','Роза'),('Мир','Мир'),('Я Рома','Рома'),('Эм','Эм'),('Меня зовут Эм','Эм'),
+@pytest.mark.parametrize('text,name',[('Меня зовут Ли','Ли'),('Ия','Ия'),('Ян','Ян'),('Эн','Эн'),('Ару','Ару'),
+    ('Вера','Вера'),('Любовь','Любовь'),('Роза','Роза'),('Мир','Мир'),('Я Рома','Рома'),('Меня зовут Эм','Эм'),
     ('Меня зовут На','На'),('Моё имя Бо','Бо'),('Зови меня На','На')])
 def test_clear_names_need_neither_minimum_new_length_nor_a_name_catalogue(text,name):
     from app.foundation.canonical_contract import normalize_exhibition_name,exhibition_name_uncertain
@@ -54,6 +54,7 @@ def test_missing_optional_morphology_keeps_negative_fallback_without_requiring_k
         return None
     monkeypatch.setattr(word_game,'_morphology',missing)
     assert exhibition_name_uncertain('На')
+    assert normalize_exhibition_name('На') is None
     assert normalize_exhibition_name('Меня зовут открой меню') is None
     assert normalize_exhibition_name('Ару')=='Ару' and not exhibition_name_uncertain('Ару')
     assert normalize_exhibition_name('Меня зовут На')=='На' and not exhibition_name_uncertain('Меня зовут На')
@@ -61,11 +62,11 @@ def test_missing_optional_morphology_keeps_negative_fallback_without_requiring_k
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('ending',['voice_yes','button_yes','correction','skip','repeat'])
-async def test_fragment_has_one_owned_question_and_existing_confirm_correct_skip_controls(ending):
+async def test_explicit_uncertain_name_has_one_owned_question_and_voice_or_skip_controls(ending):
     h=ChildHarness()
     try:
         await h.name();await h.complete()
-        await speech(h,'recognized_pcm','На',.99)
+        await speech(h,'recognized_pcm','Кажется, меня зовут На',.99)
         old=dict(h.app._active_audio[h.sid]);owner=h.state
         if ending=='skip':
             await h.button(7);await h.release(7)
@@ -79,7 +80,7 @@ async def test_fragment_has_one_owned_question_and_existing_confirm_correct_skip
                 await speech(h,'recognized_pcm','Меня зовут Ли',.99)
             else:await speech(h,'recognized_pcm','На',.99)
         assert h.state is owner and h.state.mode=='exhibition_age_prompt'
-        expected='На' if ending.endswith('yes') else 'Ли' if ending=='correction' else None
+        expected='На' if ending=='voice_yes' else 'Ли' if ending=='correction' else None
         assert h.state.display_name==expected and h.state.pending_name is None
         assert h.state.dialogue_memory.bounded_turns==([{'kind':'name','value':expected}] if expected else [])
         assert sum(text.startswith('Я верно услышал:') for text in h.render.texts)==1
@@ -90,15 +91,14 @@ async def test_fragment_has_one_owned_question_and_existing_confirm_correct_skip
 
 
 @pytest.mark.asyncio
-async def test_fragment_confirmation_early_hold_wrong_lease_and_end_never_commit_candidate():
+async def test_confirmation_wrong_lease_and_end_never_commit_candidate():
     h=ChildHarness()
     try:
-        await h.name();await h.complete();await speech(h,'typed','На')
+        await h.name();await h.complete();await speech(h,'typed','Кажется, меня зовут На')
         old=dict(h.app._active_audio[h.sid])
-        await h.button(1)
         await h.send('AudioCompleted',{**old,'response_id':'NAME_CONFIRMATION','playback_lease':'wrong'})
         assert not h.state.name_confirmation_ready and h.state.display_name is None
-        await h.complete();await h.button(1)
+        await h.complete()
         assert h.state.display_name is None
         await h.release(1)
         await h.app.session_action(h.sid,'end',ownership_guard=lambda:True)
@@ -123,13 +123,13 @@ async def test_actual_stt_result_admission_stays_independent_of_identity_suitabi
         h.seq=max(h.seq,h.app.sessions.get(h.sid).last_sequence)+1
         await h.app.receive_audio_async(h.sid,SPEECH+SILENCE,h.seq)
         assert h.state.display_name is None and not h.state.dialogue_memory.bounded_turns
-        assert h.state.pending_name==('На' if admitted else None)
-        assert (h.state.active_audio_id=='NAME_CONFIRMATION')==admitted
+        assert h.state.pending_name is None
+        assert (h.state.active_audio_id=='PHRASE_074')==admitted
     finally:await h.close()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('text,name',[('Ли','Ли'),('Ия','Ия'),('Ару','Ару'),('Меня зовут На','На')])
+@pytest.mark.parametrize('text,name',[('Меня зовут Ли','Ли'),('Ия','Ия'),('Ару','Ару'),('Меня зовут На','На')])
 async def test_short_unlisted_and_explicit_names_still_commit_through_actual_slot(text,name):
     h=ChildHarness()
     try:

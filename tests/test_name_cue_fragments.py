@@ -48,7 +48,7 @@ async def test_compact_missing_or_broken_cue_never_becomes_a_name(route, text):
     ('Меня зовут Рома', 'Рома'), ('менязовутРома', 'Рома'), ('меня зовутРома', 'Рома'),
     ('Менязовут Ли', 'Ли'), ('Меня зовут, Рома', 'Рома'), ('Привет, меня зовут Ару', 'Ару'),
     ('Меня зовут Зо', 'Зо'), ('Зоя', 'Зоя'), ('Зоря', 'Зоря'), ('Зовей', 'Зовей'),
-    ('Ли', 'Ли'), ('Ия', 'Ия'), ('Ян', 'Ян'), ('Эн', 'Эн'), ('Ару', 'Ару'), ('Ома', 'Ома'),
+    ('Моё имя Ли', 'Ли'), ('Ия', 'Ия'), ('Ян', 'Ян'), ('Эн', 'Эн'), ('Ару', 'Ару'), ('Ома', 'Ома'),
 ])
 def test_clear_actual_name_spans_keep_fast_path_without_catalogue_or_score(text, name):
     from app.foundation.canonical_contract import normalize_exhibition_name, exhibition_name_uncertain

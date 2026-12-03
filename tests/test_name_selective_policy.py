@@ -4,7 +4,7 @@ from test_child_button_access import ChildHarness
 from test_onboarding_voice_slots import speech
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('text,name',[('Рома','Рома'),('Меня зовут Рома Синтетический','Рома'),('Ли','Ли'),('Меня зовут Ли Синтетический','Ли')])
+@pytest.mark.parametrize('text,name',[('Рома','Рома'),('Меня зовут Рома Синтетический','Рома'),('Меня зовут Ли','Ли'),('Меня зовут Ли Синтетический','Ли')])
 async def test_clear_name_has_same_policy_for_bare_prefixed_short_and_surname(text,name):
     h=ChildHarness()
     try:
@@ -49,12 +49,13 @@ async def test_uncertain_name_question_has_owned_output_and_listening_lights():
         await h.complete()
         assert h.app.led.effect_snapshot()['phase']=='listening'
         assert {'button_1','button_5','button_7'} <= set(h.state.expected_inputs)
-        assert h.app.led.output.snapshot()[str(BUTTON_DIGIT_ELEMENTS[1][1])]==1
+        assert all(not h.app.led.output.snapshot()[str(BUTTON_DIGIT_ELEMENTS[b][1])]
+                   for b in range(1,8))  # Confirmation has no special confirm key.
     finally:
         await h.close();await stand.aclose()
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('text',['Рома или Саша','Рома…','Меня зовут наверное Рома','Меня зовут кажется, Рома','Наверное, меня зовут Рома'])
+@pytest.mark.parametrize('text',['Рома…','Меня зовут наверное Рома','Меня зовут кажется, Рома','Наверное, меня зовут Рома'])
 async def test_only_observable_uncertainty_asks_once_and_keeps_first_name_private(text):
     h=ChildHarness()
     try:
@@ -71,7 +72,7 @@ async def test_only_observable_uncertainty_asks_once_and_keeps_first_name_privat
     finally:await h.close()
 
 @pytest.mark.asyncio
-async def test_confirmation_early_key_stale_terminal_and_fast_post_terminal_correction():
+async def test_confirmation_stale_terminal_and_fast_post_terminal_correction():
     from app.foundation.config import Settings
     from app.foundation.stand import HardwareIntegrationStand
     h=ChildHarness();stand=HardwareIntegrationStand(Settings(profile='mock'),background_scheduler=False)
@@ -80,27 +81,23 @@ async def test_confirmation_early_key_stale_terminal_and_fast_post_terminal_corr
         await h.name();await h.complete()
         stand.application=h.app;stand.active_session_id=h.sid
         await speech(h,'recognized_pcm','Кажется, Рома',.99)
-        assert stand._enabled_buttons(h.app.sessions.get(h.sid))==[5,7]
+        assert stand._enabled_buttons(h.app.sessions.get(h.sid))==list(range(1,8))
         assert not stand._headless_audio_accepting()
         old=dict(h.app._active_audio[h.sid])
-        await h.button(1)
         assert h.state.display_name is None
         await h.send('AudioCompleted',{'response_id':'NAME_CONFIRMATION','playback_lease':'old'})
         assert not h.state.name_confirmation_ready
         await h.complete()
-        assert stand._enabled_buttons(h.app.sessions.get(h.sid))==[1,5,7]
+        assert stand._enabled_buttons(h.app.sessions.get(h.sid))==list(range(1,8))
         assert stand._headless_audio_accepting()
-        await h.button(1)  # Held early key cannot answer the newly-ready question.
-        assert h.state.display_name is None
-        await h.release(1)
         await speech(h,'recognized_pcm','Нет')
         assert h.state.pending_name is None and h.state.active_audio_id is None
         assert stand._headless_audio_accepting()
-        assert stand._enabled_buttons(h.app.sessions.get(h.sid))==[5,7]
+        assert stand._enabled_buttons(h.app.sessions.get(h.sid))==list(range(1,8))
         await speech(h,'recognized_pcm','Меня зовут Саша Синтетический',.99)
         assert h.state.display_name=='Саша' and h.state.active_audio_id=='PHRASE_108'
         assert h.state.dialogue_memory.bounded_turns==[{'kind':'name','value':'Саша'}]
-        assert h.render.texts.count('Я верно услышал: Рома? Скажи да или нажми один, поправь меня или пропусти — семь.')==1
+        assert h.render.texts.count('Я верно услышал: Рома? Скажи да или поправь меня. Чтобы пропустить имя, нажми любую кнопку.')==1
         current=h.state.active_audio_id
         await h.send('AudioCompleted',dict(response_id='NAME_CONFIRMATION',**{k:old[k] for k in ('token','generation','playback_id','playback_lease')}))
         assert h.state.active_audio_id==current
@@ -217,10 +214,10 @@ async def test_native_crc_first_name_policy_and_fresh_voice_after_current_questi
         await native_reply('Меня зовут кажется Рома Синтетический' if uncertain else 'Рома Синтетический')
         if uncertain:
             assert h.state.pending_name=='Рома' and h.state.display_name is None
-            assert stand._enabled_buttons(h.app.sessions.get(h.sid))==[5,7]
+            assert stand._enabled_buttons(h.app.sessions.get(h.sid))==list(range(1,8))
             assert not stand._headless_audio_accepting()
             await h.complete()
-            assert stand._enabled_buttons(h.app.sessions.get(h.sid))==[1,5,7]
+            assert stand._enabled_buttons(h.app.sessions.get(h.sid))==list(range(1,8))
             await native_reply('Да')
         assert h.state.display_name=='Рома' and h.state.pending_name is None
         assert h.state.active_audio_id=='PHRASE_108'

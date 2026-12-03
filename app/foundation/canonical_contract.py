@@ -1028,10 +1028,23 @@ def normalize_exhibition_name(value: str) -> str | None:
     text = " ".join(str(value or "").strip().split())
     if not text or len(text) > 160 or onboarding_declined(text) or name_question(text):
         return None
+    # Quotation/reporting is not this child's declaration. Check before
+    # truncating punctuation, which would otherwise promote a leading word.
+    if (any(mark in text for mark in ('"', "'", '«', '»', '“', '”', '‘', '’', '`'))
+            or re.search(r"\b(?:сказал[аи]?|говорил[аи]?|говорит|говорят|прочитал[аи]?|"
+                         r"написал[аи]?|(?:его|е[её]|их)\s+зовут)\b", text, re.I)):
+        return None
     if exhibition_name_cue_only(text):
         return None
     candidate, cue, _ = _exhibition_name_body(text)
+    if (re.search(r"\bили\b", candidate, re.I)
+            or re.search(r"[,;.!?…—–]\s*(?:нет|точнее|вернее)\b", candidate, re.I)
+            or re.search(r"\b(?:меня\s*зовут|мо[её]\s+имя|зови\s+меня)\b", candidate, re.I)
+            or (not cue and re.search(r"\b(?:зовут|имя)\b", candidate, re.I))):
+        return None  # Competing name spans cannot nominate the first one.
     candidate = re.split(r"[,.;!?…]", candidate, maxsplit=1)[0].strip(" -—:;")
+    if re.search(r"\b(?:не|и)\b", candidate, re.I):
+        return None
     stopwords = {
         "меня", "зовут", "моё", "мое", "имя", "я", "это", "и", "мне",
         "лет", "года", "год", "летний", "летняя",
@@ -1043,6 +1056,10 @@ def normalize_exhibition_name(value: str) -> str | None:
     parts = re.findall(r"[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё-]*", candidate)
     if not parts:
         return None
+    first = parts[0].casefold()
+    if cue in {"", "я", "это я"} and (first in _NAME_FUNCTION_FALLBACK
+            or re.fullmatch(r"э+(?:м+)?", first) or _name_reply_role(first) == "function"):
+        return None  # A bare grammatical fragment needs a name, not confirmation.
     if len(parts) > 1 and _name_reply_role(parts[0]) == "imperative":
         return None
     selected: list[str] = []
@@ -4387,17 +4404,6 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.state_version += 1
                 return self._decision(state, [{"type": "audio_stop"}], "story_menu_hint_skipped", clear_audio=True)
             if self.exhibition_mode and state.mode in {"exhibition_name_question", "exhibition_name_capture"}:
-                if state.pending_name:
-                    if button in {5, 7}:
-                        if not fresh_button_press:
-                            return self._decision(state, [], "exhibition_name_button_release_required")
-                        state.pending_name = None
-                        state.name_confirmation_ready = False
-                        state.name_confirmation_attempts = 0
-                        return self._start_exhibition_age(state, "exhibition_name_skipped_to_age")
-                    if button == 1 and state.name_confirmation_ready and fresh_button_press:
-                        return self._commit_exhibition_name(state, state.pending_name, now)
-                    return self._decision(state, [], "exhibition_name_confirmation_waiting")
                 if not fresh_button_press:
                     return self._decision(state, [], "exhibition_name_button_release_required")
                 state.pending_name = None

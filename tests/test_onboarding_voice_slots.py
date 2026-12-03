@@ -161,13 +161,14 @@ async def test_asr_name_requires_current_question_terminal_and_explicit_new_answ
                         dict(response_id='NAME_CONFIRMATION',playback_lease='wrong')]:
             await h.send('AudioCompleted',payload)
             assert not h.state.name_confirmation_ready
-        await h.button(1)
         assert_provisional(h,'Ома')
         await h.complete()
         if answer=='button':
-            await h.button(1)  # Same held edge cannot answer the now-ready question.
-            assert_provisional(h,'Ома')
-            await h.release(1);await h.button(1)
+            await h.button(1)  # Every fresh key follows the announced skip contract.
+            assert h.state.display_name is None and h.state.pending_name is None
+            assert not h.state.dialogue_memory.bounded_turns
+            assert h.state.mode=='exhibition_age_prompt' and h.state.age_years is None
+            return
         else:
             await speech(h,'recognized_pcm','Да')
         assert h.state.display_name=='Ома' and h.state.pending_name is None
