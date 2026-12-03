@@ -3579,8 +3579,20 @@ class HardwareIntegrationStand:
                 return {'reason': 'audio_capture_busy', 'outputs': [], 'pending': False}
             if collection is not None and collection['task'] is not asyncio.current_task():
                 return {'reason': 'stale_session_generation', 'outputs': []}
-            return await self.application.receive_audio_async(sid,tuple(samples),frame.sequence,
-                wait_for_turn=wait_for_turn, _ingress_guard=_ingress_guard, _on_ingress_end=on_ingress_end)
+            # A newer onset cancels this domain turn, not its HTTP transport.
+            dispatch = asyncio.create_task(self.application.receive_audio_async(sid,tuple(samples),frame.sequence,
+                wait_for_turn=wait_for_turn, _ingress_guard=_ingress_guard, _on_ingress_end=on_ingress_end),
+                name="mishka-pcm-dispatch")
+            try:
+                return await dispatch
+            except asyncio.CancelledError as exc:
+                parent = asyncio.current_task()
+                if (not dispatch.cancelled() or parent is None or parent.cancelling()
+                        or not exc.args or exc.args[0] is not _AUDIO_OWNER_CANCELLED
+                        or self._closed or self.application._identity_shutdown):
+                    raise
+                return {"session_id": sid, "reason": "audio_turn_cancelled", "outputs": [],
+                        "audio_status": "cancelled", "pending": False}
         finally:
             release_frame()
 
@@ -3667,7 +3679,7 @@ class HardwareIntegrationStand:
                     return {"reason": "stale_session_generation", "outputs": []}
                 chunk=samples[offset:offset+512]
                 result=await feed(chunk)
-                if isinstance(result, dict) and result.get('reason') == 'audio_capture_busy':
+                if isinstance(result, dict) and result.get('reason') in {'audio_capture_busy', 'audio_turn_cancelled'}:
                     return result
                 if not _ingress_guard():
                     return {"reason": "stale_session_generation", "outputs": []}
@@ -3699,7 +3711,7 @@ class HardwareIntegrationStand:
                     if attention_result is not None and attention_owner() != admitted_attention_owner:
                         return {"reason": "stale_session_generation", "outputs": []}
                     result=await feed(silence)
-                    if isinstance(result, dict) and result.get('reason') == 'audio_capture_busy':
+                    if isinstance(result, dict) and result.get('reason') in {'audio_capture_busy', 'audio_turn_cancelled'}:
                         return result
                     if not _ingress_guard():
                         return {"reason": "stale_session_generation", "outputs": []}

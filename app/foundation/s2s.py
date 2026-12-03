@@ -4019,7 +4019,7 @@ class LocalS2SPipeline:
         pending = self.pending_tasks.pop(session_id, None)
         self.pending_started_at.pop(session_id, None)
         if pending is not None and not pending.done() and pending is not asyncio.current_task():
-            pending.cancel()
+            pending.cancel(_AUDIO_OWNER_CANCELLED)
             with contextlib.suppress(asyncio.CancelledError):
                 # Transport cancellation must release ingress even if STT
                 # resists its earlier barge-in cancellation.
@@ -4054,7 +4054,7 @@ class LocalS2SPipeline:
         pending = self.pending_tasks.pop(session_id, None)
         self.pending_started_at.pop(session_id, None)
         if pending is not None and not pending.done() and pending is not asyncio.current_task():
-            pending.cancel()
+            pending.cancel(_AUDIO_OWNER_CANCELLED)
             with contextlib.suppress(asyncio.CancelledError):
                 try:
                     await pending

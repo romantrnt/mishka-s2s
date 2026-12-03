@@ -10,8 +10,15 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+# Match existing source files exactly; arbitrary traceback filenames are private.
+_PROJECT_SOURCE_FILES = {
+    str(path): path.name
+    for directory in (PROJECT_ROOT / "app", PROJECT_ROOT / "scripts")
+    for path in directory.rglob("*.py") if path.is_file() and not path.is_symlink()
+}
+
 class StandAccessLogRedactionFilter(logging.Filter):
-    """Keep request method/status and exception class, never private targets/bodies."""
+    """Keep status/classes and bounded source sites, never private targets/bodies."""
 
     _REQUEST_TARGET = re.compile(
         r'''((?:^|[\s"'])(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|CONNECT|TRACE|WebSocket)\s+)'''
@@ -25,6 +32,35 @@ class StandAccessLogRedactionFilter(logging.Filter):
             return "<redacted>"
         return cls._REQUEST_TARGET.sub(r"\1<redacted>", value)
 
+    @staticmethod
+    def _exception_diagnostics(exc_info):
+        error = exc_info[1] if exc_info else None
+        summary = f"exception_class={type(error).__name__ if error is not None else 'unknown'}"
+        sites, causes, seen = [], [], set()
+        for depth in range(3):
+            if error is None or id(error) in seen:
+                break
+            seen.add(id(error))
+            if depth:
+                causes.append(type(error).__name__)
+            trace = exc_info[2] if depth == 0 else error.__traceback__
+            while trace is not None:
+                source = _PROJECT_SOURCE_FILES.get(trace.tb_frame.f_code.co_filename)
+                if source is not None:
+                    sites = (sites + [f"{source}:{trace.tb_lineno}"])[-2:]
+                trace = trace.tb_next
+            nested = error.__cause__
+            if nested is None and isinstance(error, BaseExceptionGroup):
+                nested = error.exceptions[0]
+            if nested is None and not error.__suppress_context__:
+                nested = error.__context__
+            error = nested
+        if sites:
+            summary += f" exception_sites={','.join(sites)}"
+        if causes:
+            summary += f" cause_classes={','.join(causes)}"
+        return summary
+
     def filter(self, record):
         if isinstance(record.msg, str):
             record.msg = self._redact_text(record.msg)
@@ -36,8 +72,7 @@ class StandAccessLogRedactionFilter(logging.Filter):
         elif isinstance(args, dict):
             record.args = {key: self._redact_text(value) for key, value in args.items()}
         if record.exc_info or record.exc_text:
-            exception_class = type(record.exc_info[1]).__name__ if record.exc_info else "unknown"
-            record.msg = f"{record.msg} exception_class={exception_class}"
+            record.msg = f"{record.msg} {self._exception_diagnostics(record.exc_info)}"
             record.exc_info = record.exc_text = None
         record.stack_info = None
         return True
