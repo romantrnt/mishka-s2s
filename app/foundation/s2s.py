@@ -2496,7 +2496,11 @@ class SoundDevicePlaybackController:
         frontend = self.native_echo
         if frontend is not None:
             try:
-                frontend.render(values, rate, stream.time)
+                latency = stream.latency
+                if (isinstance(latency, (bool, np.bool_)) or not isinstance(latency, (int, float, np.floating))
+                        or not math.isfinite(latency) or not 0 <= latency <= .5):
+                    raise ValueError("unusable playback latency")
+                frontend.render(values, rate, stream.time + float(latency))
             except Exception:
                 frontend.reset("output_status")
         try:
@@ -2517,12 +2521,24 @@ class SoundDevicePlaybackController:
                 try:
                     if drain:
                         # A failed drain cannot certify that the final PCM was played.
-                        await self._run_io(stream.stop)
+                        try:
+                            await self._run_io(stream.stop)
+                        except BaseException:
+                            if self.native_echo is not None:
+                                self.native_echo.reset("output_status")
+                            raise
                     else:
-                        if self.native_echo is not None:
-                            self.native_echo.reset("cancelled")
+                        def abort():
+                            try:
+                                stream.abort()
+                                if self.native_echo is not None:
+                                    self.native_echo.stop_render(stream.time)
+                            except BaseException:
+                                if self.native_echo is not None:
+                                    self.native_echo.reset("output_status")
+                                raise
                         with contextlib.suppress(Exception):
-                            await self._run_io(stream.abort)
+                            await self._run_io(abort)
                 finally:
                     # Retain native I/O ownership through cancellation, then close.
                     with contextlib.suppress(Exception):

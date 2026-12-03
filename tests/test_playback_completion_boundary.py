@@ -61,7 +61,8 @@ async def test_real_controller_guard_revocation_cannot_finish_queue(monkeypatch,
     queue, cancel, token, metrics = await queue_for('native_stream' if native else 'ordinary', playback)
     with pytest.raises(RuntimeError, match='local playback incomplete'):
         await asyncio.wait_for(queue.finish(), 2)
-    assert written == [4096]
+    # The 8 kHz source stops after the first bounded 125 ms device write.
+    assert written == [1000]
     assert queue.completed_chunks == 0 and queue.failed_chunks == 1
     assert queue.failure_event.is_set() and cancel.cancelled('completion-test', token)
     assert not any(e['event'] == 'playback_finished' for e in metrics.events)

@@ -19,11 +19,12 @@ async def test_device_reference_matches_every_post_gain_fade_and_padding_write(m
     reference=Reference();writes=[]
     class Stream:
         time=100.
+        latency=.1
         def __init__(self,**kwargs):pass
         def start(self):pass
         def write(self,values):
             previous,r,t=reference.calls[-1]
-            assert np.array_equal(previous,values) and r==rate and t==self.time
+            assert np.array_equal(previous,values) and r==rate and t==self.time+self.latency
             assert len(values)<=rate*.25
             writes.append(np.array(values,copy=True));self.time+=len(values)/rate
             return False
@@ -61,6 +62,7 @@ def test_output_underflow_or_failure_revokes_duplex(result):
     reference=Reference();reference.ready=True
     class Stream:
         time=100.
+        latency=.1
         def write(self,values):
             if isinstance(result,Exception):raise result
             return result
@@ -68,3 +70,52 @@ def test_output_underflow_or_failure_revokes_duplex(result):
     try:player._write_pcm(Stream(),np.zeros((512,1),dtype=np.float32),16000)
     except RuntimeError:assert isinstance(result,Exception)
     assert reference.resets==['output_status'] and not reference.ready
+
+@pytest.mark.parametrize('latency',[None,True,float('nan'),float('inf'),-.01,.51,'0.1'])
+def test_invalid_output_latency_revokes_echo_without_breaking_playback(latency):
+    reference=Reference();reference.ready=True
+    class Stream:
+        time=100.
+        def write(self,values):return False
+    stream=Stream();stream.latency=latency
+    player=s2s.SoundDevicePlaybackController();player.native_echo=reference
+    assert player._write_pcm(stream,np.zeros((512,1),dtype=np.float32),16000) is False
+    assert reference.resets==['output_status'] and not reference.calls and not reference.ready
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure',[None,'abort','clock'])
+async def test_abort_reads_clock_and_trims_reference_before_close(failure):
+    events=[]
+    class Frontend(Reference):
+        def stop_render(self,when):events.append(('trim',when))
+    class Stream:
+        def abort(self):
+            events.append('abort')
+            if failure=='abort':raise RuntimeError('abort')
+        @property
+        def time(self):
+            events.append('clock')
+            if failure=='clock':raise RuntimeError('clock')
+            return 100.
+        def close(self):events.append('close')
+    player=s2s.SoundDevicePlaybackController();player.native_echo=Frontend();stream=Stream();player._stream=stream
+    await player._close_stream(stream)
+    assert player._stream is None
+    if failure is None:
+        assert events==['abort','clock',('trim',100.),'close']
+        assert not player.native_echo.resets
+    else:
+        assert events[-1]=='close' and player.native_echo.resets==['output_status']
+
+@pytest.mark.asyncio
+async def test_failed_drain_revokes_reference_and_closes_stream():
+    reference=Reference();reference.ready=True;closed=[]
+    class Stream:
+        def stop(self):raise RuntimeError('drain')
+        def close(self):closed.append(True)
+    player=s2s.SoundDevicePlaybackController();player.native_echo=reference
+    stream=Stream();player._stream=stream
+    with pytest.raises(RuntimeError,match='drain'):
+        await player._close_stream(stream,drain=True)
+    assert reference.resets==['output_status'] and not reference.ready
+    assert closed==[True] and player._stream is None

@@ -1004,7 +1004,14 @@ class HardwareIntegrationStand:
 
     def _native_duplex_ready(self) -> bool:
         frontend = getattr(self, "native_echo", None)
-        return bool(frontend is not None and getattr(frontend, "ready", False))
+        if frontend is None:
+            return False
+        if getattr(frontend, "ready", False):
+            return True
+        successor = getattr(self, "_capture_successors", {}).get(self.active_session_id)
+        # Only the already-admitted utterance survives the cancellation tail.
+        return bool(getattr(frontend, "continuation_ready", False) and successor
+                    and successor[1].current())
 
     def _duplex_audio_accepting(self) -> bool:
         """Logical voice admission; each capture transport also protects echo."""

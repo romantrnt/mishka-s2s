@@ -24,7 +24,7 @@ def _rms(values):
     return math.sqrt(float(np.mean(np.asarray(values, dtype=np.float64) ** 2)))
 
 
-def _run(frontend, far, rec, rate=16_000, chunks=(2000,)):
+def _run(frontend, far, rec, rate=16_000, chunks=(2000,), dac_lead=0):
     """Independent same-clock blocking-playback/callback simulation."""
     rendered = 0
     chunk_index = 0
@@ -33,7 +33,7 @@ def _run(frontend, far, rec, rate=16_000, chunks=(2000,)):
         while rendered / rate < (position + 512) / 16_000 and rendered < len(far):
             count = chunks[chunk_index % len(chunks)]
             values = far[rendered:rendered + count]
-            assert frontend.render(values, rate, 100 + position / 16_000)
+            assert frontend.render(values, rate, 100 + dac_lead + rendered / rate)
             rendered += len(values)
             chunk_index += 1
         frame = rec[position:position + 512]
@@ -90,15 +90,17 @@ def test_stateful_reference_resampling_is_rechunk_invariant(rate):
         return (.075 * np.sin(2 * np.pi * 349 * t) + .05 * np.sin(2 * np.pi * 691 * t)
                 + .045 * np.sin(2 * np.pi * 1237 * t)).astype(np.float32)
     far = signal(np.arange(math.ceil(rate * duration)) / rate)
-    echo = .5 * signal(np.arange(512 * 180) / 16_000 - .10)
-    echo[:1600] = 0
+    # Backdated resampler output needs the actual device's DAC lookahead.
+    # A 100 ms DAC lead plus 100 ms acoustic delay keeps the physical timeline.
+    echo = .5 * signal(np.arange(512 * 180) / 16_000 - .20)
+    echo[:3200] = 0
     results = []
     for chunks in ((int(rate / 8),), (137, 719, 1024, 37, 1871)):
         frontend = NativeEchoFrontend()
         if not frontend.available:
             pytest.skip("installed libspeexdsp required for the native DSP probe")
         try:
-            results.append(_run(frontend, far, echo, rate, chunks))
+            results.append(_run(frontend, far, echo, rate, chunks, dac_lead=.1))
             assert frontend.ready
         finally:
             frontend.close()
@@ -234,3 +236,159 @@ def test_clock_drift_outside_tracker_capacity_falls_back(frontend):
             break
     else:
         pytest.fail('untrackable clock did not revoke synchronization')
+
+
+@pytest.mark.parametrize('delay_ms', [5, 20, 50])
+def test_abort_discards_future_dac_reference_and_preserves_quiet_child_tail(frontend, delay_ms):
+    rate, lead, start, warm_frames = 48_000, .1, 100., 180
+    frames = warm_frames + 24
+    duration = frames * 512 / 16_000
+    rng = np.random.default_rng(77)
+    kernel = np.sinc(.16 * np.arange(-32, 33)) * np.hanning(65)
+    kernel /= kernel.sum()
+    far = np.convolve(rng.normal(0, .15, math.ceil((duration + .5) * rate)), kernel, mode='same').astype(np.float32)
+    stop = start + warm_frames * 512 / 16_000
+    t = np.arange(frames * 512) / 16_000
+    near = (.008 * (np.sin(2 * np.pi * 213 * t) + .3 * np.sin(2 * np.pi * 426 * t))).astype(np.float32)
+    near[:(warm_frames - 2) * 512] = 0
+    source_t = t - lead - delay_ms / 1000
+    echo = .5 * np.interp(source_t * rate, np.arange(len(far)), far, left=0, right=0)
+    echo[(source_t < 0) | (source_t >= stop - start - lead)] = 0
+    rec = (echo + near).astype(np.float32)
+    rendered = 0
+    results = []
+    for frame_index in range(frames):
+        adc = start + frame_index * 512 / 16_000
+        now = adc + 512 / 16_000
+        if frame_index < warm_frames:
+            while start + lead + rendered / rate < now + lead:
+                values = far[rendered:rendered + 6000]
+                assert frontend.render(values, rate, start + lead + rendered / rate)
+                assert frontend._resampler_delay == 24
+                assert frontend._origin == pytest.approx(start + lead - 24 / 16_000)
+                rendered += len(values)
+        elif frame_index == warm_frames:
+            assert frontend.ready
+            previous_end, origin, capture_end, echo_state = frontend._end, frontend._origin, frontend._capture_end, frontend._echo
+            assert origin + previous_end / 16_000 > stop
+            assert frontend.stop_render(stop)
+            assert not frontend.ready and frontend.continuation_ready
+            assert frontend._echo == echo_state and frontend._capture_end == capture_end and frontend._origin == origin
+            assert frontend._resampler is None
+            assert frontend._end <= math.floor((stop - origin) * 16_000)
+            assert np.count_nonzero(frontend._ring[np.arange(frontend._end, previous_end) % frontend._ring.size]) == 0
+        position = frame_index * 512
+        results.append(frontend.capture(rec[position:position + 512], adc, now))
+        if warm_frames <= frame_index < warm_frames + 15:
+            assert not frontend.ready and frontend.continuation_ready
+    result = np.concatenate(results)
+    tail = slice(warm_frames * 512, (warm_frames + 16) * 512)
+    assert np.corrcoef(near[tail], result[tail])[0, 1] > .85
+    assert .6 < _rms(result[tail]) / _rms(near[tail]) < 1.4
+    assert frontend.ready and not frontend.continuation_ready
+    assert frontend.diagnostics()['buffered_samples'] <= 32_000
+
+
+def test_stop_render_requires_previous_synchronization_and_faults_revoke_it(frontend):
+    frame = np.full(512, .008, np.float32)
+    assert frontend.stop_render(100)
+    assert not frontend.ready and not frontend.continuation_ready
+    for index in range(24):
+        when = 100 + index * .032
+        assert frontend.render(np.zeros(512, np.float32), 16_000, when + .1)
+        frontend.capture(frame, when, when + .032)
+    assert frontend.ready
+    assert frontend.stop_render(100.768)
+    assert frontend.continuation_ready and not frontend.ready
+    assert not frontend.stop_render(float('nan'))
+    assert not frontend.ready and not frontend.continuation_ready
+    assert frontend.diagnostics()['buffered_samples'] == 0
+
+
+def _synchronize_then_stop(frontend):
+    far, echo, _ = _signals(8)
+    _run(frontend, far, echo)
+    assert frontend.ready
+    assert frontend.stop_render(100.256)
+    assert not frontend.ready and frontend.continuation_ready
+
+
+@pytest.mark.parametrize('bad_clock', [None, True, float('nan'), float('inf'),
+                                       0, -1, 100.255, 101, 2**32])
+def test_invalid_stop_clock_revokes_retained_capture(frontend, bad_clock):
+    _synchronize_then_stop(frontend)
+    assert not frontend.stop_render(bad_clock)
+    assert not frontend.ready and not frontend.continuation_ready
+    assert frontend.diagnostics()['buffered_samples'] == 0
+    assert frontend.stop_render(100.256)
+    assert not frontend.continuation_ready
+
+
+@pytest.mark.parametrize('fault', ['overflow', 'capture_clock', 'capture_shape',
+                                  'capture_nan', 'capture_conversion', 'render_clock',
+                                  'render_conversion', 'reset', 'close'])
+def test_tail_continuation_is_revoked_by_every_fault_boundary(frontend, fault):
+    _synchronize_then_stop(frontend)
+    frame = np.zeros(512, np.float32)
+    if fault == 'overflow':
+        frontend.capture(frame, 100.256, 100.288, status='input_overflow')
+    elif fault == 'capture_clock':
+        frontend.capture(frame, 100.256, 99)
+    elif fault == 'capture_shape':
+        frontend.capture(frame[:-1], 100.256, 100.288)
+    elif fault == 'capture_nan':
+        frontend.capture(np.full(512, np.nan), 100.256, 100.288)
+    elif fault == 'capture_conversion':
+        with pytest.raises(ValueError):
+            frontend.capture(['invalid'], 100.256, 100.288)
+    elif fault == 'render_clock':
+        assert not frontend.render(frame, 16_000, 99)
+    elif fault == 'render_conversion':
+        assert not frontend.render(['invalid'], 16_000, 100.288)
+    elif fault == 'reset':
+        frontend.reset('device_changed')
+    else:
+        frontend.close()
+    assert not frontend.ready and not frontend.continuation_ready
+    assert frontend.diagnostics()['buffered_samples'] == 0
+    assert frontend.stop_render(100.256) is frontend.available
+    assert not frontend.continuation_ready
+
+
+def test_repeated_abort_preserves_capture_clock_then_recovers_normal_ready(frontend):
+    _synchronize_then_stop(frontend)
+    echo_state, capture_end = frontend._echo, frontend._capture_end
+    assert frontend.stop_render(100.256)
+    assert frontend._echo == echo_state and frontend._capture_end == capture_end
+    frame = np.zeros(512, np.float32)
+    frontend.capture(frame, 100.256, 100.288)
+    assert frontend.stop_render(100.288)
+    for index in range(1, 25):
+        adc = 100.256 + index * .032
+        frontend.capture(frame, adc, adc + .032)
+        if adc + .032 < 100.288 + frontend.TAIL_SECONDS:
+            assert not frontend.ready and frontend.continuation_ready
+    assert frontend.ready and not frontend.continuation_ready
+    # Playback after the tail reuses the filter with a fresh resampler and ring gap.
+    now = frontend._current
+    assert frontend.render(np.zeros(6000, np.float32), 48_000, now + .1)
+    frontend.capture(frame, frontend._capture_end, now + .032)
+    assert frontend.ready and not frontend.continuation_ready
+    assert frontend.stop_render(now + .032)
+    assert not frontend.ready and frontend.continuation_ready
+    assert frontend._echo == echo_state
+    assert frontend.diagnostics()['buffered_samples'] <= 32_000
+
+
+def test_abort_clock_snapshot_can_precede_callback_current_time(frontend):
+    far, echo, _ = _signals(8)
+    _run(frontend, far, echo)
+    # This callback acquires the lock after the abort clock was sampled. Its
+    # currentTime is newer, but its entire ADC frame still precedes that abort.
+    frontend.capture(np.zeros(512, np.float32), 100.256, 100.289)
+    assert frontend.ready and frontend._capture_end == pytest.approx(100.288)
+    assert frontend.stop_render(100.288)
+    assert not frontend.ready and frontend.continuation_ready
+    # A callback that already used PCM beyond the abort cannot retain its state.
+    assert not frontend.stop_render(100.287)
+    assert not frontend.ready and not frontend.continuation_ready

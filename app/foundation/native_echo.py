@@ -1,7 +1,8 @@
 """Bounded, same-clock SpeexDSP reference for the native mono audio path.
 
 ``render`` receives the *device* PCM immediately before a blocking write, with
-that stream's PortAudio time. ``capture`` receives inputBufferAdcTime and
+its estimated DAC time (PortAudio stream.time plus validated output latency).
+``capture`` receives inputBufferAdcTime and
 currentTime from the input callback. Both devices must share a hardware clock.
 ``ready`` means those timelines are usable, not acoustic acceptance. Callers
 must keep their playback capture guard when it is false. No PCM is exported.
@@ -48,8 +49,8 @@ class NativeEchoFrontend:
     """Synchronous AEC, with a 512 ms filter and a bounded two-second ring.
 
     No lookahead or hard energy gate is applied: quiet double-talk must survive.
-    Existing downstream VAD handles noise. Reset on
-    output underflow, abort or device change; old queued writes are then unsafe.
+    Existing downstream VAD handles noise. Faults reset the filter; an ordinary
+    abort removes unplayed reference while retaining the learned echo path.
     """
 
     TAIL_SECONDS = .512
@@ -75,6 +76,7 @@ class NativeEchoFrontend:
         self._valid_frames = 0
         self._clock_paired = False
         self._ready = False
+        self._continuation_ready = False
         self._reason = "awaiting_clocks"
         self._last_rejection = None
         self._counts = {"render_chunks": 0, "capture_frames": 0, "resets": 0,
@@ -101,6 +103,12 @@ class NativeEchoFrontend:
         with self._lock:
             return self.available and self._ready
 
+    @property
+    def continuation_ready(self):
+        """Only a caller's existing utterance owner may use retained tail AEC."""
+        with self._lock:
+            return self.available and self._continuation_ready
+
     def _drop_resampler(self):
         if self._resampler:
             self._lib.speex_resampler_destroy(self._resampler)
@@ -114,6 +122,7 @@ class NativeEchoFrontend:
             self._blocked_until = max(self._blocked_until, max(self._current or 0,
                                       self._render_end or 0) + self.TAIL_SECONDS)
             self._ready = False
+            self._continuation_ready = False
             self._valid_frames = 0
             self._clock_paired = False
             self._reason = reason if reason in {"reset", "cancelled", "output_status", "device_changed"} else "invalid_timeline"
@@ -136,12 +145,49 @@ class NativeEchoFrontend:
         self._counts[f"rejected_{direction}"] += 1
         self.reset("invalid_timeline")
 
+    def stop_render(self, when):
+        """Trim unplayed DAC reference after abort; keep conditioned capture.
+
+        ``when`` is the actual stream clock read after abort, not its former
+        queued DAC time. New utterances remain blocked through the echo tail.
+        """
+        with self._lock:
+            if not self.available:
+                return False
+            # A callback may update currentTime after the abort clock snapshot.
+            # Its processed ADC boundary must still precede that abort.
+            anchor = self._current if self._current is not None else self._render_when
+            if (not self._time(when) or (anchor is not None
+                    and abs(float(when) - anchor) > self.MAX_CLOCK_AGE)
+                    or (self._capture_end is not None and float(when) + 1e-9 < self._capture_end)):
+                self._reject("render", "stop_clock")
+                return False
+            when = float(when)
+            retain = bool((self._ready or self._continuation_ready) and self._clock_paired
+                          and self._capture_end is not None and self._origin is not None)
+            if self._origin is not None:
+                end = max(self._start, min(self._end, math.floor((when - self._origin) * self.sample_rate)))
+                self._ring[np.arange(end, self._end) % self._ring.size] = 0
+                self._end = end
+            self._drop_resampler()
+            self._render_when = self._render_end = self._output_end = when
+            self._blocked_until = max(self._blocked_until, when + self.TAIL_SECONDS)
+            self._valid_frames = 0
+            self._ready = False
+            self._continuation_ready = retain
+            self._reason = "render_stopped"
+            return True
+
     def render(self, samples, rate, when):
         """Queue post-gain/fade/padding mono PCM; return whether it was accepted."""
         with self._lock:
             if not self.available:
                 return False
-            values = np.asarray(samples, dtype=np.float32)
+            try:
+                values = np.asarray(samples, dtype=np.float32)
+            except (TypeError, ValueError, OverflowError):
+                self._reject("render", "render_format")
+                return False
             if (values.ndim not in (1, 2) or (values.ndim == 2 and values.shape[1] != 1)
                     or rate not in (8_000, 16_000, 22_050, 24_000, 44_100, 48_000) or not self._time(when)
                     or not 0 < values.size <= int(rate * self.MAX_CHUNK_SECONDS)
@@ -172,9 +218,8 @@ class NativeEchoFrontend:
                         self._reject("render", "resampler")
                         return False
                     self._resampler_delay = self._lib.speex_resampler_get_output_latency(self._resampler)
-                # Retain the streaming resampler's small delay. Backdating would
-                # require not-yet-produced reference samples at callback edges.
-                self._output_end = start
+                # Speex's initial zeros precede the first sample's DAC time.
+                self._output_end = start - self._resampler_delay / self.sample_rate
             values = np.ascontiguousarray(values.reshape(-1))
             if self._resampler:
                 output = np.empty(math.ceil(values.size * self.sample_rate / rate) + 32, dtype=np.float32)
@@ -213,7 +258,12 @@ class NativeEchoFrontend:
         Callers must inspect ready *after this call*, before granting commands
         during playback. AEC is a signal processor, not command authorization.
         """
-        values = np.array(samples, dtype=np.float32, copy=True)
+        try:
+            values = np.array(samples, dtype=np.float32, copy=True)
+        except (TypeError, ValueError, OverflowError):
+            with self._lock:
+                self._reject("capture", "capture_format")
+            raise
         with self._lock:
             if not self.available:
                 return values
@@ -242,6 +292,7 @@ class NativeEchoFrontend:
             self._counts["capture_frames"] += 1
             if self._origin is None:
                 self._ready = False
+                self._continuation_ready = False
                 return values
             self._clock_paired = True
             position = round((sample_time - self._origin) * self.sample_rate)
@@ -261,6 +312,8 @@ class NativeEchoFrontend:
             result = clean.astype(np.float32) / 32768
             self._valid_frames = self._valid_frames + 1 if now >= self._blocked_until else 0
             self._ready = self._valid_frames >= 3
+            if self._ready:
+                self._continuation_ready = False
             self._reason = "synchronized" if self._ready else "synchronizing"
             self._input_rms = float(np.sqrt(np.mean(values * values)))
             self._output_rms = float(np.sqrt(np.mean(result * result)))
@@ -269,7 +322,8 @@ class NativeEchoFrontend:
 
     def diagnostics(self):
         with self._lock:
-            return {"available": self.available, "ready": self.ready, "reason": self._reason,
+            return {"available": self.available, "ready": self.ready,
+                    "continuation_ready": self.continuation_ready, "reason": self._reason,
                     "sample_rate": self.sample_rate, "frame_size": self.frame_size,
                     "tail_ms": round(self.TAIL_SECONDS * 1000),
                     "processing_delay_samples": 0,
@@ -282,8 +336,10 @@ class NativeEchoFrontend:
     def close(self):
         with self._lock:
             self._ready = False
+            self._continuation_ready = False
             self._closed = True
             self._ring.fill(0)
+            self._start = self._end = 0
             if self._lib:
                 self._drop_resampler()
                 if self._echo:
