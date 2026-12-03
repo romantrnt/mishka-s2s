@@ -365,6 +365,33 @@ async def test_blocked_file_writer_has_bounded_pending_queue_and_visible_overflo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("limit", ["events", "characters"])
+async def test_full_drained_file_visit_releases_capacity_on_hangup(tmp_path, limit):
+    h = Harness(tmp_path / "journal")
+    journal = h.app._dialogue_journal
+    if limit == "events":
+        journal.MAX_EVENTS = 4
+    else:
+        journal.MAX_VISIT_CHARS = 100
+    try:
+        for _ in range(journal.MAX_ACTIVE_VISITS + 1):
+            h.install_dialogue()
+            await h.turn()
+            if limit == "characters":
+                # Fill the remaining small budget so the terminal event cannot fit.
+                h.app._journal_emit(h.sid, {"kind": "input", "source": "text", "text": "Я"})
+            await h.finishes()
+            assert h.app._journal_snapshot(h.sid)["error"]["code"] == "overflow"
+            await h.send("HandsetPlaced")
+            await h.finishes()
+            assert not h.app._journal_visits
+            assert not journal._sessions
+        assert len(logs(h.root)) == journal.MAX_ACTIVE_VISITS + 1
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
 async def test_provider_error_has_fixed_journal_code_and_no_raw_exception_anywhere(tmp_path, caplog):
     h = Harness(tmp_path / "journal", "session")
     async def fail(*args, **kwargs):

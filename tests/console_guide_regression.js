@@ -12,7 +12,7 @@ function guide(mode,substate='',up=true,page=null) {
 }
 const page=(scene,items,buttons=[1,2,5,6,7])=>({scene,items,buttons});
 assert(!guide('game_active')[0].includes('5'));
-assert(guide('game_active','game_exit_confirmation')[1].includes('6 — продолжить; 7 — закончить'));
+assert(guide('game_active','game_exit_confirmation')[1].includes('6 — продолжить; чтобы закончить, удерживай стрелочку'));
 assert(guide('game_menu','',true,page('game_menu',[]))[1].includes('5 — помощь'));
 assert(!guide('fixed_story_playing')[1].includes('Трубка вниз — пауза'));
 const stories=page('fixed_story_menu',[
@@ -41,7 +41,7 @@ assert(context.interactionGuide(offered(true),media)[0].includes('Вопросы
 assert(context.interactionGuide(offered(true),media)[1].includes('1 — начать; 7 — продолжить разговор'));
 for(const stage of ['prompt','playing']) {
  const quiz={session:{node:'game_active',handset_up:true},canonical_state:{active_game_id:'quiz',game_audio_stage:stage}};
- assert(context.interactionGuide(quiz,media)[1].includes('держи 7, пока не загорятся все кнопки'));
+ assert(context.interactionGuide(quiz,media)[1].includes('удерживай стрелочку, пока не загорятся все кнопки'));
 }
 console.log('console guide regression: contextual offer, nonvoice exit and existing guidance passed');
 

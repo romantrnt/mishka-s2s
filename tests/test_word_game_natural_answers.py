@@ -88,15 +88,25 @@ async def test_natural_answer_advances_real_application_round_after_a_retry():
         retry = await h.send('SpeechReceived', text='Кот или слон')
         assert retry['reason'] == 'word_game_retry_finished'
         context = h.app.conversation_contexts[h.state.session_id]
+        assert context._word_state.used == ('кот',) and context._word_state.required == 'т'
         assert context._word_hint_level == 1 and context.turns == 0
-        for phrase, word in [('Мишка моё слово трактор', 'трактор'), ('Я хочу сказать сирень', 'сирень'),
-                             ('Моё слово город', 'город')]:
+        for phrase, word, required, answer, next_letter in [
+                ('Мишка моё слово трактор', 'трактор', 'т', 'рысь', 'с'),
+                ('Я хочу сказать сирень', 'сирень', 'с', 'небо', 'о'),
+                ('Моё слово огурец', 'огурец', 'о', 'цветок', 'к')]:
+            assert context._word_state.required == required
             result = await h.send('SpeechReceived', text=phrase)
             assert result['reason'] == 'word_game_turn_finished'
             context = h.app.conversation_contexts[h.state.session_id]
-            assert word in context._word_state.used and context._word_hint_level == 0
+            assert context._word_state.used[-2:] == (word, answer) and context._word_hint_level == 0
+            assert context._word_state.required == next_letter
         assert context.turns == h.state.game_engine_state.round == 3
         assert len(render.texts) == 4
+        committed = context._word_state
+        repeated = await h.send('SpeechReceived', text='Моё слово кот')
+        assert repeated['reason'] == 'word_game_retry_finished'
+        assert context._word_state == committed and 'уже было' in render.texts[-1]
+        assert context.turns == h.state.game_engine_state.round == 3
     finally:
         await h.close()
 

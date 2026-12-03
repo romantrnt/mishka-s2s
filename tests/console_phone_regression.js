@@ -587,7 +587,7 @@ async function panelSessionControls(){
  const fresh=start.onclick({detail:0});unlock();await tick();requests[2].resolve({state:state(true,['end'],21)});await fresh;
  assert.strictEqual(context.current.session.handset_up,false,'screen start never forges handset UP');
  assert.strictEqual(context.suppressPhoneAudio,false,'accepted logical start opens browser audio while handset stays DOWN');
- assert.strictEqual(fields['phone-microphone'].disabled,false);assert.match(fields['phone-instruction'].textContent,/7.*меню/);
+ assert.strictEqual(fields['phone-microphone'].disabled,false);assert.match(fields['phone-instruction'].textContent,/Чтобы вернуться в меню, нажми стрелочку/);
  show(true,['end','skip_interview'],21,5,'exhibition_name_capture');assert.strictEqual(skip.hidden,false);
  const held=context.post('/stand/text',{text:'held'}),skipping=skip.onclick({detail:0});assert.strictEqual(requests.length,4);
  show(true,['end','skip_interview'],21,6,'exhibition_age_selection');requests[3].resolve({});await held;await tick();
@@ -645,21 +645,21 @@ function gameGuidance(){
   show(id,'starting');check(/Дослушай Мишку/);
   show(id,'prompt');check(/Дослушай Мишку/);
   show(id,'playing','instruction');check(/Дослушай Мишку/);
-  show(id,'playing','playing','game_exit_confirmation');check(/6 — продолжить; 7 — закончить; 5 — помощь/);
+  show(id,'playing','playing','game_exit_confirmation');check(/6 — продолжить; чтобы закончить, удерживай стрелочку; 5 — помощь/);
  }
  show('catch_light');check(/Нажми светящуюся кнопку/);
  show('find_pair');check(/две светящиеся кнопки по очереди/);
  show('press_together');check(/обе светящиеся кнопки вместе/);
- show('free_lights');check(/1–7.*держи 7.*пока не загорятся все кнопки/);
+ show('free_lights');check(/1–7.*удерживай стрелочку.*пока не загорятся все кнопки/);
  show('repeat_pattern','playing','demonstrate');check(/Посмотри.*Потом повтори/);
- show('repeat_pattern');check(/Повтори подсвеченные кнопки.*держи 7.*пока не загорятся все кнопки/);
- show('odd_one_out');check(/подсвеченную кнопку.*держи 7.*пока не загорятся все кнопки/);
- show('quiz');check(/подсвеченную кнопку.*ответа 7 коротко нажми и отпусти.*держи 7.*пока не загорятся все кнопки/);
- show('quiz','playing','demonstrate');check(/подсвеченную кнопку.*держи 7.*пока не загорятся все кнопки/);
+ show('repeat_pattern');check(/Повтори подсвеченные кнопки.*удерживай стрелочку.*пока не загорятся все кнопки/);
+ show('odd_one_out');check(/подсвеченную кнопку.*удерживай стрелочку.*пока не загорятся все кнопки/);
+ show('quiz');check(/подсвеченную кнопку.*ответа 7 коротко нажми и отпусти.*удерживай стрелочку.*пока не загорятся все кнопки/);
+ show('quiz','playing','demonstrate');check(/подсвеченную кнопку.*удерживай стрелочку.*пока не загорятся все кнопки/);
  assert.doesNotMatch(fields['guide-text'].textContent,/7 —/,'quiz 7 may be an answer');
  for(const phase of ['pending','progress','ready']){
   const state=show('quiz','idle');state.canonical_state.game_exit_hold={phase,step:phase==='ready'?7:3};context.render(state);
-  check(phase==='ready'?/Игра завершена.*Можно отпустить 7/:/Держи 7.*Огоньки заполняются/);
+  check(phase==='ready'?/Игра завершена.*Можно отпустить стрелочку/:/Удерживай стрелочку.*Огоньки заполняются/);
   state.simulator.prompt={text:'Теперь отпускай'};context.window.mishkaPhoneMedia();
   assert.strictEqual(fields['phone-instruction'].textContent,'Теперь отпускай','owned transcript keeps priority over hold guide');
  }
@@ -699,9 +699,9 @@ async function onboardingGuidance(){
   exhibition_age_selection:'Нажми цифру своего возраста (1–7). Можно включить микрофон или написать возраст в «Инструментах».',
   exhibition_age_complete:'Мишка завершает знакомство. Подожди немного.',
   exhibition_onboarding_complete:'Сейчас появится меню. Подожди немного.',
-  fixed_story_playing:'Слушай сказку. 6 — пауза; 7 — выйти из сказки.',
+  fixed_story_playing:'Слушай сказку. 6 — пауза; чтобы выйти из сказки, удерживай стрелочку.',
   story_pause_announcement:'Дослушай Мишку. Затем можно будет продолжить сказку.',
-  story_paused:'6 — продолжить сказку; 7 — выйти из сказки.',
+  story_paused:'6 — продолжить сказку; чтобы выйти из сказки, удерживай стрелочку.',
   story_resume_announcement:'Дослушай Мишку. Сказка скоро продолжится.',
  })){
   const state=show(node);assertHint(hint);
@@ -723,13 +723,13 @@ async function onboardingGuidance(){
  const denied=fields['phone-microphone'].onclick();assertHint(pending);await tick();
  permissions.shift().reject(Object.assign(new Error('denied'),{name:'NotAllowedError'}));await denied;assertHint(off);
  assert.match(fields['phone-media-status'].textContent,/Доступ к микрофону запрещён/);
- const supportOff='Включи микрофон и расскажи, что случилось. Можно написать в «Инструментах». 7 — вернуться в меню.';
- const supportPending='Разреши микрофон в окне браузера. Или напиши, что случилось, в «Инструментах». 7 — вернуться в меню.';
- const supportAccepting='Расскажи, что случилось, или задай вопрос. Можно написать в «Инструментах». 7 — вернуться в меню.';
- const supportPaused='Дослушай Мишку. Потом расскажи, что случилось, или напиши в «Инструментах». 7 — вернуться в меню.';
+ const supportOff='Включи микрофон и расскажи, что случилось. Можно написать в «Инструментах». Чтобы вернуться в меню, удерживай стрелочку.';
+ const supportPending='Разреши микрофон в окне браузера. Или напиши, что случилось, в «Инструментах». Чтобы вернуться в меню, удерживай стрелочку.';
+ const supportAccepting='Расскажи, что случилось, или задай вопрос. Можно написать в «Инструментах». Чтобы вернуться в меню, удерживай стрелочку.';
+ const supportPaused='Дослушай Мишку. Потом расскажи, что случилось, или напиши в «Инструментах». Чтобы вернуться в меню, удерживай стрелочку.';
  const support=show('support_intake');assertHint(supportOff);
- const unavailable='Сейчас микрофон недоступен. Можно написать в «Инструментах». 7 — вернуться в меню.';
- support.simulator.microphone.eligible=false;context.render(support);assertHint(unavailable);
+ const supportUnavailable='Сейчас микрофон недоступен. Можно написать в «Инструментах». Чтобы вернуться в меню, удерживай стрелочку.';
+ support.simulator.microphone.eligible=false;context.render(support);assertHint(supportUnavailable);
  support.simulator.microphone.eligible=true;context.render(support);
  const supportEnable=fields['phone-microphone'].onclick();assertHint(supportPending);await tick();
  permissions.shift().resolve({getTracks:()=>[{stop:()=>{}}]});await supportEnable;assertHint(supportAccepting);
@@ -747,25 +747,26 @@ async function onboardingGuidance(){
  assert.strictEqual(fields['guide-text'].textContent,'Карта принята. Подними трубку, чтобы начать.');
  const menu=show('game_menu');
  menu.canonical_state={mode:'game_menu',scene_menu_descriptor:{scene:'game_menu',items:[{slot:1,title:'Огоньки'},{slot:5,title:'Игра в слова'}],buttons:[1,5,7]}};
- context.render(menu);assertHint('1 — Огоньки; 5 — Игра в слова; 7 — назад.');
+ context.render(menu);assertHint('1 — Огоньки; 5 — Игра в слова; Чтобы вернуться, удерживай стрелочку.');
  assert.doesNotMatch(fields['guide-text'].textContent,/5 — помощь/);
  show('wellbeing_check');assertHint('Что-то болит или неприятно? 1 — нет; 7 — нужна помощь взрослого; 5 — повторить вопрос.');
- show('personal_story_generating');assertHint('Мишка готовит сказку. Подожди немного. 7 — выйти, если ждать не хочется.');
- show('personal_story_playing');assertHint('Слушай сказку. 6 — пауза; 7 — выйти из сказки.');
+ show('personal_story_generating');assertHint('Мишка готовит сказку. Подожди немного. Если ждать не хочется, удерживай стрелочку для выхода.');
+ show('personal_story_playing');assertHint('Слушай сказку. 6 — пауза; чтобы выйти из сказки, удерживай стрелочку.');
  const pendingStory=show('story_paused');pendingStory.canonical_state={personal_story_checkpoint_pending:true};context.render(pendingStory);
- assertHint('Сохраняем место в сказке. Подожди немного. Если продолжить не получилось, нажми 7 и выбери новую сказку.');
+ assertHint('Сохраняем место в сказке. Подожди немного. Если продолжить не получилось, удерживай стрелочку и выбери новую сказку.');
  show('safety_stop');assertHint('Позови взрослого рядом. Положи трубку, чтобы завершить разговор.');
- const dialogueOff='Включи микрофон и поговори с Мишкой. Можно написать в «Инструментах». 7 — вернуться в меню.';
- const dialoguePending='Разреши микрофон в окне браузера. Или напиши Мишке в «Инструментах». 7 — вернуться в меню.';
- const dialogueAccepting='Расскажи Мишке что-нибудь или задай вопрос. Можно написать в «Инструментах». 7 — вернуться в меню.';
- const dialoguePaused='Дослушай Мишку. Потом расскажи что-нибудь или задай вопрос. Можно написать в «Инструментах». 7 — вернуться в меню.';
+ const dialogueOff='Включи микрофон и поговори с Мишкой. Можно написать в «Инструментах». Чтобы вернуться в меню, нажми стрелочку.';
+ const dialoguePending='Разреши микрофон в окне браузера. Или напиши Мишке в «Инструментах». Чтобы вернуться в меню, нажми стрелочку.';
+ const dialogueAccepting='Расскажи Мишке что-нибудь или задай вопрос. Можно написать в «Инструментах». Чтобы вернуться в меню, нажми стрелочку.';
+ const dialoguePaused='Дослушай Мишку. Потом расскажи что-нибудь или задай вопрос. Можно написать в «Инструментах». Чтобы вернуться в меню, нажми стрелочку.';
+ const dialogueUnavailable='Сейчас микрофон недоступен. Можно написать в «Инструментах». Чтобы вернуться в меню, нажми стрелочку.';
  const retry='Мишка не расслышал. Попробуй ещё раз. ';
  const dialogue=show('bear_dialogue');assertHint(dialogueOff);
  dialogue.simulator.prompt={text:'Давай поговорим. Я слушаю'};context.render(dialogue);
  assertHint(dialogueOff);
  assert.strictEqual(fields['phone-prompt'].textContent,'Давай поговорим. Я слушаю','recorded transcript stays available without hiding microphone/exit controls');
  delete dialogue.simulator.prompt;context.render(dialogue);
- dialogue.simulator.microphone.eligible=false;context.render(dialogue);assertHint(unavailable);
+ dialogue.simulator.microphone.eligible=false;context.render(dialogue);assertHint(dialogueUnavailable);
  dialogue.simulator.microphone.eligible=true;context.render(dialogue);
  const talking=fields['phone-microphone'].onclick();assertHint(dialoguePending);await tick();
  permissions.shift().resolve({getTracks:()=>[{stop:()=>{}}]});await talking;assertHint(dialogueAccepting);

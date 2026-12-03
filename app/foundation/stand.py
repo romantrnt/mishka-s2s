@@ -842,6 +842,7 @@ class HardwareIntegrationStand:
         self._closed = False
         self._browser_pcm_binding = None
         self._browser_pcm_playback = None
+        self._browser_story_playback = None
         self._browser_pcm_delivered = None
         self._browser_capture_owners = {}
         self._revoked_button_owners = set()
@@ -1991,6 +1992,8 @@ class HardwareIntegrationStand:
                 return
             self._response_audio_tasks.add(task)
             self._browser_pcm_playback = (handle, binding, identity_binding, story_owner)
+            if story_owner is not None:
+                self._browser_story_playback = self._browser_pcm_playback
             self._browser_pcm_delivered = None
             self.playback.active_token = handle.token
             transport_generation = self.playback._generation
@@ -2064,6 +2067,8 @@ class HardwareIntegrationStand:
                 return
             self._response_audio_tasks.add(task)
             self._browser_pcm_playback = (handle, binding, identity_binding, story_owner)
+            if story_owner is not None:
+                self._browser_story_playback = self._browser_pcm_playback
             self._browser_pcm_delivered = None
             self.playback.active_token = handle.token
             transport_generation = self.playback._generation
@@ -5143,7 +5148,9 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         personal = None
         checkpoint_guard = None
         if story_id == "PERSONAL_STORY":
-            saved = stand._browser_pcm_playback
+            # The pause guide owns its own PCM lease; retain the story's
+            # transport binding solely for its guarded position receipt.
+            saved = stand._browser_story_playback
             if saved is None:
                 return {"reason": "stale_story_checkpoint"}
             handle, binding, identity_binding, personal = saved
@@ -5163,7 +5170,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
             personal.checkpoint_ms = offset_ms
             hid_generation = getattr(stand, "_hid_generation", 0)
             def checkpoint_guard():
-                return (stand._browser_pcm_playback is saved and stand.hub.owner_binding_current(binding)
+                return (stand._browser_story_playback is saved and stand.hub.owner_binding_current(binding)
                     and stand._personal_story_checkpoint_current(handle, personal, hid_generation))
         if verified is not None:
             offset_ms = min(offset_ms, int(verified.get("duration_ms") or offset_ms))

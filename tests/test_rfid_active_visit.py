@@ -383,14 +383,17 @@ async def test_late_guest_model_output_cannot_speak_or_commit_after_authoritativ
 async def test_word_party_keeps_its_rules_when_card_corrects_age_and_next_party_uses_card(visit):
     h = visit
     await activity_guest(h, 'game_5')
-    await h.send('SpeechReceived', text='машина')
+    assert (await h.send('SpeechReceived', text='Трактор'))['reason'] == 'word_game_turn_finished'
     assert h.state.game_engine_state.round == 1
     context = h.app.conversation_contexts['software']
     rules = context._word_game_age_band
+    word_state = context._word_state
+    assert word_state.used == ('кот', 'трактор', 'рысь') and word_state.required == 'с'
     h.client.ready(first_name='Карточноеимя', age_years=6)
     assert (await h.boundary.step())['reason'] == 'profile_adopted'
-    await h.send('SpeechReceived', text='ложка')
-    await h.send('SpeechReceived', text='лук')
+    assert h.app.conversation_contexts['software'] is context and context._word_state == word_state
+    assert (await h.send('SpeechReceived', text='Сыр'))['reason'] == 'word_game_turn_finished'
+    assert (await h.send('SpeechReceived', text='Соль'))['reason'] == 'word_game_turn_finished'
     assert h.state.game_engine_state.round == 3
     context = h.app.conversation_contexts['software']
     assert context.profile.age == 6 and context._word_game_age_band == rules
@@ -525,7 +528,7 @@ async def test_game_called_from_guest_dialogue_returns_to_the_same_caller_with_c
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('button,mode', [(4, 'support_intake'), (5, 'wellbeing_check')])
+@pytest.mark.parametrize('button,mode', [(4, 'support_menu'), (5, 'wellbeing_check')])
 async def test_guest_support_state_and_question_continue_after_card(visit, button, mode):
     h = visit
     await activity_guest(h, 'root_menu')
@@ -543,10 +546,9 @@ async def authored_menu(h):
     await activity_guest(h, 'root_menu')
     await key(h, 3)
     await settle(h)
-    await key(h, 6)
-    await settle(h)
     assert h.state.mode == 'personal_story_theme'
-    assert h.state.scene_menu_descriptor['page'] == 1
+    assert h.state.scene_menu_descriptor['page'] == 0
+    assert h.state.scene_menu_descriptor['page_count'] == 1
 
 
 @pytest.mark.asyncio
@@ -597,8 +599,8 @@ async def test_guest_pending_authored_choice_survives_card_then_real_handset_lif
     h.app.audio.play_pcm_owned = lambda *args: None
     await h.app.session_action('software', 'start', ownership_guard=lambda: True)
     await key(h, 3)
-    await key(h, 6)
-    assert h.state.scene_menu_descriptor['page'] == 1
+    assert h.state.scene_menu_descriptor['page'] == 0
+    assert h.state.scene_menu_descriptor['page_count'] == 1
     chosen = deepcopy(h.state.personal_story_selection[0])
     await key(h, 1)
     assert h.state.mode == 'awaiting_handset'
@@ -684,9 +686,8 @@ async def test_an_authorized_childs_authored_story_is_not_rebound_to_an_unproven
     assert (await h.boundary.step())['reason'] == 'profile_adopted'
     await key(h, 3)
     await settle(h)
-    await key(h, 6)
-    await settle(h)
-    assert h.state.scene_menu_descriptor['page'] == 1
+    assert h.state.scene_menu_descriptor['page'] == 0
+    assert h.state.scene_menu_descriptor['page_count'] == 1
     assert (await key(h, 1))['reason'] == 'personal_story_ready'
     owner = h.app._personal_stories['software']
     old = owner.identity

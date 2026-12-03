@@ -1038,7 +1038,7 @@ def normalize_exhibition_name(value: str) -> str | None:
         return None
     candidate, cue, _ = _exhibition_name_body(text)
     if cue in {"", "я", "это я"} and re.match(
-            r"^(?:как|почему|зачем|где|когда|кто|что|сколько|какой|какая|какие|если|"
+            r"^(?:ты|вы|тебя|тебе|вас|вам|как|почему|зачем|где|когда|кто|что|сколько|какой|какая|какие|если|"
             r"скажи(?:те)?|расскажи(?:те)?|подскажи(?:те)?|объясни(?:те)?|повтори(?:те)?|"
             r"позови(?:те)?|позвать|"
             r"(?:(?:хочу|можно|могу)(?:\s+я)?\s+)?(?:узнать|спросить)|спрашиваю)\b",
@@ -2097,20 +2097,32 @@ class CanonicalRuntime(SceneMenuMixin):
             "6": 6, "шесть": 6, "шестой": 6, "шестая": 6,
             "7": 7, "семь": 7, "седьмой": 7, "седьмая": 7,
         }
+        for number, forms in enumerate((
+            "первый первая первую первое первого первой первому первым",
+            "второй вторая вторую второе второго второй второму вторым",
+            "третий третья третью третье третьего третьей третьему третьим",
+            "четвертый четвертая четвертую четвертое четвертого четвертой четвертому четвертым",
+            "пятый пятая пятую пятое пятого пятой пятому пятым",
+            "шестой шестая шестую шестое шестого шестой шестому шестым",
+            "седьмой седьмая седьмую седьмое седьмого седьмой седьмому седьмым",
+        ), 1):
+            num_words.update((form, number) for form in forms.split())
         # The answer owns the whole utterance, not a number mentioned inside
         # a refusal, quotation, story or competing alternatives.
         candidates = {normalized}
         value = normalized
         for _ in range(5):
             match = re.fullmatch(r'(?:(?:мой )?ответ|вариант|номер|кнопка|кнопку|'
-                r'(?:я )?выбираю|это|ну|а|конечно|(?:я )?думаю(?:,? что)?|мне кажется(?:,? что)?)[,:]?\s+(.+)', value)
+                r'(?:я )?(?:выбираю|беру|возьму|хочу(?: выбрать)?)|выбери|нажми|'
+                r'это|ну|а|конечно|(?:я )?думаю(?:,? что)?|мне кажется(?:,? что)?)[,:]?\s+(.+)', value)
             if not match:
                 break
             value = match[1]
             candidates.add(value)
-        candidates.update(value[:-8] for value in tuple(candidates) if value.endswith(' вариант'))
+        candidates.update(match[1] for value in tuple(candidates)
+                          if (match := re.fullmatch(r'(.+) (?:вариант|кнопк[ау]|ответ)', value)))
         challenge = current_challenge(engine)
-        addressed_button = any(re.search(r'^(?:кнопк[ау]|номер|вариант)\s|\sвариант$', value)
+        addressed_button = any(re.search(r'^(?:кнопк[ау]|номер|вариант)\s|\s(?:вариант|кнопк[ау])$', value)
                                for value in candidates)
         if engine.game_id == 'odd_one_out':
             # Authored numeric content is independent of the five button addresses.
@@ -3846,6 +3858,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 if state.mode in {"game_menu", "fixed_story_menu", "personal_story_theme", "schedule_weather", "support_menu"}:
                     from .scene_menus import SCENE_AUDIO, section_prompt
                     if state.mode not in state.scene_menu_seen and getattr(self, "menu_voice_capable", False):
+                        state.scene_menu_seen.append(state.mode)
                         state.scene_menu_phase = "narrating"
                         effects.extend([
                             {"type": "capture_open" if state.mode in {"game_menu", "fixed_story_menu"} else "capture_close"},

@@ -164,9 +164,10 @@ def _public_weather(application):
             or service.weather_provider is None or not isinstance(service.cache_store, WeatherCacheStore)):
         return None
     try:
+        provider = service.weather_provider
+        service.cache_store.bind_provider(provider)
         weather = validate_weather(service.cache_store.read_weather())
         text = application.bounded_s2s.normalizer.normalize(TypedInfoRenderer._weather_text(weather))
-        provider = service.weather_provider
         source = [id(service), id(service.cache_store), id(provider),
                   getattr(provider, 'latitude', None), getattr(provider, 'longitude', None),
                   getattr(provider, 'endpoint', None)]

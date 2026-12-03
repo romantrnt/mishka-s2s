@@ -7,7 +7,7 @@ import pytest
 
 from app.foundation.demo_story_audio import render
 from app.foundation import demo_story_audio
-from app.foundation.personal_story import PersonalStoryService
+from app.foundation.personal_story import PersonalStoryService, STORY_ID
 from app.foundation.session_journal import SessionJournal
 from app.foundation.visit_profile import VisitProfile
 from test_personal_story_app import enter, send, start_app
@@ -97,18 +97,35 @@ async def test_named_story_receipt_contains_only_actual_accepted_text(tmp_path, 
         state.display_name, state.onboarding_name_collected = 'Люси-Анна', True
         if authored:
             authored_fixture(monkeypatch, 'Сначала {name} нашла коробку. Потом друзья увидели звезду. Вместе они украсили сад.')
+            story_tts_start = len(app.bounded_s2s.tts.calls)
+            ready = await send(app, 'ButtonPressed', {'button_id': 1})
         else:
-            # Page zero is a genuine, schema/semantic/whole-PCM checked draft.
-            await send(app, 'ButtonPressed', {'button_id': 6})
+            assert (await send(app, 'ButtonPressed', {'button_id': 6}))['reason'] == 'personal_story_topic_requested'
             await send(app, 'ButtonReleased', {'button_id': 6})
+            lease = app._active_audio['story-test']
+            assert lease['content_id'] == 'PERSONAL_STORY_TOPIC'
+            assert (await send(app, 'AudioCompleted', {'response_id': lease['content_id'],
+                'token': lease['token'], 'generation': lease['generation'],
+                'playback_id': lease['playback_id'], 'playback_lease': lease['playback_lease']}))['reason'] == 'personal_story_topic_ready'
+            before = await journal_events(app, 'story-test')
+            prior_outputs = {e['response_id'] for e in before if e['kind'] == 'output'}
+            assert not app._personal_stories
             app.bounded_s2s.llm.text = TEXT.replace('Зайчик', 'Люси-Анна', 1)
-        assert (await send(app, 'ButtonPressed', {'button_id': 1}))['reason'] == 'personal_story_ready'
+            story_tts_start = len(app.bounded_s2s.tts.calls)
+            ready = await send(app, 'SpeechReceived', text='Придумай сказку про лес')
+        assert ready['reason'] == 'personal_story_ready'
         owner = app._personal_stories['story-test']
-        expected = ' '.join(app.bounded_s2s.tts.calls)
+        expected = ' '.join(app.bounded_s2s.tts.calls[story_tts_start:])
         events = await journal_events(app, 'story-test')
-        outputs = [e for e in events if e['kind'] == 'output' and e.get('source') == ('authored' if authored else 'generated')]
+        receipt_id = owner.journal_handle['response_id']
+        outputs = [e for e in events if e['kind'] == 'output' and e.get('response_id') == receipt_id
+                   and e.get('source') == ('authored' if authored else 'generated')]
         assert [e.get('text') for e in outputs] == [expected]
+        assert outputs[0]['state'] == 'planned'
+        if not authored:
+            assert receipt_id not in prior_outputs
         assert 'Люси-Анна' in expected and owner.audio is not None
+        assert any(command.get('response_id') == STORY_ID for command in app.audio.commands)
         assert len(app.bounded_s2s.llm.calls) == (0 if authored else 1)
         assert_storage(root, mode, events)
         public = repr(app.last_canonical_effects) + repr(state.snapshot()) + caplog.text

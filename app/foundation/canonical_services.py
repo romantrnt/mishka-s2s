@@ -194,15 +194,17 @@ def _direct_adult_request(text: str) -> bool:
                 and (prior_request or not re.search(rf"\b{_ADULT_REPORTED}\b", prefix, re.I))
                 or prior_request and prior_request[0].casefold().startswith('позвать')
                 and re.match(r"позови", request[0], re.I) and re.search(r",\s*$", prefix))
-            if ((framed and not current_after_mention) or re.match(
-                    rf"\s*[,—–-]?\s*(?:так\s+)?{_ADULT_REPORTED}\b", suffix, re.I)):
+            if ((framed and not current_after_mention) or re.search(
+                    rf"(?:^|[,—–-])\s*(?:так\s+)?{_ADULT_REPORTED}\b", suffix, re.I)):
                 continue
             head = re.split(r"[,:]|\bи\b", prefix, flags=re.I)[-1]
             tail = re.split(r"[,:]|\bи\b", suffix, flags=re.I)[0]
             if (not re.search(r"\b(?:не(?:\s+(?:надо|нужно|стоит|следует|хочу))?"
                     r"(?:\s+(?:сейчас|пока|больше|вообще))*|как|почему|зачем|где|когда|если)\s*$", head, re.I)
                     and not re.match(r"\s*(?:как|почему|зачем|где|когда|если)\b", head, re.I)
-                    and re.fullmatch(r"\s*(?:(?:сюда|ко\s+мне|пожалуйста|сейчас|сразу|скорее)\s*)*", tail, re.I)):
+                    and re.fullmatch(r"\s*(?:(?:сюда|ко\s+мне|пожалуйста|сейчас|сразу|"
+                        r"(?:по)?скорее|(?:по)?быстрее|немедленно|прямо\s+сейчас)\s*)*"
+                        r"(?:[—–-]\s*мне\s+(?:нужна\s+помощь|плохо|страшно)\s*)?", tail, re.I)):
                 return True
     return False
 

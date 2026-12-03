@@ -56,12 +56,16 @@ class SessionJournalMixin:
         if journal.mode == "session":
             return journal.append_event(visit["id"], reserved)
         characters = sum(len(value) for value in reserved.values() if type(value) is str)
-        if visit["reserved"] >= journal.MAX_EVENTS or visit["characters"] + characters > journal.MAX_VISIT_CHARS:
+        accepted = visit["reserved"] < journal.MAX_EVENTS and visit["characters"] + characters <= journal.MAX_VISIT_CHARS
+        if not accepted:
             visit["overflow"] = True
-            return False
-        visit["reserved"] += 1
-        visit["characters"] += characters
-        visit["queue"].append(reserved)
+            if not visit["closed"]:
+                return False
+        else:
+            visit["reserved"] += 1
+            visit["characters"] += characters
+            visit["queue"].append(reserved)
+        # A full visit still needs its writer to release backend capacity on close.
         if visit["worker"] is None:
             async def drain():
                 try:
@@ -86,7 +90,7 @@ class SessionJournalMixin:
                     if not completed.cancelled():
                         completed.exception()
                 task.add_done_callback(done)
-        return True
+        return accepted
 
     def _journal_emit(self, session_id, event, *, visit=None, create=False):
         if self._dialogue_journal is None or self._identity_shutdown:

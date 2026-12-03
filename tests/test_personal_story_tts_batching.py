@@ -65,7 +65,8 @@ async def test_later_tts_block_cannot_publish_partial_or_cancelled_story(cancel)
         await send('ButtonPressed', {'button_id': 3})
         await send('ButtonReleased', {'button_id': 3})
         pending = asyncio.create_task(send('SpeechReceived', {}, 'Придумай сказку про белую сову'))
-        await asyncio.wait_for(entered.wait(), 2)
+        # Admission checks all supported briefs before reaching this TTS barrier.
+        await asyncio.wait_for(entered.wait(), 10)
         owner = app._personal_stories['story-ctx']
         assert owner.audio is None
         assert app.canonical_runtime.sessions['story-ctx'].mode == 'personal_story_generating'

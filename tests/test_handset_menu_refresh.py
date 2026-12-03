@@ -26,9 +26,8 @@ def actual_lit(h):
 
 
 def chooser_lights(buttons):
-    # The existing UP chooser frame, including its unchanged digit-only back7.
-    return {element for button in buttons for element in
-            ((BUTTON_DIGIT_ELEMENTS[7][1],) if button == 7 else BUTTON_ELEMENTS[button])}
+    # Exit-only 7 stays enabled; its numeric answer digit is dark in a chooser.
+    return {element for button in buttons if button != 7 for element in BUTTON_ELEMENTS[button]}
 
 
 @pytest.mark.asyncio
@@ -56,8 +55,8 @@ async def test_pickup_without_selection_relights_the_current_chooser_and_hangup_
             assert h.app.led.exhibition_effects.breathing_phase == "handset_required"
         # Reproduce pickup while the down-handset invitation digits are faded.
         await h.harness.advance(.8)
-        assert actual_lit(h) == (chooser_lights([1, 2, 3, 4, 5, 7]) if root_button == 1
-                                  else {BUTTON_DIGIT_ELEMENTS[7][1]})
+        assert actual_lit(h) == (chooser_lights([1, 2, 3, 4, 5, 7]) if root_button == 1 else set())
+        assert 7 in h.stand.panel_snapshot()["session"]["enabled_buttons"]
         batches_before = len(h.app.led.output.batches)
         result = await h.simulator.action({"action": "handset", "state": "up"})
         assert h.state.mode == mode and h.state.audio_open and not h.state.silent_mode
@@ -81,7 +80,7 @@ async def test_pickup_without_selection_relights_the_current_chooser_and_hangup_
         frames = h.app.led.output.batches[batches_before:]
         frame = next(batch for batch in frames if len(batch) == 18
                      and {command.element_id for command in batch if command.state} == chooser_lights(up_buttons))
-        # Actual binary targets fade in; contextual back7 remains steady.
+        # Actual binary targets fade in; the exit-only numeric digit stays dark.
         assert all(command.state in {0, 1} for command in frame)
         assert all(command.transition_ms == (0 if command.element_id == BUTTON_DIGIT_ELEMENTS[7][1] else 180)
                    for command in frame)
@@ -118,7 +117,7 @@ async def test_start_button_and_fast_back_during_pickup_section_do_not_revive_ol
         assert h.app._active_audio["stand"]["content_id"] == "WELCOME_RING"
         await h.done()
         old = dict(h.app._active_audio["stand"])
-        await h.key(7)  # Child changes their mind while the short section name is still playing.
+        await h.key(7)  # Child changes their mind during the first full menu narration.
         assert h.state.mode == "root_menu"
         current = dict(h.app._active_audio["stand"])
         assert current["content_id"] == "SECTION_ROOT"
@@ -180,7 +179,7 @@ async def test_pickup_in_root_or_local_help_keeps_its_controls_and_hangup_clears
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("identity", [False, True])
-@pytest.mark.parametrize("root_button,mode", [(4, "support_intake"), (6, "bear_dialogue")])
+@pytest.mark.parametrize("root_button,mode", [(4, "support_menu"), (6, "bear_dialogue")])
 async def test_pickup_for_ask_or_talk_replaces_only_its_invitation_and_hangup_revokes_old_audio(
         tmp_path, identity, root_button, mode):
     h = PanelStand(tmp_path, identity=identity)

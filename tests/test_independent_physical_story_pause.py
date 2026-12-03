@@ -65,6 +65,8 @@ async def test_actual_native_pause_retains_nonzero_checkpoint_and_resumes_from_i
         if response == story:
             stand._headless_asset_play(response, asset, token, offset, handle)
     output.on_asset_play = dispatch
+    # Pause/resume guidance now uses validated private PCM, not a catalog asset.
+    output.on_pcm_play = lambda handle, audio: dispatched.append((handle.response_id, 0, handle))
     output.on_pause = stand._pause_story_playback
     output.on_cancel = lambda token: stand._cancel_response_audio()
     app.audio = output

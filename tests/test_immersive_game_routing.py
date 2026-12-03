@@ -230,6 +230,7 @@ async def test_irrelevant_keys_during_a_real_word_turn_preserve_its_history_owne
     entered,release=asyncio.Event(),asyncio.Event()
     original=h.app.bounded_s2s.run_text_turn
     async def blocked(text,context):
+        assert context._word_state.used==('кот',) and context._word_state.required=='т'
         entered.set()
         await release.wait()
         return await original(text,context)
@@ -237,7 +238,7 @@ async def test_irrelevant_keys_during_a_real_word_turn_preserve_its_history_owne
     try:
         await h.start(5);await h.complete()
         h.app.bounded_s2s.run_text_turn=blocked
-        task=asyncio.create_task(h.send('SpeechReceived',text='Кот'))
+        task=asyncio.create_task(h.send('SpeechReceived',text='Трактор'))
         await asyncio.wait_for(entered.wait(),3)
         version=h.state.state_version
         frame=h.app.led.output.snapshot()
@@ -248,7 +249,8 @@ async def test_irrelevant_keys_during_a_real_word_turn_preserve_its_history_owne
         effect=next(e for e in result['outputs'] if e.get('type')=='bounded_dialogue_turn')
         assert effect['resolution']=='bounded_dialogue_completed'
         context=h.app.conversation_contexts[h.state.session_id]
-        assert context.turns==1 and context.history[0][0]=='Кот'
+        assert context.turns==1 and context.history[0][0]=='Трактор'
+        assert context._word_state.used==('кот','трактор','рысь') and context._word_state.required=='с'
         assert h.state.mode=='game_active' and h.state.active_game_id=='word_game'
     finally:
         release.set()
@@ -342,7 +344,7 @@ def test_quiz_rules_spoken_once_and_third_miss_highlights_answer_without_autosco
     r.start(2)
     first_prompt = r.done()
     eff1 = next(e for e in first_prompt['effects'] if e['type'] == 'game_prompt')
-    assert eff1['rules_intro'] == 'Нажимай нужный цвет или цифру. А если захочешь выйти, держи семёрку, пока не загорятся все кнопки.'
+    assert eff1['rules_intro'] == 'Нажимай нужный цвет или цифру. А если захочешь выйти, удерживай стрелочку, пока не загорятся все кнопки.'
     assert eff1['exit_hint'] is None
     r.done()
     ch = current_challenge(r.state.game_engine_state)

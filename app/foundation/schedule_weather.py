@@ -361,15 +361,16 @@ class YandexWeatherProvider:
         temp_min = part.get("temp_min")
         temp_max = part.get("temp_max")
         temp_avg = part.get("temp_avg", part.get("temp"))
-        temps = [t for t in (temp_min, temp_max, temp_avg)
-                 if isinstance(t, (int, float)) and not isinstance(t, bool)
-                 and math.isfinite(t) and -100 <= t <= 70]
-        if not temps:
+        temps = [t for t in (temp_min, temp_max, temp_avg) if t is not None]
+        if (not temps or any(type(t) not in (int, float) or not -100 <= t <= 70
+                             for t in temps)):
             return None
-        rep_temp = temp_avg if isinstance(temp_avg, (int, float)) and not isinstance(temp_avg, bool) else temps[0]
-        if (isinstance(temp_min, (int, float)) and not isinstance(temp_min, bool)
-                and isinstance(temp_max, (int, float)) and not isinstance(temp_max, bool)
-                and temp_min != temp_max):
+        if (temp_min is not None and temp_max is not None and temp_min > temp_max
+                or temp_avg is not None and temp_min is not None and temp_avg < temp_min
+                or temp_avg is not None and temp_max is not None and temp_avg > temp_max):
+            return None
+        rep_temp = temp_avg if temp_avg is not None else temps[0]
+        if temp_min is not None and temp_max is not None and temp_min != temp_max:
             summary = f"{cls._conditions[condition]}, от {temp_min:+g} до {temp_max:+g} °C"
         else:
             summary = f"{cls._conditions[condition]}, {rep_temp:+g} °C"
@@ -502,6 +503,24 @@ class WeatherCacheStore:
         self.now_fn = now_fn or (lambda: datetime.now(stand_timezone()))
         self._lock = asyncio.Lock()
         self._data: dict[str, Any] | None = None
+        self._provider: YandexWeatherProvider | None = None
+
+    def bind_provider(self, provider: YandexWeatherProvider | None) -> None:
+        if provider is not self._provider:
+            self._data = None
+            self._provider = provider
+
+    def _configuration_id(self) -> str | None:
+        provider = self._provider
+        if provider is None:
+            return None
+        point = (provider.latitude, provider.longitude)
+        if (any(type(value) not in (int, float) for value in point)
+                or not -90 <= point[0] <= 90 or not -180 <= point[1] <= 180):
+            return None
+        # A credential rotation keeps the same location authority; no secret is persisted.
+        source = (provider.endpoint, *(float(value) for value in point))
+        return hashlib.sha256(json.dumps(source).encode()).hexdigest()
 
     def _current_now(self, now_dt: datetime | None = None) -> datetime:
         value = now_dt if now_dt is not None else self.now_fn()
@@ -510,13 +529,18 @@ class WeatherCacheStore:
         return value
 
     def _load(self) -> dict[str, Any]:
-        if self._data is not None:
+        configuration = self._configuration_id()
+        if configuration is None:
+            self._data = {}
             return self._data
-        loaded: dict[str, Any] = {}
+        if self._data is not None and self._data.get("configuration_id") == configuration:
+            return self._data
+        loaded: dict[str, Any] = {"configuration_id": configuration}
         try:
             if self.cache_path.is_file() and self.cache_path.stat().st_size <= 65536:
                 raw = json.loads(self.cache_path.read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
+                # Legacy caches have no evidence of their point and need a fresh response.
+                if isinstance(raw, dict) and raw.get("configuration_id") == configuration:
                     if isinstance(raw.get("current"), dict):
                         loaded["current"] = dict(raw["current"])
                     if isinstance(raw.get("forecast"), dict):
@@ -526,11 +550,15 @@ class WeatherCacheStore:
                     if isinstance(raw.get("forecast_attempted_date"), str):
                         loaded["forecast_attempted_date"] = raw["forecast_attempted_date"]
         except (OSError, ValueError):
-            loaded = {}
+            pass
         self._data = loaded
         return self._data
 
     def _save(self, data: dict[str, Any]) -> None:
+        configuration = self._configuration_id()
+        if configuration is None:
+            raise ScheduleWeatherProviderError("weather_cache_provider_unbound")
+        data = {**data, "configuration_id": configuration}
         self._data = data
         temporary = None
         try:
@@ -586,7 +614,9 @@ class WeatherCacheStore:
 
     async def refresh_if_due(self, provider: YandexWeatherProvider, *, now_dt: datetime | None = None,
                              force: bool = False) -> bool:
+        self.bind_provider(provider)
         async with self._lock:
+            configuration = self._configuration_id()
             now = self._current_now(now_dt)
             if not self.should_refresh(now_dt=now, force=force):
                 return False
@@ -594,6 +624,8 @@ class WeatherCacheStore:
                 bundle = await provider.fetch_bundle()
             except Exception as exc:
                 logger.warning("weather_scheduled_refresh_failed reason=%s", type(exc).__name__)
+                return False
+            if provider is not self._provider or configuration != self._configuration_id():
                 return False
             data = dict(self._load())
             updated = False
@@ -623,6 +655,8 @@ class WeatherCacheStore:
                 updated = True
             data["forecast_attempted_at"] = now_iso
             data["forecast_attempted_date"] = now.date().isoformat()
+            if provider is not self._provider or configuration != self._configuration_id():
+                return False
             if updated or "current" in data or "forecast" in data:
                 self._save(data)
             if updated:
@@ -655,6 +689,8 @@ class ProductionScheduleWeatherService:
         self.weather_provider = weather_provider
         self.timeout_s = timeout_s
         self.cache_store = cache_store
+        if cache_store is not None:
+            cache_store.bind_provider(weather_provider)
         self._refresh_task: asyncio.Task[None] | None = None
         self.weather_audio_refresh = None
 
@@ -700,6 +736,7 @@ class ProductionScheduleWeatherService:
         if not isinstance(profile, dict):
             raise ScheduleWeatherProviderError("profile_data_unavailable")
         if self.cache_store is not None:
+            self.cache_store.bind_provider(self.weather_provider)
             return validate_weather(self.cache_store.read_weather(), allow_demo=allow_demo)
         try:
             value = await asyncio.wait_for(self.weather_provider.current(profile, schedule_ref), timeout=self.timeout_s)

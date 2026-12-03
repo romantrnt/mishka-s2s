@@ -16,18 +16,18 @@ def setup(tmp_path):
     h, voice, cache, _ = menu_setup()
     clock = [datetime(2026, 12, 3, 10, tzinfo=ZoneInfo('Europe/Moscow'))]
     store = WeatherCacheStore(tmp_path / 'weather.json', now_fn=lambda: clock[0])
+    provider = YandexWeatherProvider('synthetic-key', 59.93, 30.33,
+                                     now_fn=lambda: clock[0].timestamp())
+    h.app.schedule_weather = ProductionScheduleWeatherService(provider, cache_store=store)
     store._save({'current': {'summary': 'облачно, +3 °C', 'temperature_c': 3,
         'condition': 'cloudy', 'source': 'yandex_weather', 'kind': 'current',
         'observed_at': clock[0].isoformat(), 'fetched_at': clock[0].isoformat()},
         'forecast': {'summary': 'небольшой дождь, от +1 до +4 °C', 'temperature_c': 4,
         'condition': 'light-rain', 'source': 'yandex_weather', 'kind': 'forecast',
         'date': clock[0].date().isoformat(), 'fetched_at': clock[0].isoformat()}})
-    provider = YandexWeatherProvider('synthetic-key', 59.93, 30.33,
-                                     now_fn=lambda: clock[0].timestamp())
     async def forbidden(*args, **kwargs):
         raise AssertionError('no network during weather audio')
     provider.fetch_bundle = provider.current = forbidden
-    h.app.schedule_weather = ProductionScheduleWeatherService(provider, cache_store=store)
     h.state.mode = 'schedule_weather'
     voice.native_worker_snapshot = lambda: {'active_jobs': 0, 'queued_jobs': 0}
     validator = h.app.bounded_s2s.response_validator
@@ -165,7 +165,8 @@ async def test_idle_warm_uses_offline_disk_and_no_profile_or_playback(tmp_path):
     h, voice, cache, store, clock = setup(tmp_path)
     try:
         h.app.canonical_runtime.sessions.clear()
-        h.app.schedule_weather.cache_store = WeatherCacheStore(store.cache_path, now_fn=lambda: clock[0])
+        h.app.schedule_weather = ProductionScheduleWeatherService(h.app.schedule_weather.weather_provider,
+            cache_store=WeatherCacheStore(store.cache_path, now_fn=lambda: clock[0]))
         def forbidden(*args, **kwargs): raise AssertionError('private lookup or playback')
         h.app._canonical_profiles = SimpleNamespace(get=forbidden)
         h.app.audio.play_pcm_owned = forbidden
@@ -254,6 +255,50 @@ async def test_fact_expired_before_audio_admission_cannot_fall_through_as_uncach
         assert await render(h, spoken) is None
         assert voice.tts_calls == 0 and cache.snapshot()['entries'] == 0
     finally: await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('boundary', ['admission', 'validation', 'tts', 'dispatch'])
+async def test_replaced_weather_provider_cannot_relabel_or_play_old_point(tmp_path, boundary):
+    h, voice, cache, store, _ = setup(tmp_path)
+    entered, release = asyncio.Event(), asyncio.Event()
+    pending = None
+    try:
+        spoken = text(h, store)
+        effect = {'content_id': 'TYPED_WEATHER', 'playback_lease': 'synthetic-weather'}
+        if boundary in {'validation', 'tts'}:
+            if boundary == 'validation':
+                async def held(text):
+                    entered.set()
+                    await release.wait()
+                    return SimpleNamespace(allowed=True)
+                h.app.bounded_s2s.response_validator.validate = held
+            else:
+                voice.entered, voice.release = entered, release
+            pending = asyncio.create_task(render(h, spoken, effect=effect))
+            await asyncio.wait_for(entered.wait(), 2)
+        elif boundary == 'dispatch':
+            audio = await render(h, spoken, effect=effect)
+            assert audio is not None
+        h.app.schedule_weather.weather_provider = YandexWeatherProvider('synthetic-key', 55.7, 37.6)
+        assert public_audio._public_weather(h.app) is None
+        if boundary == 'dispatch':
+            with pytest.raises(ValueError, match='weather_audio_stale'):
+                h.app._play_typed_audio(h.sid, audio, effect, 1, journal_text=spoken)
+            assert '_weather_audio_key' not in effect
+        elif pending is not None:
+            release.set()
+            assert await pending is None
+            assert cache.snapshot()['entries'] == 0
+        else:
+            assert await render(h, spoken, effect=effect) is None
+            assert voice.tts_calls == 0 and cache.snapshot()['entries'] == 0
+        assert not h.played and h.sid not in h.app._active_audio
+    finally:
+        release.set()
+        if pending is not None:
+            await asyncio.gather(pending, return_exceptions=True)
+        await h.close()
 
 
 @pytest.mark.asyncio

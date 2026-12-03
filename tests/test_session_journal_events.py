@@ -9,7 +9,7 @@ import pytest
 from app.foundation.domain import PlaybackHandle
 from app.foundation.game_engine import current_challenge
 from app.foundation.s2s import AudioChunk, MockSpeechRecognizer, SpeechRecognizerBusyError, TurnResult
-from test_contextual_game_flow import Harness as GameHarness, WORD_GAME_WORDS
+from test_contextual_game_flow import Harness as GameHarness
 from test_game_audio_reminder_race import SPEECH, SILENCE, DelayedRecognizer
 from test_session_journal_integration import Harness, inputs
 
@@ -198,8 +198,10 @@ async def test_word_game_result_comes_from_explicit_accepted_word_and_completion
     h.app._init_session_journal(replace(h.app.settings, session_journal_mode="session", dialogue_journal_dir=str(tmp_path)))
     try:
         await h.launch("word_game")
-        for word in WORD_GAME_WORDS["1-3"]:
-            await h.send("SpeechReceived", text=word)
+        # Mishka opens with кот; each answer follows the last letter of its reply.
+        for index, word in enumerate(("Трактор", "Сыр", "Соль", "Арбуз")):
+            result = await h.send("SpeechReceived", text=word)
+            assert result["reason"] == ("word_game_finished" if index == 3 else "word_game_turn_finished")
         events = [e for e in h.app._journal_snapshot(h.state.session_id)["events"] if e["kind"] == "game"]
         assert len([e for e in events if e["phase"] == "result" and e["result"] == "accepted"]) == 4
         assert any(e["phase"] == "completed" for e in events)

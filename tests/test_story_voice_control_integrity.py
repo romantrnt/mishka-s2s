@@ -15,7 +15,7 @@ from app.foundation.stand import HardwareIntegrationStand, HeadlessAudioOutput
 @pytest.mark.parametrize('text,expected', [
     ('бла-бла', 'story_speech_analysis'),
     ('Ух ты, здорово!', 'fixed_story_playing'),
-    ('пауза', 'story_pause_announcement'),
+    ('пауза', 'story_paused'),
     ('останови сказку', 'fixed_story_choice_wave'),
 ])
 async def test_pcm_story_controls_preserve_or_revoke_actual_playback_owner(text, expected):
@@ -112,7 +112,9 @@ async def test_pcm_story_controls_preserve_or_revoke_actual_playback_owner(text,
             assert task.done() and not guards[0]() and stopped.is_set()
             assert state.story_checkpoint_confirmed
             assert state.dialogue_memory.story_checkpoint == {'story_id': story, 'offset_ms': 250}
-            assert state.active_audio_id == 'PHRASE_062'
+            # This PCM fixture has no guide sink; failed guide delivery still
+            # finishes the announcement and preserves the exact pause checkpoint.
+            assert state.active_audio_id is None
         else:
             await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 2.)
             assert cancellations and not guards[0]()

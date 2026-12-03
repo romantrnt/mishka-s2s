@@ -75,8 +75,9 @@ class Harness:
         await self.send('HandsetLifted')
         self.clock.value = self.state.welcome_deadline_monotonic
         await self.send('WelcomeTimerFired')
-        for _ in range(3):
-            await self.complete()
+        assert self.state.mode == 'exhibition_name_question'
+        assert self.state.active_audio_id == 'PHRASE_099'
+        await self.complete()
         assert self.state.mode == 'exhibition_name_capture'
         await self.send('SpeechReceived', text='Тестик')
         assert self.state.display_name == 'Тестик'

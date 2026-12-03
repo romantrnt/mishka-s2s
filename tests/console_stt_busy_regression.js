@@ -16,7 +16,7 @@ const state={session:{state:'ACTIVE',node:'bear_dialogue',handset_up:true},simul
 const hint=context.interactionGuide(state,{microphone:true,microphoneAccepting:true,audioRetry:true,audioRetryReason:'stt_busy'});
 assert(hint[1].includes(busy));
 assert.doesNotMatch(hint[1],/не расслыш|не понял/i);
-assert.match(hint[1],/7/,'busy still advertises a button exit');
+assert.match(hint[1],/Чтобы вернуться в меню, нажми стрелочку/,'busy still advertises a button exit');
 const fields={};
 context.$=id=>fields[id]||(fields[id]={textContent:'',dataset:{},setAttribute(){}});
 Object.assign(context,{state,simulator:state.simulator,microphoneError:'',sessionPending:null,canMutate:()=>true,

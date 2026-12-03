@@ -24,9 +24,11 @@ async def test_root_current_voice_opens_the_same_canonical_sections(tmp_path, te
         assert h.state.mode == mode and result['reason'] == 'voice_open_activity'
         assert not h.model.calls and h.state.handset == 'up'
         assert h.state.active_audio_id == {
-            'game_menu': 'SECTION_GAME', 'fixed_story_menu': 'SECTION_FIXED_STORY',
-            'personal_story_theme': 'SECTION_STORY_THEMES', 'bear_dialogue': 'DIALOGUE_INTRO',
-            'schedule_weather': 'SECTION_DAY'}[mode]
+            'game_menu': 'MENU_GAME', 'fixed_story_menu': 'MENU_FIXED_STORY',
+            'personal_story_theme': 'MENU_STORY_THEMES', 'bear_dialogue': 'DIALOGUE_INTRO',
+            'schedule_weather': 'MENU_DAY'}[mode]
+        if mode != 'bear_dialogue':
+            assert h.state.scene_menu_phase == 'narrating' and mode in h.state.scene_menu_seen
     finally:
         await h.close()
 
