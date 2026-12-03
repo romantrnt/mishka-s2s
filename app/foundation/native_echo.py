@@ -81,6 +81,10 @@ class NativeEchoFrontend:
         self._last_rejection = None
         self._counts = {"render_chunks": 0, "capture_frames": 0, "resets": 0,
                         "rejected_render": 0, "rejected_capture": 0}
+        self._capture_clock_faults = dict.fromkeys(("adc_future", "adc_age", "current_backwards",
+            "adc_step", "unpaired_render_epoch", "render_ahead"), 0)
+        self._capture_clock_deltas_ms = {key: {"last": None, "min": None, "max": None}
+            for key in ("adc_age", "current_step", "adc_step", "render_lead")}
         self._input_rms = self._output_rms = self._reference_rms = 0.0
         try:
             self._lib = _library()
@@ -144,6 +148,35 @@ class NativeEchoFrontend:
         self._last_rejection = reason
         self._counts[f"rejected_{direction}"] += 1
         self.reset("invalid_timeline")
+
+    def _observe_capture_clock_fault(self, adc, now):
+        """Relative metadata only, under the existing capture lock, before reset."""
+        age = now - adc
+        predicates = (
+            ("adc_future", age < 0), ("adc_age", age > self.MAX_CLOCK_AGE),
+            ("current_backwards", self._current is not None and now < self._current),
+            ("adc_step", self._capture_end is not None and abs(adc - self._capture_end) > self.MAX_ADC_DRIFT),
+            ("unpaired_render_epoch", self._render_when is not None and not self._clock_paired
+                and abs(self._render_when - now) > self.MAX_CLOCK_AGE),
+            ("render_ahead", self._render_when is not None and self._render_when - now > self.MAX_CLOCK_AGE),
+        )
+        for key, matched in predicates:
+            if matched:
+                self._capture_clock_faults[key] = min(2**63 - 1, self._capture_clock_faults[key] + 1)
+        for key, seconds in (
+            ("adc_age", age),
+            ("current_step", now - self._current if self._current is not None else None),
+            ("adc_step", adc - self._capture_end if self._capture_end is not None else None),
+            ("render_lead", self._render_when - now if self._render_when is not None else None),
+        ):
+            stats = self._capture_clock_deltas_ms[key]
+            stats["last"] = None
+            if seconds is None or not math.isfinite(seconds):
+                continue
+            value = round(max(-60.0, min(60.0, seconds)) * 1000, 3)
+            stats["last"] = value
+            stats["min"] = value if stats["min"] is None else min(stats["min"], value)
+            stats["max"] = value if stats["max"] is None else max(stats["max"], value)
 
     def stop_render(self, when):
         """Trim unplayed DAC reference after abort; keep conditioned capture.
@@ -280,6 +313,10 @@ class NativeEchoFrontend:
                     or (self._render_when is not None and not self._clock_paired
                         and abs(self._render_when - now) > self.MAX_CLOCK_AGE)
                     or (self._render_when is not None and self._render_when - now > self.MAX_CLOCK_AGE)):
+                try:
+                    self._observe_capture_clock_fault(adc, now)
+                except Exception:
+                    pass  # Optional diagnostics cannot prevent the original rejection.
                 self._reject("capture", "capture_clock")
                 return values
             sample_time = self._capture_end if self._capture_end is not None else adc
@@ -329,6 +366,9 @@ class NativeEchoFrontend:
                     "processing_delay_samples": 0,
                     "reference_delay_samples": self._resampler_delay,
                     "last_rejection": self._last_rejection,
+                    "capture_clock_faults": dict(self._capture_clock_faults),
+                    "capture_clock_deltas_ms": {key: dict(stats)
+                        for key, stats in self._capture_clock_deltas_ms.items()},
                     "buffered_samples": min(self._ring.size, self._end - self._start),
                     "input_rms": self._input_rms, "output_rms": self._output_rms,
                     "reference_rms": self._reference_rms, **self._counts}
