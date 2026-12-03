@@ -5,7 +5,7 @@ from dataclasses import replace
 from .domain import PlaybackHandle
 from .private_welcome import valid_pcm
 from .scene_menus import MENU_PCM_MODES, SECTION_PCM_MODES, CATALOGUE_CLARIFY, CATALOGUE_CLARIFY_TEXT
-from .clinic_content import (ASK_INTRO, CLINIC_INTRO, DEFAULT_DIALOGUE_INTRO,
+from .clinic_content import (ASK_INTRO, CLINIC_INTRO, CONCERN_GUIDE, DEFAULT_DIALOGUE_INTRO,
                              STORY_PAUSE_GUIDE, TELL_INTRO)
 
 TYPED_AUDIO_IDS = frozenset({'TYPED_MENU','TYPED_SCHEDULE','TYPED_DATE','TYPED_WEATHER','TYPED_WHAT_NEXT','TYPED_WHERE_NOW', 'TYPED_CARD_DOCTORS',
@@ -387,17 +387,20 @@ class OwnedSpeechMixin:
         text = engine.normalizer.normalize(str(text or ''))
         render_limit = engine.config.max_response_chars
         literal_current = None
-        if effect.get('content_id') in {'CLINIC_INTRO', 'PHRASE_062'}:
+        if effect.get('content_id') in {'CLINIC_INTRO', 'PHRASE_062', 'CONCERN_GUIDE'}:
             content_id = effect['content_id']
-            expected = CLINIC_INTRO if content_id == 'CLINIC_INTRO' else STORY_PAUSE_GUIDE
+            expected = {'CLINIC_INTRO': CLINIC_INTRO, 'PHRASE_062': STORY_PAUSE_GUIDE,
+                        'CONCERN_GUIDE': CONCERN_GUIDE}[content_id]
             state = self.canonical_runtime.sessions.get(session_id)
             owner_current = current
             def literal_current():
                 return bool(owner_current() and self.canonical_runtime.sessions.get(session_id) is state
-                    and state is not None and state.audio_open and state.safety_severity == 'none'
+                    and state is not None and state.audio_open
+                    and state.safety_severity == ('concern' if content_id == 'CONCERN_GUIDE' else 'none')
                     and state.active_audio_id == content_id and state.playback_lease
                     and effect.get('playback_lease') == state.playback_lease
-                    and (state.mode == 'bear_dialogue' if content_id == 'CLINIC_INTRO' else
+                    and (state.mode == 'support_intake' if content_id == 'CONCERN_GUIDE' else
+                         state.mode == 'bear_dialogue' if content_id == 'CLINIC_INTRO' else
                          state.mode == 'story_pause_announcement' or
                          (state.mode == 'game_active' and state.substate == 'game_exit_confirmation')))
             if text != engine.normalizer.normalize(expected) or not literal_current():

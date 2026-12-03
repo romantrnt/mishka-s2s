@@ -79,3 +79,39 @@ async def test_uncertain_input_cannot_exit_and_actual_danger_still_escalates():
         await h.button(7)
         assert h.state.mode=='safety_stop'
     finally:await h.close()
+
+@pytest.mark.asyncio
+async def test_concern_guide_reaches_actual_owned_pcm_dispatch_and_revokes_after_exit():
+    import asyncio
+    from dataclasses import replace
+    from test_owned_private_pcm import setup, install, start, HANDLE
+    stand=await setup()
+    try:
+        state=stand.application.canonical_runtime.sessions[HANDLE.session_id]
+        state.mode='support_intake';state.safety_severity='concern'
+        handle=replace(HANDLE,response_id='CONCERN_GUIDE')
+        install(stand,handle)
+        assert stand._pcm_owner_current(handle,None)
+        assert not stand._pcm_owner_current(replace(handle,playback_lease='old'),None)
+        await asyncio.gather(*start(stand,handle))
+        assert len(stand.playback.played)==1 and stand.events[-1].event_type=='AudioCompleted'
+        for mode,severity in [('root_menu','none'),('bear_dialogue','none'),('safety_stop','urgent'),('support_intake','none')]:
+            state.mode=mode;state.safety_severity=severity
+            assert not stand._pcm_owner_current(handle,None)
+    finally:await stand.aclose()
+
+@pytest.mark.asyncio
+async def test_concern_guide_render_accepts_only_exact_literal_and_live_concern():
+    from app.foundation.clinic_content import CONCERN_GUIDE
+    h=await concern()
+    try:
+        await h.complete()
+        await h.send('SpeechReceived',text='Живот.')
+        effect={'content_id':'CONCERN_GUIDE','playback_lease':h.state.playback_lease}
+        token=h.app.sessions.get(h.sid).cancellation_token
+        render=lambda text:h.app._render_typed_audio(h.sid,text,effect,token,lambda:True)
+        assert await render(CONCERN_GUIDE+' Лишний текст.') is None
+        assert await render(CONCERN_GUIDE) is not None
+        h.state.safety_severity='urgent'
+        assert await render(CONCERN_GUIDE) is None
+    finally:await h.close()

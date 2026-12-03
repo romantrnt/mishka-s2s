@@ -1576,6 +1576,8 @@ class HardwareIntegrationStand:
                         and "button_1" not in state.expected_inputs)
         if handle.response_id == "DIALOGUE_RECOVERY":
             return state.mode in {"bear_dialogue", "support_intake"} and state.safety_severity == "none"
+        if handle.response_id == "CONCERN_GUIDE":
+            return state.mode == "support_intake" and state.safety_severity == "concern"
         if handle.response_id == "ACTIVITY_UNAVAILABLE":
             return state.mode == "bear_dialogue" and state.safety_severity == "none"
         if handle.response_id == "CLINIC_INTRO":
