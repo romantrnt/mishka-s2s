@@ -325,4 +325,3 @@ async def test_root3_own_six_asks_subject_and_generates_without_catalogue_substi
     finally:
         await h.app._cleanup_session_resources(h.sid)
         await h.close()
-
