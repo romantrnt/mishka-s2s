@@ -503,8 +503,19 @@ class PersonalStoryService:
                     'paragraph_minimum', 'allowed_sentence_words', 'desired_volume')}
                 feedback['measured_russian_characters'] = volume
                 feedback['max_sentence_words'] = max_words
+            if listener_story and additional:
+                # The fresh retry has no draft: give it an absolute expansion plan.
+                feedback = {key: feedback[key] for key in ('required_minimum',
+                    'desired_volume', 'measured_russian_characters')}
+                feedback['minimum_sentences_per_part'] = {
+                    key: len([v for v in re.split(r'[.!?]+', part) if v.strip()]) + additions[key]
+                    for key, part in zip(keys, parts)}
+                feedback['revision_request'] = (
+                    'Fresh plot: minimum_sentences_per_part overrides initial counts; keep all other limits.'
+                )
             if contract_reason == 'name_overuse':
-                feedback['name_limit_instruction'] = 'Replace repeated listener names with pronouns; follow the original name limit.'
+                feedback['name_limit_instruction'] = ('Replace repeated listener names with pronouns.'
+                    if listener_story else 'Replace repeated listener names with pronouns; follow the original name limit.')
                 feedback['listener_name_mentions'] = story_listener_name_mentions(text, brief.get('display_name'))
             elif contract_reason == 'duration':
                 feedback['duration_instruction'] = (
