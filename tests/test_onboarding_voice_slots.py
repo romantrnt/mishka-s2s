@@ -25,7 +25,10 @@ async def age_entry(h):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('route', ['typed', 'recognized_pcm'])
-@pytest.mark.parametrize('text,expected', [('4',4), ('четыре',4), ('мне четыре',4), ('мне шесть годиков',6), ('мне шесть лет',6), ('шесть годиков',6)])
+@pytest.mark.parametrize('text,expected', [('4',4), ('четыре',4), ('мне четыре',4), ('мне шесть годиков',6), ('мне шесть лет',6), ('шесть годиков',6),
+    ('Привет, Мишка, мне четыре',4), ('Привет, Мишка, мне 4',4), ('Мне четыре годика',4),
+    ('Привет, Мишка, мне три',3), ('Привет, Мишка, мне 3',3),
+    ('Привет, Мишка, мне пять',5), ('Привет, Мишка, мне 5',5)])
 async def test_real_age_entry_accepts_plain_existing_integer_answer(route, text, expected):
     h = ChildHarness()
     try:
@@ -33,7 +36,25 @@ async def test_real_age_entry_accepts_plain_existing_integer_answer(route, text,
         result = await speech(h, route, text)
         assert result['reason'] == 'exhibition_age_selected', result
         assert h.state.age_years == expected
-        assert h.state.age_band == ('4-5' if expected == 4 else '6-7')
+        assert h.state.age_band == ('1-3' if expected <= 3 else '4-5' if expected <= 5 else '6-7')
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text', [
+    'Привет, Мишка, у меня четыре игрушки', 'Привет, Мишка, у меня 4 игрушки',
+    'Привет, Мишка, брату четыре', 'Привет, Мишка, мне сорок четыре',
+    'Привет, Мишка, мне 14',
+])
+async def test_same_post_asr_age_slot_rejects_unrelated_or_out_of_range_numbers(text):
+    h = ChildHarness()
+    try:
+        await age_entry(h)
+        owner = h.state
+        await speech(h, 'recognized_pcm', text)
+        assert h.state is owner and h.state.age_years is None and h.state.reported_age is None
+        assert h.state.mode == 'exhibition_age_selection'
     finally:
         await h.close()
 
