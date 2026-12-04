@@ -97,8 +97,28 @@ def _phrase(value, *, closed):
 
 
 def sanitize_story_hint(value):
-    """An explicit topic may use known common nouns; never names or instructions."""
-    return _phrase(value, closed=False)
+    """Check each requested subject; 'меня' refers only to the current listener."""
+    if not isinstance(value, str):
+        return None
+    text = ' '.join(value.split()).strip(' .!?…')
+    if not text or len(text) > 55:
+        return None
+    plain = _phrase(text, closed=False)
+    if plain:
+        return plain
+    subjects = re.split(r',\s*(?:и\s+)?(?:про\s+)?|\s+и\s+(?:про\s+)?|\s+про\s+', text)
+    if len(subjects) > 4:
+        return None
+    checked = []
+    for index, subject in enumerate(subjects):
+        subject = subject.strip()
+        clean = ('меня' if index == 0 and subject.casefold() == 'меня'
+                 else _phrase(subject, closed=False))
+        if not clean:
+            return None
+        checked.append(clean)
+    result = ' и '.join(checked)
+    return result if len(result) <= 55 else None
 
 
 def sanitize_creative_input(value):
@@ -164,11 +184,13 @@ def record_story_context_hint(state, text):
 
 
 def sanitize_profile_story_hints(profile):
-    """Read only two permitted fields; never turn a full card into a dictionary."""
+    """Read only permitted hints; never turn a full card into a dictionary."""
     if isinstance(profile, Mapping):
         name, interests = profile.get('display_name'), profile.get('interests')
+        age, gender = profile.get('age_years'), profile.get('grammatical_gender')
     elif is_dataclass(profile) and not isinstance(profile, type):
         name, interests = getattr(profile, 'display_name', None), getattr(profile, 'interests', ())
+        age, gender = getattr(profile, 'age_years', None), getattr(profile, 'grammatical_gender', None)
     else:
         return {}
     result = {}
@@ -184,6 +206,10 @@ def sanitize_profile_story_hints(profile):
             tags.append(tag)
     if tags:
         result['interests'] = tags[:4]
+    if type(age) is int and 1 <= age <= 7:
+        result['age_years'] = age
+    if isinstance(gender, str) and gender in {'masculine', 'feminine', 'neutral'}:
+        result['grammatical_gender'] = gender
     return result
 
 
@@ -200,6 +226,10 @@ def story_prompt_context(custom_topic=None, session_context=(), profile_hints=No
     prompt_profile = {}
     if profile.get('display_name'):
         prompt_profile['listener_name'] = profile['display_name']
+    if topic and re.match(r'^меня(?: и |$)', topic):
+        for key in ('age_years', 'grammatical_gender'):
+            if key in profile:
+                prompt_profile[key] = profile[key]
     if not topic and profile.get('interests'):
         prompt_profile['interests'] = profile['interests']
     if prompt_profile:

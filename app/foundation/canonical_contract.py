@@ -5341,6 +5341,8 @@ class CanonicalRuntime(SceneMenuMixin):
                     return self._request_personal_story(state, mapped_theme, custom_topic=str(event.payload["custom_story_topic"]))
                 selected = next((item for item in state.personal_story_selection if item['id'] == intent), None)
                 if selected is None:
+                    if state.substate == 'individual_story_topic':
+                        return self._request_story_topic(state)
                     return self._decision(state, [{"type": "speak", "phrase_id": "PHRASE_075"}], "story_choice_unrecognized")
                 return self._request_personal_story(state, intent)
             if state.mode == "bear_dialogue" and intent == "__invent_story__" and event.payload.get("custom_story_topic"):

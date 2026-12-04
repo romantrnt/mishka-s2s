@@ -228,11 +228,14 @@ def story_messages(theme,band,constraints,*,custom_topic=None,session_context=()
     clean_topic = brief.get('topic_request')
     clean_notes = brief.get('session_context', ())
     prompt_profile = brief.get('profile_hints', {})
+    listener_story = bool(clean_topic and re.match(r'^меня(?: и |$)', clean_topic))
     extra_ctx = (
         ' The explicit topic_request MUST be the central subject of the complete story. Earlier session_context motifs are optional secondary details only when compatible with that subject; never replace the requested topic with an earlier motif or profile interest. Weave optional safe details naturally without quoting chat. '
         + (
-            'The hero MUST be an original animal or fairy-tale character (e.g., медвежонок, ежонок, лисёнок), NEVER listener_name. Address listener_name at most ONCE in the opening or final sentence ONLY; zero times elsewhere and never in title.'
-            if prompt_profile.get('listener_name')
+            ('The listener explicitly requested a story about themselves. Make the listener a hero of a clearly fictional adventure using only listener_name, age_years and grammatical_gender when provided and the given age_band. Use listener_name at most ONCE in the plot and never in the title; use pronouns for further mentions. Follow grammatical_gender; if neutral or absent use second person with present-tense neutral wording, never guess gender from a name. Never invent real biographical facts, family, appearance, health, location or past experiences. Without listener_name use second person. Other requested subjects must remain central. '
+             if listener_story else
+             'The hero MUST be an original animal or fairy-tale character (e.g., медвежонок, ежонок, лисёнок), NEVER listener_name. Address listener_name at most ONCE in the opening or final sentence ONLY; zero times elsewhere and never in title.')
+            if prompt_profile.get('listener_name') or listener_story
             else ''
         )
         if (clean_topic or clean_notes or prompt_profile) else ''
@@ -444,7 +447,9 @@ class PersonalStoryService:
                 additional=min(32,max(4,math.ceil((target-volume)/max(1,average))))
             additions={key:additional//4+(index<additional%4) for index,key in enumerate(keys)}
             rev_msg = (
-                'CRITICAL: The listener name appeared too many times in the draft. Replace every extra occurrence with an original animal or fairy-tale protagonist name (e.g. Медвежонок) so the listener name appears at most ONCE in the entire joined plot and never in the title. Do NOT copy the draft unchanged. Also keep all volume and sentence limits.'
+                ('CRITICAL: Keep the listener as the hero of this explicitly requested fictional adventure. Replace repeated listener names with pronouns; keep the name at most ONCE in the entire joined plot and never in the title. Do not replace the hero with an animal. Preserve every requested subject, all volume and sentence limits. Return revised full JSON.'
+                 if clean_topic and re.match(r'^меня(?: и |$)', clean_topic) else
+                 'CRITICAL: The listener name appeared too many times in the draft. Replace every extra occurrence with an original animal or fairy-tale protagonist name (e.g. Медвежонок) so the listener name appears at most ONCE in the entire joined plot and never in the title. Do NOT copy the draft unchanged. Also keep all volume and sentence limits.')
                 if contract_reason == 'name_overuse'
                 else 'Revise the full draft within allowed_sentence_words and required_minimum, aiming for desired_sentence_words and desired_volume. Split long sentences into complete simple short sentences. Preserve the full plot and add additional_sentences_per_part distinct meaningful sentences/events in the named parts; zero means only split or rebalance existing text. Return revised full JSON, never an unchanged draft; keep age/theme/schema, no repetition, padding or fragments.'
             )
@@ -457,9 +462,7 @@ class PersonalStoryService:
                 'additional_sentences_per_part':additions,
                 'desired_volume':[target,target_upper]}
             if contract_reason == 'name_overuse':
-                feedback['name_limit_instruction'] = (
-                    'The child listener display_name appeared too many times. Replace repeated occurrences with an animal or fairy-tale protagonist name so display_name appears at most once in the entire joined plot and not in the title.'
-                )
+                feedback['name_limit_instruction'] = rev_msg
             elif contract_reason == 'duration':
                 feedback['duration_instruction'] = (
                     f'Set estimated_duration_sec to an integer strictly between {lower} and {upper}.'

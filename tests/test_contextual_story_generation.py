@@ -312,7 +312,8 @@ async def test_exhibition_button3_accepts_custom_story_during_narrating_and_repe
 
 
 @pytest.mark.asyncio
-async def test_name_overuse_on_first_draft_recovers_via_revision_loop():
+@pytest.mark.parametrize('self_topic', [False, True])
+async def test_name_overuse_on_first_draft_recovers_via_revision_loop(self_topic):
     app, send, captured, _, _ = await _make_verified_app()
     calls = 0
 
@@ -355,11 +356,18 @@ async def test_name_overuse_on_first_draft_recovers_via_revision_loop():
         state.profile_status = "identified"
         await send("ButtonPressed", {"button_id": 3})
         await send("ButtonReleased", {"button_id": 3})
-        res = await send("SpeechReceived", {}, "Придумай сказку про серебристую ракету")
+        topic = 'меня и серебристую ракету' if self_topic else 'серебристую ракету'
+        res = await send("SpeechReceived", {}, "Придумай сказку про " + topic)
         assert res["reason"] == "personal_story_ready", res
         assert state.mode == "personal_story_playing"
         assert calls == 2
-        assert "NEVER listener_name" in captured[0][0]["content"]
+        if self_topic:
+            assert 'clearly fictional adventure' in captured[0][0]['content']
+            repair = json.loads(captured[1][-1]['content'])
+            assert 'Replace repeated listener names with pronouns' in repair['name_limit_instruction']
+            assert 'Do not replace the hero with an animal' in repair['revision_request']
+        else:
+            assert "NEVER listener_name" in captured[0][0]["content"]
         assert "name_limit_instruction" in captured[1][-1]["content"]
     finally:
         await app.shutdown_identity()
