@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dependency-free acceptance checks for the Mishka canonical runtime."""
+"""Canonical runtime checks with synthetic input and owned audio terminals."""
 from __future__ import annotations
 import sys
 from pathlib import Path
@@ -16,6 +16,7 @@ from app.scenarios.canonical_graph import CanonicalLangGraphAuthorizer
 def event(kind, sequence, *, version, payload=None, timestamp=1.0):
     return CanonicalEvent(kind, "acceptance", sequence, version, "test",
                           payload or {}, f"c-{sequence}", timestamp)
+
 
 def start_free_light_game(runtime):
     """Exercise the real menu interruption and owned instruction terminals."""
@@ -54,7 +55,14 @@ def main() -> None:
     down = runtime.handle(event("ButtonPressed", 2, version=1, payload={"button_id": 4}), None)
     assert down["reason"] == "handset_required"
     lifted = runtime.handle(event("HandsetLifted", 3, version=2), None)
-    assert lifted["state"]["mode"] == "support_intake"
+    assert lifted["reason"] == "pickup_ring_before_deferred_action"
+    assert lifted["state"]["mode"] == "awaiting_handset"
+    assert lifted["state"]["pending_mode"] == "support_menu"
+    pickup = lifted["state"]
+    assert pickup["active_audio_id"] == "WELCOME_RING" and pickup["playback_lease"]
+    lifted = runtime.handle(event("AudioCompleted", 4, version=pickup["state_version"],
+        payload={"response_id": "WELCOME_RING", "playback_lease": pickup["playback_lease"]}), None)
+    assert lifted["state"]["mode"] == "support_menu"
     assert lifted["state"]["pending_mode"] is None
     game_runtime = CanonicalRuntime(now=lambda: clock[0],
         stories=FixedStoryManifest("content/stories/fixed_manifest.json", "."))
@@ -81,7 +89,12 @@ def main() -> None:
     assert menu["state"]["mode"] == "fixed_story_menu"
     needs_handset = fixed.handle(CanonicalEvent("ButtonPressed", "fixed", 3, 2, "test", {"button_id": 1}), None)
     assert needs_handset["reason"] == "story_handset_required"
-    started = fixed.handle(CanonicalEvent("HandsetLifted", "fixed", 4, 3, "test"), None)
+    lifted_story = fixed.handle(CanonicalEvent("HandsetLifted", "fixed", 4, 3, "test"), None)
+    assert lifted_story["reason"] == "pickup_ring_before_deferred_action"
+    story_state = lifted_story["state"]
+    started = fixed.handle(CanonicalEvent("AudioCompleted", "fixed", 5,
+        story_state["state_version"], "test", {"response_id": "WELCOME_RING",
+        "playback_lease": story_state["playback_lease"]}), None)
     assert started["reason"] == "fixed_story_started_after_handset"
     assert started["state"]["active_story_id"] == "fixed_aibolit_v1"
     voice_readiness = VoiceManifest("content/audio/voice_manifest.json").readiness()

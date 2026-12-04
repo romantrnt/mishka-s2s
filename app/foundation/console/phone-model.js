@@ -187,7 +187,14 @@ export function createPhoneModel(stage, handlers) {
     projectControls();renderer.render(scene,camera);frame=requestAnimationFrame(animate);
   };
   frame=requestAnimationFrame(animate);
+  const bounded=(value,min,max,fallback)=>Number.isFinite(value)?Math.min(max,Math.max(min,value)):fallback;
   return {
+    setView({rotationX=0,rotationY=0,zoom=1}={}) {
+      root.rotation.x=-.035+bounded(rotationX,-.65,.65,0);
+      root.rotation.y=-.12+bounded(rotationY,-1.2,1.2,0);
+      camera.zoom=bounded(zoom,.7,1.6,1);camera.updateProjectionMatrix();
+    },
+    resetView() {this.setView();},
     update(simulator,localPressed=new Set(),effect=null) {
       up=simulator?.devices?.handset?.state==='up';
       const lights=simulator?.devices?.lighting||{};

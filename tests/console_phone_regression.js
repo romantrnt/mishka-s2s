@@ -699,9 +699,9 @@ async function onboardingGuidance(){
   exhibition_age_selection:'Нажми цифру своего возраста (1–7). Можно включить микрофон или написать возраст в «Инструментах».',
   exhibition_age_complete:'Мишка завершает знакомство. Подожди немного.',
   exhibition_onboarding_complete:'Сейчас появится меню. Подожди немного.',
-  fixed_story_playing:'Слушай сказку. 6 — пауза; чтобы выйти из сказки, удерживай стрелочку.',
+  fixed_story_playing:'Слушай сказку. 6 — пауза; чтобы выйти из сказки, нажми стрелочку.',
   story_pause_announcement:'Дослушай Мишку. Затем можно будет продолжить сказку.',
-  story_paused:'6 — продолжить сказку; чтобы выйти из сказки, удерживай стрелочку.',
+  story_paused:'6 — продолжить сказку; чтобы выйти из сказки, нажми стрелочку.',
   story_resume_announcement:'Дослушай Мишку. Сказка скоро продолжится.',
  })){
   const state=show(node);assertHint(hint);
@@ -723,12 +723,12 @@ async function onboardingGuidance(){
  const denied=fields['phone-microphone'].onclick();assertHint(pending);await tick();
  permissions.shift().reject(Object.assign(new Error('denied'),{name:'NotAllowedError'}));await denied;assertHint(off);
  assert.match(fields['phone-media-status'].textContent,/Доступ к микрофону запрещён/);
- const supportOff='Включи микрофон и расскажи, что случилось. Можно написать в «Инструментах». Чтобы вернуться в меню, удерживай стрелочку.';
- const supportPending='Разреши микрофон в окне браузера. Или напиши, что случилось, в «Инструментах». Чтобы вернуться в меню, удерживай стрелочку.';
- const supportAccepting='Расскажи, что случилось, или задай вопрос. Можно написать в «Инструментах». Чтобы вернуться в меню, удерживай стрелочку.';
- const supportPaused='Дослушай Мишку. Потом расскажи, что случилось, или напиши в «Инструментах». Чтобы вернуться в меню, удерживай стрелочку.';
+ const supportOff='Включи микрофон и расскажи, что случилось. Можно написать в «Инструментах». Чтобы вернуться в меню, нажми стрелочку.';
+ const supportPending='Разреши микрофон в окне браузера. Или напиши, что случилось, в «Инструментах». Чтобы вернуться в меню, нажми стрелочку.';
+ const supportAccepting='Расскажи, что случилось, или задай вопрос. Можно написать в «Инструментах». Чтобы вернуться в меню, нажми стрелочку.';
+ const supportPaused='Дослушай Мишку. Потом расскажи, что случилось, или напиши в «Инструментах». Чтобы вернуться в меню, нажми стрелочку.';
  const support=show('support_intake');assertHint(supportOff);
- const supportUnavailable='Сейчас микрофон недоступен. Можно написать в «Инструментах». Чтобы вернуться в меню, удерживай стрелочку.';
+ const supportUnavailable='Сейчас микрофон недоступен. Можно написать в «Инструментах». Чтобы вернуться в меню, нажми стрелочку.';
  support.simulator.microphone.eligible=false;context.render(support);assertHint(supportUnavailable);
  support.simulator.microphone.eligible=true;context.render(support);
  const supportEnable=fields['phone-microphone'].onclick();assertHint(supportPending);await tick();
@@ -747,13 +747,13 @@ async function onboardingGuidance(){
  assert.strictEqual(fields['guide-text'].textContent,'Карта принята. Подними трубку, чтобы начать.');
  const menu=show('game_menu');
  menu.canonical_state={mode:'game_menu',scene_menu_descriptor:{scene:'game_menu',items:[{slot:1,title:'Огоньки'},{slot:5,title:'Игра в слова'}],buttons:[1,5,7]}};
- context.render(menu);assertHint('1 — Огоньки; 5 — Игра в слова; Чтобы вернуться, удерживай стрелочку.');
+ context.render(menu);assertHint('1 — Огоньки; 5 — Игра в слова; Чтобы вернуться, нажми стрелочку.');
  assert.doesNotMatch(fields['guide-text'].textContent,/5 — помощь/);
  show('wellbeing_check');assertHint('Что-то болит или неприятно? 1 — нет; 7 — нужна помощь взрослого; 5 — повторить вопрос.');
- show('personal_story_generating');assertHint('Мишка готовит сказку. Подожди немного. Если ждать не хочется, удерживай стрелочку для выхода.');
- show('personal_story_playing');assertHint('Слушай сказку. 6 — пауза; чтобы выйти из сказки, удерживай стрелочку.');
+ show('personal_story_generating');assertHint('Мишка готовит сказку. Подожди немного. Если ждать не хочется, нажми стрелочку для выхода.');
+ show('personal_story_playing');assertHint('Слушай сказку. 6 — пауза; чтобы выйти из сказки, нажми стрелочку.');
  const pendingStory=show('story_paused');pendingStory.canonical_state={personal_story_checkpoint_pending:true};context.render(pendingStory);
- assertHint('Сохраняем место в сказке. Подожди немного. Если продолжить не получилось, удерживай стрелочку и выбери новую сказку.');
+ assertHint('Сохраняем место в сказке. Подожди немного. Если продолжить не получилось, нажми стрелочку и выбери новую сказку.');
  show('safety_stop');assertHint('Позови взрослого рядом. Положи трубку, чтобы завершить разговор.');
  const dialogueOff='Включи микрофон и поговори с Мишкой. Можно написать в «Инструментах». Чтобы вернуться в меню, нажми стрелочку.';
  const dialoguePending='Разреши микрофон в окне браузера. Или напиши Мишке в «Инструментах». Чтобы вернуться в меню, нажми стрелочку.';

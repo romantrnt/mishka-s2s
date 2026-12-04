@@ -9,11 +9,10 @@ cd ~/mishka
 ./start.sh
 ```
 
-The checkout must match a verified working-branch commit with no tracked
-local changes. Current development uses only `ag/mishka-polish-20261201`; publishing
-new work to `main` requires Roman's separate instruction. Keep the
-private `.env` (mode 600), `.venv`, models, runtime data and local integration
-files in this checkout. Do not launch an old sibling release or use its
+The checkout must match a verified full commit SHA with no tracked local changes.
+Keep deployment and GitHub publication explicit, and preserve the current working
+branch during an update. Keep the private `.env` (mode 600), `.venv`, models,
+runtime data and local integration files in this checkout. Do not launch an old sibling release or use its
 `PYTHONPATH`, recordings, model manifest or credentials.
 
 `start.sh` reads the same strict dotenv parser as `scripts/run_stand.py` before
@@ -140,28 +139,46 @@ that copy before deleting older releases. Never stop RunPod or remove remote
 branches as part of application cleanup. Preserve unrelated directories and
 sole data copies.
 
-Fetch `origin`, switch the clean canonical checkout to `ag/mishka-polish-20261201`
-(track `origin/ag/mishka-polish-20261201` on first use), and update it with
-`git merge --ff-only origin/ag/mishka-polish-20261201`. Restore
-its local profile, then launch **that checkout** with `./start.sh`. Recheck
-source hashes, readiness, connected devices and meaningful scenarios. After
-acceptance, remove proven obsolete sibling app copies and temporary test
-wrappers. Current snapshot location and the actual running SHA belong in the
-external handoff, not hardcoded historical instructions in source.
+Verify the repository URL before fetching: a development checkout's `origin` may
+be another local clone. Fetch the approved source or verify an offline bundle,
+confirm that its prerequisite history is present, and require the current commit
+to be an ancestor of the reviewed candidate. Update the actual clean branch with
+`git merge --ff-only --no-overwrite-ignore VERIFIED_SHA`, replacing `VERIFIED_SHA`
+with the reviewed full commit ID. Never reset, force checkout or overwrite an
+ignored file to make an update succeed. Verify asset references, exact changed
+file hashes, protected configuration and the rollback before stopping the app.
 
-For an unpublished candidate, verify its bundle before a fast-forward install.
-The current candidate bundle requires commit
-`b5ef81d56d70c888dba45253f1a591b77b1f1429`; it is not a bootstrap bundle for a
-checkout containing only the older `main`. Obtain the prerequisite history first
-and use `git bundle verify` to check it. The bundle carries tracked source/assets,
-not `.env`, environments, model weights, private Max bundle/state or host service policy;
-preserve those separately. Installing the candidate does not publish it to `main`.
+A bundle contains tracked source/assets, not `.env`, environments, model weights,
+private Max files or host service policy. Preserve those separately. Use the same
+Windows `MISHKA-Stand` task and its verified desktop/repository launcher pair.
+After a launch request with an uncertain result, inspect actual owners and Task
+state before doing anything else; do not dispatch another start or reverse-swap
+an unknown running instance. Check actual READY and meaningful affected scenarios,
+then compare the running source SHA with the published commit.
 
-To roll back: stop `MISHKA-Stand`/its owned process, restore the saved checkout
-and private runtime files to `/home/server/mishka`, then run `./start.sh` there.
-The snapshot's restoration note records any old launch-profile workaround;
-never force-reset GitHub history. Do not start a second owner alongside the
-current process.
+### Immutable restore copy
+
+`/home/server/mishka-stable` is the verified full stopped-state application copy,
+including hidden/ignored files, `.git`, private configuration, `.venv`, models and
+runtime state. It is an immutable restore source, not a second runnable release.
+Do not edit it, run Python from it, or use ordinary Git commands that may refresh
+its index. Read-only Git inspection uses `GIT_OPTIONAL_LOCKS=0`.
+
+Restore only to the original `/home/server/mishka` path: venv shebangs and configured
+absolute paths depend on it. In an idle window, preserve the current working tree,
+copy stable to an independent staging directory, compare the complete file/hash,
+permission, symlink, hardlink and extended-attribute manifests, and hold both old
+and restored runtime locks plus the external deployment lock before an atomic
+swap. Keep the former working tree; do not overwrite newer private runtime data
+without reviewing it. Launch one owner through the normal Task, require fresh
+READY and actual scenarios, and verify that stable is unchanged afterward.
+
+The private external restore receipt records source SHA, manifests, protected
+pins and the successfully rehearsed process. The application copy is not a
+Windows/WSL/system-service backup: system Python/libraries, CUDA, Ollama and its
+model store, the active external voice/training artifacts, Max bundle and required
+caches must remain available. Never remove these as obsolete working files.
+Never force-reset GitHub history or start another owner during recovery.
 
 ## Local safety response
 

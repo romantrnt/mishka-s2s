@@ -1,0 +1,38 @@
+flowchart TB
+    Phone["Physical phone<br/>handset + buttons / USB HID"]
+    Web["Web phone + operator console<br/>HTTP / WebSocket"]
+    Entry["start.sh / run_stand.py<br/>configuration + auth + admission"]
+    Stand["HardwareIntegrationStand<br/>transport + input / output ownership"]
+    Capture["Capture / VAD / Whisper<br/>native route includes AEC"]
+    App["ScenarioApplication<br/>events + effects + async lifecycle"]
+    Policy["CanonicalRuntime + LangGraph<br/>state + transition authorization"]
+    Max["External Max client<br/>reader / UID / TLS / card lookup"]
+    Profile["Validated JSON profile<br/>bounded visit context"]
+    Dialogue["BoundedConversationEngine<br/>Qwen + input / output / action validation"]
+    Story["Story preparation<br/>full-text checks + duration bounds"]
+    Catalog["Verified content<br/>recordings + authored plots + games"]
+    TTS["Pinned local TTS route<br/>RVC off"]
+    Playback["Owned PCM / asset playback<br/>native or browser"]
+    LED["18-channel lighting<br/>serial output"]
+    Private["Private runtime state<br/>settings / optional text journal"]
+    Phone --> Stand
+    Web <--> Entry
+    Entry --> Stand
+    Stand --> Capture
+    Capture --> App
+    Stand <--> App
+    App <--> Policy
+    Max --> Profile
+    Profile --> App
+    App --> Dialogue
+    App --> Story
+    App --> Catalog
+    Dialogue --> TTS
+    Story --> TTS
+    Catalog -- "recordings" --> Playback
+    Catalog -- "authored plots" --> Story
+    TTS --> Playback
+    Playback --> Stand
+    Playback -. "post-gain native PCM reference" .-> Capture
+    App --> LED
+    App <--> Private

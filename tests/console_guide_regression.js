@@ -15,6 +15,8 @@ assert(!guide('game_active')[0].includes('5'));
 assert(guide('game_active','game_exit_confirmation')[1].includes('6 — продолжить; чтобы закончить, удерживай стрелочку'));
 assert(guide('game_menu','',true,page('game_menu',[]))[1].includes('5 — помощь'));
 assert(!guide('fixed_story_playing')[1].includes('Трубка вниз — пауза'));
+context.updateGuide({session:{node:'fixed_story_playing',state:'ACTIVE'},canonical_state:{interaction_active:false}},{});
+assert.match(fields['guide-text'].textContent,/чтобы остановить сказку, нажми стрелочку/,'fallback guidance keeps the same short-press action');
 const stories=page('fixed_story_menu',[
  {slot:1,id:'synthetic-fourth',title:'Про Бегемота, который боялся прививок'},
  {slot:2,id:'synthetic-fifth',title:'Как бельчонок страх преодолел'}]);

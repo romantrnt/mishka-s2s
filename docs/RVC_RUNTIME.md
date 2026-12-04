@@ -1,7 +1,8 @@
 # RVC runtime
 
-The current garage voice is Vox555 with RVC OFF. The explicitly selected optional
-RVC v2 route uses:
+The current garage profile selects Shtorm RU with the C21 `continuation_only`
+recipe and RVC OFF. Vox555 remains the protected rollback route; see
+[experimental-voice.md](experimental-voice.md). The optional RVC v2 route uses:
 
 - `models/rvc/mishka-rvc.pth`
 - `models/rvc/mishka-rvc.index`
