@@ -12,7 +12,7 @@ from app.foundation.s2s import OllamaLLMProvider
 from app.foundation.story_context import StoryContextError
 from test_ollama_story_response_schema import capture_http
 from test_personal_story_service import engine
-from test_story_backend_context import URL, MODEL, contract
+from test_story_backend_context import URL, MODEL, STORY_CANONICAL_JSON, contract
 
 
 def test_young_schema_is_closed_request_copy_with_exact_eight_word_subset():
@@ -40,11 +40,12 @@ async def test_actual_http_young_first_repair_and_concurrent_older_keep_separate
     messages=[{'role':'system','content':'Synthetic bounded story.'}]
     async def collect(band):
         return [part async for part in provider.stream_story_for_age(messages,'synthetic',lambda:False,age_band=band)]
-    assert await asyncio.gather(collect('1-3'),collect('6-7'))==[['{}'],['{}']]
-    assert await collect('1-3')==['{}']
+    assert await asyncio.gather(collect('1-3'),collect('6-7'))==[[STORY_CANONICAL_JSON],[STORY_CANONICAL_JSON]]
+    assert await collect('1-3')==[STORY_CANONICAL_JSON]
     assert sent[0]['format']==sent[2]['format']==provider.story_response_schema_for_age('1-3')
     assert sent[1]['format']==provider.STORY_RESPONSE_SCHEMA
-    assert sent[0]['messages']==sent[1]['messages']==sent[2]['messages']==messages
+    assert sent[0]['messages']==sent[1]['messages']==sent[2]['messages']==provider._story_wire_messages(messages)
+    assert '01_setting' not in messages[0]['content']
     assert all(p['shift'] is False and p['truncate'] is False and p['options']['num_ctx']==16384 for p in sent)
     assert all('pattern' not in p for p in provider.STORY_RESPONSE_SCHEMA['properties']['plot']['properties'].values())
     _=[part async for part in provider.stream_story(messages,'legacy',lambda:False)]
@@ -70,7 +71,7 @@ async def test_age_path_retains_no_io_gates_and_cancellation(monkeypatch,rejecti
         c._metadata=mismatch
     with pytest.raises(asyncio.CancelledError if rejection=='cancel' else (ValueError,StoryContextError)):
         _=[part async for part in provider.stream_story_for_age(messages,'synthetic',lambda:rejection=='cancel',age_band=band)]
-    assert len(sent)==(1 if rejection=='cancel' else 0)
+    assert not sent
 
 
 @pytest.mark.asyncio

@@ -113,6 +113,7 @@ async def test_actual_ollama_http_transmits_measured_repair_feedback_without_rep
     import httpx
     from app.foundation.s2s import OllamaLLMProvider
     from test_story_backend_context import URL,MODEL,contract
+    from test_story_backend_context import wire_story_json
     sent=[];client=httpx.AsyncClient
     style=issue.startswith('sentence')
     words=int(issue.removeprefix('sentence')) if style else None
@@ -126,7 +127,7 @@ async def test_actual_ollama_http_transmits_measured_repair_feedback_without_rep
         count=5 if style else 7 if issue=='volume' else 10
         parts=[' '.join(part[:count]) for part in PLOT_SENTENCES] if expanded and len(sent)==2 else first
         if issue=='old_volume' and not expanded and len(sent)==2:parts=old_volume_parts(expanded=True)
-        raw='\n'.join(map(json.dumps,[{'message':{'content':wire(parts,band)}},
+        raw='\n'.join(map(json.dumps,[{'message':{'content':wire_story_json(json.loads(wire(parts,band)))}},
                                     {'done':True,'done_reason':'stop'}])).encode()
         return httpx.Response(200,stream=Body(raw))
     monkeypatch.setattr(httpx,'AsyncClient',lambda **kw:client(transport=httpx.MockTransport(reply),**kw))
@@ -272,10 +273,10 @@ async def test_sufficient_text_does_not_override_exact_574375ms_pcm_rejection(ca
 async def test_repair_still_uses_actual_provider_context_budget_before_second_model_request():
     from app.foundation.s2s import OllamaLLMProvider
     from app.foundation.story_context import StoryContextError
-    from test_story_backend_context import URL, MODEL, contract
+    from test_story_backend_context import URL, MODEL, contract, wire_story_json
     c=await contract();e=engine();llm=OllamaLLMProvider(URL,MODEL,1,num_ctx=16384,story_backend_contract=c)
     sent=[];candidate=json.loads(wire(SHORT_PLOT,'3-5'));candidate['title']='А'*6000
-    async def generate(*args,**kwargs):sent.append(True);yield json.dumps(candidate,ensure_ascii=False)
+    async def generate(*args,**kwargs):sent.append(True);yield wire_story_json(candidate)
     llm._stream_bounded=generate;e.llm=llm
     with pytest.raises(StoryContextError,match='story_context_budget'):
         await PersonalStoryService(e).render('лес','3-5',(),1,lambda:True)

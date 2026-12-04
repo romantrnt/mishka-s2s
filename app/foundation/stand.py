@@ -65,8 +65,8 @@ HEADLESS_AUDIO_NODES = frozenset({
     "root_menu", "menu_ready", "personal_story_playing",
     "personal_story_generating", "personal_story_validating",
     "personal_welcome_listen", "fixed_story_menu", "game_menu", "support_menu",
-    "exhibition_menu_repeat_listen", "exhibition_menu_tutorial_buttons", "exhibition_menu_replay_buttons",
-    "exhibition_name_question", "exhibition_name_capture", "exhibition_age_selection", "bear_dialogue", "support_intake",
+    "exhibition_menu_repeat_listen", "exhibition_menu_repeat_prompt", "exhibition_menu_tutorial_buttons", "exhibition_menu_replay_buttons", "exhibition_menu_wave",
+    "exhibition_name_question", "exhibition_name_capture", "exhibition_age_prompt", "exhibition_age_selection", "bear_dialogue", "support_intake",
     "personal_story_theme", "wellbeing_check", "schedule_weather",
     "fixed_story_playing", "story_paused", "story_speech_analysis", "game_active",
 })
@@ -1045,8 +1045,8 @@ class HardwareIntegrationStand:
             return False
         if state.mode == "game_active":
             return self.application._game_capture_scope(self.active_session_id) is not None
-        if state.mode in {"exhibition_age_prompt", "exhibition_age_hint"}:
-            return False  # The existing age-selection scenario begins on completion.
+        if state.mode == 'exhibition_age_hint':
+            return False
         if (state.mode in {"exhibition_name_capture", "exhibition_age_selection"}
                 and state.active_audio_id in {"NAME_BUTTON_HINT", "NAME_CONFIRMATION", "AGE_CLARIFY", "STT_BUSY", "PHRASE_074", "PHRASE_075"}
                 and state.playback_lease):
@@ -1081,8 +1081,9 @@ class HardwareIntegrationStand:
         state = runtime.sessions.get(self.active_session_id) if runtime is not None else None
         if state is not None and state.mode == "exhibition_name_question":
             return False  # This new early-listen phase requires an echo-protected transport.
-        if state is not None and state.mode in {'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons'}:
-            return False  # A playing tour is open only through native echo cancellation.
+        if state is not None and state.mode in {'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons',
+                'exhibition_menu_wave', 'exhibition_age_prompt', 'exhibition_menu_repeat_prompt'}:
+            return False  # Early question/tour answers require native echo protection.
         catalogue = self.application._catalogue_voice_scope(self.active_session_id) is not None
         from .scene_menus import SECTION_PCM_MODES
         return bool(
@@ -1270,11 +1271,14 @@ class HardwareIntegrationStand:
         catalogue_scope = self.application._catalogue_voice_scope(sid)
         menu_tour_scope = (self.application._menu_tour_capture_scope(sid)
             if self.hardware_mode == 'physical' and self._native_duplex_ready() else None)
+        question_scope = (self.application._onboarding_question_capture_scope(sid)
+            if self.hardware_mode == 'physical' and self._native_duplex_ready() else None)
         initiative_scope = owner_current.initiative_scope
         private_phase = (node in {"personal_welcome_listen","fixed_story_menu","game_menu","personal_story_theme","schedule_weather","support_menu",
                                   "exhibition_name_question", "exhibition_name_capture", "exhibition_age_selection", "root_menu", "menu_ready",
                                   "personal_story_generating", "personal_story_validating",
-                                  "exhibition_menu_tutorial_buttons", "exhibition_menu_replay_buttons"}
+                                  "exhibition_menu_tutorial_buttons", "exhibition_menu_replay_buttons", "exhibition_menu_wave",
+                                  "exhibition_age_prompt", "exhibition_menu_repeat_prompt"}
                          or bool(lease and lease.get("content_id") == "PERSONAL_WELCOME"))
         game_phase = node == "game_active"
         game_scope = self.application._game_voice_scope(sid) if game_phase else None
@@ -1336,6 +1340,10 @@ class HardwareIntegrationStand:
             return bool(menu_tour_scope is not None and accepting and owner_current() and capture_current()
                 and self._native_duplex_ready()
                 and self.application._menu_tour_capture_current(sid, (state, menu_tour_scope)))
+        def question_capture_current():
+            return bool(question_scope is not None and accepting and owner_current() and capture_current()
+                and self._native_duplex_ready()
+                and self.application._onboarding_question_capture_current(sid, (state, question_scope)))
         def ordinary_phase_current():
             current = runtime.sessions.get(sid) if runtime is not None else None
             age_retry_current = (age_origin is not None and current is state
@@ -1347,7 +1355,7 @@ class HardwareIntegrationStand:
                     and (catalogue_scope is None or self.application._catalogue_voice_scope(sid) == catalogue_scope)
                     and (story_owner is None or story_scope(current) == story_owner)
                     and (not private_phase or catalogue_scope is not None or name_capture_current() or root_capture_current()
-                        or menu_tour_capture_current() or age_retry_current or (name_content is None and
+                        or menu_tour_capture_current() or question_capture_current() or age_retry_current or (name_content is None and
                         getattr(record, "current_node", None) == node
                         and getattr(current, "state_version", None) == version
                         and self.application._active_audio.get(sid) is lease))
@@ -1378,6 +1386,7 @@ class HardwareIntegrationStand:
         phase_current.capture_current = capture_current
         phase_current.name_capture_current = name_capture_current
         phase_current.root_capture_current = root_capture_current
+        phase_current.question_capture_current = question_capture_current
         phase_current.menu_tour_capture_current = menu_tour_capture_current
         if menu_tour_scope is not None:
             phase_current.menu_tour_capture_origin = (state, menu_tour_scope)
@@ -1400,7 +1409,7 @@ class HardwareIntegrationStand:
             return original() and (collection is not None or (admitted and epochs.get(sid, 0) == epoch))
         current.lifecycle_current = getattr(original, 'lifecycle_current', original)
         current.initiative_scope = getattr(original, 'initiative_scope', None)
-        for name in ('accept_interruption', 'release_interruption', 'catalogue_descriptor', 'capture_token', 'capture_current', 'name_capture_current', 'root_capture_current', 'menu_tour_capture_current', 'menu_tour_capture_origin', 'age_capture_origin', 'game_voice_scope', 'game_capture_current'):
+        for name in ('accept_interruption', 'release_interruption', 'catalogue_descriptor', 'capture_token', 'capture_current', 'name_capture_current', 'root_capture_current', 'question_capture_current', 'menu_tour_capture_current', 'menu_tour_capture_origin', 'age_capture_origin', 'game_voice_scope', 'game_capture_current'):
             if hasattr(original, name):
                 setattr(current, name, getattr(original, name))
         game_current = getattr(original, 'game_capture_current', None)

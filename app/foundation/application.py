@@ -1583,11 +1583,45 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             return None
         return (session_id, id(state), self._session_epochs.get(session_id, 0), engine.run_id, engine.round_generation)
 
+    def _onboarding_question_capture_scope(self, session_id):
+        state = self.canonical_runtime.sessions.get(session_id)
+        question = {'exhibition_age_prompt': ('PHRASE_108', 'exhibition_age_selection'),
+                    'exhibition_menu_repeat_prompt': ('PHRASE_009', 'exhibition_menu_repeat_listen')}.get(getattr(state, 'mode', None))
+        lease = self._active_audio.get(session_id)
+        if (question is None or not state.audio_open or state.safety_severity != 'none'
+                or state.active_audio_id != question[0] or not state.playback_lease or lease is None
+                or lease.get('content_id') != question[0] or lease.get('playback_lease') != state.playback_lease):
+            return None
+        return (id(state), state.mode, question[0], state.playback_lease, id(lease), state.state_version,
+                self._session_epochs.get(session_id, 0), self._profile_context_generations.get(session_id, 0),
+                getattr(state, '_navigation_epoch', 0), question[1])
+
+    def _onboarding_question_capture_current(self, session_id, origin):
+        if origin is None or self.canonical_runtime.sessions.get(session_id) is not origin[0]:
+            return False
+        state, scope = origin
+        if self._onboarding_question_capture_scope(session_id) == scope:
+            return True
+        receipt = getattr(state, '_onboarding_question_completed', None)
+        return bool(receipt and receipt == (scope, state.state_version, getattr(state, '_navigation_epoch', 0))
+            and state.mode == scope[9] and state.audio_open and state.safety_severity == 'none'
+            and self._session_epochs.get(session_id, 0) == scope[6]
+            and self._profile_context_generations.get(session_id, 0) == scope[7]
+            and state.active_audio_id is None and state.playback_lease is None
+            and self._active_audio.get(session_id) is None)
+
     def _menu_tour_capture_scope(self, session_id):
         state = self.canonical_runtime.sessions.get(session_id)
         lease = self._active_audio.get(session_id)
-        if (state is None or state.mode not in {'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons'}
-                or not state.audio_open or state.safety_severity != 'none'
+        if state is None or not state.audio_open or state.safety_severity != 'none':
+            return None
+        if (state.mode == 'exhibition_menu_wave' and state.active_audio_id is None
+                and state.playback_lease is None and lease is None):
+            # The child may begin answering after the spoken tour has finished.
+            return (id(state), state.mode, None, None, self._session_epochs.get(session_id, 0),
+                    self._profile_context_generations.get(session_id, 0),
+                    getattr(state, '_navigation_epoch', 0), state.state_version)
+        if (state.mode not in {'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons'}
                 or state.active_audio_id != 'PHRASE_008' or not state.playback_lease
                 or lease is None or lease.get('content_id') != 'PHRASE_008'
                 or lease.get('playback_lease') != state.playback_lease):
@@ -1643,11 +1677,17 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         state = self.canonical_runtime.sessions.get(session_id)
         receipt = getattr(state, '_menu_tour_audio_completed', None)
         owner = receipt['owner']() if receipt else None
-        return (owner if owner is not None
+        if (owner is not None
             and getattr(owner, 'lifecycle_current', lambda: False)()
             and getattr(owner, 'capture_current', lambda: False)()
             and self._menu_tour_capture_current(session_id, getattr(owner, 'menu_tour_capture_origin', None))
-            and self._menu_tour_owns_capture(session_id, owner, prefix_only=prefix_only) else None)
+                and self._menu_tour_owns_capture(session_id, owner, prefix_only=prefix_only)):
+            return owner
+        if state is not None and state.mode == 'exhibition_menu_wave':
+            candidate = self._menu_tour_capture_candidate(session_id)
+            if candidate is not None and self._menu_tour_owns_capture(session_id, candidate[0], prefix_only=prefix_only):
+                return candidate[0]
+        return None
 
     def _root_menu_capture_current(self, session_id, state, origin):
         if origin is None or self.canonical_runtime.sessions.get(session_id) is not state:
@@ -2385,6 +2425,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 and not payload.get('_stt_untrusted', False)
                 and (getattr(_speech_ingress_guard, 'name_capture_current', lambda: False)()
                      or getattr(_speech_ingress_guard, 'root_capture_current', lambda: False)()
+                     or getattr(_speech_ingress_guard, 'question_capture_current', lambda: False)()
                      or getattr(_speech_ingress_guard, 'menu_tour_capture_current', lambda: False)()
                      or (admitted_menu_tour is not None
                          and self._menu_tour_capture_scope(event.session_id) == admitted_menu_tour)))
@@ -2575,6 +2616,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     receipt, receipt.utterance, pending_notice["action"], notice_context)
         menu_tour_terminal_owner = (self._menu_tour_capture_candidate(event.session_id)
             if event.event_type == 'AudioCompleted' and self._audio_callback_is_current(event) else None)
+        question_terminal_scope = (self._onboarding_question_capture_scope(event.session_id)
+            if event.event_type == 'AudioCompleted' and self._audio_callback_is_current(event) else None)
         decision = self.canonical_runtime.handle(CanonicalEvent(
             event_type=event_type, session_id=event.session_id, sequence=event.sequence,
             state_version=state_version, source=event.source, payload=payload,
@@ -2653,6 +2696,19 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 next_state._age_retry_started = (ref(ingress), ingress.speech_confirmations, previous_state.state_version,
                     next_state.state_version, next_state.playback_lease)
         age_retry_handoff = False
+        if (question_terminal_scope is not None and previous_state is not None
+                and decision['reason'] in {'exhibition_age_selection_started', 'exhibition_menu_repeat_listen_ready'}):
+            next_state = self.canonical_runtime.sessions[event.session_id]
+            completed = self._active_audio.get(event.session_id)
+            if (next_state is current and next_state.mode == question_terminal_scope[9]
+                    and next_state.state_version == previous_state.state_version + 1
+                    and completed is not None and id(completed) == question_terminal_scope[4]
+                    and next_state.active_audio_id is None and next_state.playback_lease is None):
+                next_state._onboarding_question_completed = (question_terminal_scope, next_state.state_version,
+                    getattr(next_state, '_navigation_epoch', 0))
+                self._cancel_audio_timeout(event.session_id)
+                completed['status'] = 'finished'
+                self._active_audio.pop(event.session_id, None)
         if (event.event_type == 'AudioCompleted' and previous_state is not None
                 and decision['reason'] == 'exhibition_age_retry_ready' and self._audio_callback_is_current(event)):
             next_state = self.canonical_runtime.sessions[event.session_id]
@@ -3320,13 +3376,11 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 effect["lighting_effect"] = dict(resume_effect(now=accepted_monotonic)) if callable(resume_effect) else {"effect": "unavailable"}
                 effect["resolution"] = "story_wave_resumed"
             elif kind == "lighting_story_pause_flash":
-                fill_ids = tuple(BUTTON_FILL_ELEMENTS.values())
-                snapshot = getattr(getattr(self.led, "exhibition_effects", None), "last_frame", None) or {}
-                active = set(snapshot.get("active_elements") or ())
-                self.led.set_elements(tuple(LightingCommand(element_id, 0, 180) for element_id in fill_ids))
-                self.led.set_elements(tuple(LightingCommand(element_id, 1, 180) for element_id in fill_ids))
-                self.led.set_elements(tuple(LightingCommand(element_id, 1 if element_id in active else 0, 180) for element_id in fill_ids))
-                effect["resolution"] = "story_pause_fill_flash"
+                resume_ready = self.canonical_runtime._confirmed_story_checkpoint(state_owner)
+                self.led.set_elements(tuple(
+                    LightingCommand(element, int(button == 7 or (button == 6 and resume_ready)), 180)
+                    for button, element in BUTTON_FILL_ELEMENTS.items()))
+                effect["resolution"] = "story_pause_resume_cue"
             elif kind == "lighting_select_button":
                 cancel_effects = getattr(self.led, "cancel_effects", None)
                 if callable(cancel_effects):
@@ -4974,7 +5028,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                                            'personal_story_generating', 'personal_story_validating',
                                                            'fixed_story_playing', 'story_speech_analysis', 'story_paused',
                                                            'exhibition_menu_repeat_listen', 'exhibition_menu_tutorial_buttons',
-                                                           'exhibition_menu_replay_buttons', 'wellbeing_check',
+                                                           'exhibition_menu_replay_buttons', 'exhibition_menu_wave', 'exhibition_menu_repeat_prompt',
+                                                           'exhibition_age_prompt', 'wellbeing_check',
                                                            'exhibition_name_question', 'exhibition_name_capture', 'exhibition_age_selection', 'bear_dialogue'} else None)
         async def no_llm_turn(_text: str, _generation: int):
             return TurnResult((), (), False, None)
@@ -5118,6 +5173,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         version = state.state_version if state is not None else None
         private_phase = bool(state and state.mode == "personal_welcome_listen")
         menu_repeat_phase = bool(state and state.mode == 'exhibition_menu_repeat_listen')
+        question_phase = bool(state and state.mode in {'exhibition_age_prompt', 'exhibition_menu_repeat_prompt'})
         onboarding_mode = state.mode if state and state.mode in {'exhibition_name_question', 'exhibition_name_capture', 'exhibition_age_selection'} else None
         wellbeing_phase = bool(state and state.mode == 'wellbeing_check')
         wellbeing_question = state.support_question_kind if wellbeing_phase else None
@@ -5165,6 +5221,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             # answer a replacement question while its completion awaits expiry.
             and (not menu_repeat_phase or (self.canonical_runtime.sessions.get(session_id) is state
                 and state.state_version == version))
+            and (not question_phase or (self.canonical_runtime.sessions.get(session_id) is state
+                and state.state_version == version) or getattr(transport_guard, 'question_capture_current', lambda: False)())
             and (onboarding_mode is None or (self.canonical_runtime.sessions.get(session_id) is state
                 and state.mode == onboarding_mode and state.state_version == version)
                 or getattr(transport_guard, 'name_capture_current', lambda: False)()
@@ -5211,6 +5269,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             phase_guard.game_capture_admitted = lambda: game_capture_current() and transport_guard()
         phase_guard.name_capture_current = getattr(transport_guard, 'name_capture_current', lambda: False)
         phase_guard.root_capture_current = getattr(transport_guard, 'root_capture_current', lambda: False)
+        phase_guard.question_capture_current = getattr(transport_guard, 'question_capture_current', lambda: False)
         phase_guard.menu_tour_capture_current = getattr(transport_guard, 'menu_tour_capture_current', lambda: False)
         if hasattr(transport_guard, 'menu_tour_capture_origin'):
             phase_guard.menu_tour_capture_origin = transport_guard.menu_tour_capture_origin

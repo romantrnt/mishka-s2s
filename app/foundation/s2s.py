@@ -1553,6 +1553,8 @@ class MockLLMProvider:
 class OllamaLLMProvider:
     """Ollama `/api/chat` NDJSON adapter with exact model readiness checks."""
     supports_dialogue_json = True
+    STORY_PLOT_FIELDS = (('01_setting', 'setting'), ('02_problem', 'problem'),
+                         ('03_attempt', 'attempt'), ('04_resolution', 'resolution'))
 
     STORY_RESPONSE_SCHEMA = {
         "type": "object",
@@ -1563,9 +1565,9 @@ class OllamaLLMProvider:
             "plot": {
                 "type": "object",
                 "additionalProperties": False,
-                "required": ["setting", "problem", "attempt", "resolution"],
+                "required": [wire for wire, _ in STORY_PLOT_FIELDS],
                 "properties": {section: {"type": "string", "minLength": 1}
-                               for section in ("setting", "problem", "attempt", "resolution")},
+                               for section, _ in STORY_PLOT_FIELDS},
             },
             "age_band": {"type": "string", "enum": ["1-3", "3-5", "4-5", "5-7", "6-7"]},
             "estimated_duration_sec": {"type": "integer", "minimum": 45, "maximum": 150},
@@ -1632,9 +1634,20 @@ class OllamaLLMProvider:
     def supports_story_request(self,messages):
         if not self.supports_full_story:return False
         try:
-            self.story_backend_contract.budget(messages,6000,self.num_ctx)
+            self.story_backend_contract.budget(self._story_wire_messages(messages),6000,self.num_ctx)
             return True
         except RuntimeError:return False
+
+    @staticmethod
+    def _story_wire_messages(messages):
+        # Ollama may sort schema keys; numeric prefixes preserve causal plot order.
+        instruction = 'Story wire plot keys, in order: 01_setting, 02_problem, 03_attempt, 04_resolution.'
+        result = [dict(message) for message in messages]
+        if result and result[0].get('role') == 'system':
+            result[0]['content'] += '\n' + instruction
+        else:
+            result.insert(0, {'role': 'system', 'content': instruction})
+        return result
 
     async def stream_story(self,messages,request_id,cancelled):
         async for part in self._stream_story(messages,request_id,cancelled):yield part
@@ -1650,14 +1663,40 @@ class OllamaLLMProvider:
         from .story_context import StoryContextError
         contract=self.story_backend_contract
         if not self.supports_full_story:raise StoryContextError('story_backend_unverified')
+        if cancelled():raise asyncio.CancelledError
+        messages=self._story_wire_messages(messages)
         budget=contract.budget(messages,6000,self.num_ctx)
         await contract.refresh()
         if not self.supports_full_story:raise StoryContextError('story_backend_changed')
+        if cancelled():raise asyncio.CancelledError
         options={'max_tokens':6000,'num_ctx':budget,'story':True}
         if story_schema is not None:options['story_schema']=story_schema
+        raw=''
         async for part in self._stream_bounded(messages,request_id,cancelled,**options):
-            yield part
+            if cancelled():raise asyncio.CancelledError
+            if not isinstance(part,str) or len(raw)+len(part)>8000:
+                raise StoryContextError('story_wire_limit')
+            raw+=part
+        try:
+            def unique(pairs):
+                result={}
+                for key,value in pairs:
+                    if key in result:raise ValueError('duplicate')
+                    result[key]=value
+                return result
+            candidate=json.loads(raw,object_pairs_hook=unique)
+            if (not isinstance(candidate,dict) or set(candidate)!=set(self.STORY_RESPONSE_SCHEMA['required'])
+                    or not isinstance(candidate.get('plot'),dict)
+                    or tuple(candidate['plot'])!=tuple(wire for wire,_ in self.STORY_PLOT_FIELDS)
+                    or any(not isinstance(value,str) or not value for value in candidate['plot'].values())):
+                raise ValueError('schema')
+            candidate['plot']={section:candidate['plot'][wire] for wire,section in self.STORY_PLOT_FIELDS}
+        except (ValueError,TypeError):
+            raise StoryContextError('story_wire_schema') from None
         await contract.refresh()
+        if cancelled():raise asyncio.CancelledError
+        yield json.dumps(candidate,ensure_ascii=False,separators=(',',':'))
+        if cancelled():raise asyncio.CancelledError
 
     async def _stream_bounded(self,messages,request_id,cancelled,*,max_tokens=None,num_ctx=None,story=False,story_schema=None,dialogue_schema=None):
         try:

@@ -7,6 +7,20 @@ from app.foundation.validation import OllamaMiniLLMValidator
 from app.foundation.s2s import OllamaLLMProvider
 
 URL='http://127.0.0.1:11434';MODEL='synthetic-model';DIGEST='a'*64
+STORY_CANDIDATE = {'title': 'Семечко', 'plot': {'setting': 'Зайчик нашёл семечко.',
+    'problem': 'Земля сухая.', 'attempt': 'Белочка принесла воду.', 'resolution': 'Цветок вырос.'},
+    'age_band': '3-5', 'estimated_duration_sec': 60, 'safety_tags': ['safe'], 'ending_state': 'safe_resolved'}
+STORY_CANONICAL_JSON = json.dumps(STORY_CANDIDATE, ensure_ascii=False, separators=(',', ':'))
+
+
+def wire_story_json(candidate=None):
+    value = dict(STORY_CANDIDATE if candidate is None else candidate)
+    value['plot'] = {wire: value['plot'][section] for wire, section in (
+        ('01_setting', 'setting'), ('02_problem', 'problem'),
+        ('03_attempt', 'attempt'), ('04_resolution', 'resolution'))}
+    return json.dumps(value, ensure_ascii=False)
+
+
 async def contract(**changes):
     receipt=StoryContextReceipt(URL,MODEL,DIGEST,'0.40.11',16384,2048,time.time()+300,
                                 truncate_false_verified=True,shift_false_verified=True)
@@ -92,22 +106,26 @@ async def test_generator_actual_payload_bounded_and_dialogue_unchanged(monkeypat
     import httpx
     c=await contract();sent=[]
     class Response:
+        def __init__(self,content):self.content=content
         async def __aenter__(self):return self
         async def __aexit__(self,*args):pass
         def raise_for_status(self):pass
         async def aiter_lines(self):
-            yield json.dumps({'message':{'content':'{}'}})
+            yield json.dumps({'message':{'content':self.content}})
             yield json.dumps({'done':True,'done_reason':'stop'})
     class Client:
         def __init__(self,**kwargs):pass
         async def __aenter__(self):return self
         async def __aexit__(self,*args):pass
-        def stream(self,method,url,**kwargs):sent.append(kwargs['json']);return Response()
+        def stream(self,method,url,**kwargs):
+            sent.append(kwargs['json'])
+            return Response(wire_story_json() if 'format' in kwargs['json'] else '{}')
     monkeypatch.setattr(httpx,'AsyncClient',Client)
     llm=OllamaLLMProvider(URL,MODEL,1,num_ctx=4096,max_tokens=96,story_backend_contract=c)
     messages=[{'role':'system','content':'Complete original story. '+ 'Тема лес. '*100}]
-    assert [v async for v in llm.stream_story(messages,'story',lambda:False)]==['{}']
-    assert sent[-1]['messages']==messages and sent[-1]['options']['num_predict']==6000
+    assert [v async for v in llm.stream_story(messages,'story',lambda:False)]==[STORY_CANONICAL_JSON]
+    assert sent[-1]['messages']==llm._story_wire_messages(messages) and sent[-1]['options']['num_predict']==6000
+    assert '01_setting' not in messages[0]['content']
     assert 6000<sent[-1]['options']['num_ctx']<=16384
     assert sent[-1]['truncate'] is False and sent[-1]['shift'] is False
     _=[v async for v in llm.stream(messages,'dialogue',lambda:False)]
@@ -134,7 +152,7 @@ async def test_generator_rejects_nonclean_terminal(monkeypatch,terminal):
         async def __aexit__(self,*args):pass
         def raise_for_status(self):pass
         async def aiter_lines(self):
-            yield json.dumps({'message':{'content':'{}'}})
+            yield json.dumps({'message':{'content':wire_story_json()}})
             if terminal is not None:yield json.dumps(terminal)
     class Client:
         def __init__(self,**kwargs):pass

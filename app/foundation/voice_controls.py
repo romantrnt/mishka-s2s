@@ -5,7 +5,7 @@ import re
 
 
 ROOT_MODES = frozenset({'root_menu', 'menu_ready',
-    'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons'})
+    'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons', 'exhibition_menu_wave'})
 MENU_MODES = frozenset({'game_menu', 'fixed_story_menu', 'personal_story_theme', 'schedule_weather', 'support_menu'})
 STORY_PLAYING_MODES = frozenset({'fixed_story_playing', 'personal_story_playing', 'story_speech_analysis'})
 STORY_MODES = STORY_PLAYING_MODES | {'story_paused', 'story_pause_announcement', 'story_resume_announcement',

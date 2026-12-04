@@ -219,14 +219,16 @@ def story_prompt_context(custom_topic=None, session_context=(), profile_hints=No
     topic = sanitize_story_hint(custom_topic)
     if topic:
         result['topic_request'] = topic
+        result['required_subjects'] = [subject for subject in topic.split(' и ') if subject != 'меня']
     notes = _notes(session_context)
     if notes:
         result['session_context'] = notes if len(notes) <= MAX_PROMPT_MOTIFS else notes[:2] + notes[-4:]
     profile = sanitize_profile_story_hints(profile_hints)
     prompt_profile = {}
-    if profile.get('display_name'):
+    listener_story = bool(topic and re.match(r'^меня(?: и |$)', topic))
+    if profile.get('display_name') and not listener_story:
         prompt_profile['listener_name'] = profile['display_name']
-    if topic and re.match(r'^меня(?: и |$)', topic):
+    if listener_story:
         for key in ('age_years', 'grammatical_gender'):
             if key in profile:
                 prompt_profile[key] = profile[key]

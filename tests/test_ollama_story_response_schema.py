@@ -5,7 +5,7 @@ import httpx
 import pytest
 
 from app.foundation.s2s import OllamaLLMProvider
-from test_story_backend_context import MODEL, URL, contract
+from test_story_backend_context import MODEL, URL, STORY_CANONICAL_JSON, contract, wire_story_json
 
 
 def capture_http(monkeypatch):
@@ -14,7 +14,7 @@ def capture_http(monkeypatch):
     def respond(request):
         sent.append(json.loads(request.content))
         lines = [
-            {"message": {"content": "{}"}},
+            {"message": {"content": wire_story_json() if 'format' in sent[-1] else "{}"}},
             {"done": True, "done_reason": "stop"},
         ]
         return httpx.Response(200, content="\n".join(map(json.dumps, lines)))
@@ -34,7 +34,7 @@ async def test_story_http_payload_requires_integer_duration_and_closed_plot(monk
     messages = [{"role": "system", "content": "Synthetic complete story request."}]
     ordinary = provider._payload(messages, True)
 
-    assert [part async for part in provider.stream_story(messages, "story", lambda: False)] == ["{}"]
+    assert [part async for part in provider.stream_story(messages, "story", lambda: False)] == [STORY_CANONICAL_JSON]
     schema = sent[-1]["format"]
     keys = {"title", "plot", "age_band", "estimated_duration_sec", "safety_tags", "ending_state"}
     assert schema["type"] == "object" and schema["additionalProperties"] is False
@@ -42,7 +42,7 @@ async def test_story_http_payload_requires_integer_duration_and_closed_plot(monk
     properties = schema["properties"]
     assert properties["title"]["type"] == "string" and properties["title"]["minLength"] >= 1
     plot = properties["plot"]
-    sections = {"setting", "problem", "attempt", "resolution"}
+    sections = {"01_setting", "02_problem", "03_attempt", "04_resolution"}
     assert plot["type"] == "object" and plot["additionalProperties"] is False
     assert set(plot["required"]) == set(plot["properties"]) == sections
     assert all(item["type"] == "string" and item["minLength"] >= 1 for item in plot["properties"].values())
@@ -55,7 +55,7 @@ async def test_story_http_payload_requires_integer_duration_and_closed_plot(monk
 
     assert [part async for part in provider.stream(messages, "dialogue", lambda: False)] == ["{}"]
     assert sent[-1] == ordinary and "format" not in sent[-1]
-    assert [part async for part in provider.stream_story(messages, "repeat-story", lambda: False)] == ["{}"]
+    assert [part async for part in provider.stream_story(messages, "repeat-story", lambda: False)] == [STORY_CANONICAL_JSON]
     assert sent[-1]["format"] == schema
 
 
@@ -71,4 +71,4 @@ async def test_formatted_story_and_ordinary_http_stream_preserve_cancellation(mo
         async for part in stream([], "cancel", lambda: cancelled):
             parts.append(part)
             cancelled = True
-    assert parts == ["{}"] and len(sent) == 1
+    assert parts == ([STORY_CANONICAL_JSON] if story else ["{}"]) and len(sent) == 1

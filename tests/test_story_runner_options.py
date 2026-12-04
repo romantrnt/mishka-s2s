@@ -10,7 +10,7 @@ import pytest
 from app.foundation.s2s import OllamaLLMProvider
 from app.foundation.story_context import StoryContextError
 from app.foundation.validation import OllamaMiniLLMValidator
-from test_story_backend_context import URL, MODEL, contract, response
+from test_story_backend_context import URL, MODEL, STORY_CANONICAL_JSON, contract, response, wire_story_json
 
 
 def capture(monkeypatch):
@@ -22,7 +22,9 @@ def capture(monkeypatch):
         value=json.loads(request.content);sent.append(value)
         if value['stream']:
             return httpx.Response(200,stream=Body('\n'.join(map(json.dumps,[
-                {'message':{'content':'{}'}},{'done':True,'done_reason':'stop'}])).encode()))
+                {'message':{'content':wire_story_json() if isinstance(value.get('format'),dict)
+                    and 'plot' in value['format'].get('properties',{}) else '{}'}},
+                {'done':True,'done_reason':'stop'}])).encode()))
         raw=(json.dumps({'message':{'content':json.dumps({'severity':'none','confidence':.99})}}).encode()
              if value.get('format')=='json' else response())
         return httpx.Response(200,stream=Body(raw))
@@ -68,14 +70,14 @@ async def test_actual_application_input_classifier_keeps_shared_runner_through_c
         assert (await llm.warmup())['ok']
         assert await app.safety_classifier.semantic.classify('Синтетическая реплика.')==('none',.99)
         assert [x async for x in llm.stream([], 'ordinary',lambda:False)]==['{}']
-        assert [x async for x in llm.stream_story([], 'story',lambda:False)]==['{}']
+        assert [x async for x in llm.stream_story([], 'story',lambda:False)]==[STORY_CANONICAL_JSON]
         assert (await mini.validate_story('Безопасная сказка.')).allowed
         cancelled=False
         with pytest.raises(asyncio.CancelledError):
             async for _ in llm.stream_story([], 'cancel',lambda:cancelled):cancelled=True
         decision=await app.safety_classifier.classify('Обычная синтетическая реплика.')
         assert decision.verified and decision.severity=='none'
-        assert [x async for x in llm.stream_story([], 'reentry',lambda:False)]==['{}']
+        assert [x async for x in llm.stream_story([], 'reentry',lambda:False)]==[STORY_CANONICAL_JSON]
         assert (await mini.validate('Привет.')).allowed
         assert len(sent)==9
         runner_keys={'num_ctx','num_batch','num_gpu','main_gpu','use_mmap','num_thread','draft_num_predict'}
@@ -135,13 +137,13 @@ async def test_fixed_runner_sequence_warmup_ordinary_story_validator_cancel_reen
     llm.story_backend_contract=generator;mini.story_backend_contract=validator
     assert (await llm.warmup())['ok']
     assert [x async for x in llm.stream([], 'ordinary',lambda:False)]==['{}']
-    assert [x async for x in llm.stream_story([], 'story',lambda:False)]==['{}']
+    assert [x async for x in llm.stream_story([], 'story',lambda:False)]==[STORY_CANONICAL_JSON]
     assert (await mini.validate_story('Безопасная сказка.')).allowed
     assert (await mini.validate('Привет.')).allowed
     cancelled=False
     with pytest.raises(asyncio.CancelledError):
         async for _ in llm.stream_story([], 'cancel',lambda:cancelled):cancelled=True
-    assert [x async for x in llm.stream_story([], 'reentry',lambda:False)]==['{}']
+    assert [x async for x in llm.stream_story([], 'reentry',lambda:False)]==[STORY_CANONICAL_JSON]
     assert [x async for x in llm.stream([], 'ordinary-again',lambda:False)]==['{}']
     # These are all fields in the pinned Ollama api.Runner; sampling/schema
     # fields do not participate in sched.go needsReload's runner comparison.

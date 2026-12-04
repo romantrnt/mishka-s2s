@@ -556,34 +556,21 @@ class ExhibitionLightingEngine:
         stage_duration_ms: int = 80,
         final_breathing_phase_duration_ms: int = EXHIBITION_BREATHING_PHASE_MS,
     ) -> dict[str, object]:
-        """Run a fast celebratory burst on correct game answer, then land on next_commands."""
+        """Acknowledge the answer locally, then land on the next owned frame."""
         if type(stage_duration_ms) is not int or not 40 <= stage_duration_ms <= 240:
             raise ValueError("success stage must be an integer in [40, 240]")
         if type(final_breathing_phase_duration_ms) is not int or not 500 <= final_breathing_phase_duration_ms <= 3000:
             raise ValueError("final breathing phase must be an integer in [500, 3000]")
         origin = int(origin_button) if origin_button in BUTTON_WAVE_ELEMENTS else 4
-        rings = tuple(
-            tuple(
-                element_id
-                for button_id in (origin - distance, origin + distance)
-                if 1 <= button_id <= 7
-                for element_id in BUTTON_WAVE_ELEMENTS[button_id]
-            )
-            for distance in range(max(origin - 1, 7 - origin) + 1)
-        )
-        peak = tuple(LIGHTING_ELEMENT_IDS)
-        groups = (
-            rings[0],
-            tuple(dict.fromkeys(rings[0] + (rings[1] if len(rings) > 1 else ()))),
-            peak,
-            rings[-1],
-        )
+        local = (BUTTON_FILL_ELEMENTS[origin],)
+        spread = tuple(BUTTON_FILL_ELEMENTS[button] for button in range(max(1, origin - 1), min(7, origin + 1) + 1))
+        groups = (local, spread, spread, local)
         self.start_wave(
             now=now,
             groups=groups,
             hold_on_complete=False,
             stage_duration_ms=stage_duration_ms,
-            preserve_current=False,
+            preserve_current=True,
         )
         self.wave_phase = "game_success"
         self._wave_final_commands = tuple(next_commands) if next_commands else None
@@ -602,21 +589,20 @@ class ExhibitionLightingEngine:
         stage_duration_ms: int = 90,
         final_breathing_phase_duration_ms: int = EXHIBITION_BREATHING_PHASE_MS,
     ) -> dict[str, object]:
-        """Flash a wrong button press briefly, then restore active target buttons."""
+        """Show one local retry cue, then restore the active target buttons."""
         if type(stage_duration_ms) is not int or not 40 <= stage_duration_ms <= 270:
             raise ValueError("retry stage must be an integer in [40, 270]")
         if type(final_breathing_phase_duration_ms) is not int or not 500 <= final_breathing_phase_duration_ms <= 3000:
             raise ValueError("final breathing phase must be an integer in [500, 3000]")
-        elements = BUTTON_WAVE_ELEMENTS.get(int(wrong_button), ()) if wrong_button in BUTTON_WAVE_ELEMENTS else ()
-        if not elements:
-            elements = tuple(BUTTON_FILL_ELEMENTS.values())
-        groups = (elements, (), elements, ())
+        origin = int(wrong_button) if wrong_button in BUTTON_FILL_ELEMENTS else 4
+        elements = (BUTTON_FILL_ELEMENTS[origin],)
+        groups = (elements, elements, elements, ())
         self.start_wave(
             now=now,
             groups=groups,
             hold_on_complete=False,
             stage_duration_ms=stage_duration_ms,
-            preserve_current=False,
+            preserve_current=True,
         )
         self.wave_phase = "game_retry"
         self._wave_final_commands = tuple(next_commands) if next_commands else None

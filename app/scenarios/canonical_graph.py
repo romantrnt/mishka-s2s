@@ -108,6 +108,8 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
             return True
     if event_type == 'SpeechStarted' and safety_level == 'none':
         return ((current == 'exhibition_name_question' and target == 'exhibition_name_capture')
+                or (current == 'exhibition_age_prompt' and target == 'exhibition_age_selection')
+                or (current == 'exhibition_menu_repeat_prompt' and target == 'exhibition_menu_repeat_listen')
                 or (current in {'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons'}
                     and target == 'root_menu'))
     if event_type == 'WelcomeTimerFired':

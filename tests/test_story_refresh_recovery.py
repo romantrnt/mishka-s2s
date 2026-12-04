@@ -1,5 +1,6 @@
 """Cancellation preserves availability; every model request still rechecks."""
 import asyncio
+import json
 from dataclasses import replace
 import time
 
@@ -11,7 +12,7 @@ from app.foundation.story_context import StoryContextError
 from app.foundation.validation import AsyncResponseValidator, OllamaMiniLLMValidator
 from test_personal_story_app import start_app, enter, send
 from test_personal_story_service import LLM
-from test_story_backend_context import URL, MODEL, contract, response
+from test_story_backend_context import URL, MODEL, contract, response, wire_story_json
 
 
 async def cancel_refresh(c):
@@ -38,7 +39,7 @@ async def providers():
     async def stream(messages,request_id,cancelled,**kwargs):
         assert generator.ready(URL,MODEL), 'no model request before fresh metadata verification'
         calls.append('generate')
-        async for raw in LLM().stream_story(messages,request_id,cancelled):yield raw
+        async for raw in LLM().stream_story(messages,request_id,cancelled):yield wire_story_json(json.loads(raw))
     async def validate(payload):
         assert validator.ready(URL,MODEL), 'no candidate sent before fresh metadata verification'
         calls.append('validate')

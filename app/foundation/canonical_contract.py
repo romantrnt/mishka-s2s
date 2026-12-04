@@ -844,6 +844,36 @@ class FixedStoryManifest:
             return None
         return dict(item)
 
+def story_listener_name_mentions(text: str, name: Any) -> int:
+    """Count complete name forms, never a name embedded in another word."""
+    if not isinstance(name, str) or not name or len(name) > 40:
+        return 0
+    name = name.casefold().replace('ё', 'е')
+    if re.fullmatch(r'[а-яa-z]+(?:-[а-яa-z]+)?', name) is None:
+        return 0
+    from .word_game import _morphology
+    try:
+        morph = _morphology()
+    except (ImportError, OSError, ValueError, RuntimeError):
+        morph = None
+    components = []
+    for component in name.split('-'):
+        forms = {component}
+        if morph is not None:
+            try:
+                for parsed in morph.parse(component)[:16]:
+                    if (parsed.is_known and 'Name' in parsed.tag
+                            and parsed.normal_form.replace('ё', 'е') == component):
+                        forms.update(form.word.replace('ё', 'е') for form in parsed.lexeme[:32]
+                                     if form.tag.number == 'sing')
+            except (ValueError, RuntimeError):
+                pass
+        # Without morphology retain literal word matching, never guessed stems.
+        components.append('(?:' + '|'.join(re.escape(form) for form in sorted(forms)) + ')')
+    pattern = r'(?<!\w)' + '-'.join(components) + r'(?!\w)'
+    return sum(1 for _ in re.finditer(pattern, text.casefold().replace('ё', 'е')))
+
+
 def validate_generated_story(candidate: Mapping[str, Any], brief: Mapping[str, Any]) -> tuple[bool, str | None]:
     required = {"title", "text", "age_band", "estimated_duration_sec", "safety_tags", "ending_state"}
     if set(candidate) < required or candidate.get("age_band") != brief.get("age_band"):
@@ -873,7 +903,7 @@ def validate_generated_story(candidate: Mapping[str, Any], brief: Mapping[str, A
     if any(str(value).casefold() in text.casefold() for value in brief.get("forbidden_topics", ())):
         return False, "forbidden_topic"
     name = brief.get("display_name")
-    if name and text.casefold().count(str(name).casefold()) > 2:
+    if name and story_listener_name_mentions(text, name) > 2:
         return False, "name_overuse"
     duration = candidate.get("estimated_duration_sec")
     bounds = {"1-3": (45, 70), "3-5": (60, 100), "5-7": (90, 150)}.get({"4-5":"3-5","6-7":"5-7"}.get(str(brief.get("age_band")),str(brief.get("age_band"))))
@@ -2730,6 +2760,7 @@ class CanonicalRuntime(SceneMenuMixin):
             if (not state.audio_open or state.interaction_idle or state.safety_severity != 'none'
                     or state.mode not in {'exhibition_name_question', 'exhibition_name_capture',
                         'exhibition_age_selection', 'game_active', 'root_menu', 'menu_ready',
+                        'exhibition_age_prompt', 'exhibition_menu_repeat_prompt',
                         'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons',
                         'game_menu', 'fixed_story_menu', 'personal_story_theme', 'schedule_weather',
                         'personal_story_generating', 'personal_story_validating',
@@ -2738,7 +2769,10 @@ class CanonicalRuntime(SceneMenuMixin):
             if state.active_audio_id:
                 if (not state.playback_lease or event.payload.get('playback_lease') != state.playback_lease):
                     return self._session_action_noop(state, 'speech_started_stale_audio')
-                if state.audio_status != 'playing':
+                if (state.audio_status != 'playing' and not (state.audio_status == 'queued'
+                        and (state.mode, state.active_audio_id) in {
+                            ('exhibition_age_prompt', 'PHRASE_108'),
+                            ('exhibition_menu_repeat_prompt', 'PHRASE_009')})):
                     return self._session_action_noop(state, 'speech_started_waiting_for_audio')
             elif (event.payload.get('playback_lease') or not (
                     is_information_dialogue(state.mode, state.safety_severity)
@@ -2764,6 +2798,13 @@ class CanonicalRuntime(SceneMenuMixin):
                 ], 'story_speech_started_paused')
             previous_mode = state.mode
             effects = [{'type': 'audio_stop'}, {'type': 'capture_open'}]
+            if state.mode in {'exhibition_age_prompt', 'exhibition_menu_repeat_prompt'}:
+                state.mode = ('exhibition_age_selection' if state.mode == 'exhibition_age_prompt'
+                              else 'exhibition_menu_repeat_listen')
+                state.substate = 'awaiting_age_button' if state.mode == 'exhibition_age_selection' else 'awaiting_repeat_answer'
+                state.expected_inputs = ([*(f'button_{button}' for button in range(1, 8))]
+                    if state.mode == 'exhibition_age_selection' else []) + ['speech', 'handset_down']
+                state.state_version += 1
             if state.mode in {'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons'}:
                 if getattr(state, '_navigation_mode', None) is None:
                     state._navigation_mode = state.mode
@@ -3564,7 +3605,8 @@ class CanonicalRuntime(SceneMenuMixin):
                     state.mode = "fixed_story_playing"
                     return self._decision(state, [{"type": "story_audio_resume", "story_id": state.active_story_id,
                         "checkpoint": state.dialogue_memory.story_checkpoint}], "public_story_checkpoint_resumed")
-            return self._decision(state, [], "story_checkpoint_updated", clear_audio=state.audio_status == 'paused')
+            return self._decision(state, [{"type": "lighting_story_pause_flash"}],
+                                  "story_checkpoint_updated", clear_audio=state.audio_status == 'paused')
         if event.event_type == 'AudioStarted':
             owner = getattr(state, '_story_memory_owner', None)
             if (owner is not None and state.active_story_id
@@ -3949,7 +3991,7 @@ class CanonicalRuntime(SceneMenuMixin):
                         state.state_version += 1
                         return self._decision(state, [
                             {"type": "content_blocked", "error_code": "game_prompt_audio_unavailable"},
-                            {"type": "lighting", "elements": [8, 9, 12, 13], "state": 1},
+                            {"type": "lighting_preset", "preset": "CONCERN"},
                         ], 'game_prompt_audio_failed', clear_audio=True)
                     state.game_prompt_retry_count = 0
                     outcome = finish_prompt(state.game_engine_state, monotonic_now)

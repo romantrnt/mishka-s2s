@@ -153,7 +153,7 @@ async def test_exact_native_pending_answer_survives_tour_completion_into_its_wav
             await playback_started(h)
             await complete(h, stand)
             assert h.state.mode == 'exhibition_menu_wave' and h.state.root_menu_heard
-            assert not stand._headless_audio_accepting()  # A pending answer grants no fresh-wave capture.
+            assert stand._headless_audio_accepting()  # The current wave independently admits fresh answers.
             release.set()
             await asyncio.wait_for(completions(h), 3)
             assert len(checks) == 1
@@ -186,10 +186,12 @@ async def test_exact_native_prefix_survives_tour_completion_into_its_wave(replay
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('replay', [False, True])
-async def test_empty_wave_never_opens_fresh_native_capture(replay):
+async def test_current_wave_admits_fresh_native_capture_only_with_ready_echo(replay):
     async with tutorial_capture(replay) as (h, stand):
         await complete(h, stand)
         assert h.state.mode == 'exhibition_menu_wave' and h.state.root_menu_heard
+        assert stand._headless_audio_accepting()
+        stand.native_echo.ready = False
         assert not stand._headless_audio_accepting()
 
 
@@ -253,7 +255,7 @@ async def test_silent_preroll_does_not_claim_a_new_listener_during_the_wave(repl
         await complete(h, stand)
         assert h.state.mode == 'exhibition_menu_wave'
         assert h.app._menu_tour_continuation_owner(h.sid) is None
-        assert not stand._headless_audio_accepting()
+        assert stand._headless_audio_accepting()  # A fresh answer uses the current wave, not a pre-roll receipt.
 
 
 @pytest.mark.asyncio
