@@ -187,7 +187,7 @@ class OwnedSpeechMixin:
         if len(self._owned_text_jobs) >= 2:
             return False
         text = engine.normalizer.normalize(str(text or ''))
-        if not text or len(text) > engine.config.max_response_chars:
+        if not text or len(text) > getattr(self, '_authored_speech_max_chars', engine.config.max_response_chars):
             return False
         loop = asyncio.get_running_loop()
         generation_budget = min(float(getattr(self.audio, 'owned_render_timeout_s', 8.)),
@@ -397,7 +397,7 @@ class OwnedSpeechMixin:
         if len(self._owned_text_jobs) >= 2:
             return None
         text = engine.normalizer.normalize(str(text or ''))
-        render_limit = engine.config.max_response_chars
+        render_limit = getattr(self, '_authored_speech_max_chars', engine.config.max_response_chars)
         literal_current = None
         if effect.get('content_id') == 'PERSONAL_STORY_TOPIC':
             state = self.canonical_runtime.sessions.get(session_id)
@@ -434,6 +434,7 @@ class OwnedSpeechMixin:
             current = literal_current
         initiative_current = None
         if effect.get('content_id') == 'INITIATIVE_OFFER':
+            render_limit = engine.config.max_response_chars
             from .activity_requests import initiative_offer_matches
             from .application import INITIATIVE_CONTROLS
             state = self.canonical_runtime.sessions.get(session_id)

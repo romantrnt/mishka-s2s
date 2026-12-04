@@ -219,13 +219,13 @@ class GamePresentationMixin:
                     return None
                 stage = "normalization"
                 norm = engine.normalizer.normalize(text)
-                if not norm or len(norm) > engine.config.max_response_chars:
+                if not norm or len(norm) > getattr(self, '_authored_speech_max_chars', engine.config.max_response_chars):
                     failure_reason = "invalid_text"
                     return None
                 normalized_segments.append((norm, buttons, phrase_id))
             stage = "validation"
             combined_text = "\n".join(text for text, _, _ in normalized_segments)
-            if len(combined_text) <= engine.config.max_response_chars:
+            if len(combined_text) <= getattr(self, '_authored_speech_max_chars', engine.config.max_response_chars):
                 validation = await engine.response_validator.validate_trusted(combined_text)
                 if not current():
                     return None
@@ -750,11 +750,11 @@ class GamePresentationMixin:
             if not current():
                 return None, "cancelled"
             norm = engine.normalizer.normalize(text)
-            if not norm or len(norm) > engine.config.max_response_chars:
+            if not norm or len(norm) > getattr(self, '_authored_speech_max_chars', engine.config.max_response_chars):
                 return None, "invalid_text"
             normalized_segments.append((norm, buttons, phrase_id))
         combined_text = "\n".join(text for text, _, _ in normalized_segments)
-        if len(combined_text) <= engine.config.max_response_chars:
+        if len(combined_text) <= getattr(self, '_authored_speech_max_chars', engine.config.max_response_chars):
             validation = await engine.response_validator.validate_trusted(combined_text)
             if not current():
                 return None, "cancelled"

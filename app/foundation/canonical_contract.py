@@ -314,6 +314,7 @@ class CanonicalState:
     current_date: str | None = None
     age_policy: dict[str, Any] = field(default_factory=dict)
     scene_menu_seen: list[str] = field(default_factory=list)
+    root_menu_heard: bool = False
     scene_menu_answers: dict[str, str] = field(default_factory=dict)
     scene_menu_pages: dict[str, int] = field(default_factory=dict)
     scene_menu_active: str | None = None
@@ -1418,6 +1419,7 @@ class CanonicalRuntime(SceneMenuMixin):
         state.story_menu_hint_seen = state.story_menu_hint_active = False
         state.story_menu_skip_button = None
         state.scene_menu_seen.clear(); state.scene_menu_answers.clear(); state.scene_menu_pages.clear()
+        state.root_menu_heard = False
         state.scene_menu_active=None; state.scene_menu_phase="idle"; state.scene_menu_refresh_required=False; state.scene_menu_held.clear()
         state.scene_menu_descriptor={}
         state.menu_pressed_buttons.clear()
@@ -1840,6 +1842,11 @@ class CanonicalRuntime(SceneMenuMixin):
             state.expected_inputs = ['speech', 'button_1', 'button_5', 'button_7', 'handset_down']
             effects.append({'type': 'support_question', 'question': state.support_question_kind})
         return self._decision(state, effects, 'voice_open_activity', clear_audio=True)
+
+    def _root_menu_prompt(self, state):
+        from .scene_menus import section_prompt
+        return (section_prompt(state.mode) if state.root_menu_heard else
+                {'type': 'speak', 'phrase_id': 'PHRASE_008'})
 
     def _voice_direct_catalogue_launch(self, state, text: str, monotonic_now: float):
         """Allow direct voice game/story selection from root_menu and cross-submenu jumps."""
@@ -2433,6 +2440,16 @@ class CanonicalRuntime(SceneMenuMixin):
             story_owner['playback_started'] = story_owner['current_lease_started'] = True
         previous_mode = getattr(state, '_navigation_mode', None)
         mode_changed = previous_mode is not None and previous_mode != state.mode
+        tutorial_modes = {"exhibition_menu_tutorial_intro", "exhibition_menu_tutorial_prompt",
+            "exhibition_menu_tutorial_buttons", "exhibition_menu_replay_buttons", "exhibition_menu_wave",
+            "exhibition_menu_repeat_prompt", "exhibition_menu_repeat_listen"}
+        if (previous_mode in {"exhibition_menu_tutorial_buttons", "exhibition_menu_replay_buttons"}
+                and state.mode not in tutorial_modes
+                and not any(item.get("type") == "exhibition_menu_tutorial_skip" for item in effects)):
+            state.menu_tutorial_phase = "selected"
+            state.menu_repeat_attempts = 0
+            effects = [{"type": "exhibition_menu_tutorial_skip"},
+                       {"type": "exhibition_effects_cancelled"}, *effects]
         if mode_changed:
             state._navigation_epoch = getattr(state, '_navigation_epoch', 0) + 1
             if not any(e.get("content_id") == "WELCOME_RING" for e in effects):
@@ -2446,7 +2463,8 @@ class CanonicalRuntime(SceneMenuMixin):
                 'story_resume_announcement', 'personal_story_generating', 'personal_story_validating',
                 'personal_story_playing', 'awaiting_handset'}):
             self._finish_story_memory(state, 'failed' if 'failed' in reason or 'unavailable' in reason else 'cancelled')
-        if mode_changed and state.mode in {'root_menu', 'menu_ready'} and state.audio_open and not state.interaction_idle:
+        if (mode_changed and state.mode in {'root_menu', 'menu_ready'} and state.audio_open
+                and not state.interaction_idle and reason != 'speech_started_interrupted'):
             from .scene_menus import section_prompt
             # A return has one owner: replace the old generic finish speech,
             # never overlap the guided onboarding or a safety/failure prompt.
@@ -2458,7 +2476,7 @@ class CanonicalRuntime(SceneMenuMixin):
             if all(e.get('type') not in audio_types
                    or (e.get('phrase_id') or e.get('content_id')) in replaceable for e in effects):
                 effects = [e for e in effects if e.get('type') not in audio_types]
-                effects.extend([{'type': 'capture_close'}, section_prompt(state.mode)])
+                effects.extend([{'type': 'capture_close'}, self._root_menu_prompt(state)])
         if state.mode != "bear_dialogue" or not state.interaction_open or state.safety_severity != "none":
             state.activity_notice_target = None
             state.pending_initiative = None
@@ -2621,6 +2639,7 @@ class CanonicalRuntime(SceneMenuMixin):
                interaction_idle_authorized: bool = False,
                private_welcome_ready: bool = False,
                personal_welcome_answer_verified: bool = False,
+               menu_tour_answer_authorized: bool = False,
                game_confirmation_authorized: bool = False,
                catalogue_descriptor: dict | None = None,
                information_followup: str | None = None) -> dict[str, Any]:
@@ -2711,6 +2730,7 @@ class CanonicalRuntime(SceneMenuMixin):
             if (not state.audio_open or state.interaction_idle or state.safety_severity != 'none'
                     or state.mode not in {'exhibition_name_question', 'exhibition_name_capture',
                         'exhibition_age_selection', 'game_active', 'root_menu', 'menu_ready',
+                        'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons',
                         'game_menu', 'fixed_story_menu', 'personal_story_theme', 'schedule_weather',
                         'personal_story_generating', 'personal_story_validating',
                         'support_intake', 'bear_dialogue', 'wellbeing_check'}):
@@ -2744,6 +2764,13 @@ class CanonicalRuntime(SceneMenuMixin):
                 ], 'story_speech_started_paused')
             previous_mode = state.mode
             effects = [{'type': 'audio_stop'}, {'type': 'capture_open'}]
+            if state.mode in {'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons'}:
+                if getattr(state, '_navigation_mode', None) is None:
+                    state._navigation_mode = state.mode
+                state.mode, state.substate = 'root_menu', 'menu_tutorial_interrupted'
+                state.state_version += 1
+                state.expected_inputs = [*(f'button_{button}' for button in range(1, 8)), 'speech', 'handset_down']
+                effects.append({'type': 'lighting_preset', 'preset': 'ROOT_MENU'})
             if state.mode == 'game_active':
                 engine = state.game_engine_state
                 if state.game_audio_stage == 'starting':
@@ -2979,7 +3006,7 @@ class CanonicalRuntime(SceneMenuMixin):
                     state.expected_inputs = [*(f'button_{b}' for b in range(1, 8)), 'speech', 'handset_down']
                     from .scene_menus import section_prompt
                     return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_open'},
-                        {'type': 'lighting_preset', 'preset': 'ROOT_MENU'}, section_prompt('root_menu')],
+                        {'type': 'lighting_preset', 'preset': 'ROOT_MENU'}, self._root_menu_prompt(state)],
                         'profile_adopted', clear_audio=True)
                 if state.active_audio_id in {'NAME_ANSWER', 'NAME_CONFIRMATION', 'AGE_ACCEPTED', 'AGE_CLARIFY',
                                               'INITIATIVE_OFFER', 'DIALOGUE_OFFER', 'ACTIVITY_UNAVAILABLE'}:
@@ -3589,6 +3616,8 @@ class CanonicalRuntime(SceneMenuMixin):
                         or event.payload.get('playback_lease') != state.playback_lease):
                     return self._decision(state, [], 'root_menu_stale_audio')
                 state.audio_status = 'finished' if event.event_type == 'AudioCompleted' else 'failed'
+                if event.event_type == 'AudioCompleted' and response_id == 'PHRASE_008':
+                    state.root_menu_heard = True
                 state.state_version += 1
                 return self._decision(state, [{'type': 'capture_open'}],
                     'root_menu_audio_finished' if event.event_type == 'AudioCompleted' else 'root_menu_audio_failed', clear_audio=True)
@@ -3858,7 +3887,6 @@ class CanonicalRuntime(SceneMenuMixin):
                 if state.mode in {"game_menu", "fixed_story_menu", "personal_story_theme", "schedule_weather", "support_menu"}:
                     from .scene_menus import SCENE_AUDIO, section_prompt
                     if state.mode not in state.scene_menu_seen and getattr(self, "menu_voice_capable", False):
-                        state.scene_menu_seen.append(state.mode)
                         state.scene_menu_phase = "narrating"
                         effects.extend([
                             {"type": "capture_open" if state.mode in {"game_menu", "fixed_story_menu"} else "capture_close"},
@@ -3868,8 +3896,7 @@ class CanonicalRuntime(SceneMenuMixin):
                         state.scene_menu_phase = "orienting"
                         effects.extend([section_prompt(state.mode), {"type": "capture_open"}])
                 elif state.mode in {"root_menu", "menu_ready"}:
-                    from .scene_menus import section_prompt
-                    effects.extend([section_prompt(state.mode), {"type": "capture_open"}])
+                    effects.extend([self._root_menu_prompt(state), {"type": "capture_open"}])
                 elif state.mode == "wellbeing_check":
                     effects.extend([
                         {"type": "support_question", "question": state.support_question_kind or "pain_or_discomfort"},
@@ -4129,8 +4156,11 @@ class CanonicalRuntime(SceneMenuMixin):
         if event.event_type == "AudioCompleted" and self.exhibition_mode and state.mode in {
             "exhibition_menu_tutorial_buttons", "exhibition_menu_replay_buttons",
         }:
-            if str(event.payload.get("response_id") or "") != "PHRASE_008" or state.menu_tutorial_audio_complete:
+            if (str(event.payload.get("response_id") or "") != "PHRASE_008" or state.menu_tutorial_audio_complete
+                    or state.active_audio_id != 'PHRASE_008' or not state.playback_lease
+                    or event.payload.get('playback_lease') != state.playback_lease):
                 return self._decision(state, [], "exhibition_menu_audio_completion_ignored")
+            state.root_menu_heard = True
             state.menu_tutorial_audio_complete = True
             state.mode, state.substate = "exhibition_menu_wave", "awaiting_menu_wave"
             state.expected_inputs = ["menu_wave_complete", "handset_down"]
@@ -5034,6 +5064,25 @@ class CanonicalRuntime(SceneMenuMixin):
                 return self._personal_welcome_menu(state, "exhibition_onboarding_declined")
             if not state.interaction_open:
                 return self._decision(state, [{"type": "visual", "view": "lift_handset"}], "voice_requires_handset")
+            if state.mode == 'exhibition_menu_wave':
+                from .voice_controls import navigation_intent
+                if not (menu_tour_answer_authorized and personal_welcome_answer_verified and severity == 'none'
+                        and state.safety_severity == 'none'
+                        and (navigation_intent(transient_text, mode='root_menu') == intent
+                             or (intent == '__invent_story__' and event.payload.get('custom_story_topic')))):
+                    return self._session_action_noop(state, 'menu_tour_answer_unowned')
+                state.mode = 'root_menu'
+            if (state.mode in {"bear_dialogue", "root_menu", "menu_ready", "game_menu", "fixed_story_menu",
+                    "schedule_weather", "support_menu", "exhibition_menu_tutorial_buttons", "exhibition_menu_replay_buttons"}
+                    and intent == "__invent_story__" and event.payload.get("custom_story_topic")
+                    and personal_welcome_answer_verified and severity == 'none'):
+                if not getattr(self, 'personal_story_capable', False):
+                    return self._decision(state, [{'type': 'audio_stop'}, {'type': 'speak', 'phrase_id': 'PHRASE_080'}],
+                        'personal_story_unavailable', clear_audio=True)
+                if state.mode == 'bear_dialogue':
+                    state.activity_return_mode = 'bear_dialogue'
+                return self._request_personal_story(state, str(event.payload.get('custom_story_theme') or 'лес'),
+                    custom_topic=str(event.payload['custom_story_topic']))
             if intent == 'open_root_menu' and personal_welcome_answer_verified and severity == 'none':
                 from .voice_controls import explicit_root_requested
                 if explicit_root_requested(transient_text):
@@ -5049,7 +5098,7 @@ class CanonicalRuntime(SceneMenuMixin):
                         from .scene_menus import section_prompt
                         state.state_version += 1
                         return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_close'},
-                            section_prompt(state.mode)], 'root_menu_announced', clear_audio=True)
+                            self._root_menu_prompt(state)], 'root_menu_announced', clear_audio=True)
                     return self._activity_back(state, 'voice_main_menu')
             if (state.mode in {'personal_story_generating', 'personal_story_validating'}
                     and intent in {'stop', 'stop_story', 'exit_story'} and personal_welcome_answer_verified):
@@ -5060,7 +5109,8 @@ class CanonicalRuntime(SceneMenuMixin):
                 if navigation_intent(transient_text, mode=state.mode) == intent:
                     return self._voice_root_selection(state, intent)
             if (state.mode in {'root_menu', 'menu_ready', 'game_menu', 'fixed_story_menu',
-                               'personal_story_theme', 'schedule_weather', 'support_menu'}
+                               'personal_story_theme', 'schedule_weather', 'support_menu',
+                               'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons'}
                     and personal_welcome_answer_verified and severity == 'none'):
                 from .voice_controls import navigation_intent
                 if navigation_intent(transient_text, mode=state.mode, descriptor=state.scene_menu_descriptor) == intent:
@@ -5071,16 +5121,18 @@ class CanonicalRuntime(SceneMenuMixin):
                     direct_launch = self._voice_direct_catalogue_launch(state, transient_text or '', monotonic_now)
                     if direct_launch is not None:
                         return direct_launch
-            if state.mode in {'root_menu', 'menu_ready'} and personal_welcome_answer_verified:
+            if state.mode in {'root_menu', 'menu_ready', 'exhibition_menu_tutorial_buttons',
+                              'exhibition_menu_replay_buttons'} and personal_welcome_answer_verified:
                 if intent == 'menu_repeat' and state.handset == 'up':
+                    state.mode, state.substate = 'root_menu', 'menu_repeated'
                     state.state_version += 1
                     return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_close'},
                         {'type': 'speak', 'phrase_id': 'PHRASE_008'}], 'root_menu_repeated', clear_audio=True)
                 if intent == 'return_to_menu' and state.handset == 'up':
-                    from .scene_menus import section_prompt
+                    state.mode, state.substate = 'root_menu', 'menu_announced'
                     state.state_version += 1
                     return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_close'},
-                        section_prompt(state.mode)], 'root_menu_announced', clear_audio=True)
+                        self._root_menu_prompt(state)], 'root_menu_announced', clear_audio=True)
             if state.mode == "wellbeing_check" and not state.interaction_open:
                 state.expected_inputs = ["handset_up", "button_5"]
                 return self._decision(state, [{"type": "visual", "view": "lift_handset"}], "support_handset_required")
@@ -5345,12 +5397,6 @@ class CanonicalRuntime(SceneMenuMixin):
                         return self._request_story_topic(state)
                     return self._decision(state, [{"type": "speak", "phrase_id": "PHRASE_075"}], "story_choice_unrecognized")
                 return self._request_personal_story(state, intent)
-            if state.mode == "bear_dialogue" and intent == "__invent_story__" and event.payload.get("custom_story_topic"):
-                if not getattr(self, 'personal_story_capable', False):
-                    return self._decision(state, [{"type": "audio_stop"}, {"type": "speak", "phrase_id": "PHRASE_080"}], "personal_story_unavailable", clear_audio=True)
-                state.activity_return_mode = "bear_dialogue"
-                mapped_theme = str(event.payload.get("custom_story_theme") or "лес")
-                return self._request_personal_story(state, mapped_theme, custom_topic=str(event.payload["custom_story_topic"]))
             if is_information_dialogue(state.mode, state.safety_severity):
                 pending_information = state.dialogue_information_kind is not None
                 pending_initiative = state.pending_initiative is not None

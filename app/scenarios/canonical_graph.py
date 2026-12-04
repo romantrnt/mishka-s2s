@@ -107,17 +107,28 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
         if event_type in {'ButtonPressed','VoiceIntentReady'} and target in {'bear_dialogue','root_menu'}:
             return True
     if event_type == 'SpeechStarted' and safety_level == 'none':
-        return current == 'exhibition_name_question' and target == 'exhibition_name_capture'
+        return ((current == 'exhibition_name_question' and target == 'exhibition_name_capture')
+                or (current in {'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons'}
+                    and target == 'root_menu'))
     if event_type == 'WelcomeTimerFired':
         return current == 'voice_welcome' and target == 'exhibition_name_question'
     if event_type == 'VoiceIntentReady' and safety_level == 'none':
+        if (intent == '__invent_story__' and target == 'personal_story_generating'
+                and current in {'bear_dialogue', 'root_menu', 'menu_ready', 'game_menu', 'fixed_story_menu',
+                    'schedule_weather', 'support_menu', 'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons',
+                    'exhibition_menu_wave'}):
+            return True
         if current == 'support_intake' and intent == 'return_to_menu' and target == 'root_menu':
             return True
         if (intent == 'open_root_menu' and target == 'root_menu' and current in {
                 'game_menu', 'game_active', 'fixed_story_menu', 'fixed_story_playing', 'story_speech_analysis',
                 'personal_story_theme', 'personal_story_generating', 'personal_story_validating', 'personal_story_playing',
                 'story_paused', 'story_pause_announcement', 'story_resume_announcement',
-                'schedule_weather', 'bear_dialogue', 'support_intake'}):
+                'schedule_weather', 'bear_dialogue', 'support_intake',
+                'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons', 'exhibition_menu_wave'}):
+            return True
+        if (intent in {'menu_repeat', 'return_to_menu'} and target == 'root_menu'
+                and current in {'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons', 'exhibition_menu_wave'}):
             return True
         root_targets = {
             'open_game_menu': 'game_menu', 'open_fixed_story_menu': 'fixed_story_menu',
@@ -129,7 +140,8 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
             'open_schedule_weather': 'schedule_weather',
         }
         if current in {'root_menu', 'menu_ready', 'game_menu', 'fixed_story_menu',
-                       'personal_story_theme', 'schedule_weather', 'support_menu'}:
+                       'personal_story_theme', 'schedule_weather', 'support_menu',
+                       'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons', 'exhibition_menu_wave'}:
             if root_targets.get(intent) == target:
                 return True
             if intent == 'play_named_game' and target == 'game_active':

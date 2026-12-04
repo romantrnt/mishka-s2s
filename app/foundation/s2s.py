@@ -2413,7 +2413,15 @@ class SoundDevicePlaybackController:
         self.last_stream_stats = None
         self._stream_stats_sequence = 0
         self.native_echo = None
+        self.output_volume_percent = 100
+        self.applied_output_volume_percent = 100
         self.configure_generated_gain(generated_gain)
+
+    def configure_output_volume(self, percent: int) -> None:
+        """Set bounded attenuation for the next playback, preserving voice calibration."""
+        if type(percent) is not int or not 20 <= percent <= 100:
+            raise ValueError("output volume must be an integer in [20, 100]")
+        self.output_volume_percent = percent
 
     def configure_generated_gain(self, value: float | None) -> None:
         """Bind the validated voice recipe before playback, never mid-stream."""
@@ -2611,6 +2619,8 @@ class SoundDevicePlaybackController:
                     and (self.hardware_current is None or self.hardware_current())
                     and (owner_current is None or owner_current()))
         async with self._play_lock:
+            output_volume_percent = self.output_volume_percent
+            self.applied_output_volume_percent = output_volume_percent
             # Ordinary queued assets historically sample stop-generation here.
             # Owned PCM retains its pre-queue generation and per-request offset.
             if owner_current is None:
@@ -2625,6 +2635,7 @@ class SoundDevicePlaybackController:
             try:
                 import numpy as np
                 import sounddevice as sd
+                output_volume = np.float32(output_volume_percent / 100)
                 if not current():
                     return outcome()
                 samples = np.array(audio.samples, dtype=np.float32, copy=True).reshape(-1, 1)
@@ -2636,6 +2647,8 @@ class SoundDevicePlaybackController:
                         samples[:fade_len, 0] *= np.linspace(0.0, 1.0, fade_len, dtype=np.float32)
                     if abs(float(samples[-1, 0])) > 0.002:
                         samples[-fade_len:, 0] *= np.linspace(1.0, 0.0, fade_len, dtype=np.float32)
+                if output_volume != 1:
+                    samples *= output_volume
                 if not current():
                     return outcome()
                 _ensure_sounddevice_ready(sd, self._device_arg(), "output")
@@ -2707,6 +2720,8 @@ class SoundDevicePlaybackController:
                     and (self.hardware_current is None or self.hardware_current())
                     and (owner_current is None or owner_current()))
         async with self._play_lock:
+            output_volume_percent = self.output_volume_percent
+            self.applied_output_volume_percent = output_volume_percent
             generation = self._generation
             self.last_playback_completed = False
             self._stream_stats_sequence += 1
@@ -2738,6 +2753,7 @@ class SoundDevicePlaybackController:
             try:
                 import numpy as np
                 import sounddevice as sd
+                output_volume = np.float32(output_volume_percent / 100)
                 chunk_idx = 0
                 stream_gain = self.generated_gain
                 iterator = chunk_aiter.__aiter__()
@@ -2776,6 +2792,8 @@ class SoundDevicePlaybackController:
                             samples[:fade_len, 0] *= np.linspace(0.0, 1.0, fade_len, dtype=np.float32)
                     if len(samples):
                         last_sample = float(samples[-1, 0])
+                    if output_volume != 1:
+                        samples *= output_volume
                     if not current(first_token):
                         return PCMPlaybackResult(0, written, False, stream_started)
                     if stream is None:
@@ -2829,6 +2847,8 @@ class SoundDevicePlaybackController:
                 if first_token is not None and current(first_token) and abs(last_sample) > 0.002:
                     fade_len = max(2, int(sample_rate * 0.003))
                     tail = np.linspace(last_sample, 0.0, fade_len, dtype=np.float32).reshape(-1, 1)
+                    if output_volume != 1:
+                        tail *= output_volume
                     if await self._run_io(lambda tail=tail: current(first_token) and (write(tail) or True), stream_stats=stats):
                         written += len(tail)
                 completed = first_token is not None and current(first_token)
@@ -4194,7 +4214,7 @@ class BoundedConversationEngine:
         """Synthesize trusted application text through the normal audio path."""
         output_observer = self.output_observer if output_observer is None else output_observer
         text = self.normalizer.normalize(text)
-        if not text or len(text) > self.config.max_response_chars:
+        if not text or len(text) > getattr(self, '_authored_speech_max_chars', self.config.max_response_chars):
             return TurnResult((), (), True, "provider_or_validation_failure")
         await self.cancel_session(session_id)
         token = self.cancel.start(session_id)

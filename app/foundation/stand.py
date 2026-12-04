@@ -65,7 +65,7 @@ HEADLESS_AUDIO_NODES = frozenset({
     "root_menu", "menu_ready", "personal_story_playing",
     "personal_story_generating", "personal_story_validating",
     "personal_welcome_listen", "fixed_story_menu", "game_menu", "support_menu",
-    "exhibition_menu_repeat_listen",
+    "exhibition_menu_repeat_listen", "exhibition_menu_tutorial_buttons", "exhibition_menu_replay_buttons",
     "exhibition_name_question", "exhibition_name_capture", "exhibition_age_selection", "bear_dialogue", "support_intake",
     "personal_story_theme", "wellbeing_check", "schedule_weather",
     "fixed_story_playing", "story_paused", "story_speech_analysis", "game_active",
@@ -546,9 +546,9 @@ class UARTLEDController:
         self.exhibition_effects.cancel_effects(clear=False)
         self.output.clear_all(transition_ms)
 
-    def start_breathing(self, *, now: float | None = None, elements=None, base_elements=None, phase: str = "breathing", preserve_current: bool = False):
+    def start_breathing(self, *, now: float | None = None, elements=None, base_elements=None, phase: str = "breathing", preserve_current: bool = False, phase_duration_ms: int = 1000):
         return self.exhibition_effects.start_breathing(
-            now=now, elements=elements, base_elements=base_elements, phase=phase, preserve_current=preserve_current,
+            now=now, elements=elements, base_elements=base_elements, phase=phase, preserve_current=preserve_current, phase_duration_ms=phase_duration_ms,
         )
 
     def start_wave(self, *, now: float | None = None, groups=None, follow_up_groups=None,
@@ -560,8 +560,8 @@ class UARTLEDController:
             base_elements=base_elements, stage_duration_ms=stage_duration_ms, preserve_current=preserve_current,
         )
 
-    def start_game_ripple(self, origin_button: int, *, now: float | None = None):
-        return self.exhibition_effects.start_game_ripple(origin_button, now=now)
+    def start_game_ripple(self, origin_button: int, *, now: float | None = None, stage_duration_ms: int = 140):
+        return self.exhibition_effects.start_game_ripple(origin_button, now=now, stage_duration_ms=stage_duration_ms)
 
     def start_profile_ready(self, *, now: float | None = None):
         return self.exhibition_effects.start_profile_ready(now=now)
@@ -1040,7 +1040,8 @@ class HardwareIntegrationStand:
         if (session is None or state is None or not state.audio_open or state.handset != "up"
                 or getattr(self, "_capture_hid_fault", None) is not None
                 or self._physical_output_faulted() or state.interaction_idle
-                or getattr(session, "current_node", None) not in HEADLESS_AUDIO_NODES):
+                or (getattr(session, "current_node", None) not in HEADLESS_AUDIO_NODES
+                    and not self._menu_tour_continuation_owner())):
             return False
         if state.mode == "game_active":
             return self.application._game_capture_scope(self.active_session_id) is not None
@@ -1056,6 +1057,10 @@ class HardwareIntegrationStand:
                         and state.active_audio_id == "NAME_BUTTON_HINT"
                         and self.hardware_mode == "physical" and self._native_duplex_ready())
         return True
+
+    def _menu_tour_continuation_owner(self):
+        return (self.application._menu_tour_continuation_owner(self.active_session_id, prefix_only=True)
+                if self.hardware_mode == 'physical' and self._native_duplex_ready() else None)
 
     def _age_retry_capture_owner(self):
         state = self.application.canonical_runtime.sessions.get(self.active_session_id)
@@ -1076,6 +1081,8 @@ class HardwareIntegrationStand:
         state = runtime.sessions.get(self.active_session_id) if runtime is not None else None
         if state is not None and state.mode == "exhibition_name_question":
             return False  # This new early-listen phase requires an echo-protected transport.
+        if state is not None and state.mode in {'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons'}:
+            return False  # A playing tour is open only through native echo cancellation.
         catalogue = self.application._catalogue_voice_scope(self.active_session_id) is not None
         from .scene_menus import SECTION_PCM_MODES
         return bool(
@@ -1219,6 +1226,9 @@ class HardwareIntegrationStand:
     def _headless_frame_owner(self):
         # Called in the capture callback, before scheduling on the event loop.
         sid = self.active_session_id
+        continuation = self._menu_tour_continuation_owner()
+        if continuation is not None:
+            return sid, self._audio_capture_guard(sid, continuation)
         owner_current = self._audio_owner_guard(sid, physical=True)
         output_epoch = getattr(self, "_headless_output_epoch", 0)
         accepting = self._headless_audio_accepting()
@@ -1242,6 +1252,12 @@ class HardwareIntegrationStand:
             and state.playback_lease and not state.pending_name else None)
         name_lease = getattr(state, 'playback_lease', None)
         profile_generation = self.application._profile_context_generations.get(sid, 0)
+        root_origin = ((version, name_mode, state.active_audio_id, state.playback_lease, id(lease),
+                        self.application._session_epochs.get(sid, 0), profile_generation,
+                        getattr(state, '_navigation_epoch', 0))
+            if state is not None and self.hardware_mode == 'physical' and self._native_duplex_ready()
+            and name_mode in {'root_menu', 'menu_ready'} and state.active_audio_id in {'PHRASE_008', 'SECTION_ROOT'}
+            and state.playback_lease and lease is not None else None)
         age_ingress = getattr(self.application.s2s_audio, 'ingress', {}).get(sid)
         age_origin = ((age_ingress, age_ingress.speech_confirmations, version)
             if name_mode == 'exhibition_age_selection' and age_ingress is not None
@@ -1252,10 +1268,13 @@ class HardwareIntegrationStand:
             if self.application._age_retry_capture_current(sid, prefix_origin):
                 age_origin = prefix_origin
         catalogue_scope = self.application._catalogue_voice_scope(sid)
+        menu_tour_scope = (self.application._menu_tour_capture_scope(sid)
+            if self.hardware_mode == 'physical' and self._native_duplex_ready() else None)
         initiative_scope = owner_current.initiative_scope
         private_phase = (node in {"personal_welcome_listen","fixed_story_menu","game_menu","personal_story_theme","schedule_weather","support_menu",
                                   "exhibition_name_question", "exhibition_name_capture", "exhibition_age_selection", "root_menu", "menu_ready",
-                                  "personal_story_generating", "personal_story_validating"}
+                                  "personal_story_generating", "personal_story_validating",
+                                  "exhibition_menu_tutorial_buttons", "exhibition_menu_replay_buttons"}
                          or bool(lease and lease.get("content_id") == "PERSONAL_WELCOME"))
         game_phase = node == "game_active"
         game_scope = self.application._game_voice_scope(sid) if game_phase else None
@@ -1309,17 +1328,26 @@ class HardwareIntegrationStand:
                     and state.state_version == hint_version + 1 and state.substate == 'exhibition_name_hint_finished'
                     and state.active_audio_id is None and state.playback_lease is None
                     and self.application._active_audio.get(sid) is None)
+        def root_capture_current():
+            return bool(accepting and owner_current() and capture_current()
+                and self._native_duplex_ready() and self._headless_audio_accepting()
+                and self.application._root_menu_capture_current(sid, state, root_origin))
+        def menu_tour_capture_current():
+            return bool(menu_tour_scope is not None and accepting and owner_current() and capture_current()
+                and self._native_duplex_ready()
+                and self.application._menu_tour_capture_current(sid, (state, menu_tour_scope)))
         def ordinary_phase_current():
             current = runtime.sessions.get(sid) if runtime is not None else None
             age_retry_current = (age_origin is not None and current is state
                 and self.application._profile_context_generations.get(sid, 0) == profile_generation
                 and self._native_duplex_ready()
                 and self.application._age_retry_capture_current(sid, age_origin))
-            return (accepting and owner_current() and self._headless_audio_accepting()
+            return (accepting and owner_current() and (self._headless_audio_accepting() or menu_tour_capture_current())
                     and (not turn_taking or getattr(self, "_headless_output_epoch", 0) == output_epoch)
                     and (catalogue_scope is None or self.application._catalogue_voice_scope(sid) == catalogue_scope)
                     and (story_owner is None or story_scope(current) == story_owner)
-                    and (not private_phase or catalogue_scope is not None or name_capture_current() or age_retry_current or (name_content is None and
+                    and (not private_phase or catalogue_scope is not None or name_capture_current() or root_capture_current()
+                        or menu_tour_capture_current() or age_retry_current or (name_content is None and
                         getattr(record, "current_node", None) == node
                         and getattr(current, "state_version", None) == version
                         and self.application._active_audio.get(sid) is lease))
@@ -1349,6 +1377,10 @@ class HardwareIntegrationStand:
         phase_current.capture_token = capture_token
         phase_current.capture_current = capture_current
         phase_current.name_capture_current = name_capture_current
+        phase_current.root_capture_current = root_capture_current
+        phase_current.menu_tour_capture_current = menu_tour_capture_current
+        if menu_tour_scope is not None:
+            phase_current.menu_tour_capture_origin = (state, menu_tour_scope)
         if game_phase:
             phase_current.game_voice_scope = game_scope
             phase_current.game_capture_current = game_capture_current
@@ -1368,7 +1400,7 @@ class HardwareIntegrationStand:
             return original() and (collection is not None or (admitted and epochs.get(sid, 0) == epoch))
         current.lifecycle_current = getattr(original, 'lifecycle_current', original)
         current.initiative_scope = getattr(original, 'initiative_scope', None)
-        for name in ('accept_interruption', 'release_interruption', 'catalogue_descriptor', 'capture_token', 'capture_current', 'name_capture_current', 'age_capture_origin', 'game_voice_scope', 'game_capture_current'):
+        for name in ('accept_interruption', 'release_interruption', 'catalogue_descriptor', 'capture_token', 'capture_current', 'name_capture_current', 'root_capture_current', 'menu_tour_capture_current', 'menu_tour_capture_origin', 'age_capture_origin', 'game_voice_scope', 'game_capture_current'):
             if hasattr(original, name):
                 setattr(current, name, getattr(original, name))
         game_current = getattr(original, 'game_capture_current', None)
@@ -4709,6 +4741,12 @@ class HardwareIntegrationStand:
             remote.connected = False
             remote.invalidate("shutdown_started")
         failures = []
+        controls = getattr(self, "runtime_controls", None)
+        if controls is not None:
+            try:
+                await controls.aclose()
+            except BaseException as exc:
+                failures.append(exc)
         if remote is not None:
             try:
                 await remote.aclose()
@@ -4876,6 +4914,8 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         raise ValueError("phone_client_requires_max_json_mode")
     stand=HardwareIntegrationStand(settings); api=create_app(stand.application, admission_guard=stand.admission_dependencies_ready); api.add_middleware(StandAuthQueryRedactionMiddleware, allow_query_token=stand.settings.allow_query_token); api.state.stand=stand
     stand._admits_physical_users = api.state.lifecycle.admits_users
+    from .runtime_settings_control import install_runtime_settings
+    install_runtime_settings(api, stand)
     if phone_client is not None:
         from .max_json import MaxJsonBoundary
         MaxJsonBoundary(stand.application, phone_client, session_id=stand.active_session_id,
@@ -4958,7 +4998,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
                 and request.url.path not in {
                     "/stand/reset", "/stand/state", "/stand/graph",
                     "/stand/health", "/stand/diagnostics", "/stand/trace", "/stand/operator",
-                    "/stand/operator/session-journal", "/stand/operator/public-menu-audio",
+                    "/stand/operator/session-journal", "/stand/operator/public-menu-audio", "/stand/operator/settings",
                     "/stand/simulator/state", "/stand/simulator/journal",
                     "/stand/simulator/action", "/stand/simulator/fault",
                 }
@@ -4980,6 +5020,12 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         @api.get("/console/operator.js", include_in_schema=False)
         def operator_js():
             return FileResponse(console_root/"operator.js", media_type="application/javascript", headers=operator_headers)
+        @api.get("/console/operator-settings.js", include_in_schema=False)
+        def operator_settings_js():
+            return FileResponse(console_root/"operator-settings.js", media_type="application/javascript", headers=operator_headers)
+        @api.get("/console/operator-settings.css", include_in_schema=False)
+        def operator_settings_css():
+            return FileResponse(console_root/"operator-settings.css", media_type="text/css", headers=operator_headers)
         @api.get("/console/operator.css", include_in_schema=False)
         def operator_css():
             return FileResponse(console_root/"operator.css", media_type="text/css", headers=operator_headers)

@@ -28,7 +28,9 @@ async def test_root_current_voice_opens_the_same_canonical_sections(tmp_path, te
             'personal_story_theme': 'MENU_STORY_THEMES', 'bear_dialogue': 'DIALOGUE_INTRO',
             'schedule_weather': 'MENU_DAY'}[mode]
         if mode != 'bear_dialogue':
-            assert h.state.scene_menu_phase == 'narrating' and mode in h.state.scene_menu_seen
+            assert h.state.scene_menu_phase == 'narrating' and mode not in h.state.scene_menu_seen
+            await h.done()
+            assert mode in h.state.scene_menu_seen
     finally:
         await h.close()
 
@@ -165,7 +167,8 @@ def test_navigation_epoch_is_private_changes_only_on_actual_scene_changes():
     assert state._navigation_epoch == epoch
     state.mode = 'root_menu'
     runtime._decision(state, [], 'back')
-    assert state._navigation_epoch == epoch + 1 and state.active_audio_id == 'SECTION_ROOT'
+    assert state._navigation_epoch == epoch + 1 and state.active_audio_id == 'PHRASE_008'
+    assert not state.root_menu_heard
     assert '_navigation_epoch' not in repr(state.snapshot())
 
 
@@ -401,7 +404,7 @@ async def test_explicit_main_menu_does_not_mean_the_nested_conversation_caller(n
         await h.send('SpeechReceived', text=command)
         assert h.state.mode == target
         assert h.state.active_story_id is None and h.state.active_game_id is None
-        assert h.state.active_audio_id == ('SECTION_ROOT' if target == 'root_menu' else 'DIALOGUE_RETURN')
+        assert h.state.active_audio_id == ('PHRASE_008' if target == 'root_menu' else 'DIALOGUE_RETURN')
         if target == 'bear_dialogue':
             assert h.app.conversation_contexts[h.state.session_id] is caller
             assert caller.history[:len(history)] == history
@@ -423,7 +426,7 @@ async def test_explicit_main_menu_and_contextual_back_keep_distinct_game_returns
         assert h.state.game_audio_stage == 'playing'
         await h.send('SpeechReceived', text=command)
         assert h.state.mode == target and h.state.game_engine_state is None
-        assert h.state.active_audio_id == ('SECTION_ROOT' if target == 'root_menu' else 'DIALOGUE_RETURN')
+        assert h.state.active_audio_id == ('PHRASE_008' if target == 'root_menu' else 'DIALOGUE_RETURN')
         assert h.sid not in h.app._game_timer_scopes
         if target == 'bear_dialogue':
             assert h.app.conversation_contexts[h.sid] is caller and caller.history == history

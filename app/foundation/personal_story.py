@@ -159,6 +159,7 @@ def parse_story_topic_request(
         return None
     # Preserve 'ё' in extracted Russian topic so TTS/stress sees natural spelling.
     cleaned_yo = re.sub(r'^(?:мишка|здоровяк|пожалуйста)[,!\s]+', '', raw.casefold()).strip(' .!?…')
+    cleaned_yo = re.sub(r'\bсказочк([ауи])\b', r'сказк\1', cleaned_yo)
     cleaned = cleaned_yo.replace('ё', 'е')
     if require_switch:
         match = re.fullmatch(
@@ -169,11 +170,11 @@ def parse_story_topic_request(
         )
         topic = sanitize_story_hint(match.group(1)) if match else None
     elif require_invent:
+        wish = re.fullmatch(r'(?:я\s+)?хочу,?\s+чтобы\s+про\s+(.+?)\s+была\s+(?:история|сказка)(?:\s+(?:с|про)\s+(.+))?', cleaned_yo)
         match = re.fullmatch(
-            r'(?:давай\s+)?(?:придумай|сочини)(?:\s+мне)?(?:\s+новую)?\s+(?:сказку|историю)\s+(?:про|о|с)\s+(.+)',
-            cleaned_yo,
-        )
-        topic = sanitize_story_hint(match.group(1)) if match else None
+            r'(?:(?:давай\s+)?(?:придумай|сочини|расскажи)(?:\s+мне)?(?:\s+новую)?|(?:я\s+)?хочу(?:\s+новую)?)\s+(?:сказку|историю)\s+(?:про|о|с)\s+(.+)', cleaned_yo)
+        topic = sanitize_story_hint(' и '.join(part for part in wish.groups() if part)) if wish else (
+            sanitize_story_hint(match.group(1)) if match else None)
     else:
         known = story_theme(cleaned)
         if known is not None:

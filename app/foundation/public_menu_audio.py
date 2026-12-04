@@ -393,7 +393,7 @@ async def warm_public_section_audio(application, *, progress=None):
     rendered = hits = failed = 0
     for index, (content_id, text) in enumerate(cache._expected_sections):
         try:
-            if not text or len(text) > engine.config.max_response_chars:
+            if not text or len(text) > getattr(application, '_authored_speech_max_chars', engine.config.max_response_chars):
                 raise ValueError('public_section_text_bound')
             decision = await engine.response_validator.validate_trusted(text)
             if not decision.allowed:
@@ -502,7 +502,7 @@ async def warm_public_menu_audio(application, *, progress=None):
     for index, page in enumerate(pages):
         try:
             text = engine.normalizer.normalize(page.spoken_text)
-            if not text or len(text) > engine.config.max_response_chars:
+            if not text or len(text) > getattr(application, '_authored_speech_max_chars', engine.config.max_response_chars):
                 raise ValueError('public_menu_text_bound')
             validation_text = await menu_validation_text(application, page, text)
             if validation_text is None:

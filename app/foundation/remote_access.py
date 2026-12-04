@@ -308,6 +308,11 @@ class PrivateStandGateway:
         internal = dict(scope)
         internal["headers"] = [(key, value) for key, value in headers if key.lower() != b"x-stand-token"]
         internal["headers"].append((b"x-stand-token", self._token))
+        internal["state"] = dict(scope.get("state") or {})
+        # Private ASGI evidence, never accepted from a forwarded HTTP header.
+        internal["state"]["operator_auth_mode"] = mode
+        internal["state"]["operator_origin_verified"] = bool(unsafe and (
+            mode == "cookie" or any(key.lower() == b"origin" for key, _ in headers)))
         browser_session = self._sessions.get(sid)
 
         async def private_send(message):

@@ -269,7 +269,9 @@ async def test_partial_stream_never_replays_or_caches_after_failure_or_cancel(bo
         assert not any(handle.response_id == 'MENU_STORY_THEMES' for handle in h.played)
         assert menu_key not in cache._entries and not h.app._owned_text_jobs
         if boundary == 'back':
-            assert h.played[-1].response_id == 'SECTION_ROOT'
+            # The root tour was never heard in this fixture; its recorded prompt owns return.
+            assert h.state.active_audio_id == 'PHRASE_008'
+            assert h.app._active_audio[h.sid]['content_id'] == 'PHRASE_008'
         else:
             assert not h.played and cache.snapshot()['entries'] == 0
         if boundary != 'back':

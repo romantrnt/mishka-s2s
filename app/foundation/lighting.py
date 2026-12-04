@@ -309,6 +309,7 @@ class ExhibitionLightingEngine:
         self._pwm_phase_origin: float | None = None
         self._breathing_elements: frozenset[int] = frozenset(LIGHTING_ELEMENT_IDS)
         self._breathing_base_elements: frozenset[int] = frozenset()
+        self._breathing_phase_ms = EXHIBITION_BREATHING_PHASE_MS
         self.breathing_phase = "breathing"
         self._wave_groups: tuple[tuple[int, ...], ...] = EXHIBITION_WAVE_GROUPS
         self._follow_up_groups: tuple[tuple[int, ...], ...] | None = None
@@ -318,7 +319,7 @@ class ExhibitionLightingEngine:
         self.wave_phase = "idle"
         self._wave_hold_on_complete = True
         self._wave_final_commands: tuple[LightingCommand, ...] | None = None
-        self._wave_final_breathing: tuple[tuple[int, ...], str] | None = None
+        self._wave_final_breathing: tuple[tuple[int, ...], str, int] | None = None
         self._profile_ready = False
         self._profile_stage_at: float | None = None
 
@@ -447,6 +448,7 @@ class ExhibitionLightingEngine:
         self._wave_stage_ms = EXHIBITION_WAVE_STAGE_MS
         self._breathing_elements = frozenset(LIGHTING_ELEMENT_IDS)
         self._breathing_base_elements = frozenset()
+        self._breathing_phase_ms = EXHIBITION_BREATHING_PHASE_MS
         self.breathing_phase = "breathing"
         self._profile_ready = False
         self._profile_stage_at = None
@@ -456,19 +458,27 @@ class ExhibitionLightingEngine:
         self, *, now: float | None = None, elements: Sequence[int] | None = None,
         base_elements: Sequence[int] | None = None, phase: str = "breathing",
         preserve_current: bool = False,
+        phase_duration_ms: int = EXHIBITION_BREATHING_PHASE_MS,
     ) -> dict[str, object]:
+        if type(phase_duration_ms) is not int or not 500 <= phase_duration_ms <= 3000:
+            raise ValueError("breathing phase must be an integer in [500, 3000]")
+        phase = str(phase or "breathing")
+        if phase in {"handset_required", "profile_ready"}:
+            phase_duration_ms = EXHIBITION_BREATHING_PHASE_MS
         now = self.monotonic_now() if now is None else float(now)
         normalized_elements = frozenset(_element_id(int(element_id)) for element_id in (elements or LIGHTING_ELEMENT_IDS))
         normalized_base = frozenset(_element_id(int(element_id)) for element_id in (base_elements or ()))
         if self.effect == "breathing" and self.started_at_monotonic is not None:
+            duration_changed = phase_duration_ms != self._breathing_phase_ms
             changed = (normalized_elements != self._breathing_elements
-                       or normalized_base != self._breathing_base_elements)
+                       or normalized_base != self._breathing_base_elements or duration_changed)
             if changed:
-                # Revoke queued old-channel frames without restarting the breathing cycle.
-                self._start_generation("breathing", self.started_at_monotonic)
+                # Element retargets keep the cycle; a new duration starts a new owner.
+                self._start_generation("breathing", now if duration_changed else self.started_at_monotonic)
             self._breathing_elements = normalized_elements
             self._breathing_base_elements = normalized_base
-            self.breathing_phase = str(phase or "breathing")
+            self._breathing_phase_ms = phase_duration_ms
+            self.breathing_phase = phase
             if changed:
                 self.advance(now, force=True)
             self._schedule(self.generation)
@@ -476,7 +486,8 @@ class ExhibitionLightingEngine:
         generation = self._start_generation("breathing", now)
         self._breathing_elements = normalized_elements
         self._breathing_base_elements = normalized_base
-        self.breathing_phase = str(phase or "breathing")
+        self._breathing_phase_ms = phase_duration_ms
+        self.breathing_phase = phase
         if not preserve_current:
             self.output.clear_all()
         self.advance(now, force=True)
@@ -516,8 +527,11 @@ class ExhibitionLightingEngine:
         self._schedule(generation)
         return self.snapshot()
 
-    def start_game_ripple(self, origin_button: int, *, now: float | None = None) -> dict[str, object]:
+    def start_game_ripple(self, origin_button: int, *, now: float | None = None,
+                          stage_duration_ms: int = 140) -> dict[str, object]:
         """A bounded two-front ripple in logical button order, never PWM."""
+        if type(stage_duration_ms) is not int or not 80 <= stage_duration_ms <= 400:
+            raise ValueError("ripple stage must be an integer in [80, 400]")
         if type(origin_button) is not int or origin_button not in BUTTON_FILL_ELEMENTS:
             raise ValueError("invalid ripple origin")
         rings = tuple(tuple(BUTTON_FILL_ELEMENTS[button] for button in range(1, 8)
@@ -527,7 +541,7 @@ class ExhibitionLightingEngine:
         groups = tuple(tuple(dict.fromkeys(ring + (rings[index - 1] if index else ())))
                        for index, ring in enumerate(rings)) + (rings[-1], ())
         self.start_wave(now=now, groups=groups, hold_on_complete=False,
-                                stage_duration_ms=140, preserve_current=True)
+                                stage_duration_ms=stage_duration_ms, preserve_current=True)
         self.wave_phase = "game_ripple"
         return self.snapshot()
 
@@ -539,8 +553,14 @@ class ExhibitionLightingEngine:
         final_breathing_elements: Sequence[int] = (),
         final_breathing_phase: str = "press_together",
         now: float | None = None,
+        stage_duration_ms: int = 80,
+        final_breathing_phase_duration_ms: int = EXHIBITION_BREATHING_PHASE_MS,
     ) -> dict[str, object]:
         """Run a fast celebratory burst on correct game answer, then land on next_commands."""
+        if type(stage_duration_ms) is not int or not 40 <= stage_duration_ms <= 240:
+            raise ValueError("success stage must be an integer in [40, 240]")
+        if type(final_breathing_phase_duration_ms) is not int or not 500 <= final_breathing_phase_duration_ms <= 3000:
+            raise ValueError("final breathing phase must be an integer in [500, 3000]")
         origin = int(origin_button) if origin_button in BUTTON_WAVE_ELEMENTS else 4
         rings = tuple(
             tuple(
@@ -562,13 +582,13 @@ class ExhibitionLightingEngine:
             now=now,
             groups=groups,
             hold_on_complete=False,
-            stage_duration_ms=80,
+            stage_duration_ms=stage_duration_ms,
             preserve_current=False,
         )
         self.wave_phase = "game_success"
         self._wave_final_commands = tuple(next_commands) if next_commands else None
         elems = tuple(_element_id(int(eid)) for eid in final_breathing_elements)
-        self._wave_final_breathing = (elems, str(final_breathing_phase or "breathing")) if elems else None
+        self._wave_final_breathing = (elems, str(final_breathing_phase or "breathing"), final_breathing_phase_duration_ms) if elems else None
         return self.snapshot()
 
     def start_game_retry_blink(
@@ -579,8 +599,14 @@ class ExhibitionLightingEngine:
         final_breathing_elements: Sequence[int] = (),
         final_breathing_phase: str = "press_together",
         now: float | None = None,
+        stage_duration_ms: int = 90,
+        final_breathing_phase_duration_ms: int = EXHIBITION_BREATHING_PHASE_MS,
     ) -> dict[str, object]:
         """Flash a wrong button press briefly, then restore active target buttons."""
+        if type(stage_duration_ms) is not int or not 40 <= stage_duration_ms <= 270:
+            raise ValueError("retry stage must be an integer in [40, 270]")
+        if type(final_breathing_phase_duration_ms) is not int or not 500 <= final_breathing_phase_duration_ms <= 3000:
+            raise ValueError("final breathing phase must be an integer in [500, 3000]")
         elements = BUTTON_WAVE_ELEMENTS.get(int(wrong_button), ()) if wrong_button in BUTTON_WAVE_ELEMENTS else ()
         if not elements:
             elements = tuple(BUTTON_FILL_ELEMENTS.values())
@@ -589,13 +615,13 @@ class ExhibitionLightingEngine:
             now=now,
             groups=groups,
             hold_on_complete=False,
-            stage_duration_ms=90,
+            stage_duration_ms=stage_duration_ms,
             preserve_current=False,
         )
         self.wave_phase = "game_retry"
         self._wave_final_commands = tuple(next_commands) if next_commands else None
         elems = tuple(_element_id(int(eid)) for eid in final_breathing_elements)
-        self._wave_final_breathing = (elems, str(final_breathing_phase or "breathing")) if elems else None
+        self._wave_final_breathing = (elems, str(final_breathing_phase or "breathing"), final_breathing_phase_duration_ms) if elems else None
         return self.snapshot()
 
     def start_profile_ready(self, *, now: float | None = None) -> dict[str, object]:
@@ -631,11 +657,12 @@ class ExhibitionLightingEngine:
         self._wave_stage_ms = EXHIBITION_WAVE_STAGE_MS
         self._breathing_elements = frozenset(LIGHTING_ELEMENT_IDS)
         self._breathing_base_elements = frozenset()
+        self._breathing_phase_ms = EXHIBITION_BREATHING_PHASE_MS
         self.breathing_phase = "breathing"
         self.wave_phase = "idle"
         self._wave_hold_on_complete = True
         self._wave_final_commands: tuple[LightingCommand, ...] | None = None
-        self._wave_final_breathing: tuple[tuple[int, ...], str] | None = None
+        self._wave_final_breathing: tuple[tuple[int, ...], str, int] | None = None
         self._profile_ready = False
         self._profile_stage_at = None
         if clear:
@@ -660,8 +687,7 @@ class ExhibitionLightingEngine:
         if self.effect == "breathing":
             # The physical board has no brightness/PWM field. Its third CSV
             # field is the transition duration, so standby breathing is a
-            # pair of binary target states with a one-second fade each:
-            #   all 0 -> all 1 over 1000 ms -> all 0 over 1000 ms -> ...
+            # pair of binary target states with a selected fade per phase.
             if self.breathing_phase == "handset_required":
                 # Only binary target + fade duration exist on this board.
                 # Reverse the slow rise early, then allow a full gentle fade out.
@@ -670,9 +696,9 @@ class ExhibitionLightingEngine:
                 state = int(offset < 650)
                 transition_ms = 5000 if state else 1250
             else:
-                phase = int(elapsed_ms // EXHIBITION_BREATHING_PHASE_MS)
+                phase = int(elapsed_ms // self._breathing_phase_ms)
                 state = 1 if phase % 2 == 0 else 0
-                transition_ms = EXHIBITION_BREATHING_PHASE_MS
+                transition_ms = self._breathing_phase_ms
             key = (phase, state)
             if not force and key == self.last_emit_key:
                 return None
@@ -764,9 +790,11 @@ class ExhibitionLightingEngine:
                 final_breathing = self._wave_final_breathing
                 self._wave_final_breathing = None
                 if final_breathing is not None:
-                    elements, phase = final_breathing
+                    elements, phase, phase_duration_ms = final_breathing
                     self.effect = "breathing"
                     self.breathing_phase = phase
+                    self._breathing_phase_ms = (EXHIBITION_BREATHING_PHASE_MS
+                        if phase in {"handset_required", "profile_ready"} else phase_duration_ms)
                     self._breathing_elements = frozenset(_element_id(int(eid)) for eid in elements)
                     self._breathing_base_elements = frozenset()
                     self.started_at_monotonic = now
@@ -806,7 +834,7 @@ class ExhibitionLightingEngine:
 
     def snapshot(self) -> dict[str, object]:
         frame = dict(self.last_frame or {})
-        return {"active": self.effect != "idle", "effect": self.effect, "generation": self.generation, "clock": "monotonic_injected", "task_active": self.task_active, "scheduler": "background_wakeup" if self.background_scheduler else "manual_fake_clock", "phase": self.breathing_phase if self.effect == "breathing" else self.wave_phase, "breathing_elements": sorted(self._breathing_elements), "breathing_base_elements": sorted(self._breathing_base_elements), "wave_stage": self.wave_stage, "wave_phase": self.wave_phase, "wave_loop": self._wave_loop, "wave_stage_ms": self._wave_stage_ms, "frame_count": self.frame_count, "state": frame.get("state"), "transition_ms": frame.get("transition_ms"), "protocol": frame.get("protocol"), "brightness_percent": frame.get("brightness_percent"), "requested_brightness_percent": frame.get("requested_brightness_percent"), "on_slots": frame.get("on_slots"), "pwm_slots": frame.get("pwm_slots"), "elements": list(LIGHTING_ELEMENT_IDS), "last_frame": frame, "last_error": dict(self.last_error) if self.last_error else None}
+        return {"active": self.effect != "idle", "effect": self.effect, "generation": self.generation, "clock": "monotonic_injected", "task_active": self.task_active, "scheduler": "background_wakeup" if self.background_scheduler else "manual_fake_clock", "phase": self.breathing_phase if self.effect == "breathing" else self.wave_phase, "breathing_elements": sorted(self._breathing_elements), "breathing_base_elements": sorted(self._breathing_base_elements), "breathing_phase_ms": self._breathing_phase_ms, "wave_stage": self.wave_stage, "wave_phase": self.wave_phase, "wave_loop": self._wave_loop, "wave_stage_ms": self._wave_stage_ms, "frame_count": self.frame_count, "state": frame.get("state"), "transition_ms": frame.get("transition_ms"), "protocol": frame.get("protocol"), "brightness_percent": frame.get("brightness_percent"), "requested_brightness_percent": frame.get("requested_brightness_percent"), "on_slots": frame.get("on_slots"), "pwm_slots": frame.get("pwm_slots"), "elements": list(LIGHTING_ELEMENT_IDS), "last_frame": frame, "last_error": dict(self.last_error) if self.last_error else None}
 
 
 

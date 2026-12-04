@@ -164,9 +164,6 @@ class SceneMenuMixin:
                 or reason in {'scene_menu_page', 'scene_menu_refresh'}
             )
             state.scene_menu_phase = 'narrating' if narrate else 'orienting'
-            # Choosing or leaving during the first listing must not restart it on every visit.
-            if narrate and state.mode not in state.scene_menu_seen:
-                state.scene_menu_seen.append(state.mode)
             effects.extend([{'type':'capture_open' if (state.mode in {'game_menu','fixed_story_menu','support_menu'} or story_voice_ready) else 'capture_close'},
                 {'type':'narrate_scene_menu', 'content_id':SCENE_AUDIO[state.mode], 'scene':state.mode}
                 if narrate else section_prompt(state.mode)])
@@ -256,7 +253,6 @@ class SceneMenuMixin:
         state.audio_status='finished'
         if state.scene_menu_phase=='invite':
             state.scene_menu_phase='narrating'
-            if state.mode not in state.scene_menu_seen: state.scene_menu_seen.append(state.mode)
             return self._decision(state,[{'type':'narrate_scene_menu',
                 'content_id':SCENE_AUDIO[state.mode], 'scene':state.mode}],
                 'game_menu_invitation_finished',clear_audio=True)
@@ -290,8 +286,6 @@ class SceneMenuMixin:
         if verified and intent == 'menu_back':
             return self._activity_back(state, 'scene_menu_back_by_voice')
         if verified and intent == 'menu_repeat':
-            if state.mode not in state.scene_menu_seen:
-                state.scene_menu_seen.append(state.mode)
             state.scene_menu_answers[state.mode] = 'yes'
             state.scene_menu_phase = 'narrating'
             state.state_version += 1

@@ -4,7 +4,9 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#f5f6f5"><title>Телефон Мишки — оператор</title>
 <link rel="icon" href="data:,"><link rel="stylesheet" href="/console/console.css?v=20261125-browser-sessions"><link rel="stylesheet" href="/console/operator.css?v=20261202-session-journal">
+<link rel="stylesheet" href="/console/operator-settings.css?v=20261204-runtime-settings">
 <script src="/console/operator.js?v=20261202-session-journal" defer></script>
+<script src="/console/operator-settings.js?v=20261204-runtime-settings" defer></script>
 </head>
 <body class="operator-console">
 <header class="toolbar"><div class="brand"><strong>Телефон Мишки</strong></div><nav class="toolbar-actions" aria-label="Панели"><a href="/console">Телефон</a><span id="operator-connection" class="status-chip offline" role="status">Подключение…</span><button id="operator-refresh" type="button">Обновить</button><form class="logout-form" method="post" action="/stand/logout"><button type="submit">Выйти</button></form></nav></header>
@@ -13,6 +15,14 @@
 <p id="operator-error" class="operator-error" role="status" hidden></p>
 <section id="operator-alert" class="panel operator-alert" aria-labelledby="operator-alert-title" aria-live="polite"><h2 id="operator-alert-title">Проверяем сигналы помощи…</h2><p id="operator-alert-text">Данные ещё не получены.</p><p class="operator-boundary">Доставка уведомления взрослому и оказание помощи системой не подтверждаются.</p></section>
 <section class="panel operator-health" aria-labelledby="operator-health-title"><div class="panel-heading"><h2 id="operator-health-title">Текущее состояние</h2><span id="operator-updated">Ожидание данных</span></div><dl id="operator-health"></dl><p id="operator-mode">Режим неизвестен</p></section>
+<section id="operator-settings" class="panel operator-settings-panel" aria-labelledby="operator-settings-title" aria-busy="true">
+<div class="panel-heading"><div><h2 id="operator-settings-title">Настройки телефона</h2><p>Изменения сохраняются вместе. Время применения указано у каждого параметра.</p></div><button id="operator-settings-refresh" class="tool-button" type="button">Обновить настройки</button></div>
+<p id="operator-settings-status" class="operator-settings-status" role="status" aria-live="polite">Загрузка настроек…</p>
+<p id="operator-settings-error" class="operator-settings-error" role="alert" hidden></p>
+<div id="operator-settings-conflict" class="operator-settings-conflict" hidden><p id="operator-settings-conflict-text"></p><div class="control-row"><button id="operator-settings-keep" type="button" hidden>Оставить мой черновик</button><button id="operator-settings-discard" type="button">Принять сохранённые значения</button></div></div>
+<form id="operator-settings-form" hidden novalidate><div id="operator-settings-fields"></div><div class="operator-settings-actions"><button id="operator-settings-save" class="primary-button" type="submit" disabled>Сохранить изменения</button><button id="operator-settings-defaults" type="button" disabled>Вернуть значения по умолчанию</button><span id="operator-settings-draft" role="status">Нет несохранённых изменений</span></div></form>
+<p id="operator-settings-restart" class="operator-note" hidden></p>
+</section>
 <section class="panel operator-journal-panel" aria-labelledby="operator-journal-title">
 <div class="panel-heading"><div><h2 id="operator-journal-title">Журнал сеанса</h2><p id="operator-journal-status" role="status">Загрузка журнала…</p></div><span id="operator-journal-count" role="status"></span></div>
 <p id="operator-journal-error" class="operator-journal-error" role="status" hidden></p>
@@ -20,7 +30,7 @@
 </section>
 <section class="panel operator-timeline-panel" aria-labelledby="operator-timeline-title"><div class="panel-heading"><div><h2 id="operator-timeline-title">Таймлайн событий</h2><p>Новые события сверху</p></div><label>Показать<select id="operator-filter"><option value="all">Все события</option><option value="controls">Управление</option><option value="audio">Звук</option><option value="alerts">Тревоги</option></select></label></div><p id="operator-gap" class="operator-note" hidden>Часть ранних событий недоступна: процесс перезапущен или буфер заполнен.</p><ol id="operator-timeline" class="operator-feed"></ol><p id="operator-timeline-empty" class="operator-empty">События появятся при использовании телефона.</p></section>
 <section class="panel operator-logs-panel" aria-labelledby="operator-logs-title"><div class="panel-heading"><div><h2 id="operator-logs-title">Технические логи</h2><p>Состояние компонентов и ошибки</p></div></div><ol id="operator-logs" class="operator-feed"></ol><p id="operator-logs-empty" class="operator-empty">Ошибок и изменений компонентов пока нет.</p></section>
-<footer class="operator-footer">Режим отдельного журнала сеанса указан выше. Последние 240 технических событий хранятся только в памяти этого процесса и исчезают после перезапуска. Страница не управляет телефоном. Геоданные: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a>.</footer>
+<footer class="operator-footer">Режим отдельного журнала сеанса указан выше. Последние 240 технических событий хранятся только в памяти этого процесса и исчезают после перезапуска. Настройки телефона изменяются в отдельном блоке выше. Геоданные: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a>.</footer>
 </main>
 </body>
 </html>
