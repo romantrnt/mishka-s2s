@@ -148,6 +148,8 @@ async def test_root_four_policy_does_not_mute_other_admitted_voice_paths(monkeyp
         await app.receive_async(Event("ButtonReleased", sid, 6, 6., "root4-test", {"button_id": 2}, "story-release"))
         await app.receive_async(Event("ButtonPressed", sid, 7, 7., "root4-test", {"button_id": 1}, "story-select"))
         assert state.mode == app.sessions.get(sid).current_node == "fixed_story_playing"
+        # Story interruption requires working AEC while the speaker is owned.
+        stand.native_echo = SimpleNamespace(ready=True, close=lambda: None)
     operation = asyncio.create_task(stand.playback.play(AudioChunk((.1,) * 512, 16000, 1, sid)))
     try:
         release = await asyncio.wait_for(calls.get(), 2)
@@ -158,7 +160,7 @@ async def test_root_four_policy_does_not_mute_other_admitted_voice_paths(monkeyp
                 {"intent": "free_speech", "safety_severity": "concern"}, "root4-concern"))
             assert state.mode == app.sessions.get(sid).current_node == "support_intake"
             assert state.safety_severity == "concern" and stand._headless_output_owners
-        assert not stand._headless_turn_taking_enabled()
+        assert stand._headless_turn_taking_enabled() == (boundary == "recorded_story")
         assert stand._headless_audio_accepting()
         stand._enqueue_headless_audio_frame((.25,) * 512)
         assert stand._headless_audio_queue.qsize() == 1

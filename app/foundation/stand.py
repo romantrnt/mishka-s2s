@@ -39,6 +39,7 @@ from .s2s import (AudioChunk, SoundDeviceCaptureController, SoundDevicePlaybackC
                   _AUDIO_OWNER_CANCELLED)
 from .input_adapters import KeyboardHIDInputAdapter, NormalizedInputEvent
 from .operator_monitor import OperatorMonitor, OperatorErrorBuffer
+from .voice_controls import STORY_MODES
 from .led_contract import BUTTON_LED_COLORS, button_contract, canonical_led_state, canonical_led_state_from_lighting, fixed_button_colors
 from .lighting import (
     LightingFaultLatchedError,
@@ -976,12 +977,14 @@ class HardwareIntegrationStand:
         record = self.application.sessions.get(self.active_session_id)
         state = self.application.canonical_runtime.sessions.get(self.active_session_id)
         node = getattr(record, "current_node", None)
-        return bool(getattr(self, "hardware_mode", None) == "physical"
-                    and getattr(self.settings, "headless_turn_taking", False)
-                    and (node in {"bear_dialogue", "game_active", "root_menu", "menu_ready",
+        optional_scope = (node in {"bear_dialogue", "game_active", "root_menu", "menu_ready",
                                   "game_menu", "fixed_story_menu", "personal_story_theme", "schedule_weather", "support_menu"}
-                         or (node == "support_intake" and state is not None
-                             and state.mode == node and state.safety_severity == "none")))
+                          or (node == "support_intake" and state is not None
+                              and state.mode == node and state.safety_severity == "none"))
+        # Story output needs this fallback even when optional dialogue turn-taking is off.
+        return bool(getattr(self, "hardware_mode", None) == "physical"
+                    and (node in STORY_MODES
+                         or (getattr(self.settings, "headless_turn_taking", False) and optional_scope)))
 
     def _headless_output_started(self, sid: str | None):
         sid = sid or self.active_session_id
