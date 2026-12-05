@@ -299,6 +299,9 @@ def create_app(application=None, *, include_test_routes: bool = False, admission
         boot_hid_recovery_task = None
         try:
             await prepared_content_report()
+            voice_manifest = getattr(application, "voice_manifest", None)
+            if voice_manifest is not None and hasattr(voice_manifest, "resolve"):
+                await asyncio.to_thread(voice_manifest.resolve, "WELCOME_RING")
             if hardware_owner is not None and hasattr(hardware_owner, "start_hardware"):
                 await hardware_owner.start_hardware()
             if manager is None:

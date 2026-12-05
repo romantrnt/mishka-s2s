@@ -721,8 +721,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             return None
         initiative = getattr(self.conversation_contexts.get(session_id), "initiative", None)
         return (id(state), self._session_epochs.get(session_id, 0),
-            getattr(initiative, "nonce", None), getattr(initiative, "phase", None),
-            bool(getattr(initiative, "ready", False)))
+            getattr(initiative, "nonce", None), getattr(initiative, "phase", None))
 
     def _set_initiative_lighting(self, session_id, phase, *, current):
         state = self.canonical_runtime.sessions.get(session_id)
@@ -2333,6 +2332,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         information_followup = None
         weather_scope = _weather_scope
         if event.event_type == "SpeechReceived":
+            from .stt_artifacts import is_subtitle_hallucination
+            if is_subtitle_hallucination(transient_text or ""):
+                self.record_audio_diagnostic('audio_admission_rejected',
+                    stage='stt_artifact', code='stt_artifact_filtered', stt_trusted=False)
+                self._journal_voice_rejected(event.session_id, reason="audio_retry", code="stt_low_confidence", stage="stt_artifact", mode=getattr(current, "mode", None))
+                return {**self._identity_result(event.session_id, "audio_retry"),
+                        "outputs": [{"action": "audio_retry", "reason": "stt_artifact_filtered"}]}
             if _speech_lifecycle_guard is not None and not _speech_lifecycle_guard():
                 self.record_audio_diagnostic('audio_admission_rejected',
                     stage='lifecycle_before_safety', code='stale_session_generation', lifecycle_current=False)
@@ -2388,8 +2394,16 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 or (current.support_question_kind if current is not None
                     and current.mode == "wellbeing_check" and current.safety_severity == "none" else None))
             reassurance = wellbeing_reassurance(text, wellbeing_question)
-            safety = (await self.safety_classifier.classify(text, wellbeing_question=wellbeing_question)
-                      if reassurance else await self.safety_classifier.classify(text))
+            if getattr(self.safety_classifier, "_supports_context", False):
+                safety = await self.safety_classifier.classify(
+                    text,
+                    wellbeing_question=wellbeing_question if reassurance else None,
+                    mode=admitted_mode,
+                    stt_untrusted=bool(payload.get("_stt_untrusted", False)),
+                )
+            else:
+                safety = (await self.safety_classifier.classify(text, wellbeing_question=wellbeing_question)
+                          if reassurance else await self.safety_classifier.classify(text))
             # Retain fixed outcome codes, never a transcript, name, text hash,
             # model response or exception message. Keep diagnostics independent
             # of the latest canonical event projection.
@@ -2425,14 +2439,22 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 and self._game_voice_scope(event.session_id) == admitted_game_scope)
             same_catalogue_scope = (admitted_catalogue_scope is not None
                 and self._catalogue_voice_scope(event.session_id) == admitted_catalogue_scope)
+            same_dialogue_turn = bool(
+                admitted_mode == "bear_dialogue" and current.mode == "bear_dialogue"
+                and current.active_audio_id is None
+                and admitted_initiative_scope is not None
+                and self._dialogue_initiative_scope(event.session_id) == admitted_initiative_scope
+            )
             same_capture_prompt = bool(safety.verified and safety.severity == 'none'
                 and not payload.get('_stt_untrusted', False)
                 and (getattr(_speech_ingress_guard, 'name_capture_current', lambda: False)()
                      or getattr(_speech_ingress_guard, 'root_capture_current', lambda: False)()
                      or getattr(_speech_ingress_guard, 'question_capture_current', lambda: False)()
                      or getattr(_speech_ingress_guard, 'menu_tour_capture_current', lambda: False)()
+                     or getattr(_speech_ingress_guard, 'age_retry_current', lambda: False)()
                      or (admitted_menu_tour is not None
-                         and self._menu_tour_capture_scope(event.session_id) == admitted_menu_tour)))
+                         and self._menu_tour_capture_scope(event.session_id) == admitted_menu_tour)
+                     or same_dialogue_turn))
             if ((self._session_revisions.get(event.session_id, 0) != revision
                     and not (same_game_scope or same_catalogue_scope or same_game_exit or same_capture_prompt))
                     or current.last_sequence_by_source.get(event.source) != event.sequence
@@ -2710,9 +2732,11 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             ingress = getattr(self.s2s_audio, 'ingress', {}).get(event.session_id)
             origin = getattr(_speech_ingress_guard, 'age_capture_origin', None)
             next_state._age_retry_started = next_state._age_retry_completed = None
+            origin_ok = ((origin is not None and origin[0] is ingress
+                          and ingress.speech_confirmations == origin[1] + 1)
+                         or (origin is None and ingress is not None and not ingress.active))
             if (previous_state is not None and previous_state.mode == next_state.mode == 'exhibition_age_selection'
-                    and origin is not None and origin[0] is ingress
-                    and ingress.speech_confirmations == origin[1] + 1
+                    and origin_ok
                     and next_state.active_audio_id in {'PHRASE_075', 'AGE_CLARIFY'} and next_state.playback_lease):
                 # The rejected utterance owns N; only a new post-endpoint
                 # capture owner at N+1 may survive this exact retry.

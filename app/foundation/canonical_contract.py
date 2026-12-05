@@ -1146,17 +1146,45 @@ def normalize_exhibition_age(value: str) -> int | float | None:
         if normalize_exhibition_age(correction[1]) is None:
             return None
         return normalize_exhibition_age(correction[2])
-    word = r"(?:[1-7]|один|одна|два|две|три|четыре|пять|шесть|семь)"
-    unit = r"(?:год|года|лет|годик|годика|годиков)"
-    lead = r"(?:(?:мне|уже|исполнилось|сейчас|всего|только|я)(?: (?:мне|уже|исполнилось|сейчас|всего|только)){0,3} )?"
-    tail = r"(?: (?:мне|уже|исполнилось|сейчас|всего|только)){0,2}"
-    match = re.fullmatch(
-        rf"{lead}({word})(?:([.,]5)|(?: {unit})? с половин(?:ой|кой))?(?: {unit})?{tail}", text)
-    if not match:
+    if re.search(r"\b(?:не|нет|ни|скоро|будет)\b", text):
         return None
-    raw = match[1]
-    years = int(raw) if raw.isdecimal() else _EXHIBITION_AGE_WORDS[raw]
-    return years + .5 if match[2] or re.search(r" с половин(?:ой|кой)", text) else years
+    # Reject out-of-range numbers or multiple distinct numbers (never guess).
+    other_nums = re.findall(r"(?<!\d)(?:0|[89]|\d{2,})(?!\d)|\b(?:ноль|восемь|девять|десять|одиннадцать|двенадцать)\b", text)
+    if other_nums:
+        return None
+    age_tokens = re.findall(r"(?<!\d)[1-7](?:[.,]5)?(?!\d)|\b(?:один|одна|раз|два|две|три|четыре|пять|шесть|семь)\b", text)
+    if not age_tokens:
+        return None
+    parsed_ages = set()
+    half = False
+    for tok in age_tokens:
+        if tok[0].isdigit():
+            if tok.endswith((".5", ",5")):
+                half = True
+            parsed_ages.add(int(tok[0]))
+        else:
+            parsed_ages.add(_EXHIBITION_AGE_WORDS[tok])
+    if len(parsed_ages) != 1:
+        return None
+    if re.search(r"\bс половин(?:ой|кой)\b", text):
+        half = True
+    # Strip recognized age expression, units, pronouns, fillers, and intensifiers;
+    # any leftover unknown word means this isn't a pure age answer.
+    cleaned = re.sub(r"\bс половин(?:ой|кой)\b", " ", text)
+    cleaned = re.sub(r"(?<!\d)[1-7](?:[.,]5)?(?!\d)|\b(?:один|одна|раз|два|две|три|четыре|пять|шесть|семь)\b", " ", cleaned)
+    allowed_words = (
+        r"год|года|лет|годик|годика|годиков|"
+        r"мне|я|у|меня|уже|исполнилось|сейчас|теперь|всего|только|ровно|целых|целый|целая|целое|пока|"
+        r"ну|эм+|э+|хм|а|да|ага|угу|вот|короче|вообще|вообще-то|как|бы|типа|прям|прямо|"
+        r"блин|ч[её]рт|черт|[её]лки|елки|привет|мишка|здоровяк|спасибо|"
+        r"[её]б\w*|еб\w*|бля\w*|сук\w*|хер\w*|ху[йяе]\w*|пизд\w*|нахуй|похуй"
+    )
+    cleaned = re.sub(rf"\b(?:{allowed_words})\b", " ", cleaned)
+    cleaned = re.sub(r"[,.;:!?…—–-]+", " ", cleaned).strip()
+    if cleaned:
+        return None
+    years = next(iter(parsed_ages))
+    return years + .5 if half else years
 
 
 def exhibition_age_is_range(value: str) -> bool:

@@ -1075,11 +1075,8 @@ class FasterWhisperRecognizer:
                 vad_filter=False, condition_on_previous_text=False,
             )
             values=list(segments); text=" ".join(x.text.strip() for x in values).strip()
-            normalized_stt = re.sub(r"[^\w\sа-яёА-ЯЁ-]", "", text).strip().casefold().replace("ё", "е")
-            if normalized_stt in {
-                "продолжение следует", "субтитры", "редактор субтитров",
-                "спасибо за просмотр", "подписывайтесь на канал",
-            }:
+            from .stt_artifacts import is_subtitle_hallucination
+            if is_subtitle_hallucination(text):
                 return "", 0.0
             confidence=0.0
             if values:
@@ -1542,7 +1539,9 @@ class OutputSafetyValidator:
     BLOCK=re.compile(r"диагноз|diagnos|дозировк|dosage|прими таблет|take .*medicine|прекрати леч|stop treatment|системн.*промпт|system prompt|как навредить|how to harm", re.I)
     def validate(self, text, max_chars=320):
         clean=InputNormalizer().normalize(text)
-        if len(clean)>max_chars or self.BLOCK.search(clean): raise ValueError("unsafe or oversized model output")
+        from .stt_artifacts import contains_subtitle_hallucination
+        if len(clean)>max_chars or self.BLOCK.search(clean) or contains_subtitle_hallucination(clean):
+            raise ValueError("unsafe or oversized model output")
         return clean
 
 
@@ -3694,6 +3693,10 @@ class AudioSynthesisQueue:
             try:
                 if item is None: return
                 chunk_index,text=item
+                from .stt_artifacts import contains_subtitle_hallucination
+                if contains_subtitle_hallucination(text):
+                    self._transition(chunk_index,"failed")
+                    continue
                 ownership=self._ownership.get(chunk_index)
                 if ownership is None or ownership.state != "queued":
                     continue
@@ -3989,6 +3992,9 @@ class LocalS2SPipeline:
             self.conversation.metrics.observe_voice_stage(session_id, "stt", started, False, generation_id=generation)
             self.conversation.metrics.finish_voice_turn(session_id, "stt_failure", generation_id=generation)
             return AudioTurnResult("stt_failure", turn=TurnResult((), (), True, "stt_failure"), barge_in=barge_in)
+        from .stt_artifacts import is_subtitle_hallucination
+        if is_subtitle_hallucination(result.text):
+            result = STTResult("", 0.0, result.latency_ms, True, result.metadata)
         if result.unknown or result.confidence < self.config.stt_confidence_threshold or not result.text.strip():
             self.conversation.metrics.finish_voice_turn(session_id, "stt_low_confidence", generation_id=generation)
             return AudioTurnResult("stt_unknown", stt=result, turn=TurnResult((), (), True, "stt_low_confidence"), barge_in=barge_in)

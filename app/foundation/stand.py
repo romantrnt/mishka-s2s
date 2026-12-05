@@ -1351,12 +1351,16 @@ class HardwareIntegrationStand:
             return bool(question_scope is not None and accepting and owner_current() and capture_current()
                 and self._native_duplex_ready()
                 and self.application._onboarding_question_capture_current(sid, (state, question_scope)))
-        def ordinary_phase_current():
+        def age_retry_capture_current():
             current = runtime.sessions.get(sid) if runtime is not None else None
-            age_retry_current = (age_origin is not None and current is state
+            return bool(age_origin is not None and current is state
+                and accepting and owner_current() and capture_current()
                 and self.application._profile_context_generations.get(sid, 0) == profile_generation
                 and self._native_duplex_ready()
                 and self.application._age_retry_capture_current(sid, age_origin))
+        def ordinary_phase_current():
+            current = runtime.sessions.get(sid) if runtime is not None else None
+            age_retry_current = age_retry_capture_current()
             return (accepting and owner_current() and (self._headless_audio_accepting() or menu_tour_capture_current())
                     and (not turn_taking or getattr(self, "_headless_output_epoch", 0) == output_epoch)
                     and (catalogue_scope is None or self.application._catalogue_voice_scope(sid) == catalogue_scope)
@@ -1395,6 +1399,7 @@ class HardwareIntegrationStand:
         phase_current.root_capture_current = root_capture_current
         phase_current.question_capture_current = question_capture_current
         phase_current.menu_tour_capture_current = menu_tour_capture_current
+        phase_current.age_retry_current = age_retry_capture_current
         if menu_tour_scope is not None:
             phase_current.menu_tour_capture_origin = (state, menu_tour_scope)
         if game_phase:
@@ -1416,7 +1421,7 @@ class HardwareIntegrationStand:
             return original() and (collection is not None or (admitted and epochs.get(sid, 0) == epoch))
         current.lifecycle_current = getattr(original, 'lifecycle_current', original)
         current.initiative_scope = getattr(original, 'initiative_scope', None)
-        for name in ('accept_interruption', 'release_interruption', 'catalogue_descriptor', 'capture_token', 'capture_current', 'name_capture_current', 'root_capture_current', 'question_capture_current', 'menu_tour_capture_current', 'menu_tour_capture_origin', 'age_capture_origin', 'game_voice_scope', 'game_capture_current'):
+        for name in ('accept_interruption', 'release_interruption', 'catalogue_descriptor', 'capture_token', 'capture_current', 'name_capture_current', 'root_capture_current', 'question_capture_current', 'menu_tour_capture_current', 'menu_tour_capture_origin', 'age_capture_origin', 'age_retry_current', 'game_voice_scope', 'game_capture_current'):
             if hasattr(original, name):
                 setattr(current, name, getattr(original, name))
         game_current = getattr(original, 'game_capture_current', None)

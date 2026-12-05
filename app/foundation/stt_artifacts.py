@@ -1,0 +1,68 @@
+"""Filter Whisper/ASR subtitle, credit, and video-outro hallucinations."""
+from __future__ import annotations
+
+import re
+
+_CREDIT_PHRASES = (
+    r"субтитры\s+(?:создавал[аи]?|сделал[аи]?|добавил[аи]?|подготовил[аи]?|"
+    r"предоставил[аи]?|перев[её]л[аи]?|написал[аи]?|оформлял[аи]?|делал[аи]?|"
+    r"выложил[аи]?|выполнил[аи]?|делала|создала)\b",
+    r"редактор\s+субтитров\b",
+    r"корректор\s+[а-яa-z]\w*",
+    r"перевод\s+и\s+озвуч(?:ка|ивание)\b",
+    r"субтитры\s*:\s*[^\s,.;!?]+",
+    r"\bsubtitles?\s+by\b",
+    r"\btranscribed\s+by\b",
+    r"\bamara\.org\b",
+    r"\bdimatorzok\b",
+)
+
+_EXACT_OUTROS = frozenset({
+    "продолжение следует",
+    "субтитры",
+    "редактор субтитров",
+    "спасибо за просмотр",
+    "подписывайтесь на канал",
+    "подписывайся на канал",
+    "ставьте лайк",
+    "ставьте лайки",
+    "не забудьте подписаться",
+})
+
+_CREDIT_RE = re.compile("|".join(_CREDIT_PHRASES), re.I)
+
+
+def _normalize(text: str) -> str:
+    return re.sub(r"[^\w\sа-яёa-z0-9-]", " ", str(text or "")).strip().casefold().replace("ё", "е")
+
+
+def is_subtitle_hallucination(text: str) -> bool:
+    """Return True if text is a known Whisper subtitle/credit/outro hallucination.
+
+    Normal user utterances mentioning the word 'субтитры' (e.g. 'Что такое субтитры?')
+    are preserved and return False.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return False
+    if _CREDIT_RE.search(raw.casefold().replace("ё", "е")):
+        return True
+    norm = " ".join(_normalize(raw).split())
+    return norm in _EXACT_OUTROS
+
+
+def contains_subtitle_hallucination(text: str) -> bool:
+    """Detect subtitle/credit/outro artifacts anywhere inside generated text."""
+    raw = str(text or "").strip()
+    if not raw:
+        return False
+    folded = raw.casefold().replace("ё", "е")
+    if _CREDIT_RE.search(folded):
+        return True
+    norm = " ".join(_normalize(raw).split())
+    if norm in _EXACT_OUTROS:
+        return True
+    for outro in _EXACT_OUTROS:
+        if outro != "субтитры" and re.search(rf"(?:^|[.!?\n,]\s*)\b{re.escape(outro)}\b", folded):
+            return True
+    return False
