@@ -2336,6 +2336,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if _speech_lifecycle_guard is not None and not _speech_lifecycle_guard():
                 self.record_audio_diagnostic('audio_admission_rejected',
                     stage='lifecycle_before_safety', code='stale_session_generation', lifecycle_current=False)
+                self._journal_voice_rejected(event.session_id, reason="stale_session_generation", code="stale_session_generation", stage="lifecycle_before_safety")
                 return self._identity_result(event.session_id, "stale_session_generation")
             voice_admission, rejected = self.canonical_runtime.reserve_voice(CanonicalEvent(
                 event_type, event.session_id, event.sequence, state_version, event.source,
@@ -2343,6 +2344,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             ))
             if rejected:
                 self.record_audio_diagnostic('audio_admission_rejected', stage='reservation', code=rejected)
+                self._journal_voice_rejected(event.session_id, reason=rejected, code=rejected, stage="reservation")
                 return self._identity_result(event.session_id, rejected)
             text = transient_text or ""
             admitted_initiative_scope = getattr(_speech_ingress_guard, "initiative_scope",
@@ -2404,11 +2406,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     or (_speech_lifecycle_guard is not None and not _speech_lifecycle_guard())):
                 self.record_audio_diagnostic('audio_admission_rejected',
                     stage='lifecycle_after_safety', code='stale_session_generation')
+                self._journal_voice_rejected(event.session_id, reason="stale_session_generation", code="stale_session_generation", stage="lifecycle_after_safety")
                 return self._identity_result(event.session_id, "stale_session_generation")
             current = self.canonical_runtime.sessions.get(event.session_id)
             if current is None or current.interaction_open != admitted_handset:
                 self.record_audio_diagnostic('audio_admission_rejected',
                     stage='lifecycle_after_safety', code='handset_changed')
+                self._journal_voice_rejected(event.session_id, reason="stale_session_generation", code="handset_changed", stage="lifecycle_after_safety")
                 return self._identity_result(event.session_id, "stale_session_generation")
             from .voice_controls import game_exit_requested
             same_game_exit = bool(safety.verified and safety.severity == 'none'
@@ -2440,6 +2444,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         phase_current=getattr(_speech_ingress_guard, 'last_phase_current', None),
                         revision_current=self._session_revisions.get(event.session_id, 0) == revision,
                         sequence_current=current.last_sequence_by_source.get(event.source) == event.sequence)
+                    self._journal_voice_rejected(event.session_id, reason="stale_session_generation", code="stale_session_generation", stage="phase_after_safety", mode=getattr(current, "mode", None))
                     return self._identity_result(event.session_id, "stale_session_generation")
                 # A welcome timer or other ordinary transition must not erase
                 # a possible disclosure from the same physical session.
@@ -2447,8 +2452,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             # Rollback must never restore a pre-await snapshot.
             if safety.severity == 'none' and not explicit_help_request:
                 if self._profile_replacing(event.session_id):
+                    self._journal_voice_rejected(event.session_id, reason="profile_replacing", code="profile_replacing", mode=getattr(current, "mode", None))
                     return self._identity_result(event.session_id, 'profile_replacing')
                 if current.identity_request_id and not self._identity_scope_live(event.session_id):
+                    self._journal_voice_rejected(event.session_id, reason="stale_profile_context", code="stale_profile_context", mode=getattr(current, "mode", None))
                     return self._identity_result(event.session_id, 'stale_profile_context')
             previous_state = copy.deepcopy(current)
             state_version = current.state_version
@@ -2457,6 +2464,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if uncertain_stt and safety.severity == "none" and not explicit_help_request:
                 self.record_audio_diagnostic('audio_admission_rejected',
                     stage='stt_untrusted', code='stt_low_confidence', stt_trusted=False)
+                self._journal_voice_rejected(event.session_id, reason="audio_retry", code="stt_low_confidence", stage="stt_untrusted", mode=getattr(current, "mode", None))
                 if (current.mode == "bear_dialogue" and current.active_audio_id is None
                         and not (self.bounded_s2s is not None and self.bounded_s2s.is_active(event.session_id))):
                     await self._set_dialogue_lighting_phase(event.session_id, "listening")
@@ -2468,6 +2476,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 if (initiative_agreed(text, current.pending_initiative)
                         and not (current.mode == "bear_dialogue" and catalogue_request_candidate(
                             text, self.conversation_contexts.get(event.session_id)) is not None)):
+                    self._journal_voice_rejected(event.session_id, reason="initiative_offer_waiting", code="initiative_offer_waiting", mode=getattr(current, "mode", None))
                     return self._identity_result(event.session_id, "initiative_offer_waiting")
             intent = parsed_intent
             if uncertain_stt or not safety.verified or stale_speech_phase:
@@ -2696,7 +2705,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 "outputs": [{"type": "transition_rejected", "authorization": authorization}],
                 "canonical_state": rejected_state,
             }
-        if decision['reason'] in {'exhibition_age_unrecognized', 'exhibition_age_button_hint'}:
+        if decision['reason'] in {'exhibition_age_unrecognized', 'exhibition_age_button_hint', 'exhibition_age_clarification_started'}:
             next_state = self.canonical_runtime.sessions[event.session_id]
             ingress = getattr(self.s2s_audio, 'ingress', {}).get(event.session_id)
             origin = getattr(_speech_ingress_guard, 'age_capture_origin', None)
@@ -2704,7 +2713,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if (previous_state is not None and previous_state.mode == next_state.mode == 'exhibition_age_selection'
                     and origin is not None and origin[0] is ingress
                     and ingress.speech_confirmations == origin[1] + 1
-                    and next_state.active_audio_id == 'PHRASE_075' and next_state.playback_lease):
+                    and next_state.active_audio_id in {'PHRASE_075', 'AGE_CLARIFY'} and next_state.playback_lease):
                 # The rejected utterance owns N; only a new post-endpoint
                 # capture owner at N+1 may survive this exact retry.
                 next_state._age_retry_started = (ref(ingress), ingress.speech_confirmations, previous_state.state_version,
@@ -2724,13 +2733,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 completed['status'] = 'finished'
                 self._active_audio.pop(event.session_id, None)
         if (event.event_type == 'AudioCompleted' and previous_state is not None
-                and decision['reason'] == 'exhibition_age_retry_ready' and self._audio_callback_is_current(event)):
+                and decision['reason'] in {'exhibition_age_retry_ready', 'exhibition_age_clarification_ready'} and self._audio_callback_is_current(event)):
             next_state = self.canonical_runtime.sessions[event.session_id]
             retry = getattr(next_state, '_age_retry_started', None)
             ingress = getattr(self.s2s_audio, 'ingress', {}).get(event.session_id)
             if (retry is not None and ingress is not None and retry[0]() is ingress
                     and retry[3:] == (previous_state.state_version, previous_state.playback_lease)
-                    and previous_state.active_audio_id == 'PHRASE_075'
+                    and previous_state.active_audio_id in {'PHRASE_075', 'AGE_CLARIFY'}
                     and next_state.state_version == previous_state.state_version + 1):
                 next_state._age_retry_completed = (*retry, next_state.state_version)
                 self._cancel_audio_timeout(event.session_id)
@@ -5023,7 +5032,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             pipeline = self.s2s_audio.ingress.setdefault(session_id,
                 AudioIngressPipeline(self.s2s_audio.vad, self.s2s_audio.config))
             age_origin = getattr(_ingress_guard, 'age_capture_origin', None)
-            if age_origin is not None:
+            if age_origin is not None and age_origin[0] is None:
                 _ingress_guard.age_capture_origin = (pipeline, pipeline.speech_confirmations, age_origin[2])
             buffered = pipeline.active or bool(pipeline._vad_pending) or bool(pipeline._pre_roll)
             prior_owner = getattr(pipeline, "_canonical_private_owner", None)
@@ -5155,12 +5164,12 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         state = self.canonical_runtime.sessions.get(session_id)
         retry = getattr(state, '_age_retry_started', None)
         if not (origin is not None and retry is not None and retry[0]() is origin[0]
-            and retry[1:3] == origin[1:]
+            and origin[1] == retry[1] and origin[2] in {retry[2], retry[3]}
             and getattr(self.s2s_audio, 'ingress', {}).get(session_id) is origin[0]
             and state.mode == 'exhibition_age_selection' and state.age_years is None
             and state.safety_severity == 'none'):
             return False
-        if (state.state_version == retry[3] and state.active_audio_id == 'PHRASE_075'
+        if (state.state_version == retry[3] and state.active_audio_id in {'PHRASE_075', 'AGE_CLARIFY'}
                 and state.playback_lease == retry[4]):
             return True
         completed = getattr(state, '_age_retry_completed', None)
@@ -5288,7 +5297,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         if hasattr(transport_guard, 'menu_tour_capture_origin'):
             phase_guard.menu_tour_capture_origin = transport_guard.menu_tour_capture_origin
         if onboarding_mode == 'exhibition_age_selection':
-            phase_guard.age_capture_origin = (None, 0, version)
+            phase_guard.age_capture_origin = getattr(transport_guard, 'age_capture_origin', None) or (None, 0, version)
         if wellbeing_phase and state.safety_severity == 'none':
             phase_guard.wellbeing_question = wellbeing_question
         if catalogue_scope is not None:

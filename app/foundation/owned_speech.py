@@ -608,7 +608,11 @@ class OwnedSpeechMixin:
                 validation = await (validate_trusted(text) if callable(validate_trusted)
                                     else engine.response_validator.validate(text))
             elif effect.get('content_id') == 'AGE_CLARIFY':
-                if text != engine.normalizer.normalize("Сколько тебе лет сейчас? Назови одно число."):
+                allowed_age_clarify = {
+                    engine.normalizer.normalize("Сколько тебе лет сейчас? Назови одно число."),
+                    engine.normalizer.normalize("Тогда сколько тебе лет? Скажи число или нажми кнопку."),
+                }
+                if text not in allowed_age_clarify:
                     return None
                 validate_trusted = getattr(engine.response_validator, 'validate_trusted', None)
                 validation = await (validate_trusted(text) if callable(validate_trusted)

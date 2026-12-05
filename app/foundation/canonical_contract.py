@@ -1148,8 +1148,10 @@ def normalize_exhibition_age(value: str) -> int | float | None:
         return normalize_exhibition_age(correction[2])
     word = r"(?:[1-7]|один|одна|два|две|три|четыре|пять|шесть|семь)"
     unit = r"(?:год|года|лет|годик|годика|годиков)"
+    lead = r"(?:(?:мне|уже|исполнилось|сейчас|всего|только|я)(?: (?:мне|уже|исполнилось|сейчас|всего|только)){0,3} )?"
+    tail = r"(?: (?:мне|уже|исполнилось|сейчас|всего|только)){0,2}"
     match = re.fullmatch(
-        rf"(?:(?:мне(?: (?:уже|исполнилось|сейчас|всего|только)){{0,3}}|я) )?({word})(?:([.,]5)|(?: {unit})? с половин(?:ой|кой))?(?: {unit})?", text)
+        rf"{lead}({word})(?:([.,]5)|(?: {unit})? с половин(?:ой|кой))?(?: {unit})?{tail}", text)
     if not match:
         return None
     raw = match[1]
@@ -1164,6 +1166,22 @@ def exhibition_age_is_range(value: str) -> bool:
         return False
     parts = re.split(r"\s*[-–—]\s*", text)
     return len(parts) == 2 and all(normalize_exhibition_age(part) is not None for part in parts)
+
+
+def exhibition_age_clarification_kind(value: str) -> str | None:
+    """Classify an unresolved age utterance as negation or conflicting ages."""
+    text = " ".join(str(value or "").casefold().strip().split()).strip(" .!?…")
+    if not text or len(text) > 120:
+        return None
+    if exhibition_age_is_range(text):
+        return "conflict"
+    tokens = re.findall(r"(?<!\d)[1-7](?!\d)|\b(?:один|одна|два|две|три|четыре|пять|шесть|семь)\b", text)
+    ages = {int(tok) if tok.isdecimal() else _EXHIBITION_AGE_WORDS[tok] for tok in tokens}
+    if len(ages) >= 2:
+        return "conflict"
+    if ages and re.search(r"(?:^|\b)(?:не|нет)\b", text):
+        return "negation"
+    return None
 
 
 def exhibition_age_words(age: int | float) -> str:
@@ -3844,7 +3862,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.expected_inputs = [*(f"button_{button}" for button in range(1, 8)), "speech", "handset_down"]
                 return self._decision(state, [{"type": "capture_open"}], "exhibition_age_clarification_ready", clear_audio=True)
             if (self.exhibition_mode and state.mode == "exhibition_age_selection"
-                    and event.event_type == "AudioCompleted" and response_id in {"PHRASE_074", "PHRASE_075"}):
+                    and event.event_type in {"AudioCompleted", "AudioFailed"} and response_id in {"PHRASE_074", "PHRASE_075"}):
                 if (state.active_audio_id != response_id or not state.playback_lease
                         or event.payload.get("playback_lease") != state.playback_lease):
                     return self._decision(state, [], "exhibition_age_hint_stale_audio")
@@ -5433,15 +5451,20 @@ class CanonicalRuntime(SceneMenuMixin):
                         state.state_version += 1
                         return self._decision(state, [{"type": "capture_open"}], "exhibition_name_corrected")
                 age_years = normalize_exhibition_age(transient_text or "")
-                if age_years is None and exhibition_age_is_range(transient_text or ""):
+                clarify_kind = exhibition_age_clarification_kind(transient_text or "") if age_years is None else None
+                if age_years is None and clarify_kind in {"conflict", "negation"}:
                     state.expected_inputs = [*(f"button_{button}" for button in range(1, 8)), "speech", "handset_down"]
                     state.state_version += 1
-                    if state.age_clarification_issued:
+                    if clarify_kind == "conflict" and state.age_clarification_issued:
                         return self._decision(state, [], "exhibition_age_range_unresolved")
-                    state.age_clarification_issued = True
+                    if clarify_kind == "conflict":
+                        state.age_clarification_issued = True
+                    clarify_text = ("Тогда сколько тебе лет? Скажи число или нажми кнопку."
+                                    if clarify_kind == "negation" else
+                                    "Сколько тебе лет сейчас? Назови одно число.")
                     return self._decision(state, [
                         {"type": "audio_stop"}, {"type": "capture_close"},
-                        self._dialogue_prompt("AGE_CLARIFY", "Сколько тебе лет сейчас? Назови одно число."),
+                        self._dialogue_prompt("AGE_CLARIFY", clarify_text),
                     ], "exhibition_age_clarification_started", clear_audio=True)
                 if age_years is None:
                     mic_unavailable = bool(event.payload.get("mic_unavailable"))

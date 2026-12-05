@@ -1266,11 +1266,15 @@ class HardwareIntegrationStand:
         age_origin = ((age_ingress, age_ingress.speech_confirmations, version)
             if name_mode == 'exhibition_age_selection' and age_ingress is not None
             and state.active_audio_id is None else None)
-        if name_mode == 'exhibition_age_selection':
+        if name_mode == 'exhibition_age_selection' and age_ingress is not None:
             prefix_owner = getattr(age_ingress, '_canonical_private_owner', None)
             prefix_origin = getattr(prefix_owner, 'age_capture_origin', None)
             if self.application._age_retry_capture_current(sid, prefix_origin):
                 age_origin = prefix_origin
+            elif state.active_audio_id in {'PHRASE_075', 'AGE_CLARIFY'}:
+                candidate = (age_ingress, age_ingress.speech_confirmations, version)
+                if self.application._age_retry_capture_current(sid, candidate):
+                    age_origin = candidate
         catalogue_scope = self.application._catalogue_voice_scope(sid)
         menu_tour_scope = (self.application._menu_tour_capture_scope(sid)
             if self.hardware_mode == 'physical' and self._native_duplex_ready() else None)

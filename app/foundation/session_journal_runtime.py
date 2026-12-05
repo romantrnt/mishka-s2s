@@ -162,7 +162,7 @@ class SessionJournalMixin:
         text = getattr(stt, "text", None)
         recognized = type(text) is str and bool(text.strip())
         event = {"kind": "input", "source": "voice", "recognized": recognized,
-                 "label": "ASR: непроверенная гипотеза" if recognized else "Речь не распознана"}
+                 "label": "ASR выдал текст (непроверенная гипотеза)" if recognized else "Речь не распознана"}
         if recognized:
             event["text"] = text
         confidence = getattr(stt, "confidence", None)
@@ -172,6 +172,39 @@ class SessionJournalMixin:
         if failure == "stt_failure":
             self._journal_emit(session_id, {"kind": "error", "code": "stt_failure",
                 "stage": "stt", "reaction": "retry_input"})
+
+    def _journal_voice_rejected(self, session_id, *, reason: str, code: str, stage: str | None = None, mode: str | None = None):
+        if self._dialogue_journal is None:
+            return
+        visit = self._journal_visits.get(session_id)
+        if visit is None:
+            return
+        human_reasons = {
+            "stt_low_confidence": "низкая уверенность ASR",
+            "stale_session_generation": "устаревшая фаза или версия состояния",
+            "handset_changed": "изменилось состояние трубки",
+            "initiative_offer_waiting": "ожидается завершение подсказки",
+            "profile_replacing": "обновляется профиль",
+            "stale_profile_context": "устаревший контекст профиля",
+        }
+        detail = human_reasons.get(code) or code
+        if stage == "phase_after_safety" and code == "stale_session_generation":
+            detail = "устаревшая фаза после проверки безопасности"
+        elif stage == "lifecycle_after_safety" and code == "stale_session_generation":
+            detail = "сессия сменилась после проверки безопасности"
+        elif stage == "lifecycle_before_safety":
+            detail = "сессия устарела до проверки безопасности"
+        current_mode = mode or getattr(self.canonical_runtime.sessions.get(session_id), "mode", "idle")
+        self._journal_emit(session_id, {
+            "kind": "decision",
+            "accepted": False,
+            "action": "SpeechReceived",
+            "reason": reason,
+            "code": code,
+            "from_mode": current_mode,
+            "to_mode": current_mode,
+            "label": f"Команда не принята: {detail}",
+        }, visit=visit)
 
     def _journal_transition(self, event, previous, current, decision, effects, text, *, accepted, ending):
         if self._dialogue_journal is None:
@@ -197,9 +230,26 @@ class SessionJournalMixin:
                 "handset": "up" if kind == "HandsetLifted" else "down"}, visit=visit)
         elif kind == "SpeechReceived" and event.source != "uart_audio" and type(text) is str and text.strip():
             self._journal_emit(sid, {"kind": "input", "source": "text", "text": text}, visit=visit)
-        self._journal_emit(sid, {"kind": "decision", "accepted": bool(accepted),
+        decision_event = {"kind": "decision", "accepted": bool(accepted),
             "action": kind, "reason": decision,
-            "from_mode": getattr(previous, "mode", "idle"), "to_mode": getattr(current, "mode", "idle")}, visit=visit)
+            "from_mode": getattr(previous, "mode", "idle"), "to_mode": getattr(current, "mode", "idle")}
+        if decision == "exhibition_age_selected":
+            decision_event["label"] = "Возраст выбран"
+        elif kind == "SpeechReceived" and decision in {
+            "exhibition_age_unrecognized", "exhibition_age_button_hint",
+            "exhibition_age_clarification_started", "exhibition_age_range_unresolved",
+            "exhibition_menu_repeat_unclear", "input_safety_retry",
+        }:
+            reject_labels = {
+                "exhibition_age_unrecognized": "возраст не распознан",
+                "exhibition_age_button_hint": "возраст не распознан, предложена кнопка",
+                "exhibition_age_clarification_started": "нужно уточнить возраст",
+                "exhibition_age_range_unresolved": "возраст не однозначен",
+                "exhibition_menu_repeat_unclear": "ответ не распознан",
+                "input_safety_retry": "требуется повтор",
+            }
+            decision_event["label"] = f"Команда не принята: {reject_labels[decision]}"
+        self._journal_emit(sid, decision_event, visit=visit)
         self._journal_game_transition(sid, previous, current, event, decision, effects, text, visit)
         if kind == "AudioFailed":
             self._journal_emit(sid, {"kind": "error", "code": "audio_failed", "stage": "playback",
