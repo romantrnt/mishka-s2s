@@ -148,6 +148,7 @@
     if(item.kind==='state') return ['Смена режима',`${label(modes,d.from,'Другой режим')} → ${label(modes,d.to,'Другой режим')}`];
     if(item.kind==='error') return ['Техническая ошибка',label(components,d.component,'Компонент не определён; проверьте диагностику телефона.')];
     if(item.kind==='alert_opened') return [d.kind==='urgent_safety'?'Сигнал безопасности':'Запрошена помощь взрослого','Локальный сигнал. Доставка и помощь не подтверждены.'];
+    if(item.kind==='support_notice') return [d.kind==='child_complaint'?'Тихий сигнал: жалоба ребёнка':'Тихий сигнал: возможный дискомфорт','Ребёнок сообщил о дискомфорте. Экстренная блокировка не включалась.'];
     if(item.kind==='alert_ended') return ['Сигнал больше не активен','Режим или сеанс завершён. Подтверждения помощи взрослого нет.'];
     if(item.kind==='reset') return ['Сброс сеанса','История технических событий сохранена до перезапуска процесса.'];
     if(item.kind==='started') return ['Технический буфер запущен','Здесь сохраняются только технические события.'];
@@ -165,7 +166,7 @@
     const filter=$('operator-filter').value;
     const timeline=items.filter(i=>{
       if(['error','health','started','reset'].includes(i.kind)) return false;
-      if(filter==='alerts') return i.kind==='alert_opened'||i.kind==='alert_ended';
+      if(filter==='alerts') return i.kind==='alert_opened'||i.kind==='alert_ended'||i.kind==='support_notice';
       if(filter==='controls') return i.kind==='event'&&['HandsetLifted','HandsetPlaced','ButtonPressed','ButtonReleased','ButtonHeld','ButtonLongHeld','SessionStarted','SessionCancel'].includes(i.data?.event);
       if(filter==='audio') return i.kind==='event'&&['AudioStarted','AudioCompleted','AudioFailed','SpeechReceived','VoiceIntentReady'].includes(i.data?.event);
       return true;
@@ -184,9 +185,11 @@
     items=items.slice(-240);cursor=data.cursor;stream=data.stream;
     $('operator-gap').hidden=!data.gap;
     const alert=data.alert,active=alert&&['help_requested','urgent_safety'].includes(alert.kind);
+    const nc=data.non_critical_alert,ncActive=!active&&nc&&['child_complaint','ambiguous_distress'].includes(nc.kind);
     $('operator-alert').dataset.active=String(Boolean(active));$('operator-alert').dataset.stale='false';
-    $('operator-alert-title').textContent=active?(alert.kind==='urgent_safety'?'Сигнал безопасности: нужен взрослый рядом':'Нужна помощь взрослого рядом'):'Активных сигналов помощи нет';
-    $('operator-alert-text').textContent=active?'Проверьте, что происходит у телефона. Сигнал показан локально; автоматической отправки взрослому нет.':'Здесь появится запрос помощи или сигнал безопасности.';
+    $('operator-alert').dataset.level=active?'urgent':(ncActive?'non_critical':'');
+    $('operator-alert-title').textContent=active?(alert.kind==='urgent_safety'?'Сигнал безопасности: нужен взрослый рядом':'Нужна помощь взрослого рядом'):(ncActive?(nc.kind==='child_complaint'?'Тихий сигнал: жалоба ребёнка':'Тихий сигнал: возможный дискомфорт'):'Активных сигналов помощи нет');
+    $('operator-alert-text').textContent=active?'Проверьте, что происходит у телефона. Сигнал показан локально; автоматической отправки взрослому нет.':(ncActive?'Ребёнок сообщил о дискомфорте. Телефон продолжает работу без экстренной блокировки; проверьте состояние ребёнка рядом.':'Здесь появится запрос помощи или сигнал безопасности.');
     const h=data.health||{},fields=[['Контур',label(statuses,h.runtime)],['Трубка',label(statuses,h.handset)],['Звук',label(statuses,h.audio)],['Кнопки',label(statuses,h.hid)],['Подсветка',label(statuses,h.lighting)],['Каналы света',Number.isInteger(h.lit_channels)&&h.lit_channels>=0&&h.lit_channels<=18?`${h.lit_channels} из 18`:'Неизвестно']];
     $('operator-health').replaceChildren(...fields.map(([a,b])=>{const div=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=a;dd.textContent=b;div.append(dt,dd);return div;}));
     $('operator-mode').textContent=`Режим: ${label(modes,data.mode,'другой режим')}`;

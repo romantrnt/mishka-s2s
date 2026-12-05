@@ -869,6 +869,15 @@ class ExperimentalTTSProvider:
                     inference_ms=inference_ms, block_ready_ms=(time.perf_counter() - started) * 1000,
                     audio_seconds=len(samples) / self._config["sample_rate"],
                     native_first_chunk_ms=None, audible_ttfa_ms=None)
+                fade_n = min(len(samples), max(1, int(self._config["sample_rate"] * 0.005)))
+                if fade_n > 1 and len(samples) >= fade_n * 2:
+                    buf = list(samples)
+                    n = len(buf)
+                    for i in range(fade_n):
+                        scale = i / fade_n
+                        buf[i] *= scale
+                        buf[n - 1 - i] *= scale
+                    samples = tuple(buf)
                 return AudioChunk(samples, self._config["sample_rate"], token)
             except BaseException as exc:
                 if isinstance(exc, asyncio.CancelledError):

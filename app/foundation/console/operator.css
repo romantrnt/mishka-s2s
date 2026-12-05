@@ -12,6 +12,7 @@
 .operator-alert h2 {font-size:18px;margin:0 0 6px;}
 .operator-alert p {margin:6px 0;max-width:80ch;}
 .operator-alert[data-active="true"] {border-color:var(--bad);background:#fff4f1;}
+.operator-alert[data-level="non_critical"] {border-color:var(--warn);background:#fff8e8;}
 .operator-alert[data-stale="true"] {border-color:var(--warn);}
 .operator-boundary,.operator-note,.operator-footer {font-size:12px;color:var(--muted);}
 .operator-error {margin:0;border-left:4px solid var(--warn);padding:12px 16px;background:#fff8e8;}

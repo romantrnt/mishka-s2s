@@ -53,6 +53,8 @@ def _general_activity_intent(value: str) -> str | None:
         return None
     if re.search(r'\b(?:нов\w*|сво[юя]|авторск\w*|придума\w*|сочин\w*)\b.*\b(?:сказк\w*|истори\w*)\b', value):
         return 'open_personal_story_theme'
+    if re.search(r'\b(?:сказк\w*|истори\w*)\s+(?:про|о|об)\s+\S+', value):
+        return 'open_personal_story_theme'
     if re.search(r'\b(?:сказк\w*|истори\w*)\b', value):
         return 'open_fixed_story_menu'
     if re.search(r'\b(?:игр\w*|поигра\w*|сыгра\w*)\b', value):

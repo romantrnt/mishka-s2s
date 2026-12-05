@@ -3,7 +3,7 @@ const assert=require('assert'), fs=require('fs'), vm=require('vm');
 const source=fs.readFileSync(process.argv[2],'utf8');
 const start=source.indexOf('function interactionGuide('), end=source.indexOf('function enqueuePCM(',start);
 assert(start>=0&&end>start);
-const fields={}, context=vm.createContext({mic:null,micStarting:false,audioRetry:null,microphoneAccepting:()=>false,$:id=>(fields[id] ||= {}), document:{querySelector:()=>({hidden:false})}, buttonLegendSummary:()=>''});
+const fields={}, context=vm.createContext({mic:null,micStarting:false,audioRetry:null,microphoneAccepting:()=>false,$:id=>(fields[id] ||= {dataset:{}}), document:{querySelector:()=>({hidden:false})}, buttonLegendSummary:()=>''});
 vm.runInContext(source.slice(source.indexOf('function interactionActive('),source.indexOf('function sessionActionIsCurrent(')),context);
 vm.runInContext(source.slice(start,end),context);
 function guide(mode,substate='',up=true,page=null) {

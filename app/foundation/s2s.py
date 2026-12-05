@@ -3181,6 +3181,7 @@ class AudioSynthesisQueue:
         self.failed_chunks=0
         self.active_audio_bytes=0
         self._ownership: dict[int, _AudioOwnership] = {}
+        self._submitted_texts: list[str] = []
         self.owner = ""
         self.turn_id = ""
         self._output_lifecycle_notified = False
@@ -3242,6 +3243,7 @@ class AudioSynthesisQueue:
         self.queued_bytes=0; self.submitted_chunks=0; self.cancelled_chunks=0
         self.completed_chunks=0; self.failed_chunks=0; self.active_audio_bytes=0
         self._ownership={}
+        self._submitted_texts=[]
         if self._observer_texts is not None:
             self._observer_texts.clear()
         self._first_pcm_notified = False
@@ -3332,6 +3334,10 @@ class AudioSynthesisQueue:
         if self.error is not None: raise self.error
         if self.closed or self.worker is None:
             raise RuntimeError("audio synthesis queue is closed")
+        from .stt_artifacts import contains_subtitle_hallucination
+        if contains_subtitle_hallucination(text) or contains_subtitle_hallucination(" ".join([*self._submitted_texts[-3:], text])):
+            return
+        self._submitted_texts.append(text)
         item_bytes=max(1,len(text.encode("utf-8"))*4)
         if (self.submitted_chunks >= self.config.max_tts_chunks_per_generation or
                 self.queued_bytes + item_bytes > self.config.max_tts_queue_bytes):
@@ -4699,9 +4705,11 @@ class BoundedConversationEngine:
                     raw_tts_provider = self.tts
                     while isinstance(raw_tts_provider, CachedTTSProvider):
                         raw_tts_provider = raw_tts_provider.delegate
+                    from .stt_artifacts import contains_subtitle_hallucination as _has_sub_art
                     can_parallel_pre = (
                         queue.voice_mode in {"off", "disabled"}
                         and bool(values[0])
+                        and not _has_sub_art(values[0])
                         and (
                             not getattr(raw_tts_provider, "_shares_local_gpu", False)
                             or os.environ.get("MISHKA_PARALLEL_GPU_PRE_STREAM") == "1"
