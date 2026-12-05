@@ -37,6 +37,20 @@ _PROTEIN_FOOD_STEMS = _PROTEIN_SOURCE_STEMS + (
 _PRESENCE_PARTICLES = frozenset({"и", "не", "только", "тоже", "также", "даже", "ещё", "еще", "уже"})
 _SKY_WORD_STRESS = {"небо": "н+ебо", "неба": "н+еба", "небу": "н+ебу",
                     "небом": "н+ебом", "небе": "н+ебе"}
+_EXPLICIT_WORD_STRESS = {
+    "ого": "ог+о",
+    "конешно": "кон+ешно",
+    "здоровяк": "здоров+як",
+    "здоровяка": "здоровяк+а",
+    "здоровяку": "здоровяк+у",
+    "здоровяком": "здоровяк+ом",
+    "здоровяке": "здоровяк+е",
+    "здоровяки": "здоровяк+и",
+    "здоровяков": "здоровяк+ов",
+    "здоровякам": "здоровяк+ам",
+    "здоровяками": "здоровяк+ами",
+    "здоровяках": "здоровяк+ах",
+}
 
 # Project-verified overrides from voice_pipeline must never be degraded by
 # external dictionary entries (e.g. RHVoice phonetic respellings like "тваё́м").
@@ -428,6 +442,7 @@ def load_stress_tables(dict_path: str | Path = _DEFAULT_DICT_PATH) -> dict[str, 
 
     # Written sky е stays stressed е before RUAccent; explicit palate ё stays literal.
     ci_words.update(_SKY_WORD_STRESS)
+    ci_words.update(_EXPLICIT_WORD_STRESS)
 
     # Prefer longest phrase matches first in each head bucket.
     for head in phrases_by_head:

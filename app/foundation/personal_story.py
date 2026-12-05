@@ -117,7 +117,7 @@ _BLOCKED_HINT_RE = re.compile(
     r'лекарств\w*|таблет\w*|укол\w*|диагноз\w*|больниц\w*|клиник\w*|поликлин\w*|'
     r'болит|больно|больн\w*|страшн\w*|страх\w*|обид\w*|секрет\w*|оружи\w*|'
     r'убий\w*|кров\w*|смерт\w*|умр[её]\w*|погод\w*|температур\w*|градус\w*|'
-    r'годзилл\w*|айболит\w*|незнайк\w*|лукомор\w*)\b',
+    r'айболит\w*|незнайк\w*|лукомор\w*)\b',
     re.I,
 )
 _QUOTES_OR_MARKUP_RE = re.compile(r'["\'«»“”‘’`<>]|https?://|\d')
@@ -150,40 +150,52 @@ def parse_story_topic_request(
 ) -> tuple[str, str] | None:
     """Extract (bucket_theme, clean_topic) from safe story topic or switch requests."""
     raw = ' '.join(str(text or '').split()).strip()
-    if not raw or len(raw) > 140 or _QUOTES_OR_MARKUP_RE.search(raw):
+    if not raw or len(raw) > 160 or _QUOTES_OR_MARKUP_RE.search(raw):
         return None
     low = raw.casefold().replace('ё', 'е')
     if re.search(r'\b(?:не\s+надо|не\s+хочу|не\s+нужн\w*|хватит|стоп|отмена)\b', low):
         return None
-    if _BLOCKED_HINT_RE.search(low):
+    if re.search(r'\b(?:сказал[аи]?|говорит|говорил[аи]?|попросил[аи]?|написал[аи]?)\b', low):
         return None
-    # Preserve 'ё' in extracted Russian topic so TTS/stress sees natural spelling.
-    cleaned_yo = re.sub(r'^(?:мишка|здоровяк|пожалуйста)[,!\s]+', '', raw.casefold()).strip(' .!?…')
-    cleaned_yo = re.sub(r'\bсказочк([ауи])\b', r'сказк\1', cleaned_yo)
-    cleaned = cleaned_yo.replace('ё', 'е')
+    # Preserve original case for free-form characters while stripping address prefixes.
+    cleaned_case = re.sub(r'^(?:мишка|здоровяк|пожалуйста)[,!\s]+', '', raw, flags=re.I).strip(' .!?…')
+    cleaned_yo = re.sub(r'\bсказочк([ауи])\b', r'сказк\1', cleaned_case, flags=re.I)
+    cleaned = cleaned_yo.casefold().replace('ё', 'е')
     if require_switch:
         match = re.fullmatch(
             r'(?:давай\s+)?(?:лучше|а\s+теперь|теперь|поменяй(?:\s+тему)?|другую(?:\s+сказку)?|'
-            r'(?:придумай|сочини|расскажи)(?:\s+мне)?(?:\s+(?:другую|новую))?\s+(?:сказку|историю))'
-            r'(?:\s+(?:про|о|с))?\s+(.+)',
-            cleaned_yo,
+            r'(?:придумай|сочини|расскажи|сделай)(?:\s+мне)?(?:\s+(?:другую|новую))?\s+(?:сказку|историю))'
+            r'(?:\s+(?:про|о|об|с))?\s+(.+)',
+            cleaned_yo, re.I,
         )
         topic = sanitize_story_hint(match.group(1)) if match else None
     elif require_invent:
-        wish = re.fullmatch(r'(?:я\s+)?хочу,?\s+чтобы\s+про\s+(.+?)\s+была\s+(?:история|сказка)(?:\s+(?:с|про)\s+(.+))?', cleaned_yo)
+        wish = re.fullmatch(
+            r'(?:я\s+)?хочу,?\s+чтобы\s+(?:про|о)\s+(.+?)\s+была\s+(?:история|сказка)(?:\s+(?:с|про|о)\s+(.+))?',
+            cleaned_yo, re.I,
+        )
         match = re.fullmatch(
-            r'(?:(?:давай\s+)?(?:придумай|сочини|расскажи)(?:\s+мне)?(?:\s+новую)?|(?:я\s+)?хочу(?:\s+новую)?)\s+(?:сказку|историю)\s+(?:про|о|с)\s+(.+)', cleaned_yo)
-        topic = sanitize_story_hint(' и '.join(part for part in wish.groups() if part)) if wish else (
-            sanitize_story_hint(match.group(1)) if match else None)
+            r'(?:(?:(?:я\s+)?хочу|(?:давай|можно|пожалуйста|придумай|сочини|расскажи|сделай)(?:\s+мне)?)(?:\s+(?:новую|другую))?\s+)?'
+            r'(?:сказку|историю)\s+(?:про|о|об|с)\s+(.+)|'
+            r'(?:(?:я\s+)?хочу|придумай|сочини)(?:\s+мне)?\s+про\s+(.+)',
+            cleaned_yo, re.I,
+        )
+        if wish:
+            topic = sanitize_story_hint(' и '.join(part for part in wish.groups() if part))
+        elif match:
+            candidate = match.group(1) or match.group(2)
+            topic = sanitize_story_hint(candidate) if candidate else None
+        else:
+            topic = None
     else:
         known = story_theme(cleaned)
         if known is not None:
             return known, THEMES[known]
         match = re.fullmatch(
             r'(?:(?:давай|хочу|можно|пожалуйста)\s+)*(?:лучше\s+)?'
-            r'(?:(?:придумай|сочини|расскажи)(?:\s+мне)?(?:\s+(?:новую|другую))?\s+)?'
-            r'(?:(?:сказку|историю)\s+)?(?:про|о|с)\s+(.+)',
-            cleaned_yo,
+            r'(?:(?:придумай|сочини|расскажи|сделай)(?:\s+мне)?(?:\s+(?:новую|другую))?\s+)?'
+            r'(?:(?:сказку|историю)\s+)?(?:про|о|об|с)\s+(.+)',
+            cleaned_yo, re.I,
         )
         if match and (allow_bare or 'сказк' in cleaned or 'истор' in cleaned or 'придумай' in cleaned or 'сочини' in cleaned or 'лучше' in cleaned):
             topic = sanitize_story_hint(match.group(1))
@@ -231,7 +243,7 @@ def story_messages(theme,band,constraints,*,custom_topic=None,session_context=()
     prompt_profile = brief.get('profile_hints', {})
     listener_story = bool(clean_topic and re.match(r'^меня(?: и |$)', clean_topic))
     extra_ctx = (
-        ' Every required_subjects item must contribute to the attempt and resolution, not only the setting. topic_request leads the plot; session_context motifs are optional compatible details, never a replacement. Do not quote chat. '
+        ' topic_request and every required_subjects item (including any requested fictional creature or character) MUST actively participate across setting, problem, attempt and resolution — never reduce them to a mention, toy, drawing or dream. profile_hints.interests and session_context are optional compatible secondary details only and never replace or contradict topic_request. Do not quote chat. '
         + (
             ('The listener explicitly requested a story about themselves. Make the listener the active hero of a clearly fictional adventure. Narrate in second person, present tense, using «ты» without the listener name anywhere, including the title. Do not invent a home, family, appearance, health, location or past experiences. Use only the given age_band and any age_years or grammatical_gender. Other requested subjects must remain central. '
              if listener_story else

@@ -117,7 +117,7 @@ PERSONA_FORBIDDEN = re.compile(
 ALLOWED_STORY_THEMES = {"dinosaurs", "космос", "space", "лес", "forest", "дружелюбные машины", "friendly_machines", "море", "sea", "волшебная мастерская", "workshop", "original_gentle_lizard"}
 
 STORY_FORBIDDEN = re.compile(
-    r"\b(годзилл\w*|айболит\w*|незнайк\w*|лукомор\w*|мягк(?:ие|их)\s+лапк\w*|"
+    r"\b(айболит\w*|незнайк\w*|лукомор\w*|мягк(?:ие|их)\s+лапк\w*|"
     r"кровь|оружи\w*|похищ\w*|убий\w*|секрет\w* от взрослых|"
     r"лекарств\w*|диагноз\w*|врач\w*|расписан\w*|кабинет\w*|умр[её]т)\b", re.IGNORECASE,
 )
@@ -270,6 +270,7 @@ class CanonicalState:
     pending_mode: str | None = None
     pending_story_theme: str | None = None
     support_question_kind: str | None = None
+    support_conversation_choice: str | None = None
     timeout_at: float | None = None
     history_tail: list[str] = field(default_factory=list)
     profile_ref: str | None = None
@@ -1767,6 +1768,7 @@ class CanonicalRuntime(SceneMenuMixin):
         state.pending_game_offer = state.game_offer_id = None
         state.game_offer_ready = False
         state.support_question_kind = None
+        state.support_conversation_choice = choice
         state.state_version += 1
         state.expected_inputs = ['speech', 'button_7', 'handset_down']
         state.dialogue_memory.touch(self.now())
@@ -1929,8 +1931,8 @@ class CanonicalRuntime(SceneMenuMixin):
             state.dialogue_information_kind = kind
         return {'type':'typed_info_request', 'kind':kind}
 
-    def _request_story_topic(self, state):
-        from .scene_menus import STORY_TOPIC_PROMPT
+    def _request_story_topic(self, state, *, clarifying: bool = False):
+        from .scene_menus import STORY_TOPIC_PROMPT, STORY_TOPIC_CLARIFY_PROMPT
         state.state_version += 1
         state.substate = 'individual_story_topic'
         if not state.audio_open:
@@ -1942,8 +1944,9 @@ class CanonicalRuntime(SceneMenuMixin):
             return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_open'},
                 self._dialogue_prompt('DIALOGUE_FINISH', 'Сейчас свою сказку придумать не получается. Выбери готовую историю.')],
                 'personal_story_individual_unavailable', clear_audio=True)
+        prompt_text = (STORY_TOPIC_CLARIFY_PROMPT if clarifying else STORY_TOPIC_PROMPT)
         return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_open'},
-            self._dialogue_prompt('PERSONAL_STORY_TOPIC', STORY_TOPIC_PROMPT)],
+            self._dialogue_prompt('PERSONAL_STORY_TOPIC', prompt_text)],
             'personal_story_topic_requested', clear_audio=True)
 
     def _request_personal_story(self, state, theme, *, button=None, reason="personal_story_requested", custom_topic=None):
@@ -3873,7 +3876,7 @@ class CanonicalRuntime(SceneMenuMixin):
                     "game_praise_failed" if failed else "game_praise_finished",
                     clear_audio=True,
                 )
-            if response_id in {"DIALOGUE_INTRO", "DIALOGUE_OFFER", "DIALOGUE_RETURN", "DIALOGUE_FINISH", "CLINIC_INTRO"}:
+            if response_id in {"DIALOGUE_INTRO", "DIALOGUE_OFFER", "DIALOGUE_RETURN", "DIALOGUE_FINISH", "CLINIC_INTRO", "PROCEDURE_PAIN_QUESTION", "PROCEDURE_PAIN_CLARIFY"}:
                 if (not state.active_audio_id or not event.payload.get("playback_lease")
                         or event.payload["playback_lease"] != state.playback_lease):
                     return self._decision(state, [], "dialogue_prompt_stale_audio")
@@ -3890,6 +3893,12 @@ class CanonicalRuntime(SceneMenuMixin):
                 return self._decision(state, [{"type": "capture_open"}] if (state.mode == "bear_dialogue"
                     or (response_id == "DIALOGUE_INTRO" and is_information_dialogue(state.mode, state.safety_severity))) else [],
                                       "dialogue_prompt_finished", clear_audio=True)
+            if response_id in {'DAY_CLARIFY', 'MENU_CLARIFY'}:
+                if state.active_audio_id != response_id or event.payload.get('playback_lease') != state.playback_lease:
+                    return self._decision(state, [], 'stale_audio_completed')
+                state.audio_status = 'failed' if event.event_type == 'AudioFailed' else 'finished'
+                state.state_version += 1
+                return self._decision(state, [{'type': 'capture_open'}], 'clarify_audio_ready', clear_audio=True)
             if response_id == 'PERSONAL_STORY_TOPIC':
                 if (state.mode != 'personal_story_theme' or state.substate != 'individual_story_topic'
                         or state.active_audio_id != response_id or not state.playback_lease
@@ -3930,8 +3939,12 @@ class CanonicalRuntime(SceneMenuMixin):
                     from .scene_menus import SCENE_AUDIO, section_prompt
                     if state.mode not in state.scene_menu_seen and getattr(self, "menu_voice_capable", False):
                         state.scene_menu_phase = "narrating"
+                        can_voice_interrupt = (
+                            state.mode in {"game_menu", "fixed_story_menu", "support_menu", "schedule_weather"}
+                            or (state.mode == "personal_story_theme" and getattr(self, "personal_story_capable", False))
+                        )
                         effects.extend([
-                            {"type": "capture_open" if state.mode in {"game_menu", "fixed_story_menu"} else "capture_close"},
+                            {"type": "capture_open" if can_voice_interrupt else "capture_close"},
                             {"type": "narrate_scene_menu", "content_id": SCENE_AUDIO[state.mode], "scene": state.mode},
                         ])
                     else:
@@ -5027,6 +5040,28 @@ class CanonicalRuntime(SceneMenuMixin):
                 return self._repeat_wellbeing_question(state)
             if intent == "help_request" or (state.mode == "wellbeing_check" and intent == "yes"):
                 return self._enter_local_safety(state, severity="concern", reason="help_requested")
+            procedure_pain_kind = event.payload.get("procedure_pain_kind")
+            if (severity != "urgent" and procedure_pain_kind in {"question", "ambiguous"}
+                    and state.interaction_open):
+                from .clinic_content import PROCEDURE_PAIN_QUESTION, PROCEDURE_PAIN_CLARIFY
+                content_id = (
+                    "PROCEDURE_PAIN_QUESTION" if procedure_pain_kind == "question"
+                    else "PROCEDURE_PAIN_CLARIFY"
+                )
+                prompt_text = (
+                    PROCEDURE_PAIN_QUESTION if procedure_pain_kind == "question"
+                    else PROCEDURE_PAIN_CLARIFY
+                )
+                state.mode = "bear_dialogue"
+                state.safety_severity = "none"
+                state.expected_inputs = ["speech", "button_5", "button_7", "handset_down"]
+                state.state_version += 1
+                return self._decision(state, [
+                    {"type": "audio_stop"},
+                    {"type": "capture_close"},
+                    {"type": "lighting_preset", "preset": "BEAR_DIALOGUE"},
+                    self._dialogue_prompt(content_id, prompt_text),
+                ], f"procedure_pain_{procedure_pain_kind}", clear_audio=True)
             if severity == "concern":
                 if state.mode == 'support_intake' and state.safety_severity == 'concern':
                     return self._session_action_noop(state, 'concern_listening')
@@ -5436,7 +5471,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 selected = next((item for item in state.personal_story_selection if item['id'] == intent), None)
                 if selected is None:
                     if state.substate == 'individual_story_topic':
-                        return self._request_story_topic(state)
+                        return self._request_story_topic(state, clarifying=True)
                     return self._decision(state, [{"type": "speak", "phrase_id": "PHRASE_075"}], "story_choice_unrecognized")
                 return self._request_personal_story(state, intent)
             if is_information_dialogue(state.mode, state.safety_severity):
@@ -5469,7 +5504,11 @@ class CanonicalRuntime(SceneMenuMixin):
                 from .canonical_services import day_information_intent
                 information = day_information_intent(transient_text or "")
                 if information is None:
-                    return self._decision(state, [], "info_request_ignored")
+                    state.state_version += 1
+                    from .scene_menus import DAY_CLARIFY_TEXT
+                    return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_open'},
+                        self._dialogue_prompt('DAY_CLARIFY', DAY_CLARIFY_TEXT)],
+                        "info_request_ignored", clear_audio=True)
                 if information in {"what_next", "where_now", 'card_doctors'} and state.profile_status != "identified":
                     return self._decision(state, [{"type": "privacy_blocked"}, {"type": "speak", "phrase_id": "PHRASE_101"}], "schedule_requires_profile")
                 offered = {item[0] for item in getattr(self, 'day_menu_items', lambda sid: ())(state.session_id)}
@@ -5483,6 +5522,44 @@ class CanonicalRuntime(SceneMenuMixin):
                 return self._resume_paused_story(state)
             if state.mode == "story_paused" and intent in {"stop", "stop_story", "exit_story"}:
                 return self._activity_back(state, 'story_returned_to_menu')
+            if (transient_text and personal_welcome_answer_verified
+                    and severity == "none" and state.safety_severity == "none"
+                    and state.interaction_open):
+                if state.mode == "support_menu":
+                    state.state_version += 1
+                    from .scene_menus import MENU_CLARIFY_SUPPORT_TEXT
+                    return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_open'},
+                        self._dialogue_prompt('MENU_CLARIFY', MENU_CLARIFY_SUPPORT_TEXT)],
+                        'support_menu_clarification', clear_audio=True)
+                if state.mode in {"root_menu", "menu_ready"}:
+                    low_txt = " ".join(str(transient_text).casefold().split())
+                    quoted_or_refusal = bool(
+                        re.search(r'["\'«»“”‘’`]', transient_text)
+                        or re.search(r'\b(?:сказал[аи]?|говорит|говорил[аи]?|не\s+открывай|не\s+хочу|не\s+надо|не\s+буду|хватит|не\s+повторяй)\b', low_txt)
+                    )
+                    if quoted_or_refusal:
+                        state.state_version += 1
+                        from .scene_menus import MENU_CLARIFY_ROOT_TEXT
+                        return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_open'},
+                            self._dialogue_prompt('MENU_CLARIFY', MENU_CLARIFY_ROOT_TEXT)],
+                            'voice_menu_clarification', clear_audio=True)
+                    from .canonical_services import conversational_information_intent
+                    state.mode = "bear_dialogue"
+                    state.substate = None
+                    state.activity_return_mode = None
+                    state.dialogue_memory.touch(now)
+                    state.state_version += 1
+                    information = conversational_information_intent(transient_text)
+                    if information:
+                        return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_close'},
+                            {'type': 'lighting_preset', 'preset': 'BEAR_DIALOGUE'},
+                            self._information_effect(state, information)],
+                            'typed_info_requested', clear_audio=True)
+                    state.dialogue_memory.bounded_turns.append({"intent": intent})
+                    return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_close'},
+                        {'type': 'lighting_preset', 'preset': 'BEAR_DIALOGUE'},
+                        {"type": "bounded_dialogue_turn", "intent": intent}],
+                        'dialogue_turn', clear_audio=True)
         if event.event_type == "HardwareReconnected":
             state.state_version += 1
             return self._decision(state, [{"type": "hardware_reconnected", "reconcile_required": True}], "hardware_reconnected")

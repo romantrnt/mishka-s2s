@@ -139,9 +139,75 @@ def prepare_vox_text(text: str) -> str:
     return value
 
 
+
+_SHTORM_LETTER_NAMES = {
+    "б": "бэ", "в": "вэ", "г": "гэ", "д": "дэ", "ж": "жэ", "з": "зэ",
+    "й": "и кр+аткое", "к": "ка", "л": "эль", "м": "эм", "н": "эн",
+    "п": "пэ", "р": "эр", "с": "эс", "т": "тэ", "ф": "эф", "х": "ха",
+    "ц": "цэ", "ч": "че", "ш": "ша", "щ": "ща",
+    "ъ": "твёрдый знак", "ь": "мягкий знак",
+}
+_SHTORM_LETTER_RE = re.compile(
+    r'((?:б\+?укв[аеуы]|(?:ход|теб\+?е)\s+на)\s+["«\']?|^На\s+["«\']?)([БВГДЖЗЙКЛМНПРСТФХЦЧШЩЪЬбвгджзйклмнпрстфхцчшщъь])(?=(?:["»\']?(?:$|\s|[.,!?…:;—–-])))',
+    re.IGNORECASE,
+)
+_SHTORM_OGO_RE = re.compile(
+    r"(?<![\w+\u0301-])([Оо])-?г\+?о(?![\w+\u0301-])"
+)
+_SHTORM_ZDOROVYAK_RE = re.compile(
+    r"(?<![\w+\u0301-])([Зз])дор\+?о-?в\+?я\+?к(?:\+?(а|у|ом|е|и|ов|ам|ами|ах))?(?![\w+\u0301-])",
+    re.IGNORECASE,
+)
+_SHTORM_KONECHNO_RE = re.compile(
+    r"(?<![\w+\u0301-])([Кк])он\+?ечн\+?о(?![\w+\u0301-])",
+)
+_KONECHNO_INTRO_BEFORE_RE = re.compile(
+    r"(?:^|[.!?,;:…—–(\[«\"'])\s*(?:ну|да|а|ой|ох)$",
+    re.IGNORECASE,
+)
+_KONECHNO_NEG_BEFORE_RE = re.compile(r"(?:^|\s)не$", re.IGNORECASE)
+_KONECHNO_PARTICLE_AFTER_RE = re.compile(r"^(?:же|да|нет)(?![а-яё])", re.IGNORECASE)
+_KONECHNO_LI_AFTER_RE = re.compile(r"^ли(?![а-яё])", re.IGNORECASE)
+
+
+def _is_parenthetical_konechno(value: str, start: int, end: int) -> bool:
+    """Return True when 'конечно' means 'разумеется' ([шн]), False for predicate adjective ([чн])."""
+    before_clean = value[:start].rstrip().replace("+", "")
+    after_clean = value[end:].lstrip().replace("+", "")
+    if _KONECHNO_NEG_BEFORE_RE.search(before_clean) or _KONECHNO_LI_AFTER_RE.match(after_clean):
+        return False
+    if not before_clean or before_clean[-1] in ".!?,;:…—–([«'\"":
+        return True
+    if _KONECHNO_INTRO_BEFORE_RE.search(before_clean):
+        return True
+    if _KONECHNO_PARTICLE_AFTER_RE.match(after_clean):
+        return True
+    return False
+
+
+def _apply_shtorm_pronunciation(value: str) -> str:
+    """Fix live Shtorm-VoxCPM2-RU G2P stress/reduction without altering upstream rules."""
+    value = _SHTORM_OGO_RE.sub("О-г+о", value)
+    def _zd_sub(m: re.Match[str]) -> str:
+        prefix = "Здоро-" if m.group(1).isupper() else "здоро-"
+        suffix = (m.group(2) or "").lower()
+        return f"{prefix}в+як" if not suffix else f"{prefix}вяк+{suffix}"
+    value = _SHTORM_ZDOROVYAK_RE.sub(_zd_sub, value)
+    def _kon_sub(m: re.Match[str]) -> str:
+        if not _is_parenthetical_konechno(value, m.start(), m.end()):
+            return m.group(0)
+        return ("Кон+ешно" if m.group(1).isupper() else "кон+ешно")
+    value = _SHTORM_KONECHNO_RE.sub(_kon_sub, value)
+    value = _SHTORM_LETTER_RE.sub(
+        lambda m: f"{m.group(1)}{_SHTORM_LETTER_NAMES.get(m.group(2).lower(), m.group(2))}",
+        value,
+    )
+    return value
+
+
 def prepare_shtorm_text(text: str, *, ensure_terminal_period: bool = True) -> str:
     """Prepare Russian text for Shtorm-VoxCPM2-RU: expanded words + '+' before vowel, no SSML."""
-    value = apply_stress(_prepare_clean_text(text), style="silero")
+    value = _apply_shtorm_pronunciation(apply_stress(_prepare_clean_text(text), style="silero"))
     value = re.sub(r"\s+", " ", value).strip()
     if ensure_terminal_period:
         if value.endswith(","):

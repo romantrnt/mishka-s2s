@@ -141,6 +141,8 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
             'open_wellbeing_check': 'wellbeing_check',
             'open_schedule_weather': 'schedule_weather',
         }
+        if current in {'root_menu', 'menu_ready'} and target == 'bear_dialogue' and safety_level == 'none':
+            return True
         if current in {'root_menu', 'menu_ready', 'game_menu', 'fixed_story_menu',
                        'personal_story_theme', 'schedule_weather', 'support_menu',
                        'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons', 'exhibition_menu_wave'}:

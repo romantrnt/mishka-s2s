@@ -4,17 +4,19 @@ import asyncio
 from dataclasses import replace
 from .domain import PlaybackHandle
 from .private_welcome import valid_pcm
-from .scene_menus import MENU_PCM_MODES, SECTION_PCM_MODES, CATALOGUE_CLARIFY, CATALOGUE_CLARIFY_TEXT, STORY_TOPIC_PROMPT
+from .scene_menus import (MENU_PCM_MODES, SECTION_PCM_MODES, CATALOGUE_CLARIFY, CATALOGUE_CLARIFY_TEXT,
+    STORY_TOPIC_PROMPT, STORY_TOPIC_CLARIFY_PROMPT, DAY_CLARIFY_TEXT, MENU_CLARIFY_ROOT_TEXT, MENU_CLARIFY_SUPPORT_TEXT)
 from .clinic_content import (ASK_INTRO, CONCERN_GUIDE, DEFAULT_DIALOGUE_INTRO,
+                             PROCEDURE_PAIN_CLARIFY, PROCEDURE_PAIN_QUESTION,
                              STORY_PAUSE_GUIDE, TELL_INTRO, clinic_intro)
 
 TYPED_AUDIO_IDS = frozenset({'TYPED_MENU','TYPED_SCHEDULE','TYPED_DATE','TYPED_WEATHER','TYPED_WHAT_NEXT','TYPED_WHERE_NOW', 'TYPED_CARD_DOCTORS',
-    'DIALOGUE_INTRO', 'DIALOGUE_OFFER', 'DIALOGUE_RETURN', 'DIALOGUE_FINISH', 'DIALOGUE_RECOVERY', 'CONCERN_GUIDE', 'CLINIC_INTRO', 'PHRASE_062', 'NAME_BUTTON_HINT', 'NAME_CONFIRMATION', 'NAME_ANSWER', 'AGE_ACCEPTED', 'AGE_CLARIFY', 'STT_BUSY', 'ACTIVITY_UNAVAILABLE', 'INITIATIVE_OFFER', 'GAME_PRAISE', CATALOGUE_CLARIFY}) | frozenset(SECTION_PCM_MODES)
+    'DIALOGUE_INTRO', 'DIALOGUE_OFFER', 'DIALOGUE_RETURN', 'DIALOGUE_FINISH', 'DIALOGUE_RECOVERY', 'CONCERN_GUIDE', 'CLINIC_INTRO', 'PROCEDURE_PAIN_QUESTION', 'PROCEDURE_PAIN_CLARIFY', 'PHRASE_062', 'NAME_BUTTON_HINT', 'NAME_CONFIRMATION', 'NAME_ANSWER', 'AGE_ACCEPTED', 'AGE_CLARIFY', 'STT_BUSY', 'ACTIVITY_UNAVAILABLE', 'INITIATIVE_OFFER', 'GAME_PRAISE', CATALOGUE_CLARIFY}) | frozenset(SECTION_PCM_MODES)
 PRIVATE_TYPED_AUDIO_IDS = frozenset({'TYPED_SCHEDULE','TYPED_WHAT_NEXT','TYPED_WHERE_NOW', 'TYPED_CARD_DOCTORS'})
 MENU_AUDIO_IDS = frozenset(MENU_PCM_MODES)
 _PUBLIC_DIALOGUE_INTRO = DEFAULT_DIALOGUE_INTRO
 _PUBLIC_DIALOGUE_INTROS = frozenset({_PUBLIC_DIALOGUE_INTRO, TELL_INTRO, ASK_INTRO})
-TYPED_AUDIO_IDS |= {'PERSONAL_STORY_TOPIC'}
+TYPED_AUDIO_IDS |= {'PERSONAL_STORY_TOPIC', 'DAY_CLARIFY', 'MENU_CLARIFY'}
 OWNED_PCM_IDS = TYPED_AUDIO_IDS | MENU_AUDIO_IDS | {'PERSONAL_WELCOME', 'PERSONAL_STORY', 'GAME_PROMPT', 'GAME_HINT'}
 
 
@@ -408,14 +410,20 @@ class OwnedSpeechMixin:
                     and state.mode == 'personal_story_theme' and state.substate == 'individual_story_topic'
                     and state.active_audio_id == 'PERSONAL_STORY_TOPIC' and state.playback_lease
                     and effect.get('playback_lease') == state.playback_lease)
-            if text != engine.normalizer.normalize(STORY_TOPIC_PROMPT) or not literal_current():
+            allowed_story_prompts = {
+                engine.normalizer.normalize(STORY_TOPIC_PROMPT),
+                engine.normalizer.normalize(STORY_TOPIC_CLARIFY_PROMPT),
+            }
+            if text not in allowed_story_prompts or not literal_current():
                 return None
             current = literal_current
-        elif effect.get('content_id') in {'CLINIC_INTRO', 'PHRASE_062', 'CONCERN_GUIDE'}:
+        elif effect.get('content_id') in {'CLINIC_INTRO', 'PHRASE_062', 'CONCERN_GUIDE', 'PROCEDURE_PAIN_QUESTION', 'PROCEDURE_PAIN_CLARIFY'}:
             content_id = effect['content_id']
             state = self.canonical_runtime.sessions.get(session_id)
             expected = {'CLINIC_INTRO': clinic_intro(state.accessibility_policy.get('content_constraints', ()) if state else ()),
-                        'PHRASE_062': STORY_PAUSE_GUIDE, 'CONCERN_GUIDE': CONCERN_GUIDE}[content_id]
+                        'PHRASE_062': STORY_PAUSE_GUIDE, 'CONCERN_GUIDE': CONCERN_GUIDE,
+                        'PROCEDURE_PAIN_QUESTION': PROCEDURE_PAIN_QUESTION,
+                        'PROCEDURE_PAIN_CLARIFY': PROCEDURE_PAIN_CLARIFY}[content_id]
             owner_current = current
             def literal_current():
                 return bool(owner_current() and self.canonical_runtime.sessions.get(session_id) is state
@@ -426,7 +434,7 @@ class OwnedSpeechMixin:
                     and (content_id != 'CLINIC_INTRO' or text == engine.normalizer.normalize(
                         clinic_intro(state.accessibility_policy.get('content_constraints', ()))))
                     and (state.mode == 'support_intake' if content_id == 'CONCERN_GUIDE' else
-                         state.mode == 'bear_dialogue' if content_id == 'CLINIC_INTRO' else
+                         state.mode == 'bear_dialogue' if content_id in {'CLINIC_INTRO', 'PROCEDURE_PAIN_QUESTION', 'PROCEDURE_PAIN_CLARIFY'} else
                          state.mode == 'story_pause_announcement' or
                          (state.mode == 'game_active' and state.substate == 'game_exit_confirmation')))
             if text != engine.normalizer.normalize(expected) or not literal_current():
@@ -565,6 +573,15 @@ class OwnedSpeechMixin:
                         cache = candidate
                         key = cache.section_key(self, 'PHRASE_062', text)
                         section_current = literal_current
+            elif effect.get('content_id') in {'DAY_CLARIFY', 'MENU_CLARIFY'}:
+                allowed_clarify = {
+                    engine.normalizer.normalize(DAY_CLARIFY_TEXT),
+                    engine.normalizer.normalize(MENU_CLARIFY_ROOT_TEXT),
+                    engine.normalizer.normalize(MENU_CLARIFY_SUPPORT_TEXT),
+                }
+                if text not in allowed_clarify:
+                    return None
+                validation = await engine.response_validator.validate_trusted(text)
             elif effect.get('content_id') == CATALOGUE_CLARIFY:
                 state = self.canonical_runtime.sessions.get(session_id)
                 if (cancelled() or self._catalogue_voice_scope(session_id) is None

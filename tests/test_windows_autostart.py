@@ -56,14 +56,35 @@ def hold_owner(root):
     return lock
 
 
-def test_repeat_launch_uses_real_ready_and_never_starts_another_child(launcher, tmp_path, capsys, monkeypatch):
-    with hold_owner(tmp_path), http_ready(READY) as (port, calls):
-        monkeypatch.setattr(launcher.subprocess, 'Popen', lambda *a, **k: pytest.fail('duplicate launch'))
-        assert launcher.launch(tmp_path, port, 'synthetic-token', timeout=1) == 0
-        assert calls == [('/ready', 'synthetic-token')]
-        assert launcher.owner_running(tmp_path)
+def test_repeat_launch_performs_clean_restart_after_stopping_existing_owner(launcher, tmp_path, capsys, monkeypatch):
+    stopped = []
+    monkeypatch.setitem(launcher.launch.__globals__, 'stop_stand_instances', lambda r, p: stopped.append((r, p)) or True)
+    monkeypatch.setitem(launcher.launch.__globals__, 'port_in_use', lambda p: False)
+    monkeypatch.setitem(launcher.launch.__globals__, 'owner_running', lambda r: True)
+    monkeypatch.setitem(launcher.launch.__globals__, 'ready_status', lambda p, t: (True, 'READY'))
+    calls = []
+    child = SimpleNamespace(poll=lambda: None, wait=lambda: calls.append('wait') or 0)
+    monkeypatch.setattr(launcher.subprocess, 'Popen', lambda command, **kwargs: calls.append((command, kwargs['cwd'])) or child)
+    assert launcher.launch(tmp_path, 18024, 'synthetic-token', timeout=1) == 0
+    assert stopped == [(tmp_path, 18024)]
+    assert calls == [(['./start.sh'], tmp_path), 'wait']
     output = capsys.readouterr().out
     assert 'READY.' in output and 'synthetic-token' not in output
+
+
+def test_stand_cmdline_matching_excludes_mishka_stable_and_bak(launcher):
+    assert launcher._is_stand_root_cmdline(
+        ['/home/server/mishka/.venv/bin/python', '-u', '/home/server/mishka/scripts/run_stand.py'],
+        '/home/server/mishka',
+    )
+    assert not launcher._is_stand_root_cmdline(
+        ['/home/server/mishka-stable/.venv/bin/python', '-u', '/home/server/mishka-stable/scripts/run_stand.py'],
+        '/home/server/mishka',
+    )
+    assert not launcher._is_stand_root_cmdline(
+        ['/home/server/mishka-bak/.venv/bin/python', '-u', '/home/server/mishka-bak/scripts/run_stand.py'],
+        '/home/server/mishka',
+    )
 
 
 @pytest.mark.parametrize('body,status,reason', [
@@ -140,8 +161,9 @@ def test_malformed_or_partial_http_response_fails_without_exposing_response(laun
 
 
 def test_new_launch_waits_for_actual_ready_and_holds_its_child(launcher, tmp_path, monkeypatch, capsys):
-    sequence = iter([False, True])
-    monkeypatch.setitem(launcher.launch.__globals__, 'owner_running', lambda root: next(sequence))
+    monkeypatch.setitem(launcher.launch.__globals__, 'stop_stand_instances', lambda r, p: True)
+    monkeypatch.setitem(launcher.launch.__globals__, 'port_in_use', lambda p: False)
+    monkeypatch.setitem(launcher.launch.__globals__, 'owner_running', lambda root: True)
     monkeypatch.setitem(launcher.launch.__globals__, 'ready_status', lambda *a: (True, 'READY'))
     calls = []
     child = SimpleNamespace(poll=lambda: None, wait=lambda: calls.append('wait') or 7)
@@ -154,13 +176,16 @@ def test_new_launch_waits_for_actual_ready_and_holds_its_child(launcher, tmp_pat
     assert 'keep this window/task open' in capsys.readouterr().out
 
 
-def test_occupied_port_without_owner_never_launches(launcher, tmp_path, monkeypatch, capsys):
+def test_occupied_port_by_foreign_process_reports_holder_and_never_kills(launcher, tmp_path, monkeypatch, capsys):
+    monkeypatch.setitem(launcher.launch.__globals__, 'PORT_WAIT_S', 0.1)
+    monkeypatch.setitem(launcher.launch.__globals__, 'describe_port_holder', lambda p: 'PID=4242 (foreign-app)')
     monkeypatch.setattr(launcher.subprocess, 'Popen', lambda *a, **k: pytest.fail('occupied port'))
     with socket.socket() as listener:
         listener.bind(('127.0.0.1', 0))
         listener.listen()
         assert launcher.launch(tmp_path, listener.getsockname()[1], '', timeout=1) == 2
-    assert 'occupied without the stand owner' in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert 'PID=4242 (foreign-app)' in out and 'not killing it' in out
 
 
 def test_failure_exports_only_current_known_bootstrap_error(launcher, tmp_path, monkeypatch, capsys):
@@ -179,12 +204,13 @@ def test_failure_exports_only_current_known_bootstrap_error(launcher, tmp_path, 
     assert '0000:0000' not in output and 'PRIVATE' not in output
 
 
-def test_timeout_keeps_existing_owner_untouched(launcher, tmp_path, monkeypatch, capsys):
-    with hold_owner(tmp_path):
-        monkeypatch.setattr(launcher.subprocess, 'Popen', lambda *a, **k: pytest.fail('must not restart'))
-        assert launcher.launch(tmp_path, 0, '', timeout=0) == 3
-        assert launcher.owner_running(tmp_path)
-    assert 'left running' in capsys.readouterr().out
+def test_timeout_returns_exit_code_3(launcher, tmp_path, monkeypatch, capsys):
+    monkeypatch.setitem(launcher.launch.__globals__, 'stop_stand_instances', lambda r, p: True)
+    monkeypatch.setitem(launcher.launch.__globals__, 'port_in_use', lambda p: False)
+    child = SimpleNamespace(poll=lambda: None, wait=lambda: 0)
+    monkeypatch.setattr(launcher.subprocess, 'Popen', lambda *a, **k: child)
+    assert launcher.launch(tmp_path, 0, '', timeout=0) == 3
+    assert 'READY timeout' in capsys.readouterr().out
 
 
 def test_wrong_context_fails_before_profile_and_process(launcher, monkeypatch, capsys):

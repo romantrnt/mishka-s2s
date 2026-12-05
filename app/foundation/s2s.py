@@ -1108,7 +1108,12 @@ class FasterWhisperRecognizer:
             )
             raise RuntimeError("faster-whisper transcription failed") from exc
         if cancelled(): raise asyncio.CancelledError
-        return STTResult(text, confidence, (time.perf_counter()-started)*1000, not text or confidence < .45)
+        from .speech_intonation import analyze_speech_intonation
+        intonation = analyze_speech_intonation(audio.samples, audio.sample_rate)
+        return STTResult(
+            text, confidence, (time.perf_counter()-started)*1000, not text or confidence < .45,
+            metadata={"intonation": intonation.label, "intonation_confidence": intonation.confidence},
+        )
 
 
 class InputNormalizer:

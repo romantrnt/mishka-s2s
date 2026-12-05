@@ -66,7 +66,10 @@ async def test_an_explicit_root_story_subject_starts_generation_without_asking_f
     assert len(h.story_provider.calls) == 1
     brief = json.loads(h.story_provider.calls[0][0]['content'].split('Brief: ', 1)[1])
     assert brief['topic_request'] == topic and brief['age_band'] == '6-7'
-    assert brief['profile_hints']['listener_name'] == 'Рома'
+    if topic.startswith('меня'):
+        assert 'listener_name' not in brief.get('profile_hints', {})
+    else:
+        assert brief['profile_hints']['listener_name'] == 'Рома'
     assert not any(handle.response_id == 'PERSONAL_STORY_TOPIC' for handle in h.played)
     assert [handle.response_id for handle in h.played].count(STORY_ID) == 1
 

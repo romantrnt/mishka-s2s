@@ -2505,8 +2505,22 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             mic_probe = getattr(self, "_mic_unavailable_probe", None)
             if callable(mic_probe) and mic_probe():
                 payload["mic_unavailable"] = True
+            from .speech_intonation import classify_procedure_pain_utterance
+            procedure_pain_kind = (
+                classify_procedure_pain_utterance(
+                    text,
+                    intonation=payload.get("speech_intonation"),
+                    context_mode=(current.mode if current is not None else None),
+                    support_choice=getattr(current, "support_conversation_choice", None),
+                    wellbeing_question=wellbeing_question,
+                )
+                if not uncertain_stt and not stale_speech_phase and text.strip()
+                else None
+            )
             payload.update({"intent": intent, "safety_severity": safety.severity,
                             "safety_reason": safety.reason})
+            if procedure_pain_kind is not None:
+                payload["procedure_pain_kind"] = procedure_pain_kind
         if event.event_type in {"PersonalStoryReady", "PersonalStoryProgress"}:
             owner = self._personal_stories.get(event.session_id)
             ready = bool(owner and (owner.audio is not None if event.event_type == 'PersonalStoryReady'
@@ -4956,7 +4970,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             )
             payload = await self._receive_canonical_event(
                 Event("SpeechReceived", session_id, sequence, self.now(), "uart_audio",
-                      {"length": len(audio_result.stt.text), "_stt_untrusted": self._untrusted_stt(audio_result), "_name_confident": (not self._untrusted_stt(audio_result) and audio_result.stt.confidence >= 0.75)},
+                      {"length": len(audio_result.stt.text), "_stt_untrusted": self._untrusted_stt(audio_result), "_name_confident": (not self._untrusted_stt(audio_result) and audio_result.stt.confidence >= 0.75), "speech_intonation": (audio_result.stt.metadata or {}).get("intonation")},
                       f"{correlation_id}:audio:{sequence}"),
                 audio_result.stt.text,
                 _speech_ingress_guard=_ingress_guard,

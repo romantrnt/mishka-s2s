@@ -24,8 +24,12 @@ SECTION_TEXTS = {
 }
 SCENE_SECTION_AUDIO = {mode: audio for audio, modes in SECTION_PCM_MODES.items() for mode in modes}
 CATALOGUE_CLARIFY = 'CATALOGUE_CLARIFY'
-CATALOGUE_CLARIFY_TEXT = 'Не расслышал. Скажи ещё раз своими словами или нажми кнопку.'
+CATALOGUE_CLARIFY_TEXT = 'Не нашёл это в списке. Назови пункт ещё раз или нажми кнопку.'
 STORY_TOPIC_PROMPT = 'Про что хочешь сказку?'
+STORY_TOPIC_CLARIFY_PROMPT = 'Назови героя или о чём придумать сказку.'
+DAY_CLARIFY_TEXT = 'Можно спросить про дату, погоду или что дальше по расписанию.'
+MENU_CLARIFY_ROOT_TEXT = 'Выбери раздел кнопкой или скажи, что хочешь сделать.'
+MENU_CLARIFY_SUPPORT_TEXT = 'Нажми один, два или три, или скажи свой вопрос.'
 
 
 def section_prompt(mode):
@@ -84,8 +88,6 @@ class SceneMenuMixin:
             effects = [{'type':kind} for kind in ('audio_stop','capture_close')
                        if not any(effect.get('type') == kind for effect in effects)] + effects
         if state.mode not in SCENE_AUDIO:
-            if state.scene_menu_refresh_required and state.scene_menu_active in state.scene_menu_seen:
-                state.scene_menu_seen.remove(state.scene_menu_active)
             state.scene_menu_refresh_required = False
             state.scene_menu_active = None
             state.scene_menu_phase = 'idle'
@@ -110,19 +112,21 @@ class SceneMenuMixin:
                    and bool(state.scene_menu_descriptor)
                    and state.scene_menu_descriptor != page.as_dict())
         redraw = redraw or state.scene_menu_descriptor != page.as_dict()
+        already_seen = state.mode in state.scene_menu_seen
         if changed:
-            # Revoke the old spoken mapping, not just its visual projection.
-            # The triggering edge is consumed; a fresh edge may interrupt the
-            # replacement narration but cannot silently select its new slot.
             state.state_version += 1
-            state.scene_menu_refresh_required = reason not in {'panel_handset_lifted', 'voice_open_activity', 'typed_menu_after_handset'}
-            state.scene_menu_phase = 'ready'
-            if (state.mode in state.scene_menu_seen
-                    and reason not in {'panel_handset_lifted', 'voice_open_activity', 'typed_menu_after_handset'}):
-                state.scene_menu_seen.remove(state.mode)
-            effects = [e for e in effects if e.get('type') not in
-                       {'narrate_scene_menu', 'typed_info_request', 'speak', 'capture_open'}]
-            effects = [{'type':'audio_stop'}, {'type':'capture_close'}] + effects
+            if not already_seen:
+                # Revoke the old spoken mapping, not just its visual projection.
+                # The triggering edge is consumed; a fresh edge may interrupt the
+                # replacement narration but cannot silently select its new slot.
+                state.scene_menu_refresh_required = reason not in {'panel_handset_lifted', 'voice_open_activity', 'typed_menu_after_handset'}
+                state.scene_menu_phase = 'ready'
+                effects = [e for e in effects if e.get('type') not in
+                           {'narrate_scene_menu', 'typed_info_request', 'speak', 'capture_open'}]
+                effects = [{'type':'audio_stop'}, {'type':'capture_close'}] + effects
+            else:
+                # Already heard in this session: keep seen memory and update layout without re-narrating.
+                state.scene_menu_refresh_required = False
         if state.mode == 'personal_story_theme' and (redraw or reason in {
                 'scene_menu_repeat_yes', 'scene_menu_audio_failed', 'scene_menu_orientation_failed',
                 'personal_story_topic_requested', 'personal_story_topic_failed'}):
@@ -151,20 +155,36 @@ class SceneMenuMixin:
                 or (state.mode in {'personal_story_theme','schedule_weather'}
                     and state.scene_menu_phase=='ready' and page.items)):
             state.expected_inputs.append('speech')
+        should_prompt = (
+            listing_requested
+            or entering
+            or (changed and not already_seen)
+            or reason in {
+                'voice_open_activity', 'typed_menu_after_handset', 'scene_menu_page',
+                'personal_story_failure_finished', 'panel_audio_enabled', 'panel_handset_lifted',
+            }
+            or (reason == 'scene_menu_refresh' and not already_seen)
+        )
         if (state.audio_open and getattr(self,'menu_voice_capable',False)
                 and not any(e.get('type') in {'speak', 'play_asset', 'play_fixed_story', 'resume_fixed_story',
                     'play_placeholder', 'story_audio_resume', 'speak_dynamic', 'support_question', 'support_response',
                     'play_private_welcome', 'typed_info_request', 'play_personal_story', 'narrate_scene_menu',
                     'game_prompt', 'dialogue_prompt'} for e in effects)
-                and (entering or changed or reason in {'voice_open_activity','typed_menu_after_handset','scene_menu_page','scene_menu_refresh','personal_story_failure_finished','panel_audio_enabled','panel_handset_lifted'})):
+                and should_prompt):
             narrate = (
                 listing_requested
-                or (entering and state.mode not in state.scene_menu_seen)
-                or (changed and reason not in {'panel_handset_lifted', 'voice_open_activity', 'typed_menu_after_handset'})
-                or reason in {'scene_menu_page', 'scene_menu_refresh'}
+                or (entering and not already_seen)
+                or (changed and not already_seen and reason not in {'panel_handset_lifted', 'voice_open_activity', 'typed_menu_after_handset'})
+                or reason == 'scene_menu_page'
+                or (reason == 'scene_menu_refresh' and not already_seen)
             )
             state.scene_menu_phase = 'narrating' if narrate else 'orienting'
-            effects.extend([{'type':'capture_open' if (state.mode in {'game_menu','fixed_story_menu','support_menu'} or story_voice_ready) else 'capture_close'},
+            can_voice_interrupt = (
+                state.mode in {'game_menu', 'fixed_story_menu', 'support_menu'}
+                or (state.mode == 'schedule_weather' and bool(page.items))
+                or story_voice_ready
+            )
+            effects.extend([{'type':'capture_open' if can_voice_interrupt else 'capture_close'},
                 {'type':'narrate_scene_menu', 'content_id':SCENE_AUDIO[state.mode], 'scene':state.mode}
                 if narrate else section_prompt(state.mode)])
         return effects
@@ -228,7 +248,7 @@ class SceneMenuMixin:
                 'scene_menu_orientation_failed' if event.event_type == 'AudioFailed' else 'scene_menu_orientation_finished',
                 clear_audio=True)
         if response_id == CATALOGUE_CLARIFY:
-            if (state.mode not in {'game_menu','fixed_story_menu'}
+            if (state.mode not in SCENE_AUDIO
                     or state.active_audio_id != response_id or not state.playback_lease
                     or event.payload.get('playback_lease') != state.playback_lease):
                 return self._decision(state, [], 'scene_menu_stale_audio')
@@ -363,6 +383,23 @@ class SceneMenuMixin:
             state.scene_menu_phase = 'ready'
             state.state_version += 1
             return None
+        if state.mode == 'schedule_weather' and verified and not state.scene_menu_refresh_required:
+            from .canonical_services import day_information_intent
+            if day_information_intent(text or '') is not None:
+                state.scene_menu_answers[state.mode] = 'skipped'
+                state.scene_menu_phase = 'ready'
+                state.state_version += 1
+                return None
+        if state.mode == 'support_menu' and verified and not state.scene_menu_refresh_required:
+            from .canonical_contract import normalize_exhibition_repeat_answer
+            repeat_ans = normalize_exhibition_repeat_answer(text or '') or (intent if intent in {'yes', 'no'} else None)
+            if state.scene_menu_phase != 'repeat_listen' or repeat_ans is None:
+                if str(text or '').casefold().strip(' .!?') in {'назад', 'отмена', 'вернись назад', 'выйти'}:
+                    return self._activity_back(state, 'scene_menu_back_by_voice')
+                if str(text or '').strip():
+                    state.scene_menu_answers[state.mode] = 'skipped'
+                    state.scene_menu_phase = 'ready'
+                    return self._start_support_conversation(state, 'ask', current_question=str(text))
         if state.scene_menu_phase in {'narrating','repeat_prompt'}:
             return self._decision(state,[],'scene_menu_not_listening')
         if state.scene_menu_refresh_required:
@@ -381,7 +418,17 @@ class SceneMenuMixin:
             return None
         from .canonical_contract import normalize_exhibition_repeat_answer
         answer=normalize_exhibition_repeat_answer(text or '') or (intent if intent in {'yes','no'} else None)
-        if answer is None:return self._decision(state,[],'scene_menu_answer_unknown')
+        if answer is None:
+            state.scene_menu_phase = 'ready'
+            state.state_version += 1
+            if state.mode == 'schedule_weather':
+                prompt = self._dialogue_prompt('MENU_CLARIFY', DAY_CLARIFY_TEXT)
+            elif state.mode == 'support_menu':
+                prompt = self._dialogue_prompt('MENU_CLARIFY', MENU_CLARIFY_SUPPORT_TEXT)
+            else:
+                prompt = self._dialogue_prompt(CATALOGUE_CLARIFY, CATALOGUE_CLARIFY_TEXT)
+            return self._decision(state, [{'type':'audio_stop'}, {'type':'capture_open'}, prompt],
+                'scene_menu_answer_unknown', clear_audio=True)
         state.scene_menu_answers[state.mode]=answer
         state.scene_menu_phase='narrating' if answer=='yes' else 'ready'
         state.state_version+=1

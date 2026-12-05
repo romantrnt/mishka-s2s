@@ -103,8 +103,7 @@ async def request_topic(entry):
     brief = json.loads(prompt.split('Brief: ', 1)[1])
     assert brief['topic_request'] == 'меня и динозавров и инопланетян'
     assert brief['age_band'] == '6-7'
-    assert brief['profile_hints'] == {'listener_name': 'Рома', 'age_years': 6,
-                                      'grammatical_gender': 'masculine'}
+    assert brief['profile_hints'] == {'age_years': 6, 'grammatical_gender': 'masculine'}
     assert 'listener explicitly requested a story about themselves' in prompt
     assert 'NEVER listener_name' not in prompt
     assert not any(handle.response_id == STORY_ID for handle in h.played)
@@ -133,7 +132,7 @@ async def test_normal_guest_self_and_multiple_subjects_keep_one_current_story_ow
         assert h.state.mode == 'root_menu' and h.sid not in h.app._personal_stories
         assert owner.closed
         returned = dict(h.app._active_audio[h.sid])
-        assert returned['content_id'] == h.state.active_audio_id == 'SECTION_ROOT'
+        assert returned['content_id'] == h.state.active_audio_id == 'PHRASE_008'
         assert returned['playback_lease'] != story['playback_lease']
         for _ in range(2):
             await h.send('AudioCompleted', {**story, 'response_id': STORY_ID})

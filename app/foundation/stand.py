@@ -1865,7 +1865,7 @@ class HardwareIntegrationStand:
             return state.mode == "support_intake" and state.safety_severity == "concern"
         if handle.response_id == "ACTIVITY_UNAVAILABLE":
             return state.mode == "bear_dialogue" and state.safety_severity == "none"
-        if handle.response_id == "CLINIC_INTRO":
+        if handle.response_id in {"CLINIC_INTRO", "PROCEDURE_PAIN_QUESTION", "PROCEDURE_PAIN_CLARIFY"}:
             return state.mode == "bear_dialogue" and state.safety_severity == "none"
         if handle.response_id == "PHRASE_062":
             return state.safety_severity == "none" and (state.mode == "story_pause_announcement"

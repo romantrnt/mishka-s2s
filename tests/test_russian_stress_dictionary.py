@@ -252,3 +252,48 @@ def test_post_target_presence_in_food_is_distinct_from_eating(text, expected, mo
                   if token.replace("+", "").lower() in russian_stress._HOMOGRAPH_INDEX)
     assert target == expected
     assert prepare_shtorm_text(out) == out
+
+
+@pytest.mark.parametrize("raw,expected_target", [
+    ("Ого!", "О-г+о"),
+    ("ого", "О-г+о"),
+    ("Вот это ого, как здорово!", "О-г+о"),
+    ("Здоровяк", "Здоро-в+як"),
+    ("Привет, я Мишка Здоровяк!", "Здоро-в+як"),
+    ("Называй меня Здоровяком.", "Здоро-вяк+ом"),
+    ("Конечно!", "Кон+ешно"),
+    ("Конечно, давай поиграем!", "Кон+ешно"),
+    ("Да, конечно.", "кон+ешно"),
+    ("Твоё слово на букву В.", "букву вэ."),
+    ("Твоё слово на букву Й.", "букву и кр+аткое."),
+])
+def test_shtorm_pronunciation_fixes_and_idempotency(raw, expected_target, monkeypatch):
+    monkeypatch.setattr(russian_stress, "_get_ruaccent", lambda: None)
+    prepared = prepare_shtorm_text(raw)
+    assert expected_target in prepared
+    assert prepare_shtorm_text(prepared) == prepared
+
+
+def test_konechno_shn_only_on_shtorm_input_for_affirmative_meaning(monkeypatch):
+    from app.foundation.voice_pipeline import normalize_text
+
+    monkeypatch.setattr(russian_stress, "_get_ruaccent", lambda: None)
+    parenthetical = "Конечно, давай поиграем!"
+    adjective = "Это множество конечно"
+
+    # Plain normalized text always preserves written "конечно"
+    plain_parenthetical = normalize_text(parenthetical)
+    plain_adjective = normalize_text(adjective)
+    assert "конешно" not in plain_parenthetical.lower()
+    assert "конешно" not in plain_adjective.lower()
+    assert "конечно" in plain_parenthetical.lower()
+    assert "конечно" in plain_adjective.lower()
+
+    # Shtorm input gets [шн] only when "конечно" means "разумеется"
+    shtorm_parenthetical = prepare_shtorm_text(parenthetical)
+    shtorm_adjective = prepare_shtorm_text(adjective)
+    assert "Кон+ешно" in shtorm_parenthetical
+    assert "конешно" not in shtorm_adjective.lower()
+    assert "конечно" in shtorm_adjective.lower()
+    assert prepare_shtorm_text(shtorm_parenthetical) == shtorm_parenthetical
+    assert prepare_shtorm_text(shtorm_adjective) == shtorm_adjective
