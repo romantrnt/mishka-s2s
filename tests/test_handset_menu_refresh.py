@@ -120,7 +120,7 @@ async def test_start_button_and_fast_back_during_pickup_section_do_not_revive_ol
         await h.key(7)  # Child changes their mind during the first full menu narration.
         assert h.state.mode == "root_menu"
         current = dict(h.app._active_audio["stand"])
-        assert current["content_id"] == "SECTION_ROOT"
+        assert current["content_id"] == "PHRASE_008"
         root_frame = h.app.led.output.snapshot()
         assert all(root_frame[str(element)] for element in BUTTON_FILL_ELEMENTS.values())
         await h.done(old)
@@ -167,7 +167,7 @@ async def test_pickup_in_root_or_local_help_keeps_its_controls_and_hangup_clears
         assert h.app._active_audio["stand"]["content_id"] == "WELCOME_RING"
         await h.done()
         if root_button is None:
-            assert h.app._active_audio["stand"]["content_id"] == "SECTION_ROOT"
+            assert h.app._active_audio["stand"]["content_id"] == "PHRASE_008"
         assert h.app._active_audio
         old = dict(h.app._active_audio["stand"])
         await h.simulator.action({"action": "handset", "state": "down"})

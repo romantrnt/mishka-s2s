@@ -68,13 +68,24 @@ def _general_activity_intent(value: str) -> str | None:
     return None
 
 
+_REPORTED_SPEECH_RE = re.compile(
+    r'^(?:он|она|они|мама|папа|брат|сестра|друг|подруга|врач|доктор|'
+    r'тетя|дядя|бабушка|дедушка|учитель|воспитатель|кто-?то|мальчик|девочка)'
+    r'\s+(?:сказал[аи]?|говорит|говорил[аи]?|спросил[аи]?|попросил[аи]?|'
+    r'крикнул[аи]?|прокричал[аи]?|шепнул[аи]?)\b'
+)
+
+
 def command_text(text):
     """Quoted or reported speech never grants a navigation command."""
     value = ' '.join(str(text or '').casefold().replace('ё', 'е').split())
     if any(mark in value for mark in ('"', "'", '«', '»', '“', '”', '‘', '’', '`')):
         return None
     value = re.sub(r'^(?:(?:мишка|здоровяк|пожалуйста)(?:[,!:.?…]+\s*|\s+))+', '', value)
-    return re.sub(r'(?:,?\s+пожалуйста)?[.!?…]*$', '', value).strip(' ,.!?…')
+    value = re.sub(r'(?:,?\s+пожалуйста)?[.!?…]*$', '', value).strip(' ,.!?…')
+    if _REPORTED_SPEECH_RE.match(value):
+        return None
+    return value
 
 
 def bare_attention_requested(text):
