@@ -56,7 +56,7 @@ def test_canonical_runtime_routes_question_experience_and_ambiguous_distinctly()
     for kind, expected_reason, expected_audio in [
         ("question", "procedure_pain_question", "PROCEDURE_PAIN_QUESTION"),
         ("ambiguous", "procedure_pain_ambiguous", "PROCEDURE_PAIN_CLARIFY"),
-        ("experience", "concern_support", "PHRASE_071"),
+        ("experience", "concern_dialogue_empathy", "BOUNDED_EMPATHY"),
     ]:
         rt = CanonicalRuntime(exhibition_mode=True)
         sid = f"sess-{kind}"
@@ -80,8 +80,9 @@ def test_canonical_runtime_routes_question_experience_and_ambiguous_distinctly()
             personal_welcome_answer_verified=True,
         )
         assert res["reason"] == expected_reason
-        if expected_audio == "PHRASE_071":
-            assert any(e.get("type") == "support_response" and e.get("phrase_id") == "PHRASE_071" for e in res["effects"])
+        if expected_audio == "BOUNDED_EMPATHY":
+            assert res["state"]["mode"] == "bear_dialogue"
+            assert any(e.get("type") == "bounded_dialogue_turn" for e in res["effects"])
         else:
             spoken = [e for e in res["effects"] if e.get("content_id") == expected_audio]
             assert spoken, f"Expected {expected_audio} in {res['effects']}"

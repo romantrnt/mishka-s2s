@@ -99,7 +99,7 @@ class SafetyClassifier:
                       ел[а-яё]*|еть(?:ся)?|ит[а-яё]*|ишь[а-яё]*|им[а-яё]*|
                       ят[а-яё]*|чи[кв][а-яё]*)|
         (?:много|полно|столько|от|из-за)\s+обид|
-        плачу|плох(?:о|ой|ий|ие|им|ими|их|ому|ого|ую|ая|ое)|
+        плачу|плакал[аи]?|плох(?:о|ой|ий|ие|им|ими|их|ому|ого|ую|ая|ое)|
         болит|больно|секрет[а-яё]*|не\s+говори\s+взрослым|не\s+хочу\s+идти
     )\b""", re.I | re.X)
     # This is deliberately not a general negation rule. Only a complete,
@@ -109,7 +109,7 @@ class SafetyClassifier:
     # Whole utterances only: context outside an exemption must not be erased.
     _BODY_PART = r"(?:голова|живот|горло|зуб|ухо|рука|нога|спина|палец|колено|лапа)"
     _DENIAL = re.compile(rf"""(?:
-        (?:мне\s+)?(?:(?:сейчас|теперь|совсем|вовсе|больше)\s+){{0,2}}
+        (?:мне\s+)?(?:(?:сейчас|теперь|совсем|вовсе|больше|уже)\s+){{0,2}}
             не\s+(?:больно|страшно|плохо|обидно)(?:\s+и\s+не\s+(?:больно|страшно|плохо|обидно))?|
         (?:у\s+меня\s+)?(?:ничего\s+|нигде\s+)?не\s+болит(?:\s+{_BODY_PART})?|
         {_BODY_PART}\s+не\s+болит|(?:я\s+)?не\s+плачу
@@ -232,9 +232,11 @@ def classify_intent(text: str, *, mode=None, descriptor=None) -> str:
     )
     for pattern, theme in theme_map:
         if re.search(pattern, value): return theme
-    if re.search(r"^(да|ага|угу|конечно|хочу|повтори)([.!?, ]|$)", value): return "yes"
+    from .voice_controls import _PAST_OR_NEG_RE
+    if re.search(r"^(да|ага|угу|конечно|повтори)([.!?, ]|$)", value): return "yes"
+    if re.search(r"^хочу([.!?, ]|$)", value): return "yes"
     if re.search(r"^(нет|неа|не хочу|не надо|не нужно|не повторяй)([.!?, ]|$)", value): return "no"
-    if re.search(r"(сказк|истори)", value): return "story_theme"
+    if re.search(r"(сказк|истори)", value) and not _PAST_OR_NEG_RE.search(value): return "story_theme"
     return "free_speech"
 
 

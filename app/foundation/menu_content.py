@@ -72,10 +72,19 @@ _EXPLICIT_CONTRAST_RE = re.compile(
 
 def strip_self_correction(text: str) -> str:
     """Remove the rejected prior option in explicit change-of-mind phrasing."""
+    raw = str(text or "")
+    # Handle "Хочу играть… нет, лучше сказку" / "Игры, ой нет, сказки" -> keep post-correction tail.
+    m = re.search(
+        r"(?:^|[,.;…—–-]+|\s+)(?:ой,?\s+нет|хотя\s+нет|а\s+нет|нет(?:[,\s]+(?:давай(?:те)?|хочу|включи|открой|покажи))?|передумал[аи]?)[,.;…:\s—–-]+(.+)$",
+        raw,
+        flags=re.I,
+    )
+    if m and m.group(1).strip():
+        raw = m.group(1).strip()
     value = re.sub(
         rf"\bпередумал[аи]?[,\s]+(?={_CHANGE_OF_MIND_VERB}\b)",
         "",
-        text,
+        raw,
         flags=re.I,
     )
     value = re.sub(

@@ -10,6 +10,60 @@ MENU_MODES = frozenset({'game_menu', 'fixed_story_menu', 'personal_story_theme',
 STORY_PLAYING_MODES = frozenset({'fixed_story_playing', 'personal_story_playing', 'story_speech_analysis'})
 STORY_MODES = STORY_PLAYING_MODES | {'story_paused', 'story_pause_announcement', 'story_resume_announcement',
                                     'personal_story_generating', 'personal_story_validating'}
+CROSS_NAV_MODES = ROOT_MODES | MENU_MODES | STORY_MODES | {'bear_dialogue', 'game_active'}
+
+_COLLOQUIAL_SUBS = (
+    (re.compile(r'\bхачу\b'), 'хочу'),
+    (re.compile(r'\bпаслуша(ть|ю|ем)\b'), r'послуша\1'),
+    (re.compile(r'\bпаигра(ть|ю|ем)\b'), r'поигра\1'),
+    (re.compile(r'\bпагавар(им|ить)\b'), r'поговор\1'),
+    (re.compile(r'\bпаболта(ем|ть)\b'), r'поболта\1'),
+    (re.compile(r'\bсказочк([ауи])\b'), r'сказк\1'),
+    (re.compile(r'\bсказк[оа]-?истори[яиюй]\b'), 'сказки'),
+)
+_NOISE_PREFIX_RE = re.compile(
+    r'^(?:(?:бя+|ээ+|мм+|аа+|нуу+|ой|блин|короче|типа|слушай|знаешь|так\s+сказать|так\s+называем\w+)[,!:.?…\s]+)+',
+    re.I,
+)
+_PAST_OR_NEG_RE = re.compile(
+    r'\b(?:не|нет|ничего|вчера|позавчера|раньше|давно|уже\s+(?:слушал|играл|смотрел)|'
+    r'слушал[аи]?|играл[аи]?|смотрел[аи]?|читал[аи]?|было\s+вчера)\b',
+    re.I,
+)
+_DESIRE_CUE_RE = re.compile(
+    r'\b(?:хочу|хотим|хочется|хотел[аи]?|давай(?:те)?|включ(?:и|им|ить)|постав(?:ь|им|ить)|'
+    r'запуст(?:и|им|ить)|откр(?:ой|оем|ыть)|покаж(?:и|ем|ать)|расскаж(?:и|ем|ать)|'
+    r'почита(?:й|ем|ть)|послуша(?:й|ем|ю|ть)|поигра(?:й|ем|ю|ть)|сыгра(?:й|ем|ю|ть)|'
+    r'поговор(?:и|им|ить)|поболта(?:й|ем|ть)|придума(?:й|ем|ть)|сочин(?:и|им|ить)|'
+    r'лучше|можно|погнали)\b',
+    re.I,
+)
+
+
+def _normalize_colloquial(value: str) -> str:
+    for pat, repl in _COLLOQUIAL_SUBS:
+        value = pat.sub(repl, value)
+    value = _NOISE_PREFIX_RE.sub('', value).strip()
+    return re.sub(r'\s+', ' ', value)
+
+
+def _general_activity_intent(value: str) -> str | None:
+    """General desire+target extractor resilient to filler, noise, and colloquialisms."""
+    if not value or _PAST_OR_NEG_RE.search(value) or not _DESIRE_CUE_RE.search(value):
+        return None
+    if re.search(r'\b(?:нов\w*|сво[юя]|авторск\w*|придума\w*|сочин\w*)\b.*\b(?:сказк\w*|истори\w*)\b', value):
+        return 'open_personal_story_theme'
+    if re.search(r'\b(?:сказк\w*|истори\w*)\b', value):
+        return 'open_fixed_story_menu'
+    if re.search(r'\b(?:игр\w*|поигра\w*|сыгра\w*)\b', value):
+        return 'open_game_menu'
+    if re.search(r'\b(?:поговор\w*|поболта\w*|пообща\w*|болталк\w*)\b', value):
+        return 'open_bear_dialogue'
+    if re.search(r'\b(?:расписан\w*|мой\s+день|погод\w*)\b', value):
+        return 'open_schedule_weather'
+    if re.search(r'\b(?:клиник\w*)\b', value):
+        return 'open_support_menu'
+    return None
 
 
 def command_text(text):
@@ -64,7 +118,12 @@ def menu_help_requested(text):
 
 def navigation_intent(text, *, mode=None, descriptor=None):
     """Return an intent only; canonical ownership and safety still authorize it."""
-    value = command_text(text)
+    from .menu_content import strip_self_correction
+    cleaned_raw = strip_self_correction(str(text or ''))
+    value = command_text(cleaned_raw)
+    if not value:
+        return None
+    value = _normalize_colloquial(value)
     if not value:
         return None
     if (mode in ROOT_MODES | MENU_MODES | STORY_MODES | {'game_active', 'bear_dialogue', 'support_intake'}
@@ -115,12 +174,12 @@ def navigation_intent(text, *, mode=None, descriptor=None):
                 if isinstance(descriptor, dict) and descriptor.get('scene') == mode else None)
         if slot is not None:
             return f'menu_select_{slot}'
-    if mode in ROOT_MODES | {'support_menu', 'bear_dialogue'} and not menu_help_requested(text):
+    if mode in (CROSS_NAV_MODES - {'schedule_weather'}) and not menu_help_requested(text):
         from .clinic_content import direct_conversation_intent
         conversation = direct_conversation_intent(value)
         if conversation and (conversation != 'ask_mishka_now' or mode != 'bear_dialogue'):
             return conversation
-    if mode in ROOT_MODES | MENU_MODES:
+    if mode in CROSS_NAV_MODES:
         if menu_help_requested(text):
             return 'menu_repeat'
         # Normalize complete polite requests; the target still needs a full match.
@@ -158,16 +217,19 @@ def navigation_intent(text, *, mode=None, descriptor=None):
         from .menu_content import catalogue_choice
         root_scope = mode in ROOT_MODES
         stories_view = _StoryCatalogueView()
-        named_game = (catalogue_choice(text, 'game_menu', '3-5', game_specs=IMMERSIVE_GAME_SPECS,
+        named_game = (catalogue_choice(cleaned_raw, 'game_menu', '3-5', game_specs=IMMERSIVE_GAME_SPECS,
                                        dialogue_context=root_scope)
-                      if current_request_evidence(text, 'offer_game') else None)
-        named_story = (catalogue_choice(text, 'fixed_story_menu', '3-5', stories=stories_view,
+                      if current_request_evidence(cleaned_raw, 'offer_game') else None)
+        named_story = (catalogue_choice(cleaned_raw, 'fixed_story_menu', '3-5', stories=stories_view,
                                         dialogue_context=root_scope)
-                       if (current_request_evidence(text, 'play_story') or '?' not in text) else None)
+                       if (current_request_evidence(cleaned_raw, 'play_story') or '?' not in cleaned_raw) else None)
         if named_game is not None and named_story is None and mode != 'game_menu':
             return 'play_named_game'
         if named_story is not None and named_game is None and mode != 'fixed_story_menu':
             return 'play_named_story'
+        general = None if mode == 'personal_story_theme' else _general_activity_intent(value)
+        if general is not None:
+            return general
     if mode == 'wellbeing_check' and re.fullmatch(
             r'(?:повтори(?: вопрос| еще раз)?|еще раз|что ты спросил|не расслышал[а]?|не услышал[а]?)', value):
         return 'wellbeing_repeat'

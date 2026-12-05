@@ -1865,7 +1865,7 @@ class HardwareIntegrationStand:
             return state.mode == "support_intake" and state.safety_severity == "concern"
         if handle.response_id == "ACTIVITY_UNAVAILABLE":
             return state.mode == "bear_dialogue" and state.safety_severity == "none"
-        if handle.response_id in {"CLINIC_INTRO", "PROCEDURE_PAIN_QUESTION", "PROCEDURE_PAIN_CLARIFY"}:
+        if handle.response_id in {"CLINIC_INTRO", "PROCEDURE_PAIN_QUESTION", "PROCEDURE_PAIN_CLARIFY", "PAIN_CLARIFY", "FEAR_CLARIFY"}:
             return state.mode == "bear_dialogue" and state.safety_severity == "none"
         if handle.response_id == "PHRASE_062":
             return state.safety_severity == "none" and (state.mode == "story_pause_announcement"
@@ -3079,6 +3079,16 @@ class HardwareIntegrationStand:
                 return {"state": "idle", "reason": "runtime_unavailable", "outputs": []}
         try:
             if event.event_type in {'ButtonPressed', 'ButtonReleased', 'ButtonHeld', 'ButtonLongHeld'}:
+                if event.event_type == 'ButtonPressed':
+                    cur_state = self.application.canonical_runtime.sessions.get(event.session_id)
+                    btn_id = event.payload.get('button_id') if isinstance(event.payload, dict) else None
+                    if (cur_state is not None and cur_state.mode != 'safety_stop'
+                            and cur_state.safety_severity != 'urgent' and cur_state.handset == 'up'
+                            and isinstance(btn_id, int) and 1 <= btn_id <= 7):
+                        try:
+                            self.application.led.set_element(btn_id, 1, transition_ms=0)
+                        except Exception:
+                            pass
                 with self.application.canonical_runtime.button_input_scope(
                         f'physical:{getattr(self, "_hid_generation", 0)}:{source}'):
                     result = await self.application.receive_async(event, None)
@@ -4633,8 +4643,17 @@ class HardwareIntegrationStand:
         alert_kind = canonical.get("support_alert_kind")
         if canonical.get("mode") == "safety_stop" and alert_kind in {"help_requested", "urgent_safety"}:
             canonical_safe["support_alert"] = {
+                "level": "urgent",
                 "kind": alert_kind,
                 "message": "Нужна помощь взрослого рядом.",
+                "adult_acknowledged": False,
+            }
+        elif canonical.get("non_critical_alert_kind"):
+            canonical_safe["support_alert"] = {
+                "level": "non_critical",
+                "kind": canonical["non_critical_alert_kind"],
+                "seq": int(canonical.get("non_critical_alert_seq") or 1),
+                "message": "Ребёнок поделился переживанием в разговоре.",
                 "adult_acknowledged": False,
             }
         if canonical.get('mode') in {'personal_story_generating', 'personal_story_playing'}:
