@@ -1846,11 +1846,17 @@ function updateGuide(state, contract = validateButtonContract(state.button_contr
   const helpAlert = $('phone-support-alert');
   const support = state.canonical_state?.support_alert;
   if (helpAlert) {
-    const visible = state.canonical_state?.mode === 'safety_stop'
+    const urgent = state.canonical_state?.mode === 'safety_stop'
       && ['help_requested', 'urgent_safety'].includes(support?.kind);
-    helpAlert.hidden = !visible;
-    helpAlert.textContent = visible
-      ? 'Нужна помощь взрослого рядом. Подтверждение взрослого не получено.' : '';
+    const nonCritical = !urgent && support?.level === 'non_critical'
+      && ['child_complaint', 'ambiguous_distress'].includes(support?.kind);
+    helpAlert.hidden = !(urgent || nonCritical);
+    helpAlert.dataset.level = urgent ? 'urgent' : (nonCritical ? 'non_critical' : '');
+    helpAlert.textContent = urgent
+      ? 'Нужна помощь взрослого рядом. Подтверждение взрослого не получено.'
+      : (nonCritical
+          ? 'Тихий сигнал оператору: ребёнок поделился переживанием в разговоре (подтверждение просмотра не получено).'
+          : '');
   }
   const skipHint = 'Выбери нужную кнопку 1–7. Ждать конца подсказки не нужно.';
     const labels = {

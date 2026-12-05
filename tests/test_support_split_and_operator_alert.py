@@ -1,6 +1,8 @@
 """Tests for 3-way split (ordinary complaint / ambiguous pain / urgent lock) and deduplicated operator alerts."""
 from __future__ import annotations
 
+from pathlib import Path
+
 from app.foundation.canonical_contract import CanonicalEvent, CanonicalRuntime
 from app.foundation.canonical_services import SafetyClassifier, classify_intent
 
@@ -46,11 +48,35 @@ def test_ordinary_complaints_stay_in_bear_dialogue_with_deduped_non_critical_ale
     assert d2["state"]["mode"] == "bear_dialogue"
     assert d2["state"]["non_critical_alert_seq"] == 1
 
-    # Next turn: child asks for stories -> switches normally!
+    # Operator monitor sees deduped non-critical alert without conflating with urgent lock or claiming human saw it
+    from app.foundation.operator_monitor import OperatorMonitor
+    mon = OperatorMonitor()
+    mon.state(d1["state"])
+    mon.state(d2["state"])
+    snap = mon.snapshot()
+    assert snap["alert"] is None
+    assert snap["non_critical_alert"] is not None
+    assert snap["non_critical_alert"]["kind"] == "child_complaint"
+    assert snap["non_critical_alert"]["seq"] == 1
+    assert snap["non_critical_alert"]["adult_acknowledged"] is False
+    assert snap["non_critical_alert"]["delivery_confirmed"] is False
+    notices = [it for it in snap["items"] if it["kind"] == "support_notice"]
+    assert len(notices) == 1
+
+    # Console UI renders non_critical support alerts distinctly from urgent lock
+    console_js = Path("app/foundation/console/console.js").read_text(encoding="utf-8")
+    assert "support?.level === 'non_critical'" in console_js
+    assert "child_complaint" in console_js
+
+    # Next turn: child can leave bear_dialogue to root_menu and open stories normally!
     d3 = rt.handle(CanonicalEvent("VoiceIntentReady", "s-complaint", 4, st.state_version, "uart_audio", {
+        "intent": classify_intent("В главное меню", mode=st.mode), "safety_severity": "none", "safety_reason": "deterministic",
+    }, "c4", 4.0, 4.0), transient_text="В главное меню", personal_welcome_answer_verified=True)
+    assert d3["state"]["mode"] == "root_menu"
+    d4 = rt.handle(CanonicalEvent("VoiceIntentReady", "s-complaint", 5, st.state_version, "uart_audio", {
         "intent": classify_intent("Хочу сказку", mode=st.mode), "safety_severity": "none", "safety_reason": "deterministic",
-    }, "c4", 4.0, 4.0), transient_text="Хочу сказку", personal_welcome_answer_verified=True)
-    assert d3["state"]["mode"] == "fixed_story_menu"
+    }, "c5", 5.0, 5.0), transient_text="Хочу сказку", personal_welcome_answer_verified=True)
+    assert d4["state"]["mode"] == "fixed_story_menu"
 
 
 def test_ambiguous_bare_pain_asks_one_short_question_without_blocking():

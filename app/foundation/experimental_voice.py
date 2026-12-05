@@ -733,6 +733,9 @@ class ExperimentalTTSProvider:
                             audio_chunks=emitted, block_ready_ms=ready_ms)
                         if emitted == 1:
                             self._last_request["native_first_chunk_ms"] = ready_ms
+                            fade_n = min(len(samples), max(1, int(self._config["sample_rate"] * 0.005)))
+                            if fade_n > 1:
+                                samples = tuple(s * (i / fade_n) if i < fade_n else s for i, s in enumerate(samples))
                         yield AudioChunk(samples, self._config["sample_rate"], token)
                         target = max(1, int(self._config["sample_rate"] * later_block_s))
                 total, inference_ms, worker_first_ms = exchange_task.result()
@@ -743,9 +746,18 @@ class ExperimentalTTSProvider:
                     ready_ms = (time.perf_counter() - started) * 1000
                     self._last_request.update(actual_route=self.provider_name, native_streaming=True,
                         audio_chunks=emitted, block_ready_ms=ready_ms)
+                    tail = list(pending)
+                    fade_n = min(len(tail), max(1, int(self._config["sample_rate"] * 0.005)))
                     if emitted == 1:
                         self._last_request["native_first_chunk_ms"] = ready_ms
-                    yield AudioChunk(tuple(pending), self._config["sample_rate"], token)
+                        if fade_n > 1:
+                            for i in range(fade_n):
+                                tail[i] *= i / fade_n
+                    if fade_n > 1:
+                        n = len(tail)
+                        for i in range(fade_n):
+                            tail[n - 1 - i] *= i / fade_n
+                    yield AudioChunk(tuple(tail), self._config["sample_rate"], token)
                 self.jobs_completed += 1
                 self._last_reason = None
                 self._last_request.update(status="completed", inference_ms=inference_ms,

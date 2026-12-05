@@ -137,8 +137,8 @@ def warm_native_model(config, model, np, torch):
     with torch.inference_mode(), torch.autocast(device_type="cuda", dtype=torch.bfloat16):
         extra = _vox_extra_kwargs(config, tts.generate_streaming)
         for generated in tts.generate_streaming(
-            target_text="Hello, this is the first test sentence.",
-            **_vox_prompt_kwargs(config), max_len=10,
+            target_text="Привет! Я Мишка, рад тебя слышать.",
+            **_vox_prompt_kwargs(config), max_len=24,
             inference_timesteps=10, cfg_value=2.0, retry_badcase=False,
             seed=42, streaming_prefix_len=4, **extra,
         ):

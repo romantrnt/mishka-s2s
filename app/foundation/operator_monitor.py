@@ -35,6 +35,8 @@ class OperatorMonitor:
         self._stream = secrets.token_hex(8)  # Process identity, never a visitor identifier.
         self._mode = "idle"
         self._alert = None
+        self._non_critical_alert = None
+        self._non_critical_seq = 0
         self._health = None
         self._append("started", {})
 
@@ -69,6 +71,8 @@ class OperatorMonitor:
         mode = enum(state.get("mode"), STATE_NAMES | {"idle"})
         kind = enum(state.get("support_alert_kind"), {"help_requested", "urgent_safety"}, None)
         kind = kind if mode == "safety_stop" else None
+        nc_kind = enum(state.get("non_critical_alert_kind"), {"child_complaint", "ambiguous_distress"}, None)
+        nc_seq = int(state.get("non_critical_alert_seq") or 0) if nc_kind else 0
         with self._lock:
             if mode != self._mode:
                 self._append("state", {"from": self._mode or "unknown", "to": mode})
@@ -81,6 +85,20 @@ class OperatorMonitor:
                 item = self._append("alert_opened", {"kind": kind}, "error")
                 self._alert = {"kind": kind, "opened_at": item["at"], "cursor": item["cursor"],
                                "adult_acknowledged": False, "delivery_confirmed": False}
+            if nc_kind is None:
+                self._non_critical_alert = None
+                self._non_critical_seq = 0
+            elif nc_seq > self._non_critical_seq:
+                self._non_critical_seq = nc_seq
+                item = self._append("support_notice", {
+                    "kind": nc_kind, "seq": nc_seq, "level": "non_critical",
+                    "adult_acknowledged": False, "delivery_confirmed": False,
+                }, "info")
+                self._non_critical_alert = {
+                    "kind": nc_kind, "seq": nc_seq, "level": "non_critical",
+                    "opened_at": item["at"], "cursor": item["cursor"],
+                    "adult_acknowledged": False, "delivery_confirmed": False,
+                }
 
     def error(self, item):
         # Never retain exception messages, paths, IDs or arbitrary diagnostic strings.
@@ -115,7 +133,7 @@ class OperatorMonitor:
             return {"stream": self._stream, "cursor": self._cursor, "gap": gap, "sampled_at": time.time(),
                     "oldest_cursor": oldest, "capacity": self._items.maxlen,
                     "items": deepcopy([item for item in self._items if item["cursor"] > since]),
-                    "alert": deepcopy(self._alert), "health": dict(safe_health), "mode": self._mode,
+                    "alert": deepcopy(self._alert), "non_critical_alert": deepcopy(self._non_critical_alert), "health": dict(safe_health), "mode": self._mode,
                     "storage": "bounded_process_memory", "transcripts_enabled": False}
 
 

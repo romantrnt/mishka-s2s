@@ -2906,7 +2906,7 @@ class CanonicalRuntime(SceneMenuMixin):
             fresh_button_press, rejected = self._track_button_gesture(state, event)
             if rejected:
                 return self._session_action_noop(state, rejected)
-            if event.event_type == "ButtonPressed" and fresh_button_press:
+            if event.event_type == "ButtonPressed" and fresh_button_press and event.source in {"uart", "hid", "hardware", "gpio"}:
                 press_times = getattr(state, "_last_button_press_monotonic", None)
                 if press_times is None:
                     press_times = {}
@@ -2915,13 +2915,13 @@ class CanonicalRuntime(SceneMenuMixin):
                 last_trans_t = getattr(state, "_last_button_transition_monotonic", None)
                 if last_btn_entry is not None:
                     last_btn_t, last_btn_ver = last_btn_entry
-                    if last_btn_ver == state.state_version and 0.0 <= (monotonic_now - last_btn_t) < 0.14:
+                    if last_btn_ver == state.state_version and 0.0 < (monotonic_now - last_btn_t) < 0.14:
                         return self._session_action_noop(state, "button_spam_debounced")
                 last_trans_btn = getattr(state, "_last_button_transition_id", None)
                 last_trans_ver = getattr(state, "_last_button_transition_version", None)
                 if (state.mode != "game_active" and last_trans_t is not None
                         and last_trans_btn == button and last_trans_ver == state.state_version
-                        and 0.0 <= (monotonic_now - last_trans_t) < 0.16):
+                        and 0.0 < (monotonic_now - last_trans_t) < 0.16):
                     return self._session_action_noop(state, "button_transition_debounced")
                 press_times[button] = (monotonic_now, state.state_version)
             if event.event_type == "ButtonPressed" and not fresh_button_press:
@@ -5276,7 +5276,7 @@ class CanonicalRuntime(SceneMenuMixin):
             if (state.mode in {'root_menu', 'menu_ready', 'game_menu', 'fixed_story_menu',
                                'personal_story_theme', 'schedule_weather', 'support_menu',
                                'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons',
-                               'bear_dialogue', 'game_active', 'fixed_story_playing', 'personal_story_playing',
+                               'game_active', 'fixed_story_playing', 'personal_story_playing',
                                'story_paused', 'story_pause_announcement', 'story_resume_announcement',
                                'story_speech_analysis', 'personal_story_generating', 'personal_story_validating'}
                     and not (state.mode == 'personal_story_theme' and state.substate == 'individual_story_topic')

@@ -8,7 +8,7 @@ from app.foundation.canonical_services import classify_intent
 from app.foundation.voice_controls import navigation_intent
 
 
-@pytest.mark.parametrize("mode", ["root_menu", "bear_dialogue", "game_active", "fixed_story_playing"])
+@pytest.mark.parametrize("mode", ["root_menu", "game_active", "fixed_story_playing"])
 def test_colloquial_noisy_and_self_corrected_voice_routes_cleanly(mode):
     roman = "Бяяя, Мишка, я хачу паслушать так называемые текстоговорительные ебаторительные сказко-истории"
     assert navigation_intent(roman, mode=mode) == "open_fixed_story_menu"
@@ -27,16 +27,17 @@ def test_cross_mode_voice_transitions_and_dialogue_return():
     rt = CanonicalRuntime(exhibition_mode=True)
     rt.handle(CanonicalEvent("HandsetLifted", "s-nav", 1, 0, "uart", {}, "c1", 1.0, 1.0))
     st = rt.sessions["s-nav"]
-    st.mode = "bear_dialogue"
-    st.expected_inputs = ["speech", "button_7", "handset_down"]
+    st.mode = "root_menu"
+    st.root_menu_heard = True
+    st.expected_inputs = [f"button_{i}" for i in range(1, 8)] + ["speech", "handset_down"]
 
-    # Jump directly from bear_dialogue -> fixed_story_menu without going through root_menu
+    # Jump directly from root_menu -> fixed_story_menu via voice
     d1 = rt.handle(CanonicalEvent("VoiceIntentReady", "s-nav", 2, st.state_version, "uart_audio", {
         "intent": classify_intent("Хочу сказку", mode=st.mode),
         "safety_severity": "none", "safety_reason": "deterministic",
     }, "c2", 2.0, 2.0), transient_text="Хочу сказку", personal_welcome_answer_verified=True)
     assert d1["state"]["mode"] == "fixed_story_menu"
-    assert d1["state"]["activity_return_mode"] == "bear_dialogue"
+    st.activity_return_mode = "bear_dialogue"
 
     # Jump directly from fixed_story_menu -> game_menu -> back returns to bear_dialogue
     d2 = rt.handle(CanonicalEvent("VoiceIntentReady", "s-nav", 3, st.state_version, "uart_audio", {

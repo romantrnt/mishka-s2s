@@ -10,7 +10,7 @@ MENU_MODES = frozenset({'game_menu', 'fixed_story_menu', 'personal_story_theme',
 STORY_PLAYING_MODES = frozenset({'fixed_story_playing', 'personal_story_playing', 'story_speech_analysis'})
 STORY_MODES = STORY_PLAYING_MODES | {'story_paused', 'story_pause_announcement', 'story_resume_announcement',
                                     'personal_story_generating', 'personal_story_validating'}
-CROSS_NAV_MODES = ROOT_MODES | MENU_MODES | STORY_MODES | {'bear_dialogue', 'game_active'}
+CROSS_NAV_MODES = ROOT_MODES | MENU_MODES | STORY_MODES | {'game_active'}
 
 _COLLOQUIAL_SUBS = (
     (re.compile(r'\bхачу\b'), 'хочу'),
@@ -174,13 +174,13 @@ def navigation_intent(text, *, mode=None, descriptor=None):
                 if isinstance(descriptor, dict) and descriptor.get('scene') == mode else None)
         if slot is not None:
             return f'menu_select_{slot}'
-    if mode in (CROSS_NAV_MODES - {'schedule_weather'}) and not menu_help_requested(text):
+    if mode in ((CROSS_NAV_MODES | {'bear_dialogue'}) - {'schedule_weather'}) and not menu_help_requested(text):
         from .clinic_content import direct_conversation_intent
         conversation = direct_conversation_intent(value)
         if conversation and (conversation != 'ask_mishka_now' or mode != 'bear_dialogue'):
             return conversation
     if mode in CROSS_NAV_MODES:
-        if menu_help_requested(text):
+        if mode in ROOT_MODES | MENU_MODES and menu_help_requested(text):
             return 'menu_repeat'
         # Normalize complete polite requests; the target still needs a full match.
         value = re.sub(r'^(?:я )?(?:бы хотел[а]?|хотел[а]? бы|хотелось бы) ', 'хочу ', value)
@@ -236,6 +236,8 @@ def navigation_intent(text, *, mode=None, descriptor=None):
     # Conversation's existing full-utterance exit authority stays the authority;
     # ordinary activity mentions still go through validated offers, not here.
     if mode in {'bear_dialogue', 'support_intake'}:
+        if re.fullmatch(r'(?:помоги(?: мне)?|помощь|мне нужна помощь)', value):
+            return 'help_request'
         from .s2s import dialogue_exit_requested
         if dialogue_exit_requested(text):
             return 'return_to_menu'

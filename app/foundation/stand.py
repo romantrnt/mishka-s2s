@@ -3088,9 +3088,13 @@ class HardwareIntegrationStand:
                     btn_id = event.payload.get('button_id') if isinstance(event.payload, dict) else None
                     if (cur_state is not None and cur_state.mode != 'safety_stop'
                             and cur_state.safety_severity != 'urgent' and cur_state.handset == 'up'
-                            and isinstance(btn_id, int) and 1 <= btn_id <= 7):
+                            and isinstance(btn_id, int) and 1 <= btn_id <= 7
+                            and (f'button_{btn_id}' in cur_state.expected_inputs or 'button' in cur_state.expected_inputs)):
                         try:
-                            self.application.led.set_element(btn_id, 1, transition_ms=0)
+                            from .lighting import BUTTON_FILL_ELEMENTS
+                            fill_el = BUTTON_FILL_ELEMENTS.get(btn_id)
+                            if fill_el is not None:
+                                self.application.led.set_element(fill_el, 1, transition_ms=0)
                         except Exception:
                             pass
                 with self.application.canonical_runtime.button_input_scope(
