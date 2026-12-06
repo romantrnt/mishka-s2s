@@ -19,7 +19,7 @@ from weakref import WeakSet, ref
 from .game_engine import next_deadline as game_deadline, cancel_exit_gesture
 from .engagement_idle import EngagementIdleMixin
 from .domain import AudioOutput, DisplayController, Event, EventPublisher, IntentClassifier, LEDController, Lifecycle, PlaybackHandle, ScenarioRepository, SessionRecord, SessionRepository
-from .lighting import BUTTON_WAVE_ELEMENTS, BUTTON_DIGIT_ELEMENTS, BUTTON_FILL_ELEMENTS, LIGHTING_ELEMENT_IDS, LightingCommand, EXHIBITION_DIGIT_WAVE_GROUPS, EXHIBITION_MENU_WAVE_GROUPS, EXHIBITION_WAVE_STAGE_MS, READINESS_WAVE_DURATION_MS, READINESS_WAVE_GROUPS, PICTOGRAM_ELEMENTS
+from .lighting import BUTTON_WAVE_ELEMENTS, BUTTON_DIGIT_ELEMENTS, BUTTON_FILL_ELEMENTS, INDICATOR_ELEMENTS, LIGHTING_ELEMENT_IDS, LightingCommand, EXHIBITION_DIGIT_WAVE_GROUPS, EXHIBITION_MENU_WAVE_GROUPS, EXHIBITION_WAVE_STAGE_MS, READINESS_WAVE_DURATION_MS, READINESS_WAVE_GROUPS, PICTOGRAM_ELEMENTS
 from .schedule_weather import ScheduleWeatherProviderError, validate_report
 from .age_policy import trusted_canonical_age
 from .canonical_services import LED_PRESETS, DIALOGUE_FILL_ELEMENTS, DIALOGUE_ANCHOR_ELEMENTS, BUTTON_ELEMENTS, RecordedPhraseResolver, TypedInfoRenderer, classify_intent, game_confirmation_intent, wellbeing_reassurance, weather_request_scope
@@ -2106,7 +2106,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             waiter = self._session_reset_waiters.get(event.session_id)
             if waiter is not None and waiter[0] is not asyncio.current_task():
                 await asyncio.shield(waiter[1])
-            if self.optional_identity and not event.event_type.startswith("Identity") and event.event_type not in {"ClientProfileReady", "ClientProfileCleared"}:
+            if self.optional_identity and not event.event_type.startswith("Identity") and event.event_type not in {"ClientProfileReady", "ClientProfileCleared", "ClientRfidScanStarted", "ClientRfidScanRejected"}:
                 await self.expire_identity_leases()
                 state = self.canonical_runtime.sessions.get(event.session_id)
                 if (event.event_type == 'HandsetLifted' and state is not None and state.identity_request_id
@@ -2266,7 +2266,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         or other.mode == "profile_ready"
                         or other.safety_severity == "urgent"):
                     return self._identity_result(event.session_id, "installation_busy")
-        if event.event_type in {"ClientProfileReady", "ClientProfileCleared"}:
+        if event.event_type in {"ClientProfileReady", "ClientProfileCleared", "ClientRfidScanStarted", "ClientRfidScanRejected"}:
             if not self.max_json or not identity_event_authorized:
                 return self._identity_result(event.session_id, "client_profile_untrusted")
             if (event.event_type == "ClientProfileCleared" and 'request_id' in event.payload
@@ -2275,7 +2275,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if event.event_type == "ClientProfileReady":
                 if self._max_client_boundary is None or event.payload.get("client_generation") != self._max_client_boundary.generation:
                     return self._identity_result(event.session_id, "stale_client_generation")
-                if current is not None and (current.mode == 'safety_stop' or current.safety_severity == 'urgent'
+                if current is not None and (current.mode == 'safety_stop' or current.safety_severity == 'urgent' or getattr(current, 'silent_hold_active', False)
                         or (current.mode in {'soft_end', 'session_closed'}
                             and self._identity_replacements.get(event.session_id, (None,))[0] is not current
                             and not (current.interaction_route is None and current.substate == 'soft_end'))):
@@ -3237,16 +3237,46 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 if profile_request is None:
                     self._drop_identity_owner(event.session_id)
                 effect["resolution"] = "private_identity_cleared"
-            elif kind in {"lighting_dark", "standby_dark_started"}:
+            elif kind in {"standby_started", "standby_dark_started"}:
+                start_standby = getattr(self.led, "start_standby", None)
+                if callable(start_standby):
+                    effect["lighting_effect"] = dict(start_standby(now=accepted_monotonic))
+                    effect["resolution"] = "canonical_standby_started"
+                else:
+                    cancel_effects = getattr(self.led, "cancel_effects", None)
+                    if callable(cancel_effects):
+                        effect["lighting_effect"] = dict(cancel_effects(clear=True))
+                    else:
+                        self.led.clear_all()
+                    effect["resolution"] = "canonical_lighting_dark"
+            elif kind == "lighting_dark":
                 cancel_effects = getattr(self.led, "cancel_effects", None)
                 if callable(cancel_effects):
                     effect["lighting_effect"] = dict(cancel_effects(clear=True))
                 else:
                     self.led.clear_all()
                 effect["resolution"] = "canonical_lighting_dark"
+            elif kind == "rfid_reading_lighting":
+                start_reading = getattr(self.led, "start_rfid_reading", None)
+                if callable(start_reading):
+                    effect["lighting_effect"] = dict(start_reading(now=accepted_monotonic))
+                    effect["resolution"] = "rfid_reading_lighting_started"
+                else:
+                    effect["resolution"] = "rfid_reading_lighting_unavailable"
+            elif kind == "rfid_rejected_lighting":
+                start_rejected = getattr(self.led, "start_rfid_rejected", None)
+                if callable(start_rejected):
+                    effect["lighting_effect"] = dict(start_rejected(now=accepted_monotonic))
+                    effect["resolution"] = "rfid_rejected_lighting_started"
+                else:
+                    effect["resolution"] = "rfid_rejected_lighting_unavailable"
             elif kind == "profile_ready_lighting":
+                start_accepted = getattr(self.led, "start_rfid_accepted", None)
                 start_ready = getattr(self.led, "start_profile_ready", None)
-                if callable(start_ready):
+                if callable(start_accepted):
+                    effect["lighting_effect"] = dict(start_accepted((6,), now=accepted_monotonic))
+                    effect["resolution"] = "canonical_rfid_standby_started"
+                elif callable(start_ready):
                     effect["lighting_effect"] = dict(start_ready(now=accepted_monotonic))
                     effect["resolution"] = "canonical_profile_ready_started"
                 else:
@@ -3276,7 +3306,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         lighting = start_wave(now=accepted_monotonic,
                             groups=tuple((BUTTON_FILL_ELEMENTS[b],) for b in order),
                             base_elements=(),
-                            hold_on_complete=False, loop=True, stage_duration_ms=self._runtime_effect_value("lighting.story_wait_stage_ms", 900))
+                            hold_on_complete=False, loop=True, stage_duration_ms=self._runtime_effect_value("lighting.story_wait_stage_ms", 900),
+                            follow_fill=False)
                     elif pattern == "story_playback_wave":
                         wave_groups = STORY_PLAYBACK_WAVE_GROUPS
                         lighting = start_wave(
@@ -3480,8 +3511,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 self._cancel_menu_tutorial(event.session_id)
                 effect["resolution"] = "exhibition_menu_tutorial_clock_cancelled"
             elif kind == "standby_breathing_started":
-                self.led.clear_all()
-                effect["resolution"] = "canonical_standby_dark"
+                start_standby = getattr(self.led, "start_standby", None)
+                if callable(start_standby):
+                    effect["lighting_effect"] = dict(start_standby(now=accepted_monotonic))
+                    effect["resolution"] = "canonical_standby_started"
+                else:
+                    self.led.clear_all()
+                    effect["resolution"] = "canonical_standby_dark"
             elif kind == "exhibition_reset":
                 effect["resolution"] = "canonical_exhibition_session_reset"
             elif kind == "welcome_timer_scheduled":
@@ -3541,7 +3577,12 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         cancel_effects(clear=False)
                     active_set = set(elements)
                     self.led.set_elements(tuple(
-                        LightingCommand(element_id, int(element_id in active_set), 0)
+                        LightingCommand(
+                            element_id,
+                            int(element_id in active_set),
+                            0,
+                            follow_fill=(element_id in active_set or element_id not in INDICATOR_ELEMENTS),
+                        )
                         for element_id in LIGHTING_ELEMENT_IDS
                     ))
                 else:
@@ -3918,6 +3959,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     blocked = {element for button in range(1, 8)
                         if not self.canonical_runtime.handset_button_available(state_owner, button)
                         for element in BUTTON_WAVE_ELEMENTS[button]}
+                    if state_owner.handset == "down" and not voice_open:
+                        for voice_btn in (2, 3, 4, 5, 6):
+                            blocked.update(BUTTON_WAVE_ELEMENTS[voice_btn])
                     commands = tuple((element, value) for element, value in commands if element not in blocked)
                 if (_seven_is_exit_only(state_owner)
                         and preset not in {'GAME_OUTPUT','GAME_EXIT_HOLD','TARGET','ROOT_MENU','HELP'}):
@@ -3928,7 +3972,12 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     desired[int(element_id)] = int(state)
                 self.led.set_elements(game_light_frame(effect.get("buttons", ()), effect.get("display", "digits"))
                     if preset == "GAME_OUTPUT" else tuple(
-                    LightingCommand(element_id, state, 140 if preset in {"GAME_OUTPUT",'GAME_EXIT_HOLD'} else 0)
+                    LightingCommand(
+                        element_id,
+                        state,
+                        140 if preset in {"GAME_OUTPUT",'GAME_EXIT_HOLD'} else 0,
+                        follow_fill=(False if (preset == "GAME_EXIT_HOLD" and element_id in INDICATOR_ELEMENTS and state == 0) else True),
+                    )
                     for element_id, state in desired.items()
                 ))
             elif kind == "resume_fixed_story":
@@ -4652,7 +4701,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             return self._identity_result(event.session_id, "interaction_idle_untrusted")
         if event.event_type in {"SessionStarted", "SessionAudioEnabled", "InterviewSkipped"}:
             return self._identity_result(event.session_id, "session_action_untrusted")
-        if event.event_type in {"ClientProfileReady", "ClientProfileCleared"}:
+        if event.event_type in {"ClientProfileReady", "ClientProfileCleared", "ClientRfidScanStarted", "ClientRfidScanRejected"}:
             return self._identity_result(event.session_id, "max_json_requires_private_client_boundary")
         waiter = self._session_reset_waiters.get(event.session_id)
         if waiter is not None and waiter[0] is not asyncio.current_task():

@@ -181,6 +181,12 @@ export function createPhoneModel(stage, handlers) {
         key.labelMaterial.color.lerpColors(fade.digitFrom,fade.digitTo,progress);
         if(key.symbolMaterial)key.symbolMaterial.color.lerpColors(fade.symbolFrom,fade.symbolTo,progress);
       }
+      const fillFade=key.fillFade;
+      if(fillFade) {
+        const progress=reduced.matches?1:Math.min(1,Math.max(0,(now-fillFade.at)/fillFade.duration));
+        key.material.color.lerpColors(fillFade.colorFrom,fillFade.colorTo,progress);
+        key.material.emissiveIntensity=fillFade.emissiveFrom+(fillFade.emissiveTo-fillFade.emissiveFrom)*progress;
+      }
       const target=key.pressed?.025:.045;
       key.cap.position.z+=(target-key.cap.position.z)*(reduced.matches?1:1-Math.exp(-delta*(key.pressed?30:23)));
     }
@@ -203,8 +209,21 @@ export function createPhoneModel(stage, handlers) {
         key.pressed=localPressed.has(id)||Boolean(state?.pressed);
         const [fill,digit,symbol]=CHANNELS[id];
         const lit=lights[fill]===1;
-        key.material.color.set(lit?key.color:'#8b8b8b');
-        key.material.emissiveIntensity=lit?.32:0;
+        const fillTargetColor=lit?key.color:'#8b8b8b';
+        const fillTargetEmissive=lit?.32:0;
+        const transitionMs=Number(effect?.transition_ms)||0;
+        if(transitionMs>0&&!reduced.matches) {
+          const fTarget=`${lit?1:0}:${effect?.generation||0}:${transitionMs}`;
+          if(key.fillFade?.target!==fTarget) {
+            key.fillFade={target:fTarget,at:performance.now(),duration:Math.max(1,transitionMs),
+              colorFrom:key.material.color.clone(),colorTo:new THREE.Color(fillTargetColor),
+              emissiveFrom:key.material.emissiveIntensity,emissiveTo:fillTargetEmissive};
+          }
+        } else {
+          delete key.fillFade;
+          key.material.color.set(fillTargetColor);
+          key.material.emissiveIntensity=fillTargetEmissive;
+        }
         const gentle=effect?.effect==='breathing'&&effect?.phase==='handset_required'
           &&effect?.breathing_elements?.some(element=>element===digit||element===symbol);
         const digitTo=gentle&&reduced.matches?'#77858b':lights[digit]===1?'#ffffff':'#53626a';

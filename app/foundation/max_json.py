@@ -7,6 +7,7 @@ module contains no reader, HTTP client, SQL access or substitute UID resolver.
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import uuid
 from datetime import datetime, timezone
@@ -175,12 +176,16 @@ class MaxJsonBoundary:
         self._task = None
         self.facts = None
         self._deferred_event = None
+        self._last_accepted_fingerprint = None
+        self._last_accepted_at = 0.0
         application._max_client_boundary = self
 
     def clear_client(self):
         self.generation += 1
         self.facts = None
         self._deferred_event = None
+        self._last_accepted_fingerprint = None
+        self._last_accepted_at = 0.0
         self.client.clear()
 
     def _observe_metadata(self, event):
@@ -299,7 +304,24 @@ class MaxJsonBoundary:
                 elif reason not in {"scan_started", "session_expired"}:
                     self._healthy = False
                 self.generation += 1
-                return await self._clear_context(reason_code=reason)
+                current = self.app.canonical_runtime.sessions.get(self.session_id)
+                if reason == "scan_started":
+                    if (current is None or (current.mode in {"idle", "profile_ready"} and current.handset == "down" and not current.silent_hold_active)):
+                        await self.app._receive_canonical_event(
+                            self.app._identity_event(self.session_id, "ClientRfidScanStarted", {"scan_generation": self.generation}),
+                            identity_event_authorized=True,
+                        )
+                    return {"reason": "rfid_scan_started"}
+                self._last_accepted_fingerprint = None
+                clear_res = await self._clear_context(reason_code=reason)
+                if reason in {"no_personalization", "invalid_response", "api_error", "bridge_error", "rejected"}:
+                    current = self.app.canonical_runtime.sessions.get(self.session_id)
+                    if (current is None or (current.mode == "idle" and current.handset == "down" and not current.silent_hold_active)):
+                        await self.app._receive_canonical_event(
+                            self.app._identity_event(self.session_id, "ClientRfidScanRejected", {"reason_code": reason, "scan_generation": self.generation}),
+                            identity_event_authorized=True,
+                        )
+                return clear_res
             if event.get("kind") != "patient_ready":
                 if event.get("kind") == "reader_state" and event.get("state") in {"connected", "ready"}:
                     self._healthy = True
@@ -320,16 +342,44 @@ class MaxJsonBoundary:
             self.facts = None
             generation = self.generation
             card = self.client.patient()
+            fingerprint = None
+            if isinstance(card, dict):
+                import hashlib as _hl
+                ep = card.get("patient_profile") if isinstance(card.get("patient_profile"), dict) else {}
+                fp_src = json.dumps({
+                    "c": card.get("contract_version"),
+                    "n": ep.get("name"),
+                    "ag": ep.get("age_years"),
+                    "sx": ep.get("sex"),
+                    "fn": (card.get("identity") or {}).get("first_name") if isinstance(card.get("identity"), dict) else None,
+                    "b": (card.get("identity") or {}).get("birth_date") if isinstance(card.get("identity"), dict) else None,
+                    "a": (card.get("identity") or {}).get("age_years") if isinstance(card.get("identity"), dict) else None,
+                    "v": (card.get("visit") or {}).get("date") if isinstance(card.get("visit"), dict) else None,
+                }, sort_keys=True, ensure_ascii=False)
+                fingerprint = _hl.sha256(fp_src.encode("utf-8")).hexdigest()
             try:
                 profile, expiry, facts = _map_card(card,
                     f"max-context:{self._context_namespace}:{generation}",
                     self.now(), self.app.monotonic_now())
             except (KeyError, TypeError, ValueError, OverflowError):
                 self._healthy = False
+                self._last_accepted_fingerprint = None
                 await self._retire_ready(generation, payload, prior_request)
+                current = self.app.canonical_runtime.sessions.get(self.session_id)
+                if (current is None or (current.mode == "idle" and current.handset == "down" and not current.silent_hold_active)):
+                    await self.app._receive_canonical_event(
+                        self.app._identity_event(self.session_id, "ClientRfidScanRejected", {"reason_code": "invalid_client_profile", "scan_generation": generation}),
+                        identity_event_authorized=True,
+                    )
                 return {"reason": "invalid_client_profile"}
             finally:
                 card = None
+            if (fingerprint is not None and fingerprint == self._last_accepted_fingerprint
+                    and prior is not None and prior.profile_ref is not None
+                    and (prior.mode == "profile_ready" or prior.interaction_open)
+                    and prior.identity_expires_monotonic is not None
+                    and self.app.monotonic_now() < prior.identity_expires_monotonic):
+                return {"reason": "duplicate_rfid_suppressed", "auth_status": "duplicate_suppressed"}
             payload = {"request_id": uuid.uuid4().hex,
                        "client_generation": generation,
                        "expires_monotonic": expiry,
@@ -350,6 +400,8 @@ class MaxJsonBoundary:
                 if request_matches and self.app._identity_scope_live(self.session_id, "personalize"):
                     self._healthy = True
                     self.facts = facts
+                    self._last_accepted_fingerprint = fingerprint
+                    self._last_accepted_at = self.app.monotonic_now()
                 elif (current is None or not current.profile_ref or request_matches
                       or current.identity_request_id == prior_request):
                     # Retire prior app authority on a rejected ready; Max

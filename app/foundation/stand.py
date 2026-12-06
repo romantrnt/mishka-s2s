@@ -564,6 +564,33 @@ class UARTLEDController:
     def start_game_ripple(self, origin_button: int, *, now: float | None = None, stage_duration_ms: int = 140):
         return self.exhibition_effects.start_game_ripple(origin_button, now=now, stage_duration_ms=stage_duration_ms)
 
+    def start_standby(self, *, now: float | None = None):
+        return self.exhibition_effects.start_standby(now=now)
+
+    def start_rfid_reading(self, *, now: float | None = None):
+        return self.exhibition_effects.start_rfid_reading(now=now)
+
+    def start_rfid_accepted(self, available_buttons=(6,), *, now: float | None = None):
+        return self.exhibition_effects.start_rfid_accepted(available_buttons, now=now)
+
+    def start_rfid_rejected(self, *, now: float | None = None):
+        return self.exhibition_effects.start_rfid_rejected(now=now)
+
+    def start_menu_transition(self, next_commands, *, direction: str = "enter", follow_fill: bool = True, stage_duration_ms: int = 50, now: float | None = None):
+        return self.exhibition_effects.start_menu_transition(next_commands, direction=direction, follow_fill=follow_fill, stage_duration_ms=stage_duration_ms, now=now)
+
+    def start_selection_ack(self, button_id: int, *, next_commands=(), now: float | None = None):
+        return self.exhibition_effects.start_selection_ack(button_id, next_commands=next_commands, now=now)
+
+    def start_thinking_wave(self, *, anchor_elements=(), now: float | None = None):
+        return self.exhibition_effects.start_thinking_wave(anchor_elements=anchor_elements, now=now)
+
+    def start_cancel_fade(self, *, next_commands=(), to_standby: bool = False, now: float | None = None):
+        return self.exhibition_effects.start_cancel_fade(next_commands=next_commands, to_standby=to_standby, now=now)
+
+    def start_error_return(self, *, next_commands=(), to_standby: bool = False, now: float | None = None):
+        return self.exhibition_effects.start_error_return(next_commands=next_commands, to_standby=to_standby, now=now)
+
     def start_profile_ready(self, *, now: float | None = None):
         return self.exhibition_effects.start_profile_ready(now=now)
 
@@ -1797,6 +1824,17 @@ class HardwareIntegrationStand:
                     audio_now = getattr(self, "_headless_audio_status", {}).get("state") == "active"
                     if lighting_ok and hid_diag.get("physical_ready") and audio_now:
                         self._startup_state = "ready"
+                        cur = self.application.canonical_runtime.sessions.get(self.active_session_id)
+                        if cur is not None and cur.mode == "safety_stop" and cur.support_alert_kind != "urgent_safety":
+                            self._physical_sequence += 1
+                            await self.application.receive_async(Event(
+                                "HardwareReconnected", self.active_session_id,
+                                self._physical_sequence, time.time(), "physical_hotplug", {},
+                                f"hotplug:{self._physical_sequence}",
+                            ))
+                            reset_to_standby = getattr(self.application.led, "reset_to_standby", None)
+                            if callable(reset_to_standby):
+                                reset_to_standby(now=self.application.monotonic_now())
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

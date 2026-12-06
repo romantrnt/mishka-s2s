@@ -53,6 +53,11 @@ READINESS_WAVE_GROUPS: tuple[tuple[int, ...], ...] = (
 )
 READINESS_WAVE_DURATION_MS = 1200
 
+EXHIBITION_FILL_ELEMENTS: tuple[int, ...] = tuple(BUTTON_FILL_ELEMENTS[b] for b in range(1, 8))
+INDICATOR_ELEMENTS: frozenset[int] = frozenset(
+    {pair[1] for pair in BUTTON_DIGIT_ELEMENTS.values()} | set(PICTOGRAM_ELEMENTS.values())
+)
+
 
 def _element_id(value: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
@@ -311,6 +316,9 @@ class ExhibitionLightingEngine:
         self._breathing_base_elements: frozenset[int] = frozenset()
         self._breathing_phase_ms = EXHIBITION_BREATHING_PHASE_MS
         self.breathing_phase = "breathing"
+        self._breathing_follow_fill = True
+        self._wave_follow_fill = True
+        self._breathing_follow_fill = True
         self._wave_groups: tuple[tuple[int, ...], ...] = EXHIBITION_WAVE_GROUPS
         self._follow_up_groups: tuple[tuple[int, ...], ...] | None = None
         self._wave_base_elements: frozenset[int] = frozenset()
@@ -318,8 +326,9 @@ class ExhibitionLightingEngine:
         self._wave_stage_ms = EXHIBITION_WAVE_STAGE_MS
         self.wave_phase = "idle"
         self._wave_hold_on_complete = True
+        self._wave_follow_fill = True
         self._wave_final_commands: tuple[LightingCommand, ...] | None = None
-        self._wave_final_breathing: tuple[tuple[int, ...], str, int] | None = None
+        self._wave_final_breathing: tuple[tuple[int, ...], str, int, bool] | None = None
         self._profile_ready = False
         self._profile_stage_at: float | None = None
 
@@ -418,11 +427,16 @@ class ExhibitionLightingEngine:
 
     def _binary_commands(
         self, elements: frozenset[int], base_elements: frozenset[int], state: int, transition_ms: int,
+        *, follow_fill: bool = True,
     ) -> tuple[LightingCommand, ...]:
         active = base_elements if state == 0 else elements | base_elements
         return tuple(
-            LightingCommand(element_id, 1 if element_id in active else 0,
-                transition_ms if self.breathing_phase != "handset_required" or element_id in elements else 0)
+            LightingCommand(
+                element_id,
+                1 if element_id in active else 0,
+                transition_ms if self.breathing_phase != "handset_required" or element_id in elements else 0,
+                follow_fill=(follow_fill or element_id in active or element_id not in INDICATOR_ELEMENTS),
+            )
             for element_id in LIGHTING_ELEMENT_IDS
         )
 
@@ -459,6 +473,7 @@ class ExhibitionLightingEngine:
         base_elements: Sequence[int] | None = None, phase: str = "breathing",
         preserve_current: bool = False,
         phase_duration_ms: int = EXHIBITION_BREATHING_PHASE_MS,
+        follow_fill: bool = True,
     ) -> dict[str, object]:
         if type(phase_duration_ms) is not int or not 500 <= phase_duration_ms <= 3000:
             raise ValueError("breathing phase must be an integer in [500, 3000]")
@@ -468,17 +483,21 @@ class ExhibitionLightingEngine:
         now = self.monotonic_now() if now is None else float(now)
         normalized_elements = frozenset(_element_id(int(element_id)) for element_id in (elements or LIGHTING_ELEMENT_IDS))
         normalized_base = frozenset(_element_id(int(element_id)) for element_id in (base_elements or ()))
+        follow_fill = bool(follow_fill)
         if self.effect == "breathing" and self.started_at_monotonic is not None:
             duration_changed = phase_duration_ms != self._breathing_phase_ms
             changed = (normalized_elements != self._breathing_elements
-                       or normalized_base != self._breathing_base_elements or duration_changed)
+                       or normalized_base != self._breathing_base_elements
+                       or duration_changed
+                       or follow_fill != self._breathing_follow_fill
+                       or phase != self.breathing_phase)
             if changed:
-                # Element retargets keep the cycle; a new duration starts a new owner.
                 self._start_generation("breathing", now if duration_changed else self.started_at_monotonic)
             self._breathing_elements = normalized_elements
             self._breathing_base_elements = normalized_base
             self._breathing_phase_ms = phase_duration_ms
             self.breathing_phase = phase
+            self._breathing_follow_fill = follow_fill
             if changed:
                 self.advance(now, force=True)
             self._schedule(self.generation)
@@ -488,8 +507,8 @@ class ExhibitionLightingEngine:
         self._breathing_base_elements = normalized_base
         self._breathing_phase_ms = phase_duration_ms
         self.breathing_phase = phase
-        if not preserve_current:
-            self.output.clear_all()
+        self._breathing_follow_fill = follow_fill
+        # advance(force=True) emits all 18 channels in one batch; avoid clear_all() first-frame flash.
         self.advance(now, force=True)
         self._schedule(generation)
         return self.snapshot()
@@ -505,6 +524,7 @@ class ExhibitionLightingEngine:
         base_elements: Sequence[int] | None = None,
         stage_duration_ms: int | None = None,
         preserve_current: bool = False,
+        follow_fill: bool = True,
     ) -> dict[str, object]:
         now = self.monotonic_now() if now is None else float(now)
         normalized = tuple(tuple(_element_id(int(element_id)) for element_id in group) for group in (groups or EXHIBITION_WAVE_GROUPS))
@@ -519,10 +539,9 @@ class ExhibitionLightingEngine:
         self._wave_base_elements = frozenset(_element_id(int(element_id)) for element_id in (base_elements or ()))
         self._wave_loop = bool(loop)
         self._wave_stage_ms = max(20, int(stage_duration_ms or EXHIBITION_WAVE_STAGE_MS))
+        self._wave_follow_fill = bool(follow_fill)
         self.wave_phase = "primary"
         self._wave_hold_on_complete = bool(hold_on_complete)
-        if not preserve_current:
-            self.output.clear_all()
         self.advance(now, force=True)
         self._schedule(generation)
         return self.snapshot()
@@ -541,7 +560,7 @@ class ExhibitionLightingEngine:
         groups = tuple(tuple(dict.fromkeys(ring + (rings[index - 1] if index else ())))
                        for index, ring in enumerate(rings)) + (rings[-1], ())
         self.start_wave(now=now, groups=groups, hold_on_complete=False,
-                                stage_duration_ms=stage_duration_ms, preserve_current=True)
+                                stage_duration_ms=stage_duration_ms, preserve_current=True, follow_fill=False)
         self.wave_phase = "game_ripple"
         return self.snapshot()
 
@@ -571,11 +590,12 @@ class ExhibitionLightingEngine:
             hold_on_complete=False,
             stage_duration_ms=stage_duration_ms,
             preserve_current=True,
+            follow_fill=False,
         )
         self.wave_phase = "game_success"
         self._wave_final_commands = tuple(next_commands) if next_commands else None
         elems = tuple(_element_id(int(eid)) for eid in final_breathing_elements)
-        self._wave_final_breathing = (elems, str(final_breathing_phase or "breathing"), final_breathing_phase_duration_ms) if elems else None
+        self._wave_final_breathing = (elems, str(final_breathing_phase or "breathing"), final_breathing_phase_duration_ms, True) if elems else None
         return self.snapshot()
 
     def start_game_retry_blink(
@@ -603,11 +623,12 @@ class ExhibitionLightingEngine:
             hold_on_complete=False,
             stage_duration_ms=stage_duration_ms,
             preserve_current=True,
+            follow_fill=False,
         )
         self.wave_phase = "game_retry"
         self._wave_final_commands = tuple(next_commands) if next_commands else None
         elems = tuple(_element_id(int(eid)) for eid in final_breathing_elements)
-        self._wave_final_breathing = (elems, str(final_breathing_phase or "breathing"), final_breathing_phase_duration_ms) if elems else None
+        self._wave_final_breathing = (elems, str(final_breathing_phase or "breathing"), final_breathing_phase_duration_ms, True) if elems else None
         return self.snapshot()
 
     def start_profile_ready(self, *, now: float | None = None) -> dict[str, object]:
@@ -645,10 +666,12 @@ class ExhibitionLightingEngine:
         self._breathing_base_elements = frozenset()
         self._breathing_phase_ms = EXHIBITION_BREATHING_PHASE_MS
         self.breathing_phase = "breathing"
+        self._breathing_follow_fill = True
+        self._wave_follow_fill = True
         self.wave_phase = "idle"
         self._wave_hold_on_complete = True
-        self._wave_final_commands: tuple[LightingCommand, ...] | None = None
-        self._wave_final_breathing: tuple[tuple[int, ...], str, int] | None = None
+        self._wave_final_commands = None
+        self._wave_final_breathing = None
         self._profile_ready = False
         self._profile_stage_at = None
         if clear:
@@ -662,8 +685,206 @@ class ExhibitionLightingEngine:
             self._notify_frame(dict(self.last_frame))
         return self.snapshot()
 
+    def start_standby(self, *, now: float | None = None) -> dict[str, object]:
+        """Calm fill-only breathing in cold-start/idle standby; zero digits or emblems."""
+        return self.start_breathing(
+            now=now,
+            elements=EXHIBITION_FILL_ELEMENTS,
+            base_elements=(),
+            phase="standby",
+            preserve_current=True,
+            phase_duration_ms=1600,
+            follow_fill=False,
+        )
+
+    def start_rfid_reading(self, *, now: float | None = None) -> dict[str, object]:
+        """Immediate short feedback when a wristband is tapped, before lookup completes."""
+        groups = (
+            (BUTTON_FILL_ELEMENTS[1], BUTTON_FILL_ELEMENTS[7]),
+            (BUTTON_FILL_ELEMENTS[2], BUTTON_FILL_ELEMENTS[6]),
+            (BUTTON_FILL_ELEMENTS[3], BUTTON_FILL_ELEMENTS[5]),
+            (BUTTON_FILL_ELEMENTS[4],),
+            (BUTTON_FILL_ELEMENTS[3], BUTTON_FILL_ELEMENTS[5]),
+            (BUTTON_FILL_ELEMENTS[2], BUTTON_FILL_ELEMENTS[6]),
+        )
+        snap = self.start_wave(
+            now=now,
+            groups=groups,
+            hold_on_complete=False,
+            loop=True,
+            stage_duration_ms=70,
+            preserve_current=True,
+            follow_fill=False,
+        )
+        self.wave_phase = "rfid_reading"
+        return snap
+
+    def start_rfid_accepted(
+        self,
+        available_buttons: Sequence[int] = (6,),
+        *,
+        now: float | None = None,
+    ) -> dict[str, object]:
+        """Smooth transition into rfid_standby where only available actions show digits."""
+        avail = tuple(sorted({int(b) for b in available_buttons if int(b) in BUTTON_OUTPUT_ELEMENTS})) or (6,)
+        avail_elements = tuple(el for b in avail for el in BUTTON_OUTPUT_ELEMENTS[b])
+        other_fills = tuple(BUTTON_FILL_ELEMENTS[b] for b in range(1, 8) if b not in avail)
+        groups = tuple((BUTTON_FILL_ELEMENTS[b],) for b in range(1, 8)) + (avail_elements,)
+        self.start_wave(
+            now=now,
+            groups=groups,
+            hold_on_complete=False,
+            loop=False,
+            stage_duration_ms=55,
+            preserve_current=True,
+            follow_fill=False,
+        )
+        self.wave_phase = "rfid_accepted"
+        self._wave_final_breathing = (
+            other_fills or EXHIBITION_FILL_ELEMENTS,
+            "rfid_standby",
+            1600,
+            False,
+            avail_elements,
+        )
+        return self.snapshot()
+
+    def start_rfid_rejected(self, *, now: float | None = None) -> dict[str, object]:
+        """Clear retry cue on fills without digits, then return to fill-only standby."""
+        all_fills = EXHIBITION_FILL_ELEMENTS
+        groups = (all_fills, (), all_fills, ())
+        self.start_wave(
+            now=now,
+            groups=groups,
+            hold_on_complete=False,
+            loop=False,
+            stage_duration_ms=110,
+            preserve_current=True,
+            follow_fill=False,
+        )
+        self.wave_phase = "rfid_rejected"
+        self._wave_final_breathing = (EXHIBITION_FILL_ELEMENTS, "standby", 1600, False, ())
+        return self.snapshot()
+
+    def start_menu_transition(
+        self,
+        next_commands: Sequence[LightingCommand],
+        *,
+        direction: str = "enter",
+        follow_fill: bool = True,
+        stage_duration_ms: int = 50,
+        now: float | None = None,
+    ) -> dict[str, object]:
+        """Smooth enter/exit sweep ending on the exact owned menu frame."""
+        order = range(1, 8) if direction != "exit" else range(7, 0, -1)
+        groups = tuple((BUTTON_FILL_ELEMENTS[b],) for b in order)
+        self.start_wave(
+            now=now,
+            groups=groups,
+            hold_on_complete=False,
+            loop=False,
+            stage_duration_ms=stage_duration_ms,
+            preserve_current=True,
+            follow_fill=follow_fill,
+        )
+        self.wave_phase = f"menu_{direction}"
+        self._wave_final_commands = tuple(next_commands)
+        return self.snapshot()
+
+    def start_selection_ack(
+        self,
+        button_id: int,
+        *,
+        next_commands: Sequence[LightingCommand] = (),
+        now: float | None = None,
+    ) -> dict[str, object]:
+        """Short immediate acknowledgement on the pressed button before result."""
+        btn = int(button_id) if int(button_id) in BUTTON_FILL_ELEMENTS else 4
+        groups = ((BUTTON_FILL_ELEMENTS[btn],),)
+        self.start_wave(
+            now=now,
+            groups=groups,
+            hold_on_complete=False,
+            loop=False,
+            stage_duration_ms=90,
+            preserve_current=True,
+            follow_fill=True,
+        )
+        self.wave_phase = "selection_ack"
+        self._wave_final_commands = tuple(next_commands) if next_commands else None
+        return self.snapshot()
+
+    def start_thinking_wave(
+        self,
+        *,
+        anchor_elements: Sequence[int] = (),
+        now: float | None = None,
+    ) -> dict[str, object]:
+        """Visible progress animation while waiting for LLM or story generation."""
+        groups = tuple((BUTTON_FILL_ELEMENTS[b],) for b in range(1, 8))
+        snap = self.start_wave(
+            now=now,
+            groups=groups,
+            hold_on_complete=False,
+            loop=True,
+            base_elements=anchor_elements,
+            stage_duration_ms=120,
+            preserve_current=True,
+            follow_fill=False,
+        )
+        self.wave_phase = "thinking"
+        return snap
+
+    def start_cancel_fade(
+        self,
+        *,
+        next_commands: Sequence[LightingCommand] = (),
+        to_standby: bool = False,
+        now: float | None = None,
+    ) -> dict[str, object]:
+        groups = ((BUTTON_FILL_ELEMENTS[7], BUTTON_FILL_ELEMENTS[1]), (BUTTON_FILL_ELEMENTS[4],), ())
+        self.start_wave(
+            now=now,
+            groups=groups,
+            hold_on_complete=False,
+            loop=False,
+            stage_duration_ms=70,
+            preserve_current=True,
+            follow_fill=False,
+        )
+        self.wave_phase = "cancel"
+        if to_standby:
+            self._wave_final_breathing = (EXHIBITION_FILL_ELEMENTS, "standby", 1600, False, ())
+        elif next_commands:
+            self._wave_final_commands = tuple(next_commands)
+        return self.snapshot()
+
+    def start_error_return(
+        self,
+        *,
+        next_commands: Sequence[LightingCommand] = (),
+        to_standby: bool = False,
+        now: float | None = None,
+    ) -> dict[str, object]:
+        groups = (EXHIBITION_FILL_ELEMENTS, (), (BUTTON_FILL_ELEMENTS[4],))
+        self.start_wave(
+            now=now,
+            groups=groups,
+            hold_on_complete=False,
+            loop=False,
+            stage_duration_ms=90,
+            preserve_current=True,
+            follow_fill=False,
+        )
+        self.wave_phase = "error_return"
+        if to_standby:
+            self._wave_final_breathing = (EXHIBITION_FILL_ELEMENTS, "standby", 1600, False, ())
+        elif next_commands:
+            self._wave_final_commands = tuple(next_commands)
+        return self.snapshot()
+
     def reset_to_standby(self, *, now: float | None = None) -> dict[str, object]:
-        return self.cancel_effects(clear=True)
+        return self.start_standby(now=now)
 
     def advance(self, now: float | None = None, *, force: bool = False) -> dict[str, object] | None:
         if self.effect in {"idle", "wave_paused"} or self.started_at_monotonic is None:
@@ -692,6 +913,7 @@ class ExhibitionLightingEngine:
             return self._emit(
                 self._binary_commands(
                     self._breathing_elements, self._breathing_base_elements, state, transition_ms,
+                    follow_fill=self._breathing_follow_fill,
                 ),
                 {
                     "effect": "breathing",
@@ -776,13 +998,21 @@ class ExhibitionLightingEngine:
                 final_breathing = self._wave_final_breathing
                 self._wave_final_breathing = None
                 if final_breathing is not None:
-                    elements, phase, phase_duration_ms = final_breathing
+                    if len(final_breathing) == 5:
+                        elements, phase, phase_duration_ms, fb_follow, fb_base = final_breathing
+                    elif len(final_breathing) == 4:
+                        elements, phase, phase_duration_ms, fb_follow = final_breathing
+                        fb_base = ()
+                    else:
+                        elements, phase, phase_duration_ms = final_breathing
+                        fb_follow, fb_base = True, ()
                     self.effect = "breathing"
                     self.breathing_phase = phase
                     self._breathing_phase_ms = (EXHIBITION_BREATHING_PHASE_MS
                         if phase in {"handset_required", "profile_ready"} else phase_duration_ms)
                     self._breathing_elements = frozenset(_element_id(int(eid)) for eid in elements)
-                    self._breathing_base_elements = frozenset()
+                    self._breathing_base_elements = frozenset(_element_id(int(eid)) for eid in fb_base)
+                    self._breathing_follow_fill = bool(fb_follow)
                     self.started_at_monotonic = now
                     self.last_emit_key = None
                     self._schedule(self.generation)
@@ -797,7 +1027,15 @@ class ExhibitionLightingEngine:
             return None
         self.wave_stage = stage
         active = set(groups[stage])
-        commands = tuple(LightingCommand(element_id, 1 if element_id in active or element_id in self._wave_base_elements else 0, self._wave_stage_ms) for element_id in LIGHTING_ELEMENT_IDS)
+        commands = tuple(
+            LightingCommand(
+                element_id,
+                1 if element_id in active or element_id in self._wave_base_elements else 0,
+                self._wave_stage_ms,
+                follow_fill=(self._wave_follow_fill or element_id in active or element_id in self._wave_base_elements or element_id not in INDICATOR_ELEMENTS),
+            )
+            for element_id in LIGHTING_ELEMENT_IDS
+        )
         return self._emit(commands, {"effect": "wave", "at_monotonic": now, "wave_stage": stage + 1, "wave_total_stages": len(groups), "active_elements": sorted(active), "brightness_percent": 100})
 
     def pause_effect(self, *, now: float | None = None) -> dict[str, object]:

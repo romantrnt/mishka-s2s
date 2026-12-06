@@ -94,7 +94,7 @@ STATE_NAMES = frozenset({
     "soft_end", "session_closed",
 })
 ALLOWED_EVENTS = frozenset({
-    "ClientProfileReady", "ClientProfileCleared", "IdentityReadyExpired", "IdentityAuthorizationExpired",
+    "ClientProfileReady", "ClientProfileCleared", "IdentityReadyExpired", "IdentityAuthorizationExpired", "ClientRfidScanStarted", "ClientRfidScanRejected",
     "AnonymousStart", "HandsetLifted", "HandsetPlaced",
     "ButtonPressed", "ButtonReleased", "ButtonHeld", "ButtonLongHeld", "SilentHoldTick", "SpeechStarted",
     "SpeechEnded", "VoiceIntentReady", "AudioStarted", "AudioCompleted", "AudioFailed",
@@ -1693,7 +1693,7 @@ class CanonicalRuntime(SceneMenuMixin):
             {"type": "audio_stop"}, {"type": "capture_close"},
             {"type": "welcome_timer_cancelled", "deadline_monotonic": prior_deadline},
             {"type": "exhibition_effects_cancelled"}, {"type": "identity_cleared"},
-            {"type": "lighting_dark"},
+            {"type": "standby_started"} if fresh.handset == "down" else {"type": "lighting_dark"},
         ], "soft_end" if panel_end else "local_safety_closed",
             reset_session=not panel_end, clear_audio=True)
 
@@ -2777,7 +2777,7 @@ class CanonicalRuntime(SceneMenuMixin):
             return self._session_action_noop(state, "stt_busy_untrusted")
         if event.event_type in {"SessionStarted", "SessionAudioEnabled", "InterviewSkipped"} and not session_action_authorized:
             return self._session_action_noop(state, "session_action_untrusted")
-        if event.event_type in {"ClientProfileReady", "ClientProfileCleared", "IdentityReadyExpired", "IdentityAuthorizationExpired"} and not identity_event_authorized:
+        if event.event_type in {"ClientProfileReady", "ClientProfileCleared", "IdentityReadyExpired", "IdentityAuthorizationExpired", "ClientRfidScanStarted", "ClientRfidScanRejected"} and not identity_event_authorized:
             return self._decision(state, [], "identity_outcome_untrusted")
         if event.event_type == "InteractionIdleExpired" and not interaction_idle_authorized:
             return self._decision(state, [], "interaction_idle_untrusted")
@@ -2988,7 +2988,7 @@ class CanonicalRuntime(SceneMenuMixin):
             state.expected_inputs = ["button", "handset_up", "handset_down"]
             state.state_version += 1
             return self._decision(state, [{"type": "audio_stop"}, {"type": "capture_close"},
-                                         {"type": "lighting_dark"}], "interaction_idle", clear_audio=True)
+                                         {"type": "standby_started"}], "interaction_idle", clear_audio=True)
         if event.event_type == "ButtonReleased":
             button = int(event.payload["button_id"])
             # A chooser press may have moved into the pickup invitation. Its
@@ -3080,7 +3080,21 @@ class CanonicalRuntime(SceneMenuMixin):
         if event.event_type == "HandsetLifted" and state.interaction_idle:
             state.interaction_idle = False
             state.mode = "idle"
+        if self.optional_identity and event.event_type == "ClientRfidScanStarted":
+            if state.handset == "down" and state.mode in {"idle", "profile_ready"} and not state.silent_hold_active:
+                state.substate = "rfid_reading"
+                state.state_version += 1
+                return self._decision(state, [{"type": "rfid_reading_lighting"}], "rfid_scan_started")
+            return self._decision(state, [], "rfid_scan_ignored")
+        if self.optional_identity and event.event_type == "ClientRfidScanRejected":
+            if state.handset == "down" and state.mode == "idle" and not state.silent_hold_active:
+                state.substate = None
+                state.state_version += 1
+                return self._decision(state, [{"type": "rfid_rejected_lighting"}], "rfid_scan_rejected")
+            return self._decision(state, [], "rfid_reject_ignored")
         if self.optional_identity and event.event_type == "ClientProfileReady":
+            if state.silent_hold_active:
+                return self._decision(state, [], "profile_ignored_during_silent_hold")
             adopting = profile_adoption_authorized and can_adopt_profile_in_visit(state)
             waking_parked_visit = adopting and state.interaction_idle
             guest_upgrade = adopting and state.profile_ref is None
@@ -3204,7 +3218,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 return self._decision(state, effects + [{"type": "lighting_preset", "preset": "SAFE_STOP"}], "profile_cleared_safety_preserved")
             state.mode = "session_closed" if state.handset == "up" else "idle"
             state.expected_inputs = ["handset_down"] if state.handset == "up" else ["handset_up"]
-            return self._decision(state, effects + [{"type": "lighting_dark"}], "profile_cleared")
+            return self._decision(state, effects + [{"type": "standby_started" if state.handset == "down" else "lighting_dark"}], "profile_cleared")
         if self.optional_identity and event.event_type in {"IdentityReadyExpired", "IdentityAuthorizationExpired"}:
             if not state.identity_request_id or event.payload.get("request_id") != state.identity_request_id:
                 return self._decision(state, [], "stale_identity_expiry")
@@ -3236,11 +3250,11 @@ class CanonicalRuntime(SceneMenuMixin):
             state.mode = "session_closed" if state.handset == "up" else "idle"
             state.expected_inputs = ["handset_down"] if state.handset == "up" else ["handset_up"]
             state.interaction_route = None
-            return self._decision(state, effects + [{"type": "lighting_dark"}], "identity_expired")
+            return self._decision(state, effects + [{"type": "standby_started" if state.handset == "down" else "lighting_dark"}], "identity_expired")
         if (self.optional_identity or state.substate == "soft_end") and state.mode == "session_closed" and event.event_type == "HandsetPlaced":
             state.handset, state.mode, state.substate, state.expected_inputs = "down", "idle", None, ["handset_up"]
             state.state_version += 1
-            return self._decision(state, [{"type": "lighting_dark"}], "closed_handset_placed")
+            return self._decision(state, [{"type": "standby_started"}], "closed_handset_placed")
         if event.event_type in {"SessionCancel", "SessionReset"}:
             self.clear_identity(state)
             state.interaction_route = None
@@ -3258,7 +3272,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.substate = "soft_end"
             state.expected_inputs = ["handset_down"] if state.handset == "up" else ["handset_up"]
             state.state_version += 1
-            lighting = ({"type": "lighting_dark"} if self.optional_identity
+            lighting = ({"type": "standby_started" if state.handset == "down" else "lighting_dark"} if self.optional_identity
                         or (session_action_authorized and event.event_type == "SessionCancel")
                         else {"type": "lighting_preset", "preset": "READY"})
             return self._decision(state, [{"type": "audio_stop"}, {"type": "capture_close"}, {"type": "identity_cleared"}, lighting], "soft_end" if event.event_type == "SessionCancel" else "session_closed")
@@ -4487,7 +4501,7 @@ class CanonicalRuntime(SceneMenuMixin):
                     {"type": "welcome_timer_cancelled", "deadline_monotonic": prior_deadline},
                     {"type": "exhibition_effects_cancelled"},
                     {"type": "exhibition_reset"},
-                    {"type": "standby_dark_started"},
+                    {"type": "standby_started"},
                 ], "exhibition_reset", reset_session=True)
             was_pickup_ring = bool(state.pickup_ring_pending)
             state.handset = "down"
@@ -4583,6 +4597,10 @@ class CanonicalRuntime(SceneMenuMixin):
                 effects = [{"type": "play_asset", "asset_id": "assets/sounds/welcome_ring.wav", "content_id": "WELCOME_RING"}]
                 if state.mode in {"root_menu", "menu_ready"}:
                     effects.append({"type": "lighting_preset", "preset": "ROOT_MENU"})
+                elif state.mode in {"game_menu", "fixed_story_menu", "personal_story_theme", "schedule_weather", "support_menu"}:
+                    effects.append({"type": "scene_menu_page", "descriptor": self._menu_page(state).as_dict(), "transition_ms": 120})
+                elif state.mode == "game_active" and state.game_engine_state is not None:
+                    effects.append(self._game_lighting(state.game_engine_state))
                 return self._decision(state, effects, "panel_handset_lifted")
             state.interaction_route = "handset"
             state.handset = "up"; state.state_version += 1

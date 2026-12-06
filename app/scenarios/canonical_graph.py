@@ -205,8 +205,13 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
         return True
     if event_type == "InteractionIdleExpired":
         return target == "root_menu"
+    if event_type == "ClientRfidScanStarted":
+        return current in {"idle", "profile_ready"} and target == current
+    if event_type == "ClientRfidScanRejected":
+        return current == "idle" and target == "idle"
     if event_type == "ClientProfileReady":
-        return (current in {"idle", "profile_ready"} and target == "profile_ready"
+        return (current == target
+                or current in {"idle", "profile_ready"} and target == "profile_ready"
                 or current == "idle" and target in {"voice_welcome", "menu_ready", "root_menu"}
                 or (current in {"exhibition_name_capture", "exhibition_age_prompt", "exhibition_age_hint",
                                 "exhibition_age_selection", "exhibition_age_complete", "exhibition_onboarding_complete"}
@@ -402,7 +407,7 @@ def _session_guard(state: AuthorizationState) -> AuthorizationState:
     target = str(state.get("target_mode") or "")
     event_type = str(state.get("event_type") or "")
     valid = current in STATE_NAMES and target in STATE_NAMES and event_type in {
-        "ClientProfileReady", "ClientProfileCleared", "IdentityReadyExpired", "IdentityAuthorizationExpired",
+        "ClientProfileReady", "ClientProfileCleared", "IdentityReadyExpired", "IdentityAuthorizationExpired", "ClientRfidScanStarted", "ClientRfidScanRejected",
         "AnonymousStart", "HandsetLifted", "HandsetPlaced",
         "ButtonPressed", "ButtonReleased", "ButtonHeld", "ButtonLongHeld", "SilentHoldTick", "SpeechStarted",
         "SpeechEnded", "VoiceIntentReady", "AudioStarted", "AudioCompleted", "AudioFailed",
