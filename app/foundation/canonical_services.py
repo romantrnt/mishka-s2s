@@ -569,7 +569,9 @@ class TypedInfoRenderer:
     def _weather_text(weather):
         # Fresh observations report current conditions; cached forecasts stay explicitly labeled as forecasts.
         summary = str(weather['summary']).strip().rstrip('.!')
-        if weather.get('kind') == 'forecast':
+        if weather.get('kind') == 'cached_stale':
+            text = f'По сохранённым данным погоды: {summary}. Без интернета свежую погоду сейчас не обновить.'
+        elif weather.get('kind') == 'forecast':
             text = f'По прогнозу на сегодня: {summary}.'
         else:
             text = f'Прогноз погоды на сегодня: сейчас {summary}.'

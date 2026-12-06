@@ -174,7 +174,7 @@ class YandexWeatherProvider:
             if (isinstance(cached, dict) and type(cached.get('until')) in (int, float)
                     and now < cached['until'] <= now + self.CITY_TTL_S):
                 return _city_name(cached.get('city'))
-            if not allow_network:
+            if not allow_network or _is_offline_mode():
                 return _city_name(cached.get('city')) if isinstance(cached, dict) else None
             # One shared budget for all configured providers in this application.
             with self._city_request_lock:
@@ -480,6 +480,10 @@ def validate_report(value: Any, *, allow_demo: bool = False) -> dict[str, Any]:
     return {"spoken_text": spoken.strip(), "schedule": schedule, "weather": weather, "source": weather["source"]}
 
 
+def _is_offline_mode() -> bool:
+    return os.environ.get("MISHKA_OFFLINE_MODE", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 class WeatherCacheStore:
     """Disk-backed weather cache distinguishing fresh observations from daily forecasts."""
 
@@ -614,6 +618,8 @@ class WeatherCacheStore:
 
     async def refresh_if_due(self, provider: YandexWeatherProvider, *, now_dt: datetime | None = None,
                              force: bool = False) -> bool:
+        if _is_offline_mode():
+            return False
         self.bind_provider(provider)
         async with self._lock:
             configuration = self._configuration_id()
@@ -678,6 +684,15 @@ class WeatherCacheStore:
         forecast = data.get("forecast")
         if isinstance(forecast, dict) and forecast.get("summary") and forecast.get("date") == now.date().isoformat():
             return {**forecast, "kind": "forecast"}
+        for candidate, keys in ((current, ("observed_at", "fetched_at")), (forecast, ("fetched_at",))):
+            if isinstance(candidate, dict) and candidate.get("summary"):
+                for k in keys:
+                    stamp_raw = candidate.get(k)
+                    parsed = self._parse_iso(stamp_raw)
+                    if parsed is not None:
+                        age_s = (now_utc - parsed.astimezone(timezone.utc)).total_seconds()
+                        if -300.0 <= age_s <= 48 * 3600.0:
+                            return {**candidate, "kind": "cached_stale", "cached_at": stamp_raw}
         raise ScheduleWeatherProviderError("weather_cache_unavailable")
 
 
