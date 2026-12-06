@@ -38,7 +38,7 @@ GAME_MEMORY_MAX_ROUNDS = 1_000_000
 GAME_MEMORY_RUN_ID = re.compile(r"[0-9a-f]{32}")
 EXHIBITION_WELCOME_DELAY_SECONDS = 5.0
 AGE_BANDS = ("1-3", "3-5", "5-7")
-PRAISE_PHRASES = ("Молодец!", "Получилось!", "Верно!")
+PRAISE_PHRASES = ("Верно!", "Получилось!", "Точно!", "Отлично!", "Здорово получилось!", "Правильно!", "Молодец!")
 BUTTON_MODES = {
     1: "game_menu", 2: "fixed_story_menu", 3: "personal_story_theme",
     4: "support_menu", 5: "wellbeing_check", 6: "bear_dialogue",
@@ -1785,11 +1785,15 @@ class CanonicalRuntime(SceneMenuMixin):
         return {"type": "dialogue_prompt", "content_id": content_id, "text": text}
 
     @staticmethod
-    def _next_praise(state: CanonicalState) -> str:
+    def _next_praise(state: CanonicalState, *, label: str | None = None) -> str:
+        candidates = list(PRAISE_PHRASES)
+        if label and isinstance(label, str) and len(label) <= 24:
+            clean = label.strip().lower()
+            candidates = [f"Точно, {clean}!", "Верно!", f"Правильно, {clean}!", "Получилось!", "Отлично!", "Здорово получилось!", "Молодец!"]
         idx = 0
-        if state.last_praise_text in PRAISE_PHRASES:
-            idx = (PRAISE_PHRASES.index(state.last_praise_text) + 1) % len(PRAISE_PHRASES)
-        phrase = PRAISE_PHRASES[idx]
+        if state.last_praise_text in candidates:
+            idx = (candidates.index(state.last_praise_text) + 1) % len(candidates)
+        phrase = candidates[idx]
         state.last_praise_text = phrase
         return phrase
 
@@ -2052,7 +2056,7 @@ class CanonicalRuntime(SceneMenuMixin):
         if not local:
             state.expected_inputs.append('audio_completed')
         return self._decision(state, [{'type': 'audio_stop'},
-            *([] if local else [{'type': 'speak', 'phrase_id': 'PHRASE_079'}]),
+            *([] if local else ([self._dialogue_prompt('PERSONAL_STORY_STARTING', f'Хорошо, придумаю сказку про {custom_topic}. Подожди минутку.')] if custom_topic else [{'type': 'speak', 'phrase_id': 'PHRASE_079'}])),
             {"type": "lighting_wave_intent", "pattern": "story_preparing_wave", **({"button_id": button} if button else {})},
             {"type": "generate_personal_story", "brief": brief}], reason)
 
@@ -2384,8 +2388,7 @@ class CanonicalRuntime(SceneMenuMixin):
             effects = []
             # A release must not replace an in-flight free-light ripple.
             # The next demonstration owns its whole cue duration, including its first frame.
-            success_wave = (outcome.status == "progress" and engine.game_id != "free_lights"
-                            and outcome.state.phase != "demonstrate")
+            success_wave = (outcome.status == "progress" and engine.game_id != "free_lights")
             retry_blink = (
                 engine.game_id in {"catch_light", "find_pair", "press_together"}
                 and outcome.state.phase != "demonstrate"
@@ -2407,8 +2410,11 @@ class CanonicalRuntime(SceneMenuMixin):
             if outcome.wave_origin is not None:
                 effects.append({"type":"game_lighting", "animation":"ripple", "origin_button":outcome.wave_origin})
             elif success_wave:
+                if outcome.state.phase == "demonstrate" and outcome.state.demonstration_deadline is not None:
+                    outcome = replace(outcome, state=replace(outcome.state, demonstration_deadline=outcome.state.demonstration_deadline + 0.35))
+                    state.game_engine_state = outcome.state
                 ch = current_challenge(outcome.state)
-                nxt = list(desired_buttons(outcome.state) if engine.game_id in {"catch_light", "find_pair", "press_together"} else game_answer_buttons(outcome.state))
+                nxt = list(desired_buttons(outcome.state) if engine.game_id in {"catch_light", "find_pair", "press_together", "repeat_pattern"} else game_answer_buttons(outcome.state))
                 eff = {
                     "type": "game_lighting",
                     "animation": "success",
@@ -2442,6 +2448,14 @@ class CanonicalRuntime(SceneMenuMixin):
                     and state.audio_open):
                 effects = [{"type": "audio_stop"}, *effects,
                            self._dialogue_prompt("GAME_PRAISE", self._next_praise(state))]
+            elif (outcome.status in {"retry", "sequence_retry"}
+                    and engine.game_id in {"catch_light", "find_pair", "press_together", "repeat_pattern"}
+                    and state.audio_open and not outcome.speech_text):
+                retry_txt = ("Попробуй ещё раз. Чтобы выйти, удерживай стрелочку."
+                             if state.game_attempts % 2 == 1 else "Ничего страшного, попробуй ещё раз.")
+                state.game_attempts += 1
+                effects = [{"type": "audio_stop"}, *effects,
+                           self._dialogue_prompt("GAME_HINT", retry_txt)]
             elif outcome.feedback_id and state.audio_open:
                 effects.append({"type":"speak", "phrase_id":outcome.feedback_id})
             return self._decision(state, effects, "game_" + outcome.status)
@@ -3752,7 +3766,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 return self._decision(state, [], "event_ignored")
             if event.payload.get("playback_lease") and event.payload.get("playback_lease") != state.playback_lease:
                 return self._decision(state, [], "event_ignored")
-            if response_id == 'PHRASE_079':
+            if response_id in {'PHRASE_079', 'PERSONAL_STORY_STARTING'}:
                 if (state.mode != 'personal_story_generating' or not state.audio_open
                         or state.active_audio_id != response_id or not state.playback_lease
                         or event.payload.get('playback_lease') != state.playback_lease):

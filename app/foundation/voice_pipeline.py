@@ -187,6 +187,8 @@ def _is_parenthetical_konechno(value: str, start: int, end: int) -> bool:
 
 def _apply_shtorm_pronunciation(value: str) -> str:
     """Fix live Shtorm-VoxCPM2-RU G2P stress/reduction without altering upstream rules."""
+    value = re.sub(r"\bARCHIDIGITAL\b", "Архид+иджитал", value, flags=re.IGNORECASE)
+    value = re.sub(r"\bКрокус\s+Экспо\b", "Кр+окус +Экспо", value, flags=re.IGNORECASE)
     value = _SHTORM_OGO_RE.sub("О-г+о", value)
     def _zd_sub(m: re.Match[str]) -> str:
         prefix = "Здоро-" if m.group(1).isupper() else "здоро-"

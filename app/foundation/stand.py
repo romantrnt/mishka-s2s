@@ -4424,6 +4424,7 @@ class HardwareIntegrationStand:
         return {
             "status": "degraded" if degraded else "ready",
             "hardware_mode": self.hardware_mode,
+            "venue_context": getattr(self.application.settings, "venue_context", "exhibition"),
             "phone_connected": hardware_ready,
             "physical_hardware_ready": hardware_ready,
             **({"software_runtime_usable": runtime_admitted,
@@ -5207,7 +5208,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
                 and request.url.path not in {
                     "/stand/reset", "/stand/state", "/stand/graph",
                     "/stand/health", "/stand/diagnostics", "/stand/trace", "/stand/operator",
-                    "/stand/operator/session-journal", "/stand/operator/public-menu-audio", "/stand/operator/settings",
+                    "/stand/operator/session-journal", "/stand/operator/public-menu-audio", "/stand/operator/settings", "/stand/operator/venue-context",
                     "/stand/simulator/state", "/stand/simulator/journal",
                     "/stand/simulator/action", "/stand/simulator/fault",
                 }
@@ -5270,6 +5271,18 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
             runtime=api.state.lifecycle.snapshot().get("state"),
             lighting=stand.lighting_output.snapshot())
         return JSONResponse(value, headers={"Cache-Control": "no-store"})
+    @api.post("/stand/operator/venue-context", include_in_schema=False)
+    async def operator_set_venue_context(request: Request):
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="invalid json") from exc
+        value = str((body or {}).get("venue_context") or "").strip().lower()
+        if value not in {"exhibition", "clinical"}:
+            raise HTTPException(status_code=422, detail="venue_context must be exhibition or clinical")
+        object.__setattr__(stand.application.settings, "venue_context", value)
+        return JSONResponse({"ok": True, "venue_context": value}, headers={"Cache-Control": "no-store"})
+
     @api.get("/stand/operator/session-journal", include_in_schema=False)
     async def operator_session_journal():
         application = stand.application

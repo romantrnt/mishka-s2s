@@ -193,6 +193,10 @@
     const h=data.health||{},phoneLabel=h.hardware_mode==='simulator'?'Режим симулятора (не физический телефон)':(h.phone_connected===true?'Подключён по USB':(h.phone_connected===false?'Не подключён по USB (ожидание)':'Неизвестно')),fields=[['Телефон',phoneLabel],['Контур',label(statuses,h.runtime)],['Трубка',label(statuses,h.handset)],['Звук',label(statuses,h.audio)],['Кнопки',label(statuses,h.hid)],['Подсветка',label(statuses,h.lighting)],['Каналы света',Number.isInteger(h.lit_channels)&&h.lit_channels>=0&&h.lit_channels<=18?`${h.lit_channels} из 18`:'Неизвестно']];
     $('operator-health').replaceChildren(...fields.map(([a,b])=>{const div=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=a;dd.textContent=b;div.append(dt,dd);return div;}));
     $('operator-mode').textContent=`Режим: ${label(modes,data.mode,'другой режим')}`;
+    const venueSelect=$('operator-venue-context');
+    if(venueSelect&&document.activeElement!==venueSelect&&data.health&&data.health.venue_context){
+      venueSelect.value=data.health.venue_context;
+    }
     $('operator-updated').textContent=Number.isFinite(data.sampled_at)&&data.sampled_at>0&&data.sampled_at<1e12
       ?`Обновлено ${clock(data.sampled_at)}`:'Время снимка неизвестно';
     $('operator-connection').textContent='На связи';$('operator-connection').classList.remove('offline');$('operator-error').hidden=true;
@@ -222,5 +226,25 @@
   document.addEventListener('visibilitychange',()=>{if(document.hidden){clearTimeout(timer);controller?.abort();}else refresh();});
   window.addEventListener('pagehide',()=>{stopped=true;clearTimeout(timer);controller?.abort();clearJournal();});
   window.addEventListener('pageshow',()=>{stopped=false;refresh();});
+  const venueSelect=$('operator-venue-context');
+  if(venueSelect){
+    venueSelect.addEventListener('change',async()=>{
+      const status=$('operator-venue-status');
+      if(status)status.textContent='Сохраняем…';
+      try{
+        const res=await fetch('/stand/operator/venue-context',{
+          method:'POST',
+          credentials:'same-origin',
+          headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({venue_context:venueSelect.value})
+        });
+        if(!res.ok)throw new Error('HTTP '+res.status);
+        if(status)status.textContent='Сохранено';
+        refresh();
+      }catch(e){
+        if(status)status.textContent='Ошибка сохранения';
+      }
+    });
+  }
   refresh();
 })();

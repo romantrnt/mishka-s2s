@@ -184,7 +184,7 @@ def _rus_stem(token: str) -> str:
         'ому', 'ему', 'ой', 'ей', 'ем', 'ом', 'ым', 'им', 'ую', 'юю', 'ия', 'ие',
         'ья', 'ье', 'ию', 'ов', 'ев', 'ам', 'ям', 'ах', 'ях', 'а', 'у', 'ю', 'е', 'и', 'ы', 'я',
     ):
-        if len(value) - len(suffix) >= 4 and value.endswith(suffix):
+        if len(value) - len(suffix) >= 3 and value.endswith(suffix):
             return value[:-len(suffix)]
     return value
 
@@ -200,8 +200,8 @@ def _token_matches(query_tok: str, alias_tok: str) -> bool:
     if q == a:
         return True
     sq, sa = _rus_stem(q), _rus_stem(a)
-    if len(sq) >= 4 and len(sa) >= 4 and (sq == sa or sq.startswith(sa) or sa.startswith(sq)):
-        if min(len(sq), len(sa)) >= max(4, max(len(sq), len(sa)) - 3):
+    if len(sq) >= 3 and len(sa) >= 3 and (sq == sa or sq.startswith(sa) or sa.startswith(sq)):
+        if min(len(sq), len(sa)) >= max(3, max(len(sq), len(sa)) - 2):
             return True
     if q[0:1] != a[0:1] or min(len(q), len(a)) < 5:
         return False

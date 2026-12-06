@@ -150,8 +150,10 @@ def play(text, state, band, *, final=False, return_to_dialogue=False, hint_level
         # An authored vocabulary must not invent an answer to an uncovered letter.
         return WordTurn("Не нашёл подходящее слово, попробуй другое.", state, hint_level=hint_level)
     required = next_letter(answer)
-    response = (f"Речной рак, твоё слово на букву {required.upper()}." if answer == "рак"
-                else f"{answer.capitalize()}, теперь твоё слово на букву {required.upper()}.")
+    _praises = ("Верно!", "Отлично!", "Хорошее слово!", "Получилось!", "Точно!")
+    praise = _praises[len(used) % len(_praises)]
+    response = (f"{praise} Речной рак, твоё слово на букву {required.upper()}." if answer == "рак"
+                else f"{praise} {answer.capitalize()}, теперь твоё слово на букву {required.upper()}.")
     return WordTurn(response, WordState((*used, spelling(answer)), required), True)
 
 

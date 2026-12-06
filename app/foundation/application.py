@@ -2851,7 +2851,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             or (event.event_type == "DialogueFallback" and dialogue_fallback_authorized)
             or (speech_interrupted and previous_state is not None
                 and previous_state.mode == snapshot.get('mode') == 'personal_story_generating'
-                and previous_state.active_audio_id == 'PHRASE_079'
+                and previous_state.active_audio_id in {'PHRASE_079', 'PERSONAL_STORY_STARTING'}
                 and previous_state.playback_lease == event.payload.get('playback_lease')
                 and self._personal_story_scope(event.session_id,
                     self._personal_stories.get(event.session_id)))
@@ -4122,7 +4122,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     audio_failure = {"response_id": phrase_id, "token": record.cancellation_token,
                                      "playback_lease": effect.get("playback_lease"),
                                      "error_code": str(diagnosis.get("code") or "content_unavailable")[:80]}
-                if phrase_id == "PHRASE_079" and audio_failure is not None:
+                if phrase_id in {"PHRASE_079", "PERSONAL_STORY_STARTING"} and audio_failure is not None:
                     # A failed acknowledgement must not overwrite the later story result.
                     acknowledged = await self._receive_canonical_event(self._internal_followup(
                         event, "AudioFailed", "story_preparation_cue_failure", audio_failure,
@@ -4345,6 +4345,11 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                 dialogue_fallback_authorized=True)
                             return {**followup, "outputs": [effect, *(followup.get("outputs") or [])]}
                         if fallback_reason is None and effect.get("game_id") == "word_game":
+                            if turn.word_accepted is True:
+                                effects_engine = getattr(self.led, "exhibition_effects", None)
+                                start_success = getattr(effects_engine, "start_game_success_wave", None)
+                                if callable(start_success):
+                                    start_success(4, now=self.monotonic_now())
                             self._journal_emit(event.session_id, {"kind": "game", "game_id": "word_game",
                                 "phase": "result", "result": "accepted" if turn.word_accepted is True else "rejected" if turn.word_accepted is False else "unknown",
                                 "round": state_owner.game_engine_state.round + 1,
@@ -4969,7 +4974,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 state_snapshot["dialogue_memory"]["last_game"] = state.dialogue_memory.last_game
                 state_snapshot["dialogue_memory"]["last_story"] = getattr(state.dialogue_memory, "last_story", None)
         prompt = build_system_prompt(profile=private_profile or None, state=state_snapshot,
-                                     approved_info=self._approved_information_facts(session_id))
+                                     approved_info=self._approved_information_facts(session_id),
+                                     venue_context=getattr(self.settings, "venue_context", "exhibition"))
         profile_context = ProfileContext.from_profile(private_profile or None)
         selected_age = trusted_canonical_age(state_snapshot)
         if selected_age is not None:
