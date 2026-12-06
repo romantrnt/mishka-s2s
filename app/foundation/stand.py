@@ -838,6 +838,7 @@ class HardwareIntegrationStand:
         self._headless_output_resume_at = 0.0
         self._headless_audio_status: dict[str, Any] = {"state": "not_started"}
         self._startup_state = "starting"
+        self._hotplug_task: asyncio.Task[Any] | None = None
         self._startup_diagnostics: deque[dict[str, Any]] = deque(maxlen=50)
         self._input_start_error: dict[str, Any] | None = None
         self._closed = False
@@ -1677,6 +1678,129 @@ class HardwareIntegrationStand:
     async def start_hardware(self):
         async with self._hardware_lifecycle_lock():
             await self._start_hardware_locked()
+        if self.hardware_mode == "physical" and self.background_scheduler:
+            self._start_hardware_hotplug_monitor()
+
+    def _start_hardware_hotplug_monitor(self) -> None:
+        if self._closed or self.hardware_mode != "physical":
+            return
+        if self._hotplug_task is not None and not self._hotplug_task.done():
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._hotplug_task = asyncio.create_task(self._hardware_hotplug_loop(), name="mishka-usb-hotplug")
+
+    async def _stop_hardware_hotplug_monitor(self) -> None:
+        task, self._hotplug_task = getattr(self, "_hotplug_task", None), None
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def _recover_lighting_locked(self) -> bool:
+        if self.hardware_mode != "physical":
+            return True
+        lighting_ready = (
+            self.lighting_serial is not None
+            and getattr(self, "_lighting_status", {}).get("state") == "available"
+            and getattr(self, "_lighting_fault", None) is None
+            and not self._physical_output_faulted()
+        )
+        if lighting_ready:
+            return True
+        device_path = getattr(self.settings, "lighting_device", "")
+        if not device_path or not Path(device_path).exists():
+            return False
+        old_output = getattr(self, "lighting_output", None)
+        old_serial = getattr(self, "lighting_serial", None)
+        try:
+            if old_output is not None and hasattr(old_output, "close"):
+                await asyncio.to_thread(old_output.close)
+        except Exception:
+            pass
+        try:
+            if old_serial is not None and hasattr(old_serial, "close"):
+                await asyncio.to_thread(old_serial.close)
+        except Exception:
+            pass
+        self.lighting_serial = None
+        self._lighting_fault = None
+        try:
+            serial_adapter = SerialLightingAdapter(
+                device_path,
+                baudrate=self.settings.lighting_baudrate,
+                timeout_s=self.settings.lighting_timeout_s,
+                digit_mode=self.settings.lighting_digit_mode,
+            )
+            serial_adapter.open()
+            new_output = PhysicalLightingOutput(serial_adapter, auto_dark_recovery=True, on_fault=self._on_lighting_fault)
+            self.lighting_serial = serial_adapter
+            self.lighting_output = new_output
+            if hasattr(self, "application") and hasattr(self.application, "led"):
+                self.application.led.output = new_output
+                effects = getattr(self.application.led, "exhibition_effects", None)
+                if effects is not None:
+                    effects.output = new_output
+                reset_to_standby = getattr(self.application.led, "reset_to_standby", None)
+                if callable(reset_to_standby):
+                    reset_to_standby(now=self.application.monotonic_now())
+            self._lighting_status = {"state": "available", "backend": "physical_serial_lighting"}
+            logger.info("physical lighting recovered via hotplug")
+            return True
+        except Exception as exc:
+            self.lighting_serial = None
+            self._lighting_status = {
+                "state": "unavailable", "backend": "physical_serial_lighting",
+                "error_code": "lighting_unavailable", "exception_type": type(exc).__name__,
+            }
+            return False
+
+    async def _hardware_hotplug_loop(self) -> None:
+        from .runtime_env import attach_wsl_usb
+        while not self._closed and self.hardware_mode == "physical":
+            try:
+                await asyncio.sleep(5.0)
+                if self._closed:
+                    return
+                lighting_ok = (
+                    self.lighting_serial is not None
+                    and getattr(self, "_lighting_status", {}).get("state") == "available"
+                    and getattr(self, "_lighting_fault", None) is None
+                    and not self._physical_output_faulted()
+                )
+                hid_ok = (
+                    self.input_adapter is not None
+                    and self.input_adapter.is_ready()
+                    and getattr(self, "_hid_status", {}).get("state") == "active"
+                    and getattr(self, "_capture_hid_fault", None) is None
+                )
+                audio_ok = (
+                    getattr(self, "_headless_audio_status", {}).get("state") == "active"
+                    and getattr(self, "_headless_audio_task", None) is not None
+                    and not self._headless_audio_task.done()
+                )
+                if lighting_ok and hid_ok and audio_ok:
+                    continue
+                if os.getenv("MISHKA_USB_BEST_EFFORT", "").strip().lower() in {"1", "true", "yes"}:
+                    await asyncio.to_thread(attach_wsl_usb, best_effort=True)
+                async with self._hardware_lifecycle_lock():
+                    if self._closed:
+                        return
+                    lighting_ok = await self._recover_lighting_locked()
+                    if not (hid_ok and audio_ok):
+                        try:
+                            await self._start_hardware_locked()
+                        except Exception:
+                            pass
+                    hid_diag = _hid_diagnostics(self.input_adapter) if self.input_adapter is not None else {}
+                    audio_now = getattr(self, "_headless_audio_status", {}).get("state") == "active"
+                    if lighting_ok and hid_diag.get("physical_ready") and audio_now:
+                        self._startup_state = "ready"
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("hotplug monitor iteration error: %s", type(exc).__name__)
 
     async def _start_hardware_locked(self):
         if self.hardware_mode != "physical":
@@ -1746,6 +1870,7 @@ class HardwareIntegrationStand:
         self._startup_state = "ready" if getattr(self, "_lighting_status", {"state": "available"}).get("state") == "available" and hid_diag.get("physical_ready") and getattr(self, "_headless_audio_status", {}).get("state") == "active" else "degraded"
 
     async def stop_hardware(self):
+        await self._stop_hardware_hotplug_monitor()
         async with self._hardware_lifecycle_lock():
             await self._stop_hardware_locked()
 
@@ -4260,6 +4385,8 @@ class HardwareIntegrationStand:
             degraded = degraded or not runtime_admitted
         return {
             "status": "degraded" if degraded else "ready",
+            "hardware_mode": self.hardware_mode,
+            "phone_connected": hardware_ready,
             "physical_hardware_ready": hardware_ready,
             **({"software_runtime_usable": runtime_admitted,
                 "production_ready": False,

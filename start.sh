@@ -48,8 +48,15 @@ try:
         probe.bind((host, port))
 except OSError:
     raise SystemExit("Stand already running or configured port unavailable; nothing started.")
+best_effort_usb = os.getenv("MISHKA_USB_BEST_EFFORT", "").strip().lower() in {"1", "true", "yes"}
 try:
-    attach_wsl_usb()
+    usb_report = attach_wsl_usb(best_effort=best_effort_usb)
+    if best_effort_usb and any(usb_report.get(k) for k in ("missing", "ambiguous", "not_shared", "error")):
+        print(
+            "USB best-effort attach notice: "
+            f"missing={usb_report.get('missing')} not_shared={usb_report.get('not_shared')} error={usb_report.get('error')}",
+            file=sys.stderr,
+        )
 except RuntimeError as exc:
     raise SystemExit(str(exc)) from None
 os.set_inheritable(fd, True)

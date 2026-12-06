@@ -176,6 +176,7 @@ class Settings:
     webpanel_enabled: bool = True
     diagnostics_level: str = "standard"
     allow_degraded_hardware: bool = True
+    usb_best_effort: bool = False
     lighting_device: str = ""
     lighting_baudrate: int = 115200
     lighting_timeout_s: float = 1.0
@@ -369,7 +370,7 @@ class Settings:
             if remote_demo and (not self.stand_access_token or self.allow_query_token
                                 or self.mutation_auth_policy != "token_required"):
                 raise SettingsError("remote_demo requires token_required and header/cookie authentication")
-            if (live_demo or live_expo) and (self.allow_degraded_hardware or not self.hid_device or not self.lighting_device
+            if (live_demo or live_expo) and ((self.allow_degraded_hardware and not self.usb_best_effort) or not self.hid_device or not self.lighting_device
                               or not self.stand_access_token or self.allow_query_token):
                 raise SettingsError("live_demo requires explicit devices, fail-closed hardware and header/cookie authentication")
 
@@ -613,6 +614,7 @@ class Settings:
         object.__setattr__(settings, "webpanel_enabled", _bool("MISHKA_WEBPANEL_ENABLED", True))
         object.__setattr__(settings, "diagnostics_level", _text("MISHKA_DIAGNOSTICS_LEVEL", "standard").lower())
         object.__setattr__(settings, "allow_degraded_hardware", _bool("MISHKA_ALLOW_DEGRADED_HARDWARE", True))
+        object.__setattr__(settings, "usb_best_effort", _bool("MISHKA_USB_BEST_EFFORT", False))
         object.__setattr__(settings, "lighting_device", _text("MISHKA_LIGHTING_DEVICE", ""))
         object.__setattr__(settings, "lighting_baudrate", _int("MISHKA_LIGHTING_BAUDRATE", 115200))
         object.__setattr__(settings, "lighting_timeout_s", _float("MISHKA_LIGHTING_TIMEOUT_S", 1.0))

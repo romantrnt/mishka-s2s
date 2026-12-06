@@ -97,18 +97,25 @@ def resolve_port() -> int:
     return port
 
 
-def attach_wsl_usb() -> None:
-    """Attach only explicitly required, already-shared USB devices to this WSL."""
+def attach_wsl_usb(*, best_effort: bool = False) -> dict[str, object]:
+    """Attach explicitly configured, already-shared USB devices to this WSL."""
+    report: dict[str, object] = {
+        "attached": [], "already_attached": [], "missing": [],
+        "ambiguous": [], "not_shared": [], "error": None,
+    }
     declared = os.getenv("MISHKA_USB_IDS", "").strip()
     distro = os.getenv("WSL_DISTRO_NAME", "")
     if not declared or not distro:
-        return
+        return report
     ids = [value.strip().lower() for value in declared.split(",")]
     if (any(not re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{4}", value) for value in ids)
             or len(ids) != len(set(ids))):
         raise RuntimeError("MISHKA_USB_IDS requires unique comma-separated VID:PID values")
     executable = shutil.which("usbipd.exe")
     if executable is None:
+        if best_effort:
+            report["error"] = "usbipd_not_found"
+            return report
         raise RuntimeError("USB auto-attach unavailable: usbipd.exe not found")
 
     def run(*arguments):
@@ -121,10 +128,18 @@ def attach_wsl_usb() -> None:
 
     try:
         state = json.loads(run("state"))
-    except (ValueError, TypeError):
+    except (RuntimeError, ValueError, TypeError) as exc:
+        if best_effort:
+            report["error"] = "usbipd_state_unavailable"
+            return report
+        if isinstance(exc, RuntimeError):
+            raise
         raise RuntimeError("USB auto-attach received invalid device state") from None
     devices = state.get("Devices") if isinstance(state, dict) else None
     if not isinstance(devices, list):
+        if best_effort:
+            report["error"] = "usbipd_state_invalid"
+            return report
         raise RuntimeError("USB auto-attach received invalid device state")
     plan = []
     for hardware_id in ids:
@@ -141,14 +156,26 @@ def attach_wsl_usb() -> None:
                 matches.append(device)
         if len(matches) != 1:
             reason = "missing" if not matches else "ambiguous"
+            if best_effort:
+                report[reason].append(hardware_id)
+                continue
             raise RuntimeError(f"Required USB device {hardware_id} is {reason}")
         device = matches[0]
         if device.get("ClientIPAddress"):
+            report["already_attached"].append(hardware_id)
             continue
         if not device.get("PersistedGuid"):
+            if best_effort:
+                report["not_shared"].append(hardware_id)
+                continue
             raise RuntimeError(f"Required USB device {hardware_id} is not shared")
-        plan.append(device["BusId"])
-    # Validate every required device before changing any attachment. Actual
-    # Linux device readiness remains the application's normal hardware check.
-    for bus in plan:
-        run("attach", "--wsl", distro, "--busid", bus)
+        plan.append((hardware_id, device["BusId"]))
+    for hardware_id, bus in plan:
+        try:
+            run("attach", "--wsl", distro, "--busid", bus)
+            report["attached"].append(hardware_id)
+        except RuntimeError:
+            if not best_effort:
+                raise
+            report["missing"].append(hardware_id)
+    return report

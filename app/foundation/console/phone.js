@@ -256,7 +256,9 @@ function mountPhone() {
       $('phone-prompt').textContent='Текст личных ответов скрыт. Сценарий: '+(state.session?.node||'ожидание');
       renderMechanical();renderMedia();if(tools.open)diagnostics();return;
     }
-    $('phone-tools-intro').textContent='Виртуальное устройство использует тот же сценарий Мишки. RFID проходит через синтетическое чтение Max.';
+    const isSim=Boolean(simulator)||state?.hardware_mode==='simulator';
+    $('phone-context').textContent=isSim?'РЕЖИМ СИМУЛЯТОРА (не физический телефон) · звук через браузер':'Физический телефон · наблюдение';
+    $('phone-tools-intro').textContent=isSim?'РЕЖИМ СИМУЛЯТОРА: виртуальное устройство использует тот же сценарий Мишки.':'Физический телефон работает через USB.';
     const live=connected(),up=simulator?.devices?.handset?.state==='up';
     const media=bridge.media();
     const admitted=simulator?.admission?.input_ready;

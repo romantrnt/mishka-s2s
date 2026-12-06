@@ -115,7 +115,9 @@ class OperatorMonitor:
         health = health if isinstance(health, dict) else {}
         safe_health = {"status": enum(health.get("status"), STATUSES),
                        "runtime": enum(runtime, RUNTIME_STATES),
-                       "handset": enum(health.get("handset"), {"up", "down"})}
+                       "handset": enum(health.get("handset"), {"up", "down"}),
+                       "hardware_mode": enum(health.get("hardware_mode"), {"physical", "simulator"}),
+                       "phone_connected": bool(health.get("phone_connected")) if "phone_connected" in health else None}
         for key in ("audio", "hid", "lighting"):
             source = health.get(key)
             safe_health[key] = enum(source.get("status") if isinstance(source, dict) else None, STATUSES)
