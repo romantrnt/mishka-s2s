@@ -116,6 +116,39 @@ def game_exit_requested(text):
         r'(?:верни меня |вернись |давай вернемся )?в (?:главное )?меню)', value))
 
 
+def game_to_stories_requested(text):
+    """Two complete clauses: decline the game, then positively request stories."""
+    value = command_text(text)
+    if not value:
+        return False
+    value = re.sub(r'^все(?:[,.!…]+\s*|\s+)', '', value)
+    pair = re.fullmatch(r'(.+?)(?:[,.;!…]+\s*|\s+а\s+)(.+)', value)
+    if pair is None:
+        pair = re.fullmatch(r'(.+)\s+((?:я )?хочу .+|давай(?:те)? .+)', value)
+    if not pair or not game_exit_requested(pair[1]):
+        return False
+    second = _normalize_colloquial(pair[2].removeprefix('а '))
+    return bool(re.fullmatch(
+        r'(?:(?:я )?хочу(?: лучше)?|(?:давай(?:те)? )?(?:лучше|теперь)) '
+        r'(?:(?:послушать|слушать) )?(?:сказку|сказки|историю|истории)'
+        r'|давай(?:те)? (?:послушаем|включим) (?:сказку|сказки|историю|истории)', second))
+
+
+def mishka_addressed(text):
+    """Use only the explicit vocative, never infer an addressee from a keyword."""
+    value = ' '.join(str(text or '').casefold().replace('ё', 'е').split())
+    return bool(re.match(r'^(?:мишка|здоровяк)(?:\s|[,!:.?…]|$)', value)
+                and not _REPORTED_SPEECH_RE.match(value))
+
+
+def addressed_elsewhere(text):
+    """Only explicit other addressees; no speaker identity inference from text."""
+    value = ' '.join(str(text or '').casefold().replace('ё', 'е').split())
+    return bool(_REPORTED_SPEECH_RE.match(value) or re.match(
+        r'^(?:мам[а]?|пап[а]?|бабушк[а]?|дедушк[а]?|доктор|врач|ребята)'
+        r'(?:\s*[,!:]|\s+(?:послушай|смотри|скажи|включи|покажи|я|а)\b)', value))
+
+
 def menu_help_requested(text):
     value = command_text(text)
     if not value:
@@ -144,6 +177,8 @@ def navigation_intent(text, *, mode=None, descriptor=None):
     if (mode in ROOT_MODES | MENU_MODES | STORY_MODES | {'game_active', 'bear_dialogue', 'support_intake'}
             and explicit_root_requested(text)):
         return 'open_root_menu'
+    if mode == 'game_active' and game_to_stories_requested(text):
+        return 'game_to_stories'
     if mode == 'game_active' and game_exit_requested(text):
         return 'stop_game'
     if mode in STORY_MODES or mode is None:

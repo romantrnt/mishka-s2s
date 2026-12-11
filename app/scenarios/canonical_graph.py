@@ -115,6 +115,19 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
     if event_type == 'WelcomeTimerFired':
         return current == 'voice_welcome' and target == 'exhibition_name_question'
     if event_type == 'VoiceIntentReady' and safety_level == 'none':
+        if current == 'game_active' and intent == 'game_to_stories' and target == 'fixed_story_menu':
+            return True
+        if (intent == 'exhibition_name_verified' and current == 'exhibition_name_question'
+                and target in {'exhibition_name_capture', 'exhibition_age_prompt'}):
+            return True
+        if (intent == '__switch_story__' and target == 'personal_story_generating'
+                and current in {'personal_story_generating', 'personal_story_validating', 'personal_story_playing'}):
+            return True
+        if current == 'exhibition_age_prompt' and target == 'exhibition_age_complete':
+            return True
+        if (current == 'exhibition_menu_repeat_prompt' and
+                (intent, target) in {('yes', 'exhibition_menu_replay_buttons'), ('no', 'menu_ready')}):
+            return True
         if (intent == '__invent_story__' and target == 'personal_story_generating'
                 and current in {'bear_dialogue', 'root_menu', 'menu_ready', 'game_menu', 'fixed_story_menu',
                     'schedule_weather', 'support_menu', 'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons',

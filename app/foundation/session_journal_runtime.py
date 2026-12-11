@@ -149,7 +149,14 @@ class SessionJournalMixin:
             await self._journal_io(journal.close)
         self._journal_shutdown_task = loop.create_task(close(), name="mishka-session-journal-close")
 
-    def _journal_asr(self, session_id, audio_result):
+    def _private_extended_age_answer(self, mode, text):
+        if (mode not in {"exhibition_age_prompt", "exhibition_age_hint", "exhibition_age_selection"}
+                or not getattr(getattr(self, "canonical_runtime", None), "exhibition_mode", False)):
+            return False
+        from .canonical_contract import is_private_extended_age_only
+        return is_private_extended_age_only(text)
+
+    def _journal_asr(self, session_id, audio_result, *, capture_mode=None):
         if self._dialogue_journal is None:
             return
         stt = getattr(audio_result, "stt", None)
@@ -164,7 +171,13 @@ class SessionJournalMixin:
         event = {"kind": "input", "source": "voice", "recognized": recognized,
                  "label": "ASR выдал текст (непроверенная гипотеза)" if recognized else "Речь не распознана"}
         if recognized:
-            event["text"] = text
+            runtime = getattr(self, "canonical_runtime", None)
+            owner = runtime.sessions.get(session_id) if runtime is not None else None
+            if self._private_extended_age_answer(capture_mode or getattr(owner, "mode", None), text):
+                event["text"] = "Ответ о возрасте скрыт"
+                event["label"] = "Распознан ответ на вопрос о возрасте"
+            else:
+                event["text"] = text
         confidence = getattr(stt, "confidence", None)
         if type(confidence) in {int, float} and 0 <= confidence <= 1 and math.isfinite(confidence):
             event["confidence"] = confidence
@@ -229,7 +242,10 @@ class SessionJournalMixin:
             self._journal_emit(sid, {"kind": "input", "source": "handset",
                 "handset": "up" if kind == "HandsetLifted" else "down"}, visit=visit)
         elif kind == "SpeechReceived" and event.source != "uart_audio" and type(text) is str and text.strip():
-            self._journal_emit(sid, {"kind": "input", "source": "text", "text": text}, visit=visit)
+            private_age = self._private_extended_age_answer(getattr(previous, "mode", None), text)
+            self._journal_emit(sid, {"kind": "input", "source": "text",
+                **({"label": "Получен ответ на вопрос о возрасте", "text": "Ответ о возрасте скрыт"}
+                   if private_age else {"text": text})}, visit=visit)
         decision_event = {"kind": "decision", "accepted": bool(accepted),
             "action": kind, "reason": decision,
             "from_mode": getattr(previous, "mode", "idle"), "to_mode": getattr(current, "mode", "idle")}

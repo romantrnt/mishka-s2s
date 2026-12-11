@@ -1742,7 +1742,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
     def _game_audio_wait(self, session_id, pipeline, guard):
         owner = self._game_speech_check_owner(session_id)
         wait = None
-        if pipeline is not None and owner is not None and self._game_voice_scope(session_id) is not None and guard():
+        if pipeline is not None and owner is not None and self._game_voice_scope(session_id) is not None and guard is not None and guard():
             prior = getattr(pipeline, "_canonical_game_audio_wait", None)
             if (pipeline.active and prior is not None and self._game_audio_waits.get(prior["token"]) is prior
                     and prior["owner"] == owner and prior["guard"]()):
@@ -2103,7 +2103,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                        _weather_scope: str | None = None, _weather_origin_current=None,
                                        _weather_query: str | None = None,
                                        _story_checkpoint_guard=None,
-                                       session_action_authorized: bool = False, _action_guard=None) -> dict[str, Any]:
+                                       session_action_authorized: bool = False, _action_guard=None,
+                                       _settled_handset_down=None) -> dict[str, Any]:
         if event.event_type == "SpeechStarted" and (_speech_interrupt_owner is None or not _speech_interrupt_owner.admitted()):
             return self._identity_result(event.session_id, "speech_started_untrusted")
         if event.event_type == "InteractionIdleExpired" and not interaction_idle_authorized:
@@ -2151,6 +2152,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 _story_checkpoint_guard=_story_checkpoint_guard,
                 _safety_guidance=safety_guidance,
                 session_action_authorized=session_action_authorized, _action_guard=_action_guard,
+                _settled_handset_down=_settled_handset_down,
             )
         except (asyncio.CancelledError, Exception) as exc:
             if safety_guidance:
@@ -2192,7 +2194,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                              _weather_query: str | None = None,
                                              _story_checkpoint_guard=None,
                                              _safety_guidance: dict,
-                                             session_action_authorized: bool = False, _action_guard=None) -> dict[str, Any]:
+                                             session_action_authorized: bool = False, _action_guard=None,
+                                             _settled_handset_down=None) -> dict[str, Any]:
         """Bridge canonical decisions to application-owned effects.
 
         The contract engine never touches audio, capture, LEDs or providers.
@@ -2439,9 +2442,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     stage='lifecycle_after_safety', code='handset_changed')
                 self._journal_voice_rejected(event.session_id, reason="stale_session_generation", code="handset_changed", stage="lifecycle_after_safety")
                 return self._identity_result(event.session_id, "stale_session_generation")
-            from .voice_controls import game_exit_requested
+            from .voice_controls import addressed_elsewhere, game_exit_requested, game_to_stories_requested
             same_game_exit = bool(safety.verified and safety.severity == 'none'
-                and not payload.get('_stt_untrusted', False) and game_exit_requested(text)
+                and not payload.get('_stt_untrusted', False)
+                and (game_exit_requested(text) or game_to_stories_requested(text))
                 and getattr(_speech_ingress_guard, 'game_capture_current', lambda: False)())
             stale_speech_phase = (not same_game_exit and (
                 (_speech_ingress_guard is not None and not _speech_ingress_guard())
@@ -2490,6 +2494,12 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 if current.identity_request_id and not self._identity_scope_live(event.session_id):
                     self._journal_voice_rejected(event.session_id, reason="stale_profile_context", code="stale_profile_context", mode=getattr(current, "mode", None))
                     return self._identity_result(event.session_id, 'stale_profile_context')
+            if (self.canonical_runtime.exhibition_mode and event.source == "uart_audio"
+                    and current.mode not in {"bear_dialogue", "exhibition_menu_wave"}
+                    and safety.severity == "none" and not explicit_help_request and addressed_elsewhere(text)):
+                self.record_audio_diagnostic("audio_admission_rejected", stage="background_asr",
+                                             code="speech_addressed_elsewhere")
+                return self._identity_result(event.session_id, "speech_addressed_elsewhere")
             previous_state = copy.deepcopy(current)
             state_version = current.state_version
             uncertain_stt = payload.pop("_stt_untrusted", False)
@@ -2520,6 +2530,15 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                           else "input_retry" if safety.severity == "none" else "free_speech")
             personal_welcome_answer_verified = (safety.verified and safety.severity == "none"
                 and not uncertain_stt and bool((transient_text or "").strip()))
+            if (self.canonical_runtime.exhibition_mode and personal_welcome_answer_verified
+                    and current.mode == "exhibition_menu_repeat_prompt"):
+                from .canonical_contract import normalize_exhibition_repeat_answer
+                intent = normalize_exhibition_repeat_answer(transient_text or "") or intent
+            if (self.canonical_runtime.exhibition_mode and personal_welcome_answer_verified
+                    and current.mode == "exhibition_name_question"):
+                from .canonical_contract import normalize_exhibition_name
+                if normalize_exhibition_name(transient_text or "") is not None:
+                    intent = "exhibition_name_verified"
             weather_scope = weather_request_scope(transient_text) if personal_welcome_answer_verified else None
             if (personal_welcome_answer_verified and admitted_information_followup is not None
                     and is_information_dialogue(current.mode, current.safety_severity)
@@ -2876,6 +2895,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         # replacement for the response triggered by its preceding press.
         semantic_effects = [item for item in effects if item.get("type") != "button_edge_ack"]
         takes_ownership = bool(semantic_effects) or snapshot.get("state_version") != previous_version or exhibition_reset
+        if (self.canonical_runtime.exhibition_mode and decision["reason"] == "game_free_play"
+                and snapshot.get("state_version") == previous_version
+                and all(item.get("type") == "button_edge_ack" or
+                        (item.get("type") == "game_lighting" and item.get("animation") == "ripple")
+                        for item in effects)):
+            # Apply the visual ripple without revoking unrelated use of this revision.
+            takes_ownership = False
         if takes_ownership:
             if event.event_type == 'ClientProfileCleared' and decision['reason'] == 'profile_cleared':
                 self._identity_replacements[event.session_id] = (self.canonical_runtime.sessions[event.session_id], None)
@@ -3587,11 +3613,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     if callable(cancel_effects):
                         cancel_effects(clear=False)
                     active_set = set(elements)
+                    transition_ms = effect.get("transition_ms", 0)
+                    transition_ms = max(0, min(500, transition_ms)) if type(transition_ms) is int else 0
                     self.led.set_elements(tuple(
                         LightingCommand(
                             element_id,
                             int(element_id in active_set),
-                            0,
+                            transition_ms,
                             follow_fill=(element_id in active_set or element_id not in INDICATOR_ELEMENTS),
                         )
                         for element_id in LIGHTING_ELEMENT_IDS
@@ -4355,6 +4383,14 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                 "game-offer"),
                                 dialogue_fallback_authorized=True)
                             return {**followup, "outputs": [effect, *(followup.get("outputs") or [])]}
+                        if (self.canonical_runtime.exhibition_mode and fallback_reason is None
+                                and turn.fallback_reason != "initiative_not_current" and not turn.chunks):
+                            # All authorized silent actions have returned above. A real accepted
+                            # turn with neither action nor audio needs one owned recovery, not a replay.
+                            fallback_reason = "accepted_turn_without_audio"
+                            effect.update(resolution="bounded_dialogue_fallback", fallback_reason=fallback_reason)
+                            self.record_audio_diagnostic("audio_recovery", session_id=event.session_id,
+                                stage="dialogue_response", code=fallback_reason)
                         if fallback_reason is None and effect.get("game_id") == "word_game":
                             if turn.word_accepted is True:
                                 effects_engine = getattr(self.led, "exhibition_effects", None)
@@ -4680,6 +4716,15 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             await self._set_dialogue_lighting_phase(event.session_id, 'listening', current=still_current)
             if not still_current():
                 return stale_result()
+        if _settled_handset_down is not None and event.event_type == "HandsetPlaced":
+            # The reset's privacy boundary is now complete. Let the physical
+            # pickup proceed independently of optional UI publication below.
+            waiter = self._session_reset_waiters.get(event.session_id)
+            if exhibition_reset and waiter is not None and waiter[0] is asyncio.current_task():
+                self._session_reset_waiters.pop(event.session_id, None)
+                if not waiter[1].done():
+                    waiter[1].set_result(None)
+            _settled_handset_down(decision["reason"])
         hook = self.state_update_hook
         if callable(hook):
             try:
@@ -4708,7 +4753,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         """Start an anonymous visual session from a pre-auth physical button."""
     @_runtime_ingress_guard
     async def receive_async(self, event: Event, transient_text: str | None = None, *,
-                            _story_checkpoint_guard=None) -> dict[str, Any]:
+                            _story_checkpoint_guard=None, _action_guard=None,
+                            _settled_handset_down=None) -> dict[str, Any]:
         """Ingress for the single canonical runtime and LangGraph boundary."""
         from .domain import EVENT_TYPES
         if event.event_type not in EVENT_TYPES:
@@ -4821,7 +4867,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     "outputs": [], "canonical_state": {"mode": "idle", "handset": "down"},
                     "correlation_id": event.correlation_id}
         result = await self._receive_canonical_event(event, transient_text,
-            _story_checkpoint_guard=_story_checkpoint_guard)
+            _story_checkpoint_guard=_story_checkpoint_guard, _action_guard=_action_guard,
+            _settled_handset_down=_settled_handset_down)
         if result.get("reason") == "stale_session_generation":
             return result
         if event.event_type in {"AudioCompleted", "AudioFailed"}:
@@ -4975,6 +5022,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if state.interests:
                 private_profile.setdefault("interests", list(state.interests))
             private_profile["age_band"] = state.age_band
+            # This copy feeds trusted policy and the system prompt only. The
+            # canonical age is already capped; the private adult report must
+            # never reach either consumer or be reinserted into public state.
+            state_snapshot.setdefault("age_years", state.age_years)
             state_snapshot["onboarding_name_collected"] = bool(state.onboarding_name_collected)
             state_snapshot["dialogue_memory"] = {
                 "status": state.dialogue_memory.status,
@@ -5034,7 +5085,11 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         result.update(reason="audio_retry", audio_status="stt_busy", pending=False, barge_in=barge_in)
         return result
 
-    async def _complete_canonical_audio_turn(self, session_id: str, sequence: int, pending: asyncio.Task[Any], epoch: int, correlation_id: str, *, _ingress_guard=None, _game_audio_wait=None) -> None:
+    async def _complete_canonical_audio_turn(self, session_id: str, sequence: int, pending: asyncio.Task[Any], epoch: int, correlation_id: str, *, _ingress_guard=None, _game_audio_wait=None, _disposition=None) -> None:
+        def disposition_ready():
+            if _disposition is not None and not _disposition.done():
+                _disposition.set_result(None)
+
         try:
             try:
                 audio_result = await pending
@@ -5047,11 +5102,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if audio_result.ingress_status == "stt_busy":
                 payload = await self._canonical_stt_busy(session_id, sequence,
                     ingress_guard=_ingress_guard, barge_in=audio_result.barge_in)
+                disposition_ready()
                 if payload.get("reason") != "stale_session_generation" and self._session_epochs.get(session_id, 0) == epoch:
                     await self._invoke_audio_update_hook(session_id, payload, generation=epoch, correlation_id=correlation_id)
                 return
             if _ingress_guard is None or getattr(_ingress_guard, "lifecycle_current", _ingress_guard)():
-                self._journal_asr(session_id, audio_result)
+                self._journal_asr(session_id, audio_result,
+                                  capture_mode=getattr(_ingress_guard, "admitted_mode", None))
             if audio_result.stt is None or not audio_result.stt.text.strip():
                 state_now = self.canonical_runtime.sessions.get(session_id)
                 if (audio_result.barge_in
@@ -5076,9 +5133,11 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 _speech_ingress_guard=_ingress_guard,
                 _speech_lifecycle_guard=getattr(_ingress_guard, "lifecycle_current", _ingress_guard),
             )
+            disposition_ready()
             if payload.get("reason") != "stale_session_generation" and self._session_epochs.get(session_id, 0) == epoch:
                 await self._invoke_audio_update_hook(session_id, payload, generation=epoch, correlation_id=correlation_id)
         finally:
+            disposition_ready()
             self._finish_game_audio_wait(_game_audio_wait)
 
     def _untrusted_stt(self, result) -> bool:
@@ -5153,6 +5212,11 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             current = self.canonical_runtime.sessions.get(session_id)
             if current is None or not current.audio_open or current.handset != "up":
                 return False
+            if (self.canonical_runtime.exhibition_mode and (current.mode != "bear_dialogue"
+                    or current.safety_severity != "none" or current.pending_initiative
+                    or current.pending_game_offer)):
+                return False  # Preserve audio/ASR ownership until recognized and verified.
+
             if not current.active_audio_id:
                 s2s_active = bool(self.bounded_s2s is not None and self.bounded_s2s.is_active(session_id))
                 if not s2s_active:
@@ -5174,7 +5238,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 if state_after is not None and state_after.active_audio_id is None:
                     await self._set_dialogue_lighting_phase(session_id, "listening")
             return accepted
-        with self._game_audio_wait(session_id, pipeline, utterance_guard) as audio_wait:
+        # In EXPO, raw PCM/VAD must not defer an automatic hint. The
+        # post-ASR safety check retains its independent exact-question guard.
+        game_wait_guard = None if self.canonical_runtime.exhibition_mode else utterance_guard
+        with self._game_audio_wait(session_id, pipeline, game_wait_guard) as audio_wait:
             cur_st = self.canonical_runtime.sessions.get(session_id)
             playback_active = bool(
                 cur_st is not None and (
@@ -5184,6 +5251,14 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 )
             )
             kwargs = {"_speech_started": speech_started, "_on_ingress_end": _on_ingress_end, "playback_active": playback_active} if isinstance(self.s2s_audio, LocalS2SPipeline) else {}
+            if kwargs and self.canonical_runtime.exhibition_mode:
+                kwargs["expo_voice_policy"] = ("chat" if cur_st is not None
+                    and cur_st.mode == "bear_dialogue" and not cur_st.pending_initiative
+                    and not cur_st.pending_game_offer else "background")
+                if kwargs["expo_voice_policy"] == "background":
+                    kwargs["_background_predecessors"] = tuple(
+                        disposition for task in self._audio_completions.get(session_id, ())
+                        if (disposition := getattr(task, "_canonical_disposition", None)) is not None)
             audio_result = await self.s2s_audio.feed_audio(session_id, samples, context, wait_for_turn=wait_for_turn, turn_handler=no_llm_turn, **kwargs)
             if (isinstance(self.s2s_audio, LocalS2SPipeline)
                     and getattr(pipeline, "_canonical_private_owner", None) is utterance_guard
@@ -5221,8 +5296,15 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             barge_outputs = [{"action": "barge_in", "status": "previous_output_cancelled"}] if audio_result.barge_in else []
             if audio_result.pending is not None:
                 epoch = self._session_epochs.get(session_id, 0)
-                completion = asyncio.create_task(self._complete_canonical_audio_turn(session_id, sequence, audio_result.pending, epoch, session.correlation_id, _ingress_guard=_ingress_guard, _game_audio_wait=audio_wait), name=f"canonical-audio-{session_id}")
+                disposition = asyncio.get_running_loop().create_future()
+                completion = asyncio.create_task(self._complete_canonical_audio_turn(session_id, sequence,
+                    audio_result.pending, epoch, session.correlation_id, _ingress_guard=_ingress_guard,
+                    _game_audio_wait=audio_wait, _disposition=disposition), name=f"canonical-audio-{session_id}")
                 completion._canonical_ingress_guard = _ingress_guard
+                completion._canonical_disposition = disposition
+                # A task cancelled before its coroutine enters also releases ownership.
+                completion.add_done_callback(lambda _done, signal=disposition:
+                    signal.set_result(None) if not signal.done() else None)
                 if audio_wait is not None:
                     audio_wait["completion"] = completion
                 owned = self._audio_completions.setdefault(session_id, set()); owned.add(completion)
@@ -5234,7 +5316,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if audio_result.ingress_status == "stt_busy":
                 return await self._canonical_stt_busy(session_id, sequence,
                     ingress_guard=_ingress_guard, barge_in=audio_result.barge_in)
-            self._journal_asr(session_id, audio_result)
+            self._journal_asr(session_id, audio_result,
+                                  capture_mode=getattr(_ingress_guard, "admitted_mode", None))
             if audio_result.stt is not None and audio_result.stt.text.strip():
                 logger.info(
                     "speech_received chars=%d conf=%.2f mode=%s",

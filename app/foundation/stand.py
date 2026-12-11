@@ -61,6 +61,8 @@ from .lighting import (
 AUDIO_SAMPLE_RATES = {16000, 22050, 24000, 48000}
 MAX_AUDIO_SECONDS = 15
 HEADLESS_OUTPUT_TAIL_S = 0.550
+_PHYSICAL_LIFT_RECEIPT = object()
+_SETTLED_DOWN_RECEIPT = object()
 MAX_AUDIO_WAV_BYTES = 6 * 1024 * 1024
 HEADLESS_AUDIO_NODES = frozenset({
     "root_menu", "menu_ready", "personal_story_playing",
@@ -941,7 +943,11 @@ class HardwareIntegrationStand:
         self._physical_pending = {}
         self._physical_pending_count = 0
         self._handset_down_timer = None
+        self._handset_physical_edge_serial = 0
+        self._handset_physical_down_generation = None
+        self._settled_handset_downs = {}
         self.HANDSET_DOWN_SETTLE_S = 0.12
+        self.HANDSET_SETTLED_DOWN_WAIT_S = 4.0
         self._admits_physical_users = None
         self._hid_generation = 0
         self._hid_status: dict[str, Any] = {"state": "not_started", "generation": 0}
@@ -3222,7 +3228,27 @@ class HardwareIntegrationStand:
             with self._physical_ingress_lock:
                 self._physical_pending_count -= 1
             return
+        down_disposition = None
+        if cleanup and payload["type"] in {"SpacePressed", "handset_down", "HandsetPlaced"}:
+            settled = getattr(self, "_settled_handset_downs", None)
+            if settled is None:
+                settled = self._settled_handset_downs = {}
+            key = (owner, payload["_sequence"])
+            down_disposition = loop.create_future()
+            settled[key] = down_disposition
+            payload["_settled_down_disposition"] = (_SETTLED_DOWN_RECEIPT, down_disposition)
+
+            def prune_settled(_done):
+                latest = max((candidate for candidate in settled if candidate[0] == self._hid_generation),
+                             default=None)
+                for candidate, pending in tuple(settled.items()):
+                    if candidate != latest and pending.done():
+                        settled.pop(candidate, None)
+
+            down_disposition.add_done_callback(prune_settled)
         def completed(done):
+            if down_disposition is not None and not down_disposition.done():
+                down_disposition.set_result(False)
             with self._physical_ingress_lock:
                 self._physical_pending.pop(done, None)
                 self._physical_pending_count -= 1
@@ -3232,15 +3258,20 @@ class HardwareIntegrationStand:
             self._physical_pending[task] = cleanup
         task.add_done_callback(completed)
 
-    def _schedule_handset_down(self, loop, owner: int, event_type: str, event_payload: dict) -> None:
+    def _schedule_handset_down(self, loop, owner: int, event_type: str, event_payload: dict,
+                               edge_serial: int) -> None:
         self._cancel_pending_handset_down()
         if self._closed or owner != self._hid_generation:
             return
         def fire():
+            if self._handset_down_timer is not timer:
+                return
             self._handset_down_timer = None
             if self._closed or owner != self._hid_generation:
                 return
             with self._physical_ingress_lock:
+                if edge_serial != self._handset_physical_edge_serial:
+                    return  # The observed down never settled before its successor.
                 limit = self.MAX_PENDING_PHYSICAL_INPUTS + 1
                 if self._physical_pending_count >= limit:
                     overflow = True
@@ -3257,7 +3288,8 @@ class HardwareIntegrationStand:
             payload.update(type=event_type, _source="physical_hid", _sequence=sequence,
                            _hid_generation=owner)
             self._dispatch_physical_payload(loop, owner, payload, True)
-        self._handset_down_timer = loop.call_later(self.HANDSET_DOWN_SETTLE_S, fire)
+        timer = loop.call_later(self.HANDSET_DOWN_SETTLE_S, fire)
+        self._handset_down_timer = timer
 
     def _on_physical_input(self, event: NormalizedInputEvent, generation: int | None = None):
         owner = self._hid_generation if generation is None else generation
@@ -3270,9 +3302,27 @@ class HardwareIntegrationStand:
         loop = self._physical_loop
         if loop is None or loop.is_closed():
             return
+        # Require a same-reader observed down/up pair, not a level captured at
+        # initial sync or an old reader's press. Posted/simulator events cannot
+        # manufacture the private receipt by claiming source=physical_hid.
+        receipt = None
+        if cleanup or lift:
+            with self._physical_ingress_lock:
+                self._handset_physical_edge_serial = getattr(self, "_handset_physical_edge_serial", 0) + 1
+                if event.type == "SpacePressed":
+                    self._handset_physical_down_generation = owner
+                elif lift:
+                    if event.type == "SpaceReleased":
+                        receipt = (_PHYSICAL_LIFT_RECEIPT, self._handset_physical_edge_serial,
+                                   getattr(self, "_handset_physical_down_generation", None) == owner)
+                    self._handset_physical_down_generation = None
+                else:
+                    self._handset_physical_down_generation = None
+                edge_serial = self._handset_physical_edge_serial
         if cleanup and getattr(self, "_capture_hid_fault", None) is None and getattr(self, "HANDSET_DOWN_SETTLE_S", 0.0) > 0:
             try:
-                loop.call_soon_threadsafe(self._schedule_handset_down, loop, owner, event.type, dict(event.payload))
+                loop.call_soon_threadsafe(self._schedule_handset_down, loop, owner,
+                                          event.type, dict(event.payload), edge_serial)
             except RuntimeError:
                 pass
             return
@@ -3296,6 +3346,8 @@ class HardwareIntegrationStand:
         payload = dict(event.payload)
         payload.update(type=event.type, _source="physical_hid", _sequence=sequence,
                        _hid_generation=owner)
+        if receipt is not None:
+            payload["_physical_lift_receipt"] = receipt
         try:
             loop.call_soon_threadsafe(self._dispatch_physical_payload, loop, owner, payload, cleanup)
         except RuntimeError:
@@ -3317,10 +3369,73 @@ class HardwareIntegrationStand:
             self._on_hid_error(diagnostic, owner)
             logger.error("physical HID dispatch failed: %s", diagnostic["error_code"])
 
+    def _physical_lift_guard(self, event, input_generation, receipt):
+        if (event.event_type != "HandsetLifted" or type(receipt) is not tuple
+                or len(receipt) != 3 or receipt[0] is not _PHYSICAL_LIFT_RECEIPT
+                or input_generation is None):
+            return None
+
+        def physical_edge_current():
+            return (not self._closed and self.active_session_id == event.session_id
+                    and input_generation == self._hid_generation
+                    and receipt[1] == self._handset_physical_edge_serial
+                    and getattr(self, "_capture_hid_fault", None) is None
+                    and not self._physical_output_faulted())
+
+        return physical_edge_current
+
+    async def _settled_handset_down_before_lift(self, generation, sequence) -> bool:
+        predecessors = sorted((key[1], future) for key, future in
+            getattr(self, "_settled_handset_downs", {}).items()
+            if key[0] == generation and key[1] < sequence)
+        if not predecessors:
+            return True
+        _, pending = await asyncio.wait(tuple(future for _, future in predecessors),
+            timeout=self.HANDSET_SETTLED_DOWN_WAIT_S)
+        # A timeout is fail-closed. In-flight cleanup is not cancelled and an
+        # older down is never turned into permission to enter a fresh visit.
+        return not pending and predecessors[-1][1].result()
+
+    async def _recover_physical_idle_relift(self, event, physical_edge_current):
+        """Close the old visit before a real stale-up pickup; never reset active or safety visits."""
+        app = self.application
+        runtime = app.canonical_runtime
+        if runtime is None or not runtime.exhibition_mode:
+            return None
+        session_id = event.session_id
+        stale_visit = runtime.sessions.get(session_id)
+
+        def old_idle_visit_current():
+            return (physical_edge_current() and stale_visit is not None
+                    and runtime.sessions.get(session_id) is stale_visit
+                    and stale_visit.handset == "up" and stale_visit.interaction_idle
+                    and stale_visit.mode == "root_menu" and stale_visit.safety_severity == "none"
+                    and stale_visit.active_audio_id is None and not stale_visit.pickup_ring_pending)
+
+        if not old_idle_visit_current():
+            return None
+        # Reuse the canonical hang-up boundary (RFID/identity, capture, timers,
+        # provider/history/epoch cleanup), not a direct mode/handset mutation.
+        down = replace(event, event_type="HandsetPlaced", source="physical_hid_idle_recovery",
+            payload={}, correlation_id=f"{event.correlation_id}:idle-relift-reset")
+        result = await app._receive_canonical_event(down, _action_guard=old_idle_visit_current)
+        if result.get("reason") != "exhibition_reset":
+            return result
+        if not physical_edge_current():
+            return result  # A newer physical edge owns the pickup decision.
+        lifted = await app.receive_async(event, _action_guard=physical_edge_current)
+        if lifted.get("reason") == "exhibition_handset_lifted":
+            lifted["handset_recovery"] = {"kind": "idle_stale_up", "previous_visit_reset": True}
+        return lifted
+
     async def inject_physical(self, payload: dict):
         normalized = dict(payload)
         source = str(normalized.pop("_source", "hid"))
         input_generation = normalized.pop("_hid_generation", None)
+        lift_receipt = normalized.pop("_physical_lift_receipt", None)
+        settled_receipt = normalized.pop("_settled_down_disposition", None)
+        down_disposition = (settled_receipt[1] if type(settled_receipt) is tuple
+            and len(settled_receipt) == 2 and settled_receipt[0] is _SETTLED_DOWN_RECEIPT else None)
         if input_generation is not None and input_generation != getattr(self, "_hid_generation", 0):
             return {"state": "idle", "reason": "stale_hid_generation", "outputs": []}
         sequence = normalized.pop("_sequence", None)
@@ -3363,7 +3478,28 @@ class HardwareIntegrationStand:
                         f'physical:{getattr(self, "_hid_generation", 0)}:{source}'):
                     result = await self.application.receive_async(event, None)
             else:
-                result = await self.application.receive_async(event, None)
+                lift_guard = self._physical_lift_guard(event, input_generation, lift_receipt)
+                if lift_guard is None:
+                    if down_disposition is None:
+                        result = await self.application.receive_async(event, None)
+                    else:
+                        def down_committed(reason):
+                            if not down_disposition.done():
+                                down_disposition.set_result(reason in {
+                                    "exhibition_reset", "handset_already_placed", "handset_down", "handset_already_down"})
+                        result = await self.application.receive_async(event, _settled_handset_down=down_committed)
+                        down_committed(result.get("reason"))
+                elif not lift_guard():
+                    result = self.application._identity_result(event.session_id, "stale_physical_handset_edge")
+                elif not await self._settled_handset_down_before_lift(input_generation, event.sequence):
+                    result = self.application._identity_result(event.session_id, "pending_physical_hangup")
+                elif not lift_guard():
+                    result = self.application._identity_result(event.session_id, "stale_physical_handset_edge")
+                else:
+                    result = (await self._recover_physical_idle_relift(event, lift_guard)
+                              if lift_receipt[2] else None)
+                    if result is None:
+                        result = await self.application.receive_async(event, _action_guard=lift_guard)
         except LightingFaultLatchedError:
             # The native writer may latch after admission, including for an
             # ordinary button. Report that known lighting failure, not HID loss.

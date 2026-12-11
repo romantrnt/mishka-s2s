@@ -301,8 +301,10 @@ class SceneMenuMixin:
                    else [{'type': 'capture_close'}])
         return self._decision(state, effects, 'scene_menu_repeat_silence', clear_audio=True)
 
-    def _scene_menu_answer(self,state,intent,text,verified,admitted_descriptor=None):
+    def _scene_menu_answer(self,state,intent,text,verified,admitted_descriptor=None, *, passive_capture=False):
         if state.mode not in SCENE_AUDIO:return None
+        from .voice_controls import mishka_addressed
+        addressed = mishka_addressed(text) if passive_capture else True
         if verified and intent == 'menu_back':
             return self._activity_back(state, 'scene_menu_back_by_voice')
         if verified and intent == 'menu_repeat':
@@ -368,6 +370,8 @@ class SceneMenuMixin:
             repeat = re.fullmatch(repeat_atom + rf'(?:[\s,]+{repeat_atom}){{0,5}}',
                 str(text or '').casefold().strip(' .!?…'))
             if not repeat and state.scene_menu_phase != 'repeat_listen':
+                if not addressed:
+                    return self._session_action_noop(state, 'background_speech_ignored')
                 if state.active_audio_id == CATALOGUE_CLARIFY:
                     return self._decision(state, [], 'scene_menu_choice_clarification_waiting')
                 state.scene_menu_answers[state.mode] = 'skipped'
@@ -397,6 +401,10 @@ class SceneMenuMixin:
                 if str(text or '').casefold().strip(' .!?') in {'назад', 'отмена', 'вернись назад', 'выйти'}:
                     return self._activity_back(state, 'scene_menu_back_by_voice')
                 if str(text or '').strip():
+                    if not addressed:
+                        # Typed/explicit support choices were handled above; a
+                        # stray open-mic sentence does not choose 'ask Mishka'.
+                        return self._session_action_noop(state, 'background_speech_ignored')
                     state.scene_menu_answers[state.mode] = 'skipped'
                     state.scene_menu_phase = 'ready'
                     return self._start_support_conversation(state, 'ask', current_question=str(text))
