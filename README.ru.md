@@ -4,7 +4,7 @@
 
 # Мишка
 
-<img src="docs/expo/mishka-brand-banner.png" width="490" alt="Наше Здоровье × ARCHIDIGITAL">
+<img src="docs/images/showcase/fieldplate.png" alt="MISHKA / Whisper, dialog runtime and VoxCPM2. Наше Здоровье × ARCHIDIGITAL" width="1280">
 
 **Голосовой телефон для детской клиники.**
 
@@ -13,17 +13,6 @@
 </div>
 
 Ребёнок снимает трубку или запускает телефон с клавиатуры. Мишка знакомится и предлагает поговорить, поиграть или послушать сказку. Семь клавиш с подсветкой позволяют пройти меню без голоса. Взрослый следит за устройством и сессией в отдельной панели.
-
-<table>
-<tr>
-<td width="50%"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/"><img width="480" src="docs/images/showcase/phone.webp" alt="Панель телефона"></a></td>
-<td width="50%"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html"><img width="480" src="docs/images/showcase/operator.webp" alt="Панель оператора"></a></td>
-</tr>
-<tr>
-<td><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/"><strong>Панель телефона</strong></a></td>
-<td><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html"><strong>Панель оператора</strong></a></td>
-</tr>
-</table>
 
 В браузере открываются экраны Expo без подключения к стенду. Физический прототип показывали на MedTravelExpo 2026.
 
@@ -52,3 +41,16 @@
 На подготовленном стенде выполните `./start.sh`. Для новой установки нужны Python 3.12, подходящая сборка PyTorch, локальные модели и заполненный `.env`. См. [настройку и восстановление](docs/OPERATIONS.md), [пример окружения](.env.example) и [автозапуск Windows](docs/windows-autostart.md). Панели находятся на `/console` и `/console/operator`.
 
 `mishka` — основная ветка и источник GitHub Pages. [`mishka-expo`](https://github.com/romantrnt/mishka-s2s/tree/mishka-expo) — исходники выставочной версии.
+
+## Экраны
+
+<table>
+<tr>
+<td width="50%"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/"><img width="480" src="docs/images/showcase/phone.webp" alt="Панель телефона"></a></td>
+<td width="50%"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html"><img width="480" src="docs/images/showcase/operator.webp" alt="Панель оператора"></a></td>
+</tr>
+<tr>
+<td><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/"><strong>Панель телефона</strong></a></td>
+<td><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html"><strong>Панель оператора</strong></a></td>
+</tr>
+</table>

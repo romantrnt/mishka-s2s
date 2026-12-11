@@ -4,7 +4,7 @@
 
 # MISHKA
 
-<img src="docs/expo/mishka-brand-banner.png" width="490" alt="Наше Здоровье × ARCHIDIGITAL">
+<img src="docs/images/showcase/fieldplate.png" alt="MISHKA / Whisper, dialog runtime and VoxCPM2. Наше Здоровье × ARCHIDIGITAL" width="1280">
 
 **为儿童诊所设计的语音电话。**
 
@@ -13,17 +13,6 @@
 </div>
 
 孩子拿起听筒或按键开始。MISHKA 用俄语打招呼，并提供聊天、游戏和故事。七个带灯光的按键也可用于导航。工作人员可以在独立的面板上查看设备状态和会话。
-
-<table>
-<tr>
-<td width="50%"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/"><img width="480" src="docs/images/showcase/phone.webp" alt="电话面板"></a></td>
-<td width="50%"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html"><img width="480" src="docs/images/showcase/operator.webp" alt="操作员面板"></a></td>
-</tr>
-<tr>
-<td><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/"><strong>电话面板</strong></a></td>
-<td><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html"><strong>操作员面板</strong></a></td>
-</tr>
-</table>
 
 网页展示的是展览版本的界面，不连实体设备。实体原型在 MedTravelExpo 2026 展出。
 
@@ -47,3 +36,16 @@ Python 程序管理场景状态。对话模型生成回复，设备层处理听�
 ## 启动设备
 
 准备 Python 3.12、相应的 PyTorch 环境、本地模型及 `.env` 后执行 `./start.sh`。见[部署指南](docs/OPERATIONS.md)与[环境模板](.env.example)。`mishka` 是主分支；[`mishka-expo`](https://github.com/romantrnt/mishka-s2s/tree/mishka-expo) 保存展览版本的源码。
+
+## 界面预览
+
+<table>
+<tr>
+<td width="50%"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/"><img width="480" src="docs/images/showcase/phone.webp" alt="电话面板"></a></td>
+<td width="50%"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html"><img width="480" src="docs/images/showcase/operator.webp" alt="操作员面板"></a></td>
+</tr>
+<tr>
+<td><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/"><strong>电话面板</strong></a></td>
+<td><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html"><strong>操作员面板</strong></a></td>
+</tr>
+</table>
