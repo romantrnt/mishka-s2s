@@ -1,107 +1,58 @@
+<div align="center">
+
+[English](README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md)
+
 # MISHKA
 
-[Русский](README.md) · [English](README.en.md) · [简体中文](README.zh-CN.md)
+<img src="docs/expo/mishka-brand-banner.png" width="490" alt="Наше Здоровье × ARCHIDIGITAL">
 
-<img src="docs/images/showcase/cover.webp" width="1280" alt="MISHKA phone model with illuminated keys. Nashe Zdorovye × ARCHIDIGITAL">
+**A voice phone for a children’s clinic.**
 
-**A voice phone for a children’s clinic.** MISHKA speaks Russian and lets children talk, play and listen to stories. An operator has a separate console. The exhibition prototype appeared at MedTravelExpo 2026.
+[![Expo: Phone](https://img.shields.io/badge/Expo-Phone-007D79?style=flat-square&logo=githubpages&logoColor=white)](https://romantrnt.github.io/mishka-s2s/docs/expo/) [![Expo: Operator](https://img.shields.io/badge/Expo-Operator-365B82?style=flat-square&logo=githubpages&logoColor=white)](https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html) [![Python: 3.12](https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white)](https://github.com/romantrnt/mishka-s2s/blob/mishka/requirements.txt)
 
-<table><tr>
-<td width="33%"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/"><img src="docs/images/showcase/phone.webp" width="480" alt="Phone console"></a></td>
-<td width="33%"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html"><img src="docs/images/showcase/operator.webp" width="480" alt="Operator console"></a></td>
-<td width="33%"><a href="https://romantrnt.github.io/mishka-s2s/docs/phone/"><img src="docs/images/showcase/model.webp" width="480" alt="3D model"></a></td>
-</tr><tr>
-<td align="center"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/">Phone console</a></td>
-<td align="center"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html">Operator console</a></td>
-<td align="center"><a href="https://romantrnt.github.io/mishka-s2s/docs/phone/">3D model</a></td>
-</tr></table>
+</div>
 
-[Documentation](docs/product-guide.md) · [Architecture](docs/architecture.md)
+Pick up the handset or start with the keypad. MISHKA introduces itself in Russian, then offers a conversation, a story or a game. The seven illuminated keys give children another way to navigate. A separate screen shows the operator what is happening on the phone.
 
-## What the phone does
+<table>
+<tr>
+<td width="50%"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/"><img width="480" src="docs/images/showcase/phone.webp" alt="Phone console"></a></td>
+<td width="50%"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html"><img width="480" src="docs/images/showcase/operator.webp" alt="Operator console"></a></td>
+</tr>
+<tr>
+<td><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/"><strong>Phone console</strong></a></td>
+<td><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html"><strong>Operator console</strong></a></td>
+</tr>
+</table>
 
-- Conversation and a “Tell or ask” section, with voice navigation and a return to the menu.
-- Five voice/light games with the handset lifted, plus a separate set of silent games on hook.
-- Narrated story recordings from a verified catalog.
-- Five prepared authored plots per visit and a generated story based on the child's topic.
-- “My day”: available information, date, and weather; missing facts stay unknown.
-- Guest visits or personalization from the external Max client's ready-made JSON profile.
+The browser previews show the Expo interface without a backend. The physical prototype appeared at [MedTravelExpo 2026, booth 11B045](https://www.zdravo-expo.ru/common/img/uploaded/exhibitions/zdravookhraneniye/doc_2026/guide_rnz26.pdf#page=24).
 
-The [phone guide](docs/product-guide.md) explains buttons, pause, exit, and error
-recovery. Buttons support ordinary navigation without a microphone; free
-conversation and the word game require speech. The detailed phone guide is in Russian.
+## On the handset
 
-## View the model without voice models
+| | What happens |
+| --- | --- |
+| **Talk** | Ask a question, switch activities by voice, or use the keypad to navigate. |
+| **Play** | Answer through the handset or press a key. The lights show which controls are active and respond to play. |
+| **Listen** | Play recorded stories or request one on a topic of your choice. |
+| **Start a visit** | Use guest mode, or adapt the greeting and activities when a profile is available. |
+| **Operate** | Follow the active session and device status. Phone settings stay in the phone console. |
 
-The static demo reuses the Three.js enclosure. Lift the handset, press buttons,
-change the lights, or adjust the view. Its UI is Russian; it has no audio, ASR,
-or LLM connection. From the repository root:
+[Controls and scenarios](docs/product-guide.md) · [Operator console](docs/operator-console.md) · [Session journal](docs/session-journal.md)
 
-```bash
-python3 -m http.server 4173 --bind 127.0.0.1
-```
+## Under the hood
 
-Open the [local model](http://127.0.0.1:4173/docs/phone/).
+`Handset microphone → Whisper → scenario + dialogue model → Russian speech synthesis → earpiece`
 
-## Run
+- The Python application owns the session. It decides if a recognized request is valid in the current scenario; the language model does not drive the hardware.
+- The documented local voice setup uses Whisper large-v3-turbo, Ollama and Shtorm VoxCPM2-RU. Recorded prompts and generated replies have separate sources but run through the same session.
+- The device layer reads the handset switch and keypad, and sends lighting commands. HTTP and WebSocket connect the two consoles to the runtime.
 
-On a provisioned installation:
+[Architecture](docs/architecture.md) · [Voice pipeline](docs/experimental-voice.md) · [Device contract](docs/remote-device-contract.md)
 
-```bash
-cd ~/mishka
-./start.sh
-```
+## Run the stand
 
-Requirements: Python 3.12, a local `.venv`, GPU-compatible `torch==2.8.0` /
-`torchaudio==2.8.0`, [requirements.txt](requirements.txt), local models, and a
-configured private `.env`. For a new checkout:
+On a prepared host, run `./start.sh`. A new installation needs Python 3.12, compatible PyTorch and GPU drivers, local models and a configured `.env`. Follow the [setup and recovery guide](docs/OPERATIONS.md) and the [environment template](.env.example).
 
-```bash
-python3.12 -m venv .venv
-# Install the torch/torchaudio pair suitable for your GPU first.
-.venv/bin/python -m pip install -r requirements.txt
-cp .env.example .env
-chmod 600 .env
-```
+The console routes are `/console` and `/console/operator`. Use `/ready` for software status and check sound, handset, lights and RFID on the unit itself.
 
-Configure the operator token, model paths, and actual devices before starting.
-The [template](.env.example) does not replace a working installation's profile.
-The current voice route uses Shtorm VoxCPM2-RU with the C21 `continuation_only`
-recipe, Whisper `large-v3-turbo`, and Ollama `qwen3:14b`; RVC is off. Input,
-model-output, and contextual-action validation are mandatory. See
-[OPERATIONS](docs/OPERATIONS.md) for provisioning, hardware, and recovery, and
-[experimental-voice](docs/experimental-voice.md) for the voice setup.
-
-The port comes from `.env` (`8000` in the template). `/console` is the phone
-interface; `/console/operator` is the operator console. Control requires
-authentication. `/ready` reports software readiness, not receiver sound quality.
-The launcher enforces one owner and does not change the ALSA mixer.
-
-## Documentation and checks
-
-[Phone guide (Russian)](docs/product-guide.md) · [Code architecture](docs/architecture.md) ·
-[Voice navigation](docs/voice-navigation.md) ·
-[Operator settings](docs/operator-runtime-settings.md) ·
-[External JSON profile](docs/MAX_JSON_RUNTIME_RU.md) ·
-[Recording catalog](docs/recorded-audio.md) · [Web phone](docs/remote-phone-ui.md)
-
-Choose tests for the scenario being changed:
-
-```bash
-.venv/bin/python -m pytest -q tests/test_personal_story_terminal_fence.py
-.venv/bin/python scripts/validate_audio_catalog.py
-```
-
-The local Mermaid source is [docs/architecture.mmd](docs/architecture.mmd).
-GitDiagram is a separate external way to build an overview of this public
-repository. Its link does not establish that the service has generated a current diagram.
-
-Secrets, weights, UIDs, and visitor data stay out of Git. Raw visitor audio is
-not recorded (`NO_VOICE_RECORDING=true`). The separately enabled private text
-journal is described in [session-journal](docs/session-journal.md).
-
-A native software scenario is different from a child holding the phone.
-Child ASR, audibility, RFID, and physical lights require separate hardware
-acceptance. The acoustic path may still recognize the phone's own speech;
-`AEC.ready` confirms timeline synchronization, not removal of echo. MISHKA does
-not diagnose or send messages to adults: its local help asks for a nearby adult.
+[`mishka`](https://github.com/romantrnt/mishka-s2s/tree/mishka) is the main branch and the Pages source. [`mishka-expo`](https://github.com/romantrnt/mishka-s2s/tree/mishka-expo) is the recovered exhibition source.
