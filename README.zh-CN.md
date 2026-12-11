@@ -2,17 +2,21 @@
 
 [Русский](README.md) · [English](README.en.md) · [简体中文](README.zh-CN.md)
 
-MISHKA 是一款带有七个按钮、灯光和俄语语音的儿童电话。孩子可以聊天、玩游戏、听录音故事，也可以选择新的故事。成人通过独立的网页控制台管理设备。内容和交互会考虑孩子的年龄。文档提供三种语言；电话的语音和内容仍为俄语。
+<img src="docs/images/showcase/cover.webp" width="1280" alt="MISHKA 电话模型，按键亮起。Nashe Zdorovye × ARCHIDIGITAL">
 
-![MISHKA 电话交互模型](docs/images/phone-demo-desktop.png)
+**为儿童诊所设计的语音电话.** MISHKA 以俄语与孩子聊天，也可以玩游戏、听故事。工作人员使用单独的管理面板。展览原型在 MedTravelExpo 2026 展出。
 
-[打开电话模型](https://romantrnt.github.io/mishka-s2s/docs/phone/) ·
-[手机版视图](docs/images/phone-demo-mobile.png) ·
-[模型源码](docs/phone/) ·
-[架构](docs/architecture.md) ·
-[在 GitDiagram 中打开仓库](https://gitdiagram.com/romantrnt/mishka-s2s)
+<table><tr>
+<td width="33%"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/"><img src="docs/images/showcase/phone.webp" width="480" alt="电话面板"></a></td>
+<td width="33%"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html"><img src="docs/images/showcase/operator.webp" width="480" alt="管理面板"></a></td>
+<td width="33%"><a href="https://romantrnt.github.io/mishka-s2s/docs/phone/"><img src="docs/images/showcase/model.webp" width="480" alt="3D 模型"></a></td>
+</tr><tr>
+<td align="center"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/">电话面板</a></td>
+<td align="center"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html">管理面板</a></td>
+<td align="center"><a href="https://romantrnt.github.io/mishka-s2s/docs/phone/">3D 模型</a></td>
+</tr></table>
 
-模型展示设备外形和操作方式，不连接正在运行的实体设备，也不能验证真实麦克风、RFID 或灯光。
+[文档](docs/product-guide.md) · [Architecture](docs/architecture.md)
 
 ## 功能
 

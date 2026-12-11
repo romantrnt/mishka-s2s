@@ -2,22 +2,21 @@
 
 [Русский](README.md) · [English](README.en.md) · [简体中文](README.zh-CN.md)
 
-A children's phone with seven buttons, light controls, and Russian speech.
-Children can talk, play, listen to recordings, and choose new stories. Adults
-manage the installation through a separate web console. Content and scenarios
-account for the child's age. These three documentation languages do not change
-the phone's Russian language.
+<img src="docs/images/showcase/cover.webp" width="1280" alt="MISHKA phone model with illuminated keys. Nashe Zdorovye × ARCHIDIGITAL">
 
-![Interactive MISHKA phone model](docs/images/phone-demo-desktop.png)
+**A voice phone for a children’s clinic.** MISHKA speaks Russian and lets children talk, play and listen to stories. An operator has a separate console. The exhibition prototype appeared at MedTravelExpo 2026.
 
-[Open the phone model](https://romantrnt.github.io/mishka-s2s/docs/phone/) ·
-[Mobile view](docs/images/phone-demo-mobile.png) ·
-[Model source](docs/phone/) ·
-[Architecture](docs/architecture.md) ·
-[Open the repository in GitDiagram](https://gitdiagram.com/romantrnt/mishka-s2s)
+<table><tr>
+<td width="33%"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/"><img src="docs/images/showcase/phone.webp" width="480" alt="Phone console"></a></td>
+<td width="33%"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html"><img src="docs/images/showcase/operator.webp" width="480" alt="Operator console"></a></td>
+<td width="33%"><a href="https://romantrnt.github.io/mishka-s2s/docs/phone/"><img src="docs/images/showcase/model.webp" width="480" alt="3D model"></a></td>
+</tr><tr>
+<td align="center"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/">Phone console</a></td>
+<td align="center"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html">Operator console</a></td>
+<td align="center"><a href="https://romantrnt.github.io/mishka-s2s/docs/phone/">3D model</a></td>
+</tr></table>
 
-The model demonstrates the enclosure and controls without connecting to the
-working installation. It does not test its microphone, RFID, or physical lights.
+[Documentation](docs/product-guide.md) · [Architecture](docs/architecture.md)
 
 ## What the phone does
 

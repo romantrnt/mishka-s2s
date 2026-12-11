@@ -2,21 +2,21 @@
 
 [Русский](README.md) · [English](README.en.md) · [简体中文](README.zh-CN.md)
 
-Детский телефон с семью кнопками, светом и русской речью. С Мишкой можно
-разговаривать, играть, слушать записи и выбирать новые истории. Взрослый
-управляет установкой через отдельную веб-панель. Содержание и сценарии
-учитывают возраст ребёнка; документация на трёх языках не меняет язык телефона.
+<img src="docs/images/showcase/cover.webp" width="1280" alt="Мишка: модель телефона с горящими кнопками. Наше Здоровье × ARCHIDIGITAL">
 
-![Интерактивная модель телефона MISHKA](docs/images/phone-demo-desktop.png)
+**Голосовой телефон для детской клиники.** Мишка разговаривает с детьми по-русски, предлагает игры и сказки. У взрослых есть отдельная операторская панель. Выставочный прототип показали на MedTravelExpo 2026.
 
-[Открыть модель телефона](https://romantrnt.github.io/mishka-s2s/docs/phone/) ·
-[Мобильный вид](docs/images/phone-demo-mobile.png) ·
-[Исходники модели](docs/phone/) ·
-[Архитектура](docs/architecture.md) ·
-[Открыть репозиторий в GitDiagram](https://gitdiagram.com/romantrnt/mishka-s2s)
+<table><tr>
+<td width="33%"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/"><img src="docs/images/showcase/phone.webp" width="480" alt="Телефон"></a></td>
+<td width="33%"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html"><img src="docs/images/showcase/operator.webp" width="480" alt="Оператор"></a></td>
+<td width="33%"><a href="https://romantrnt.github.io/mishka-s2s/docs/phone/"><img src="docs/images/showcase/model.webp" width="480" alt="3D-модель"></a></td>
+</tr><tr>
+<td align="center"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/">Телефон</a></td>
+<td align="center"><a href="https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html">Оператор</a></td>
+<td align="center"><a href="https://romantrnt.github.io/mishka-s2s/docs/phone/">3D-модель</a></td>
+</tr></table>
 
-Модель показывает устройство и управление без подключения к рабочему стенду.
-Реальный микрофон, RFID и подсветка проверяются отдельно.
+[Документация](docs/product-guide.md) · [Архитектура](docs/architecture.md)
 
 ## Что умеет телефон
 
