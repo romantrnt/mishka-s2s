@@ -4,7 +4,9 @@
 
 # MISHKA
 
-<img src="docs/images/showcase/fieldplate.png" alt="MISHKA / Whisper, dialog runtime and VoxCPM2. Наше Здоровье × ARCHIDIGITAL" width="1280">
+<img src="docs/images/showcase/partners.png" width="490" alt="Наше Здоровье × ARCHIDIGITAL">
+
+**A voice phone for a children’s clinic.**
 
 [![Expo: Phone](https://img.shields.io/badge/Expo-Phone-007D79?style=flat-square&logo=githubpages&logoColor=white)](https://romantrnt.github.io/mishka-s2s/docs/expo/) [![Expo: Operator](https://img.shields.io/badge/Expo-Operator-365B82?style=flat-square&logo=githubpages&logoColor=white)](https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html) [![Python: 3.12](https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white)](https://github.com/romantrnt/mishka-s2s/blob/mishka/requirements.txt)
 

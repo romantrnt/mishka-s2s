@@ -4,7 +4,7 @@
 
 # MISHKA
 
-<img src="docs/images/showcase/fieldplate.png" alt="MISHKA / Whisper, dialog runtime and VoxCPM2. Наше Здоровье × ARCHIDIGITAL" width="1280">
+<img src="docs/images/showcase/partners.png" width="490" alt="Наше Здоровье × ARCHIDIGITAL">
 
 **为儿童诊所设计的语音电话。**
 
