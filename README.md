@@ -1,20 +1,16 @@
-<div align="center">
-
-[English](README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md)
+<img align="right" width="96" height="96" src="docs/readme/mascot.png" alt="">
 
 # MISHKA
 
-<img src="docs/images/showcase/partners.png" width="490" alt="Наше Здоровье × ARCHIDIGITAL">
+**A voice phone for a children’s clinic.** Pick up the handset to talk, play a game or hear a story in Russian. Seven illuminated buttons give visitors another way to navigate.
 
-**A voice phone for a children’s clinic.**
+[**Try the phone**](https://romantrnt.github.io/mishka-s2s/docs/expo/) · [**Open the operator console**](https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html) · [Expo source](https://github.com/romantrnt/mishka-s2s/tree/mishka-expo)
 
-[![Expo: Phone](https://img.shields.io/badge/Expo-Phone-007D79?style=flat-square&logo=githubpages&logoColor=white)](https://romantrnt.github.io/mishka-s2s/docs/expo/) [![Expo: Operator](https://img.shields.io/badge/Expo-Operator-365B82?style=flat-square&logo=githubpages&logoColor=white)](https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html) [![Python: 3.12](https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white)](https://github.com/romantrnt/mishka-s2s/blob/mishka/requirements.txt)
+<img src="docs/images/showcase/partners.png" width="325" alt="Наше Здоровье × ARCHIDIGITAL">
 
-</div>
+[Русский](README.ru.md) · [简体中文](README.zh-CN.md) · [MedTravelExpo 2026, booth 11B045](https://www.zdravo-expo.ru/common/img/uploaded/exhibitions/zdravookhraneniye/doc_2026/guide_rnz26.pdf#page=24)
 
-Pick up the handset or start with the keypad. MISHKA introduces itself in Russian, then offers a conversation, a story or a game. The seven illuminated keys give children another way to navigate. A separate screen shows the operator what is happening on the phone.
-
-The browser previews show the Expo interface without a backend. The physical prototype appeared at [MedTravelExpo 2026, booth 11B045](https://www.zdravo-expo.ru/common/img/uploaded/exhibitions/zdravookhraneniye/doc_2026/guide_rnz26.pdf#page=24).
+The browser demos show the console interface. The handset and physical lights run on the installation.
 
 ## On the handset
 
