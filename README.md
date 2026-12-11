@@ -2,6 +2,8 @@
 
 # MISHKA
 
+[![Python: 3.12](https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white)](https://github.com/romantrnt/mishka-s2s/blob/mishka/requirements.txt) [![Expo: Phone](https://img.shields.io/badge/Expo-Phone-1D7565?style=flat-square&logo=githubpages&logoColor=white)](https://romantrnt.github.io/mishka-s2s/docs/expo/) [![Expo: Operator](https://img.shields.io/badge/Expo-Operator-644C98?style=flat-square&logo=githubpages&logoColor=white)](https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html)
+
 **A voice phone for a children’s clinic.** Pick up the handset to talk, play a game or hear a story in Russian. Seven illuminated buttons give visitors another way to navigate.
 
 [**Try the phone**](https://romantrnt.github.io/mishka-s2s/docs/expo/) · [**Open the operator console**](https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html) · [Expo source](https://github.com/romantrnt/mishka-s2s/tree/mishka-expo)
@@ -14,23 +16,29 @@ The browser demos show the console interface. The handset and physical lights ru
 
 ## On the handset
 
-| | What happens |
-| --- | --- |
-| **Talk** | Ask a question, switch activities by voice, or use the keypad to navigate. |
-| **Play** | Answer through the handset or press a key. The lights show which controls are active and respond to play. |
-| **Listen** | Play recorded stories or request one on a topic of your choice. |
-| **Start a visit** | Use guest mode, or adapt the greeting and activities when a profile is available. |
-| **Operate** | Follow the active session and device status. Phone settings stay in the phone console. |
+**Lift → listen → speak or press a key.** The phone introduces itself in Russian. Voice and the seven illuminated keys offer two ways into the same activities.
 
-[Controls and scenarios](docs/product-guide.md) · [Operator console](docs/operator-console.md) · [Session journal](docs/session-journal.md)
+| Try this | What the phone does |
+| --- | --- |
+| Ask a question | Answers in the handset. In a guided activity, a clear request can take you to another mode. |
+| Play a game | Starts the interaction, accepts a spoken or button answer, and uses the lights to show the active controls. |
+| Ask for a story | Plays a recorded story or accepts a subject for a generated one. |
+| Visit as a guest | Runs without a profile; a recognized profile can adapt the greeting and activities. |
+
+The operator follows the session separately. Phone settings live in the phone console. [Controls and scenarios](docs/product-guide.md) · [Operator console](docs/operator-console.md) · [Session journal](docs/session-journal.md)
 
 ## Under the hood
 
-`Handset microphone → Whisper → scenario + dialogue model → Russian speech synthesis → earpiece`
+```text
+microphone → Whisper → session router → dialogue or scenario
+                                               ↓
+earpiece   ← playback ← recorded prompt or synthesized reply
 
-- The Python application owns the session. It decides if a recognized request is valid in the current scenario; the language model does not drive the hardware.
-- The documented local voice setup uses Whisper large-v3-turbo, Ollama and Shtorm VoxCPM2-RU. Recorded prompts and generated replies have separate sources but run through the same session.
-- The device layer reads the handset switch and keypad, and sends lighting commands. HTTP and WebSocket connect the two consoles to the runtime.
+handset switch + keypad → session router → lighting controller
+phone + operator console ← HTTP / WebSocket → runtime
+```
+
+The Python runtime owns state and hardware actions. Whisper provides a transcript; the session decides what it means here. The documented voice stack uses Whisper large-v3-turbo, Ollama and Shtorm VoxCPM2-RU. Recorded prompts and synthesized replies share the session playback path.
 
 [Architecture](docs/architecture.md) · [Voice pipeline](docs/experimental-voice.md) · [Device contract](docs/remote-device-contract.md)
 
