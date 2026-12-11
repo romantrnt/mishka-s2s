@@ -13,6 +13,10 @@ BUTTONS = (1, 2, 3, 4)
 EXIT_RECOGNITION_S = .50
 EXIT_READY_S = 1.50
 
+
+def _exit_recognition_s(state: 'GameState') -> float:
+    return EXIT_RECOGNITION_S if 7 in game_answer_buttons(state) else 0.0
+
 @dataclass(frozen=True)
 class GameSpec:
     game_id: str
@@ -354,7 +358,7 @@ def advance(state: GameState, *, edge: str, button: int, sequence: int, now: flo
             return GameTransition(state, desired_buttons(state), 'exit_aborted')
         if phase == 'ready' or now >= started + EXIT_READY_S:
             return GameTransition(state, desired_buttons(state), 'exit_requested')
-        if phase == 'pending' and now < started + EXIT_RECOGNITION_S and not paused and answer_generation == state.round_generation and 7 in game_answer_buttons(state):
+        if phase == 'pending' and now < started + _exit_recognition_s(state) and not paused and answer_generation == state.round_generation and 7 in game_answer_buttons(state):
             return _apply_game_button(state, 7, now, held, down)
         return GameTransition(state, desired_buttons(state), 'exit_aborted')
     if edge == 'ButtonReleased':
@@ -424,7 +428,8 @@ def next_deadline(state: GameState) -> float | None:
             return None
         if state.seven_exit_step == 6:
             return state.seven_exit_down_at + EXIT_READY_S
-        return state.seven_exit_down_at + EXIT_RECOGNITION_S + state.seven_exit_step * (EXIT_READY_S - EXIT_RECOGNITION_S) / 6
+        rec = _exit_recognition_s(state)
+        return state.seven_exit_down_at + rec + state.seven_exit_step * (EXIT_READY_S - rec) / 6
     due = [x for x in (state.response_deadline, state.hint_deadline, state.demonstration_deadline) if x is not None]
     if state.game_id == 'hold_light' and state.phase == 'playing' and not state.hold_ready:
         started = dict(state.down_times).get(state.target)
@@ -441,7 +446,8 @@ def timer_step(state: GameState, now: float) -> GameTransition:
     if state.seven_exit_phase != 'idle':
         elapsed = now - state.seven_exit_down_at
         ready = now >= state.seven_exit_down_at + EXIT_READY_S
-        step = 7 if ready else min(6, 1 + int((elapsed - EXIT_RECOGNITION_S) * 6 / (EXIT_READY_S - EXIT_RECOGNITION_S) + 1e-8))
+        rec = _exit_recognition_s(state)
+        step = 7 if ready else min(6, 1 + int(max(0.0, elapsed - rec) * 6 / (EXIT_READY_S - rec) + 1e-8))
         state = replace(state, seven_exit_phase='committed' if ready else 'progress', seven_exit_step=step,
                         timer_generation=state.timer_generation + 1)
         return GameTransition(state, (), 'exit_requested' if ready else 'exit_progress')

@@ -367,7 +367,7 @@ class SceneMenuMixin:
             repeat_atom = r'(?:да|давай|ага|угу|конечно|хорошо|ладно|хочу|повтори|повторить|ещ[её] раз|пожалуйста|спасибо|нет|неа|не хочу|не надо|не нужно|не повторяй|достаточно|понятно)'
             repeat = re.fullmatch(repeat_atom + rf'(?:[\s,]+{repeat_atom}){{0,5}}',
                 str(text or '').casefold().strip(' .!?…'))
-            if not repeat:
+            if not repeat and state.scene_menu_phase != 'repeat_listen':
                 if state.active_audio_id == CATALOGUE_CLARIFY:
                     return self._decision(state, [], 'scene_menu_choice_clarification_waiting')
                 state.scene_menu_answers[state.mode] = 'skipped'
@@ -419,16 +419,7 @@ class SceneMenuMixin:
         from .canonical_contract import normalize_exhibition_repeat_answer
         answer=normalize_exhibition_repeat_answer(text or '') or (intent if intent in {'yes','no'} else None)
         if answer is None:
-            state.scene_menu_phase = 'ready'
-            state.state_version += 1
-            if state.mode == 'schedule_weather':
-                prompt = self._dialogue_prompt('MENU_CLARIFY', DAY_CLARIFY_TEXT)
-            elif state.mode == 'support_menu':
-                prompt = self._dialogue_prompt('MENU_CLARIFY', MENU_CLARIFY_SUPPORT_TEXT)
-            else:
-                prompt = self._dialogue_prompt(CATALOGUE_CLARIFY, CATALOGUE_CLARIFY_TEXT)
-            return self._decision(state, [{'type':'audio_stop'}, {'type':'capture_open'}, prompt],
-                'scene_menu_answer_unknown', clear_audio=True)
+            return self._decision(state, [], 'scene_menu_repeat_noise_ignored')
         state.scene_menu_answers[state.mode]=answer
         state.scene_menu_phase='narrating' if answer=='yes' else 'ready'
         state.state_version+=1

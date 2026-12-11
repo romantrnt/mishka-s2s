@@ -11,6 +11,9 @@ class Client:
 
 def boundary():
     app=SimpleNamespace(max_json=True,_max_client_boundary=None,canonical_runtime=SimpleNamespace(sessions={}))
+    async def receive(event, **kwargs): return {"accepted": True}
+    app._receive_canonical_event = receive
+    app._identity_event = lambda sid, event, payload: {"kind": event}
     client=Client()
     return MaxJsonBoundary(app,client),client
 
@@ -39,3 +42,18 @@ async def test_normal_context_clear_does_not_imply_reader_disconnected(reason):
     b,c=boundary();b._reader_ready=True
     c.event={"kind":"clear","reason_code":reason};await b.step()
     assert b._reader_ready
+
+
+@pytest.mark.asyncio
+async def test_reader_replug_toggles_readiness_without_replacing_boundary():
+    b,c = boundary()
+    c.event = {"kind": "reader_state", "state": "connected"}
+    await b.step()
+    assert b._reader_ready
+    c.event = {"kind": "clear", "reason_code": "disconnected"}
+    await b.step()
+    assert not b._reader_ready
+    c.event = {"kind": "reader_state", "state": "connected"}
+    await b.step()
+    assert b._reader_ready and b._healthy
+    assert b.app._max_client_boundary is b and not b._closed

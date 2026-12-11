@@ -246,7 +246,9 @@ class PublicMenuAudioCache:
         current = _public_weather(application)
         if current is None or text != current[0]:
             return None
-        return self._key(application, ['TYPED_WEATHER', current[1]])
+        coords = (getattr(application.settings, 'yandex_weather_latitude', None),
+                  getattr(application.settings, 'yandex_weather_longitude', None))
+        return self._key(application, ['TYPED_WEATHER', current[1], coords])
 
     def _key(self, application, descriptor):
         engine = application.bounded_s2s
@@ -368,6 +370,8 @@ async def warm_public_weather_audio(application, *, current=lambda: True):
     key = cache.weather_key(application, text)
     if key is None:
         return {'ok': False, 'reason': 'weather_data_unavailable'}
+    if cache.get(key, 0, None) is not None:
+        return {'ok': True, 'cached': True}
     cache._weather_warming = True
     try:
         def live():

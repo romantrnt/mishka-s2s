@@ -1,6 +1,7 @@
 """Concrete canonical policies used by the Mishka application boundary."""
 from __future__ import annotations
 
+import os
 import re
 import math
 from dataclasses import dataclass
@@ -314,7 +315,7 @@ def _weather_observation_scope(value: str) -> str | None:
 
 def conversational_information_intent(text: str) -> str | None:
     """Explicit factual subject; character/location talk is ordinary dialogue."""
-    value = ' '.join(text.casefold().split())
+    value = re.sub(r'\bскок\b', 'сколько', ' '.join(text.casefold().split()))
     value = re.sub(r'^(?:(?:мишка|пожалуйста)[, ]+)*(?:я )?не (?:знаю|помню|могу вспомнить)[,:]?\s+', '', value)
     if re.search(r'\b(?:не|нет)\b', value):
         return None
@@ -329,7 +330,10 @@ def conversational_information_intent(text: str) -> str | None:
         return None
     if _weather_observation_scope(value) is not None:
         return 'weather'
-    if re.search(r'погод|температур[ауы]|(?:нужно|надо|что|как)\s+(?:мне\s+)?(?:надеть|одеться)|на улице (?:дождь|снег|холодно|тепло)', value):
+    if re.search(r'погод|температур[ауы]|градус(?:ов|а)?\s+(?:в|во|на)\b|(?:сколько\s+(?:градусов\s+|сейчас\s+)?(?:в|во)\s+\S+)|(?:нужно|надо|что|как)\s+(?:мне\s+)?(?:надеть|одеться)|на улице (?:дождь|снег|холодно|тепло)', value):
+        return 'weather'
+    m_follow = re.fullmatch(r'(?:а\s+|и\s+)?(?:в|во)\s+(?:городе\s+)?([^\W\d_]+(?:[\s\-‐‑–][^\W\d_]+){0,2})[.!?…]*', value)
+    if m_follow and weather_city_candidate(m_follow.group(1), explicit_city='городе' in value):
         return 'weather'
     if re.search(r'какое?\s+(?:сегодня\s+)?число|какая\s+(?:сегодня\s+)?дата|какой\s+(?:сегодня\s+)?день|день\s+недел', value):
         return 'date'
@@ -377,7 +381,7 @@ def weather_request_scope(text: str | None) -> str | None:
     """Minimize this admitted factual request; scope grants no authorization."""
     if not isinstance(text, str) or conversational_information_intent(text) != 'weather':
         return None
-    value = ' '.join(text.casefold().split()).strip(' .!?…')
+    value = re.sub(r'\bскок\b', 'сколько', ' '.join(text.casefold().split()).strip(' .!?…'))
     if _weather_source_place_question(value):
         return 'source_place_question'
     observation = _weather_observation_scope(value)
@@ -389,7 +393,7 @@ def weather_request_scope(text: str | None) -> str | None:
         r'в (?:дождь|снег|жару|холод|мороз)|для (?:дождя|снега|жары|холода|мороза)|'
         r'в (?:такую|эту|прохладную|холодную|т[её]плую|жаркую|дождливую|снежную|ветреную|пасмурную) погоду)')
     prefix = _WEATHER_PREFIX
-    fact = (rf'(?:(?:какая|какую) )?(?:{current} )?(?:погод[ау]|температур[ау](?: воздуха)?)'
+    fact = (rf'(?:(?:какая|какую) )?(?:{current} )?(?:погод[ау]|температур[ау](?: воздуха)?|сколько градусов|градусов)'
         r'(?: и (?:погода|температура(?: воздуха)?))?')
     body = rf'(?:{fact}|(?:про погоду|о погоде)|как(?: {current})? погода|что(?: {current})? с погодой)'
     clothes = r'(?:что(?: мне)?(?: (?:нужно|надо))?(?: мне)? надеть|как(?: мне)? одеться|(?:нужно|надо)(?: мне)? надеть)'
@@ -401,7 +405,12 @@ def weather_request_scope(text: str | None) -> str | None:
     if (re.search(r'\bтемператур[ау]\b', value)
             and not re.search(r'\b(?:погод[ау]|воздуха|на улице|на прогулку|для прогулки)\b', value)):
         return 'unresolved_request'
-    return 'configured_point' if re.fullmatch(pattern, value) else 'unresolved_request'
+    if re.fullmatch(pattern, value):
+        return 'configured_point'
+    if os.getenv('MISHKA_VENUE_CONTEXT', 'exhibition').strip().lower() != 'clinical':
+        if re.search(r'\b(?:на выставке|у нас|в крокус\w*|в москве|в красногорске)\b', value):
+            return 'configured_point'
+    return 'unresolved_request'
 
 
 def _named_weather_city(text: str | None) -> str | None:
@@ -410,7 +419,13 @@ def _named_weather_city(text: str | None) -> str | None:
             or any(mark in text for mark in ('"', "'", '«', '»', '“', '”', '‘', '’', '`'))
             or weather_request_scope(text) != 'unresolved_request'):
         return None
-    value = ' '.join(text.casefold().split()).strip(' .!?…')
+    value = re.sub(r'\bскок\b', 'сколько', ' '.join(text.casefold().split()).strip(' .!?…'))
+    m_short = re.fullmatch(
+        r'(?:а\s+|и\s+)?(?:сколько\s+(?:градусов\s+|сейчас\s+)?(?:в|во)|(?:в|во))\s+(?P<cm>городе\s+)?(?P<city>[^\W\d_]+(?:[\s\-‐‑–][^\W\d_]+){0,3})',
+        value,
+    )
+    if m_short and weather_city_candidate(m_short.group('city'), explicit_city=bool(m_short.group('cm'))):
+        return m_short.group('city')
     candidates = set()
     temporal = {'сейчас', 'сегодня', 'завтра', 'вчера', 'послезавтра', 'позавчера',
                 'утром', 'вечером', 'ночью', 'будет', 'была', 'был', 'неделе', 'неделю',
@@ -567,12 +582,17 @@ class TypedInfoRenderer:
 
     @staticmethod
     def _weather_text(weather):
+        if weather.get('kind') == 'clarify':
+            opts = ', '.join(str(o) for o in (weather.get('options') or [])[:3])
+            return f'Уточни, пожалуйста, какой именно город ты имеешь в виду: {opts}?' if opts else 'Уточни, пожалуйста, какой именно город ты имеешь в виду?'
         # Fresh observations report current conditions; cached forecasts stay explicitly labeled as forecasts.
         summary = str(weather['summary']).strip().rstrip('.!')
         if weather.get('kind') == 'cached_stale':
             text = f'По сохранённым данным погоды: {summary}. Без интернета свежую погоду сейчас не обновить.'
         elif weather.get('kind') == 'forecast':
             text = f'По прогнозу на сегодня: {summary}.'
+        elif weather.get('source') == 'open_meteo' and weather.get('city'):
+            text = f"В городе {weather['city']}: сейчас {summary}."
         else:
             text = f'Прогноз погоды на сегодня: сейчас {summary}.'
         temperature = weather.get('temperature_c')
@@ -615,8 +635,15 @@ class TypedInfoRenderer:
                     raise ScheduleWeatherProviderError('typed_information_unavailable')
                 named_weather = getattr(self.service, 'weather_for_city', None)
                 if callable(named_weather):
-                    weather = await named_weather(requested_city, dict(self.profile or {}), self.schedule_ref or '',
-                                                  allow_demo=allow_demo)
+                    try:
+                        weather = await named_weather(requested_city, dict(self.profile or {}), self.schedule_ref or '',
+                                                      allow_demo=allow_demo)
+                    except ScheduleWeatherProviderError as exc:
+                        if str(exc) == 'weather_city_offline':
+                            return {'kind': kind, 'text': 'Сейчас нет интернета, поэтому не могу проверить погоду в этом городе.'}
+                        if str(exc) == 'weather_city_not_found':
+                            return {'kind': kind, 'text': 'Не удалось найти такой город. Назови его точнее.'}
+                        raise
                 else:
                     weather = await self.service.weather(dict(self.profile or {}), self.schedule_ref or '', allow_demo=allow_demo)
                     if not weather_city_matches(requested_city, weather.get('city')):

@@ -191,6 +191,14 @@ class YandexWeatherProvider:
                             'addressdetails': 1, 'accept-language': 'ru', 'layer': 'address'},
                             headers={'User-Agent': 'MISHKA/0.1 (https://github.com/romantrnt/mishka-s2s)',
                                      'Accept': 'application/json', 'Accept-Encoding': 'identity'}) as response:
+                            if response.status_code == 429:
+                                retry_raw = response.headers.get("Retry-After", "").strip()
+                                try:
+                                    retry_s = max(60.0, float(retry_raw))
+                                except ValueError:
+                                    retry_s = 1800.0
+                                self._retry_after_monotonic = time.monotonic() + retry_s
+                                raise ScheduleWeatherProviderError("yandex_weather_rate_limited")
                             response.raise_for_status()
                             body = bytearray()
                             async for chunk in response.aiter_raw():
@@ -260,7 +268,7 @@ class YandexWeatherProvider:
     async def _fetch_payload(self) -> dict[str, Any]:
         params = {"lat": self.latitude, "lon": self.longitude, "lang": "ru_RU"}
         if urlsplit(self.endpoint).path.rstrip("/") != "/v2/informers":
-            params.update(limit=1, hours="false")
+            params.update(limit=2, hours="true")
         query = urlencode(params)
         try:
             async with asyncio.timeout(self.timeout_s):
@@ -312,10 +320,40 @@ class YandexWeatherProvider:
             geography = payload.get("geo_object")
             locality = geography.get("locality") if isinstance(geography, dict) else None
             city = _city_name(locality.get("name")) if isinstance(locality, dict) else None
-        forecast = self._normalize_forecast(payload, city=city, now_dt=now_dt)
+        forecasts_by_date: dict[str, dict[str, Any]] = {}
+        raw_forecasts = payload.get("forecasts") if isinstance(payload, dict) else None
+        if isinstance(raw_forecasts, list):
+            for idx in range(len(raw_forecasts)):
+                sub_payload = {**payload, "forecasts": [raw_forecasts[idx]]}
+                fc_item = self._normalize_forecast(sub_payload, city=city, now_dt=now_dt)
+                if isinstance(fc_item, dict) and fc_item.get("date"):
+                    day_raw = raw_forecasts[idx]
+                    if isinstance(day_raw, dict) and isinstance(day_raw.get("hours"), list):
+                        hours_map = {}
+                        for h_item in day_raw["hours"]:
+                            if isinstance(h_item, dict) and str(h_item.get("hour", "")).isdigit():
+                                h_temp = h_item.get("temp")
+                                h_cond = h_item.get("condition")
+                                if type(h_temp) in (int, float) and isinstance(h_cond, str) and h_cond in self._conditions:
+                                    hours_map[int(h_item["hour"])] = {
+                                        "temperature_c": h_temp,
+                                        "condition": h_cond,
+                                        "summary": f"{self._conditions[h_cond]}, {h_temp:+g} °C",
+                                    }
+                        if hours_map:
+                            fc_item["hours"] = hours_map
+                    forecasts_by_date[fc_item["date"]] = fc_item
+        forecast = forecasts_by_date.get(
+            (now_dt or datetime.now(timezone.utc)).astimezone(stand_timezone()).date().isoformat()
+        ) or (next(iter(forecasts_by_date.values())) if forecasts_by_date else None)
+        if forecast is None:
+            forecast = self._normalize_forecast(payload, city=city, now_dt=now_dt)
+            if isinstance(forecast, dict) and forecast.get("date"):
+                forecasts_by_date[forecast["date"]] = forecast
+        coverage_until = max(forecasts_by_date.keys()) if forecasts_by_date else None
         if current is None and forecast is None:
             raise ScheduleWeatherProviderError("yandex_weather_observation_not_current")
-        return {"current": current, "forecast": forecast}
+        return {"current": current, "forecast": forecast, "forecasts_by_date": forecasts_by_date, "coverage_until": coverage_until}
 
     @classmethod
     def _normalize_forecast(cls, payload: Any, *, city: str | None = None,
@@ -484,11 +522,235 @@ def _is_offline_mode() -> bool:
     return os.environ.get("MISHKA_OFFLINE_MODE", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+
+_WMO_TO_CONDITION: dict[int, str] = {
+    0: "clear",
+    1: "partly-cloudy",
+    2: "cloudy",
+    3: "overcast",
+    45: "overcast",
+    48: "overcast",
+    51: "drizzle",
+    53: "drizzle",
+    55: "light-rain",
+    56: "drizzle",
+    57: "light-rain",
+    61: "light-rain",
+    63: "rain",
+    65: "heavy-rain",
+    66: "wet-snow",
+    67: "wet-snow",
+    71: "light-snow",
+    73: "snow",
+    75: "snow",
+    77: "light-snow",
+    80: "showers",
+    81: "showers",
+    82: "heavy-rain",
+    85: "light-snow",
+    86: "snow",
+    95: "thunderstorm",
+    96: "thunderstorm-with-rain",
+    99: "thunderstorm-with-hail",
+}
+
+
+def wmo_to_yandex_condition(code: Any) -> str:
+    try:
+        c = int(code)
+    except (TypeError, ValueError):
+        return "cloudy"
+    return _WMO_TO_CONDITION.get(c, "cloudy")
+
+
+def _expo_weather_point_alias(text: str) -> bool:
+    if os.getenv("MISHKA_VENUE_CONTEXT", "exhibition").strip().lower() == "clinical":
+        return False
+    key = _city_key(text) or ""
+    return key in {"москва", "красногорск", "крокус", "крокус экспо", "выставка", "на выставке", "у нас"}
+
+
+async def fetch_open_meteo_7day(latitude: float, longitude: float, *, tz_name: str = "Europe/Moscow", timeout_s: float = 4.0) -> dict[str, Any]:
+    params = {
+        "latitude": latitude,
+        "longitude": longitude,
+        "daily": "temperature_2m_max,weather_code,temperature_2m_min",
+        "hourly": "temperature_2m",
+        "current": "temperature_2m,weather_code",
+        "timezone": tz_name,
+        "wind_speed_unit": "ms",
+        "forecast_days": 7,
+    }
+    url = "https://api.open-meteo.com/v1/forecast?" + urlencode(params)
+    async with asyncio.timeout(timeout_s):
+        async with httpx.AsyncClient(timeout=timeout_s, follow_redirects=False) as client:
+            resp = await client.get(url, headers={"Accept": "application/json"})
+            resp.raise_for_status()
+            payload = resp.json()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    cond_names = YandexWeatherProvider._conditions
+    cur_raw = payload.get("current") if isinstance(payload, dict) else None
+    current_entry = None
+    if isinstance(cur_raw, dict) and type(cur_raw.get("temperature_2m")) in (int, float):
+        c_cond = wmo_to_yandex_condition(cur_raw.get("weather_code"))
+        c_temp = round(float(cur_raw["temperature_2m"]), 1)
+        current_entry = {
+            "summary": f"{cond_names[c_cond]}, {c_temp:+g} °C",
+            "temperature_c": c_temp,
+            "condition": c_cond,
+            "source": "open_meteo",
+            "fetched_at": now_iso,
+            "observed_at": now_iso,
+            "kind": "current",
+        }
+    daily_raw = payload.get("daily") if isinstance(payload, dict) else None
+    daily_map: dict[str, dict[str, Any]] = {}
+    if isinstance(daily_raw, dict):
+        dates = daily_raw.get("time") or []
+        tmax = daily_raw.get("temperature_2m_max") or []
+        tmin = daily_raw.get("temperature_2m_min") or []
+        wcodes = daily_raw.get("weather_code") or []
+        for idx, d_str in enumerate(dates):
+            if not isinstance(d_str, str):
+                continue
+            hi = tmax[idx] if idx < len(tmax) else None
+            lo = tmin[idx] if idx < len(tmin) else None
+            wc = wcodes[idx] if idx < len(wcodes) else None
+            if type(hi) not in (int, float) or type(lo) not in (int, float):
+                continue
+            d_cond = wmo_to_yandex_condition(wc)
+            lo_r, hi_r = round(float(lo), 1), round(float(hi), 1)
+            rep = round((lo_r + hi_r) / 2.0, 1)
+            summary = f"{cond_names[d_cond]}, от {lo_r:+g} до {hi_r:+g} °C" if lo_r != hi_r else f"{cond_names[d_cond]}, {rep:+g} °C"
+            daily_map[d_str] = {
+                "date": d_str,
+                "summary": summary,
+                "temperature_c": rep,
+                "temp_min": lo_r,
+                "temp_max": hi_r,
+                "condition": d_cond,
+                "source": "open_meteo",
+                "fetched_at": now_iso,
+                "kind": "forecast",
+            }
+    if current_entry is None and not daily_map:
+        raise ScheduleWeatherSchemaError("malformed_open_meteo_response")
+    return {
+        "source": "open_meteo",
+        "lat": latitude,
+        "lon": longitude,
+        "fetched_at": now_iso,
+        "coverage_until": max(daily_map.keys()) if daily_map else None,
+        "current": current_entry,
+        "daily": daily_map,
+    }
+
+
+def _city_lookup_variants(raw_city: str) -> list[str]:
+    clean = " ".join(str(raw_city or "").replace("ё", "е").split()).strip(" .!?…")
+    if not clean:
+        return []
+    low = clean.casefold()
+    if low in {"питер", "спб", "петербург"}:
+        return ["Санкт-Петербург"]
+    variants: list[str] = []
+    try:
+        morph = _city_morphology()
+        words = low.split()
+        norm_words = []
+        for w in words:
+            parsed = [p for p in morph.parse(w) if "Geox" in p.tag or p.tag.POS == "NOUN"]
+            norm_words.append(parsed[0].normal_form if parsed else w)
+        norm_phrase = " ".join(norm_words)
+        if norm_phrase and norm_phrase not in variants:
+            variants.append(norm_phrase)
+    except Exception:
+        pass
+    if low not in variants:
+        variants.append(low)
+    # Single adjacent-character transposition typo candidates (e.g. Люксмебург -> Люксембург)
+    base = variants[0]
+    if len(base) >= 5 and " " not in base:
+        for i in range(1, len(base) - 1):
+            swapped = base[:i] + base[i + 1] + base[i] + base[i + 2:]
+            if swapped not in variants:
+                variants.append(swapped)
+    return variants[:12]
+
+
+async def lookup_city_weather_open_meteo(requested_city: str, *, timeout_s: float = 4.0) -> dict[str, Any]:
+    if _is_offline_mode():
+        raise ScheduleWeatherProviderError("weather_city_offline")
+    variants = _city_lookup_variants(requested_city)
+    if not variants:
+        raise ScheduleWeatherProviderError("weather_city_not_found")
+    results: list[dict[str, Any]] = []
+    try:
+        async with asyncio.timeout(timeout_s):
+            async with httpx.AsyncClient(timeout=timeout_s, follow_redirects=False) as client:
+                for cand in variants:
+                    url = "https://geocoding-api.open-meteo.com/v1/search?" + urlencode({
+                        "name": cand, "count": 5, "language": "ru", "format": "json"
+                    })
+                    resp = await client.get(url, headers={"Accept": "application/json"})
+                    resp.raise_for_status()
+                    data = resp.json()
+                    found = data.get("results") if isinstance(data, dict) else None
+                    if isinstance(found, list) and found:
+                        results = [r for r in found if isinstance(r, dict) and r.get("latitude") is not None and r.get("longitude") is not None]
+                        if results:
+                            break
+                if not results:
+                    raise ScheduleWeatherProviderError("weather_city_not_found")
+                if len(results) > 1:
+                    top, second = results[0], results[1]
+                    top_name = str(top.get("name") or "").casefold()
+                    sec_name = str(second.get("name") or "").casefold()
+                    top_pop = float(top.get("population") or 0)
+                    sec_pop = float(second.get("population") or 0)
+                    top_fc = str(top.get("feature_code") or "")
+                    if (top_name == sec_name and top_fc != "PPLC"
+                            and (top.get("country_code") != second.get("country_code") or top.get("admin1") != second.get("admin1"))
+                            and sec_pop > 0 and top_pop < sec_pop * 3.0):
+                        opts = [f"{r.get('name')} ({r.get('admin1') or r.get('country')})" for r in results[:3] if r.get("name")]
+                        return {"kind": "clarify", "city": requested_city, "options": opts, "source": "open_meteo", "summary": "Уточнение города"}
+                chosen = results[0]
+                lat, lon = float(chosen["latitude"]), float(chosen["longitude"])
+                city_label = str(chosen.get("name") or requested_city)
+                w_url = "https://api.open-meteo.com/v1/forecast?" + urlencode({
+                    "latitude": lat, "longitude": lon, "current": "temperature_2m,weather_code",
+                    "timezone": "auto", "wind_speed_unit": "ms",
+                })
+                w_resp = await client.get(w_url, headers={"Accept": "application/json"})
+                w_resp.raise_for_status()
+                w_data = w_resp.json()
+    except ScheduleWeatherProviderError:
+        raise
+    except Exception:
+        raise ScheduleWeatherProviderError("weather_city_offline") from None
+    cur = w_data.get("current") if isinstance(w_data, dict) else None
+    if not isinstance(cur, dict) or type(cur.get("temperature_2m")) not in (int, float):
+        raise ScheduleWeatherProviderError("weather_city_not_found")
+    cond = wmo_to_yandex_condition(cur.get("weather_code"))
+    temp = round(float(cur["temperature_2m"]), 1)
+    return {
+        "summary": f"{YandexWeatherProvider._conditions[cond]}, {temp:+g} °C",
+        "temperature_c": temp,
+        "condition": cond,
+        "source": "open_meteo",
+        "city": city_label,
+        "kind": "current",
+        "fetched_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 class WeatherCacheStore:
     """Disk-backed weather cache distinguishing fresh observations from daily forecasts."""
 
-    CURRENT_REFRESH_S = 3600.0
-    FORECAST_REFRESH_S = 21600.0
+    CURRENT_REFRESH_S = 43200.0
+    FORECAST_REFRESH_S = 43200.0
+    OPEN_METEO_REFRESH_S = 86400.0
+    OPEN_METEO_RETRY_S = 300.0
     MAX_CURRENT_AGE_S = 5400.0
 
     def __init__(
@@ -508,11 +770,13 @@ class WeatherCacheStore:
         self._lock = asyncio.Lock()
         self._data: dict[str, Any] | None = None
         self._provider: YandexWeatherProvider | None = None
+        self._open_meteo_retry_at = 0.0
 
     def bind_provider(self, provider: YandexWeatherProvider | None) -> None:
         if provider is not self._provider:
             self._data = None
             self._provider = provider
+            self._open_meteo_retry_at = 0.0
 
     def _configuration_id(self) -> str | None:
         provider = self._provider
@@ -541,7 +805,7 @@ class WeatherCacheStore:
             return self._data
         loaded: dict[str, Any] = {"configuration_id": configuration}
         try:
-            if self.cache_path.is_file() and self.cache_path.stat().st_size <= 65536:
+            if self.cache_path.is_file() and self.cache_path.stat().st_size <= 524288:
                 raw = json.loads(self.cache_path.read_text(encoding="utf-8"))
                 # Legacy caches have no evidence of their point and need a fresh response.
                 if isinstance(raw, dict) and raw.get("configuration_id") == configuration:
@@ -549,6 +813,12 @@ class WeatherCacheStore:
                         loaded["current"] = dict(raw["current"])
                     if isinstance(raw.get("forecast"), dict):
                         loaded["forecast"] = dict(raw["forecast"])
+                    if isinstance(raw.get("forecasts_by_date"), dict):
+                        loaded["forecasts_by_date"] = dict(raw["forecasts_by_date"])
+                    if isinstance(raw.get("coverage_until"), str):
+                        loaded["coverage_until"] = raw["coverage_until"]
+                    if isinstance(raw.get("open_meteo"), dict):
+                        loaded["open_meteo"] = dict(raw["open_meteo"])
                     if isinstance(raw.get("forecast_attempted_at"), str):
                         loaded["forecast_attempted_at"] = raw["forecast_attempted_at"]
                     if isinstance(raw.get("forecast_attempted_date"), str):
@@ -624,13 +894,45 @@ class WeatherCacheStore:
         async with self._lock:
             configuration = self._configuration_id()
             now = self._current_now(now_dt)
+            data_pre = dict(self._load())
+            om = data_pre.get("open_meteo")
+            om_fetched = self._parse_iso(om.get("fetched_at") if isinstance(om, dict) else None)
+            om_same_coords = (
+                isinstance(om, dict)
+                and om.get("lat") == provider.latitude
+                and om.get("lon") == provider.longitude
+            )
+            om_due = (
+                force or not om_same_coords or om_fetched is None
+                or (now.astimezone(timezone.utc) - om_fetched.astimezone(timezone.utc)).total_seconds() >= self.OPEN_METEO_REFRESH_S
+            )
+            om_updated = False
+            if (om_due and time.monotonic() >= self._open_meteo_retry_at
+                    and provider.latitude is not None and provider.longitude is not None):
+                try:
+                    om_bundle = await fetch_open_meteo_7day(
+                        provider.latitude, provider.longitude,
+                        tz_name=stand_timezone().key if hasattr(stand_timezone(), "key") else "Europe/Moscow",
+                        timeout_s=max(4.0, float(provider.timeout_s)),
+                    )
+                    if provider is not self._provider or configuration != self._configuration_id():
+                        return False
+                    data_pre["open_meteo"] = om_bundle
+                    self._save(data_pre)
+                    om_updated = True
+                except Exception as exc:
+                    self._open_meteo_retry_at = time.monotonic() + self.OPEN_METEO_RETRY_S
+                    logger.warning("weather_open_meteo_refresh_failed reason=%s", type(exc).__name__)
+            retry_until = getattr(provider, "_retry_after_monotonic", None)
+            if retry_until is not None and time.monotonic() < retry_until and not force:
+                return om_updated
             if not self.should_refresh(now_dt=now, force=force):
-                return False
+                return om_updated
             try:
                 bundle = await provider.fetch_bundle()
             except Exception as exc:
                 logger.warning("weather_scheduled_refresh_failed reason=%s", type(exc).__name__)
-                return False
+                return om_updated
             if provider is not self._provider or configuration != self._configuration_id():
                 return False
             data = dict(self._load())
@@ -659,6 +961,15 @@ class WeatherCacheStore:
                     entry["city"] = city
                 data["forecast"] = entry
                 updated = True
+            fc_by_date = bundle.get("forecasts_by_date") if isinstance(bundle, dict) else None
+            if isinstance(fc_by_date, dict) and fc_by_date:
+                merged_fc = dict(data.get("forecasts_by_date") or {})
+                for d_key, d_val in fc_by_date.items():
+                    if isinstance(d_val, dict) and d_val.get("summary"):
+                        merged_fc[d_key] = {**d_val, "fetched_at": now_iso, "kind": "forecast"}
+                data["forecasts_by_date"] = merged_fc
+                data["coverage_until"] = bundle.get("coverage_until") or max(merged_fc.keys())
+                updated = True
             data["forecast_attempted_at"] = now_iso
             data["forecast_attempted_date"] = now.date().isoformat()
             if provider is not self._provider or configuration != self._configuration_id():
@@ -681,9 +992,34 @@ class WeatherCacheStore:
                 age_s = (now_utc - observed.astimezone(timezone.utc)).total_seconds()
                 if -300.0 <= age_s <= self.max_current_age_s:
                     return {**current, "kind": "current"}
+        today_iso = now.date().isoformat()
+        fc_by_date = data.get("forecasts_by_date")
+        if isinstance(fc_by_date, dict) and isinstance(fc_by_date.get(today_iso), dict):
+            day_fc = fc_by_date[today_iso]
+            hours = day_fc.get("hours")
+            if isinstance(hours, dict):
+                hr = hours.get(str(now.hour)) or hours.get(now.hour)
+                if isinstance(hr, dict) and hr.get("summary"):
+                    return {**day_fc, **hr, "kind": "forecast"}
+            if day_fc.get("summary"):
+                return {**day_fc, "kind": "forecast"}
         forecast = data.get("forecast")
-        if isinstance(forecast, dict) and forecast.get("summary") and forecast.get("date") == now.date().isoformat():
+        if isinstance(forecast, dict) and forecast.get("summary") and forecast.get("date") == today_iso:
             return {**forecast, "kind": "forecast"}
+        om = data.get("open_meteo")
+        if isinstance(om, dict):
+            om_cur = om.get("current")
+            if isinstance(om_cur, dict) and om_cur.get("summary"):
+                om_obs = self._parse_iso(om_cur.get("observed_at") or om_cur.get("fetched_at"))
+                if om_obs is not None:
+                    age_s = (now_utc - om_obs.astimezone(timezone.utc)).total_seconds()
+                    if -300.0 <= age_s <= self.max_current_age_s:
+                        return {**om_cur, "kind": "current"}
+            om_daily = om.get("daily")
+            if isinstance(om_daily, dict) and isinstance(om_daily.get(today_iso), dict):
+                om_day = om_daily[today_iso]
+                if om_day.get("summary"):
+                    return {**om_day, "kind": "forecast"}
         for candidate, keys in ((current, ("observed_at", "fetched_at")), (forecast, ("fetched_at",))):
             if isinstance(candidate, dict) and candidate.get("summary"):
                 for k in keys:
@@ -752,7 +1088,15 @@ class ProductionScheduleWeatherService:
             raise ScheduleWeatherProviderError("profile_data_unavailable")
         if self.cache_store is not None:
             self.cache_store.bind_provider(self.weather_provider)
-            return validate_weather(self.cache_store.read_weather(), allow_demo=allow_demo)
+            try:
+                return validate_weather(self.cache_store.read_weather(), allow_demo=allow_demo)
+            except ScheduleWeatherProviderError:
+                if not _is_offline_mode():
+                    try:
+                        await asyncio.wait_for(self.cache_store.refresh_if_due(self.weather_provider, force=True), timeout=max(4.0, float(self.timeout_s)))
+                    except Exception:
+                        pass
+                return validate_weather(self.cache_store.read_weather(), allow_demo=allow_demo)
         try:
             value = await asyncio.wait_for(self.weather_provider.current(profile, schedule_ref), timeout=self.timeout_s)
         except asyncio.TimeoutError as exc:
@@ -765,27 +1109,35 @@ class ProductionScheduleWeatherService:
 
     async def weather_for_city(self, requested: str, profile: Any, schedule_ref: str,
                                *, allow_demo: bool = False) -> dict[str, Any] | None:
+        if _expo_weather_point_alias(requested):
+            return await self.weather(profile, schedule_ref, allow_demo=allow_demo)
         provider = self.weather_provider
         def point():
             return (getattr(provider, 'latitude', None), getattr(provider, 'longitude', None),
                     getattr(provider, 'endpoint', None))
         admitted = point()
-        weather = await self.weather(profile, schedule_ref, allow_demo=allow_demo)
-        if provider is not self.weather_provider or point() != admitted:
-            return None
-        city = weather.get('city')
-        resolver = getattr(provider, 'configured_city', None)
-        if city is None and callable(resolver):
-            if self.cache_store is not None:
-                try:
-                    city = await resolver(allow_network=False)
-                except TypeError:
+        try:
+            weather = await self.weather(profile, schedule_ref, allow_demo=allow_demo)
+        except ScheduleWeatherProviderError:
+            weather = None
+        if weather is not None:
+            if provider is not self.weather_provider or point() != admitted:
+                return None
+            city = weather.get('city')
+            resolver = getattr(provider, 'configured_city', None)
+            if city is None and callable(resolver):
+                if self.cache_store is not None:
+                    try:
+                        city = await resolver(allow_network=False)
+                    except TypeError:
+                        city = await resolver()
+                else:
                     city = await resolver()
-            else:
-                city = await resolver()
-        if provider is not self.weather_provider or point() != admitted:
-            return None
-        return weather if weather_city_matches(requested, city) else None
+            if provider is not self.weather_provider or point() != admitted:
+                return None
+            if weather_city_matches(requested, city):
+                return weather
+        return await lookup_city_weather_open_meteo(requested, timeout_s=max(4.0, float(self.timeout_s)))
 
     async def build(self, profile: Any, schedule_ref: str) -> dict[str, Any]:
         schedule = await self.schedule(profile, schedule_ref)

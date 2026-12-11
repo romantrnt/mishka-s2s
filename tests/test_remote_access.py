@@ -139,7 +139,7 @@ def test_browser_html_login_page_and_cookie_session_without_basic_popup():
         assert page.status_code == 200
         assert page.headers["referrer-policy"] == "same-origin"
         assert '<form method="post" action="/stand/login"' in page.text
-        assert 'placeholder="login"' in page.text and 'placeholder="pass"' in page.text
+        assert 'placeholder="Введите логин"' in page.text and 'placeholder="Введите пароль"' in page.text
         assert TOKEN not in page.text
         assert "set-cookie" not in page.headers
         # Query auth still fails closed even with Accept: text/html

@@ -44,5 +44,19 @@ const text=node=>node.textContent+' '+node.children.map(text).join(' ');
  assert.strictEqual(get('operator-connection').textContent,'На связи','return from browser page cache resumes polling');
  assert.strictEqual(requests.filter(r=>r.url.startsWith('/stand/operator?')).length,5,'technical monitor keeps its own polling cadence');
  assert.strictEqual(requests.filter(r=>r.url==='/stand/operator/session-journal').length,5,'private journal is polled separately');
- console.log('operator console: private read-only polling, filters, offline stale alert, resolution, restart gap and page-cache return passed');
+
+ // Verify 4-state top status: disconnected -> idle -> active -> offline
+ status=200;
+ response={...payload(5,null),mode:'idle',health:{hardware_mode:'physical',phone_connected:false,runtime:'DEGRADED',handset:'down',audio:'unavailable',hid:'device_unavailable',lighting:'unavailable',lit_channels:0,venue_context:'clinical'},items:[]};
+ await get('operator-refresh').listeners.click();await flush();
+ assert.strictEqual(get('operator-primary-state').textContent,'Телефон не подключён');
+ assert.strictEqual(get('operator-venue-badge').textContent,'Площадка: Клиника');
+ response={...payload(6,null),mode:'idle',health:{hardware_mode:'physical',phone_connected:true,runtime:'READY',handset:'down',audio:'available',hid:'active',lighting:'available',lit_channels:1,venue_context:'exhibition'},items:[]};
+ await get('operator-refresh').listeners.click();await flush();
+ assert.strictEqual(get('operator-primary-state').textContent,'Ожидание');
+ response={...payload(7,{kind:'urgent_safety'}),mode:'safety_stop',health:{hardware_mode:'physical',phone_connected:true,runtime:'READY',handset:'up',audio:'available',hid:'active',lighting:'available',lit_channels:2},items:[]};
+ await get('operator-refresh').listeners.click();await flush();
+ assert.strictEqual(get('operator-primary-state').textContent,'Сессия активна');
+ assert(get('operator-alert-title').textContent.includes('Подойдите к ребёнку'));
+console.log('operator console: private read-only polling, filters, offline stale alert, resolution, restart gap and page-cache return passed');
 })().catch(error=>{console.error(error);process.exitCode=1;});

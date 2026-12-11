@@ -891,7 +891,18 @@ class AudioIngressPipeline:
         self.speech_confirmations = 0
         self._vad_capture_owner = object()
         self._capture_closed = False
-    def feed(self, samples: tuple[float, ...], token: int) -> tuple[str, AudioChunk | None]:
+        self._noise_rms_ema = 0.002
+        self._barge_voiced_samples = 0
+        def _env_float(name: str, default: float = 0.0) -> float:
+            try:
+                return max(0.0, float(os.getenv(name, str(default)) or default))
+            except (TypeError, ValueError):
+                return default
+        self._expo_vad_min_rms = _env_float("MISHKA_EXPO_VAD_MIN_RMS", 0.0)
+        self._expo_vad_noise_mult = _env_float("MISHKA_EXPO_VAD_NOISE_MULT", 0.0)
+        self._expo_barge_min_rms = _env_float("MISHKA_EXPO_PLAYBACK_BARGE_MIN_RMS", 0.0)
+        self._expo_barge_confirm_ms = _env_float("MISHKA_EXPO_PLAYBACK_BARGE_MS", 0.0)
+    def feed(self, samples: tuple[float, ...], token: int, *, playback_active: bool = False) -> tuple[str, AudioChunk | None]:
         if self._capture_closed:
             raise RuntimeError('audio capture is closed')
         acquire = getattr(self.vad, 'acquire_capture', None)
@@ -906,15 +917,23 @@ class AudioIngressPipeline:
             # arbitrary larger window). Keep any remainder for the next call.
             frame = tuple(self._vad_pending[:512])
             del self._vad_pending[:512]
-            result = self._feed_frame(frame, token)
+            result = self._feed_frame(frame, token, playback_active=playback_active)
             if result[0] != "collecting":
                 return result
         return result
 
-    def _feed_frame(self, samples: tuple[float, ...], token: int) -> tuple[str, AudioChunk | None]:
+    def _feed_frame(self, samples: tuple[float, ...], token: int, *, playback_active: bool = False) -> tuple[str, AudioChunk | None]:
         frame_ms=len(samples)*1000/self.config.sample_rate; probability=self.vad.speech_probability(samples, self.config.sample_rate)
+        frame_rms = math.sqrt(sum(x * x for x in samples) / len(samples)) if samples else 0.0
         if not self.active:
             if probability < self.config.vad_threshold:
+                self._noise_rms_ema = 0.96 * self._noise_rms_ema + 0.04 * min(frame_rms, max(self._noise_rms_ema, 0.001) * 2.5)
+            gate_rms = 0.0
+            if self._expo_vad_min_rms > 0.0 or self._expo_vad_noise_mult > 0.0:
+                gate_rms = max(self._expo_vad_min_rms, self._noise_rms_ema * self._expo_vad_noise_mult)
+            if playback_active and self._expo_barge_min_rms > 0.0:
+                gate_rms = max(gate_rms, self._expo_barge_min_rms)
+            if probability < self.config.vad_threshold or (gate_rms > 0.0 and frame_rms < gate_rms):
                 if self._pre_roll.maxlen:
                     self._pre_roll.extend(samples)
                 return "collecting", None
@@ -922,6 +941,7 @@ class AudioIngressPipeline:
             # Keep onset context in the PCM, but count speech from this frame.
             self._speech_samples = len(samples)
             self._voiced_samples = len(samples)
+            self._barge_voiced_samples = len(samples) if (not playback_active or self._expo_barge_min_rms <= 0.0 or frame_rms >= self._expo_barge_min_rms) else 0
             self._silence_samples = 0
             if self._pre_roll:
                 self.buffer.append(tuple(self._pre_roll)); self._pre_roll.clear()
@@ -929,12 +949,19 @@ class AudioIngressPipeline:
         elif probability >= self.config.vad_continue_threshold:
             self._speech_samples += self._silence_samples + len(samples)
             self._voiced_samples += len(samples)
+            if not playback_active or self._expo_barge_min_rms <= 0.0 or frame_rms >= self._expo_barge_min_rms:
+                self._barge_voiced_samples += len(samples)
             self.silence_ms=0; self._silence_samples=0; self.buffer.append(samples)
         elif self.active:
             self.silence_ms += frame_ms; self._silence_samples += len(samples); self.buffer.append(samples)
-        if not self._speech_confirmed and self._voiced_samples * 1000 >= self.config.min_speech_ms * self.config.sample_rate:
-            self._speech_confirmed = True
-            self.speech_confirmations += 1
+        if not self._speech_confirmed:
+            if playback_active and self._expo_barge_confirm_ms > 0.0:
+                if self._barge_voiced_samples * 1000 >= self._expo_barge_confirm_ms * self.config.sample_rate:
+                    self._speech_confirmed = True
+                    self.speech_confirmations += 1
+            elif self._voiced_samples * 1000 >= self.config.min_speech_ms * self.config.sample_rate:
+                self._speech_confirmed = True
+                self.speech_confirmations += 1
         if self.buffer.duration_ms >= self.config.max_speech_ms:
             chunk=self.buffer.chunk(token); self.reset(); return "max_duration", chunk
         # ``silence_ms`` already includes the current silent frame above.
@@ -948,7 +975,7 @@ class AudioIngressPipeline:
             if speech_samples * 1000 < self.config.min_speech_ms * self.config.sample_rate: return "too_short", None
             return "speech_end", chunk
         return "collecting", None
-    def reset(self): self.active=False; self.silence_ms=0; self._speech_samples=0; self._voiced_samples=0; self._silence_samples=0; self._speech_confirmed=False; self.buffer.clear(); self._vad_pending.clear(); self._pre_roll.clear(); self._canonical_private_owner = None; self._canonical_private_stale_samples = 0; self._canonical_private_replacement_owner = None
+    def reset(self): self.active=False; self.silence_ms=0; self._speech_samples=0; self._voiced_samples=0; self._barge_voiced_samples=0; self._silence_samples=0; self._speech_confirmed=False; self.buffer.clear(); self._vad_pending.clear(); self._pre_roll.clear(); self._canonical_private_owner = None; self._canonical_private_stale_samples = 0; self._canonical_private_replacement_owner = None
 
     def close_capture(self):
         if self._capture_closed:
@@ -1062,7 +1089,13 @@ class FasterWhisperRecognizer:
             # inference buffer; this does not change the recorded input.
             samples=np.asarray(audio.samples, dtype=np.float32)
             peak=float(np.max(np.abs(samples))) if samples.size else 0.0
-            if 0.002 < peak < 0.2:
+            try:
+                min_peak = float(os.getenv("MISHKA_EXPO_STT_NORM_MIN_PEAK", "0.002") or 0.002)
+            except ValueError:
+                min_peak = 0.002
+            if not math.isfinite(min_peak) or not 0 <= min_peak <= 0.2:
+                min_peak = 0.002
+            if min_peak < peak < 0.2:
                 samples = np.clip(samples * min(8.0, 0.35 / peak), -1.0, 1.0)
             minimum_samples=max(1600, int(audio.sample_rate * 0.75))
             if samples.size < minimum_samples:
@@ -4022,7 +4055,7 @@ class LocalS2SPipeline:
 
         task.add_done_callback(forget)
 
-    async def feed_audio(self, session_id: str, samples: tuple[float, ...], context: ConversationContext, *, wait_for_turn: bool = True, turn_handler=None, _speech_started=None, _on_ingress_end=None) -> AudioTurnResult:
+    async def feed_audio(self, session_id: str, samples: tuple[float, ...], context: ConversationContext, *, wait_for_turn: bool = True, turn_handler=None, _speech_started=None, _on_ingress_end=None, playback_active: bool = False) -> AudioTurnResult:
         generation = self.generations.get(session_id, 0)
         self.conversation.metrics.begin_voice_turn(session_id, generation_id=generation)
         self.conversation.metrics.mark_voice(session_id, "ingress", generation_id=generation)
@@ -4030,7 +4063,7 @@ class LocalS2SPipeline:
         confirmations_before = pipeline.speech_confirmations
         vad_started = time.monotonic()
         try:
-            status, audio = pipeline.feed(samples, generation)
+            status, audio = pipeline.feed(samples, generation, playback_active=playback_active)
             self.conversation.metrics.observe_voice_stage(session_id, "vad", vad_started, generation_id=generation)
         except (RuntimeError, ValueError):
             # A provider-specific VAD error must not tear down the browser

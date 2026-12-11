@@ -126,8 +126,9 @@ const pendingParameters=()=>server.parameters.map(p=>p.key==='volume'?{...p,valu
   assert(requests.every(r=>r.options.credentials==='same-origin'&&r.options.cache==='no-store'));
   assert(requests.every(r=>r.url==='/stand/operator/settings'&&['GET','PATCH'].includes(r.options.method)),'no host or restart commands');
   assert(!fs.readFileSync('app/foundation/console/operator-settings.js','utf8').includes('innerHTML'));
-  const html=fs.readFileSync('app/foundation/console/operator.html','utf8');
-  assert(html.indexOf('id="operator-settings"')<html.indexOf('id="operator-journal-title"'));
-  assert(html.includes('operator-settings.js')&&html.includes('operator-settings.css'));
+  const opHtml=fs.readFileSync('app/foundation/console/operator.html','utf8');
+  const phoneHtml=fs.readFileSync('app/foundation/console/index.html','utf8');
+  assert(!opHtml.includes('id="operator-settings"')&&!opHtml.includes('operator-settings.js'));
+  assert(phoneHtml.includes('id="operator-settings"')&&phoneHtml.includes('operator-settings.js')&&phoneHtml.includes('operator-settings.css'));
   console.log('operator settings: typed batch, validation, truthful application, unsupported controls, defaults draft, conflict/rebase/discard, 422/401/503, double-submit and safe requests passed');
 })().catch(error=>{console.error(error);process.exitCode=1;});

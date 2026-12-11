@@ -484,7 +484,7 @@ function snapshotFences(){
  context.ws.onmessage({data:JSON.stringify({type:'stand_state',state:snapshot(0,0,true)})});
  assert.strictEqual(context.suppressPhoneAudio,true,'lower epoch cannot restore PCM');
  assert.strictEqual(context.window.MishkaConsole.media().reloadRequired,true);
- assert.strictEqual(fields.connection.textContent,'RELOAD REQUIRED');
+ assert.strictEqual(fields.connection.textContent,'Обновите страницу');
  assert.match(fields['phone-instruction'].textContent,/Обновите страницу/);
  assert.strictEqual(fields['phone-text'].disabled,true);assert.strictEqual(fields['phone-microphone'].disabled,true);
  assert.strictEqual(fields['phone-handset'].disabled,false);assert.strictEqual(fields['phone-reset'].disabled,false);
@@ -510,7 +510,7 @@ function serverInstanceRecovery(){
  context.ws.onmessage({data:JSON.stringify({type:'stand_state',state:captured('b'.repeat(16),1)})});
  assert.strictEqual(context.current,old,'a fresh server incarnation cannot replace retained state');
  assert.strictEqual(context.wsReloadRequired,true,'restart at identical epoch/cursor still offers reload');
- assert.strictEqual(fields.connection.textContent,'RELOAD REQUIRED');
+ assert.strictEqual(fields.connection.textContent,'Обновите страницу');
  // A delayed first WS snapshot from the same process is ordinary transport reordering.
  context.current=null;context.wsReloadRequired=false;context.wsSnapshotReady=false;
  context.render(captured('b'.repeat(16),10,10));
@@ -851,7 +851,7 @@ async function queuedAdmissionBoundaries(){
    context.ws.readyState=3;context.connect();context.ws.onopen();
    context.ws.onmessage({data:JSON.stringify({type:'stand_state',state:snapshot(0,0,true)})});
    assert.strictEqual(context.wsReloadRequired,true,'same-epoch lower cursor requires reload instead of indefinite syncing');
-   assert.strictEqual(fields.connection.textContent,'RELOAD REQUIRED');
+   assert.strictEqual(fields.connection.textContent,'Обновите страницу');
    assert.match(fields['phone-instruction'].textContent,/Обновите страницу/);
    assert.strictEqual(context.current.simulator.journal_cursor,100,'restart detection preserves the old cursor fence');
    context.render(snapshot(0,101,true));

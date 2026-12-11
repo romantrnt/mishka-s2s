@@ -731,6 +731,98 @@ class UARTDisplayController:
         self.adapter.send({"type":"display","payload":{"asset_id":asset_id,"text":text,"token":token}})
 
 
+
+def _calibrate_usb_audio_mixer() -> dict[str, Any]:
+    """Calibrate C-Media USB Audio (0d8c:0014) mixer dynamically by VID:PID."""
+    if str(os.getenv("MISHKA_USB_AUDIO_CALIBRATE", "")).strip().lower() not in {"1", "true", "yes", "on"}:
+        return {"calibrated": False, "reason": "disabled"}
+    import ctypes, glob
+    card_idx = None
+    for dev_link in sorted(glob.glob("/sys/class/sound/card*/device")):
+        cur = os.path.realpath(dev_link)
+        for _ in range(5):
+            vid_p = os.path.join(cur, "idVendor")
+            pid_p = os.path.join(cur, "idProduct")
+            if os.path.exists(vid_p) and os.path.exists(pid_p):
+                try:
+                    vid = Path(vid_p).read_text(encoding="utf-8").strip().lower()
+                    pid = Path(pid_p).read_text(encoding="utf-8").strip().lower()
+                except OSError:
+                    vid = pid = ""
+                if vid == "0d8c" and pid == "0014":
+                    card_name = os.path.basename(os.path.dirname(dev_link))
+                    if card_name.startswith("card") and card_name[4:].isdigit():
+                        card_idx = int(card_name[4:])
+                        break
+            cur = os.path.dirname(cur)
+        if card_idx is not None:
+            break
+    if card_idx is None:
+        return {"calibrated": False, "reason": "usb_audio_card_not_found"}
+    vol_raw = os.getenv("MISHKA_EXPO_MIC_CAPTURE_VOL", "20").strip()
+    target_vol = int(vol_raw) if vol_raw.isdigit() else 20
+    try:
+        alsa = ctypes.CDLL("libasound.so.2")
+        # libasound returns a mixer-element pointer, not a platform C int.
+        # Declare the boundary before invoking it to avoid pointer truncation.
+        pointer = ctypes.c_void_p
+        signatures = {
+            "snd_mixer_open": (ctypes.c_int, (ctypes.POINTER(pointer), ctypes.c_int)),
+            "snd_mixer_attach": (ctypes.c_int, (pointer, ctypes.c_char_p)),
+            "snd_mixer_selem_register": (ctypes.c_int, (pointer, pointer, pointer)),
+            "snd_mixer_load": (ctypes.c_int, (pointer,)),
+            "snd_mixer_close": (ctypes.c_int, (pointer,)),
+            "snd_mixer_selem_id_malloc": (ctypes.c_int, (ctypes.POINTER(pointer),)),
+            "snd_mixer_selem_id_free": (None, (pointer,)),
+            "snd_mixer_selem_id_set_index": (None, (pointer, ctypes.c_uint)),
+            "snd_mixer_selem_id_set_name": (None, (pointer, ctypes.c_char_p)),
+            "snd_mixer_find_selem": (pointer, (pointer, pointer)),
+            "snd_mixer_selem_set_playback_switch_all": (ctypes.c_int, (pointer, ctypes.c_int)),
+            "snd_mixer_selem_get_capture_volume_range": (
+                ctypes.c_int, (pointer, ctypes.POINTER(ctypes.c_long), ctypes.POINTER(ctypes.c_long))
+            ),
+            "snd_mixer_selem_set_capture_volume_all": (ctypes.c_int, (pointer, ctypes.c_long)),
+        }
+        for name, (result_type, argument_types) in signatures.items():
+            fn = getattr(alsa, name)
+            fn.restype = result_type
+            fn.argtypes = argument_types
+        handle = ctypes.c_void_p()
+        if alsa.snd_mixer_open(ctypes.byref(handle), 0) != 0:
+            return {"calibrated": False, "reason": "mixer_open_failed"}
+        sid = ctypes.c_void_p()
+        try:
+            if (alsa.snd_mixer_attach(handle, f"hw:{card_idx}".encode()) != 0
+                    or alsa.snd_mixer_selem_register(handle, None, None) != 0
+                    or alsa.snd_mixer_load(handle) != 0):
+                return {"calibrated": False, "reason": "mixer_attach_failed", "card": card_idx}
+            if alsa.snd_mixer_selem_id_malloc(ctypes.byref(sid)) != 0 or not sid:
+                return {"calibrated": False, "reason": "mixer_id_alloc_failed", "card": card_idx}
+            def _find(name: str):
+                alsa.snd_mixer_selem_id_set_index(sid, 0)
+                alsa.snd_mixer_selem_id_set_name(sid, name.encode())
+                return alsa.snd_mixer_find_selem(handle, sid)
+            agc = _find("Auto Gain Control")
+            if agc:
+                alsa.snd_mixer_selem_set_playback_switch_all(agc, 0)
+            mic = _find("Mic")
+            if not mic:
+                return {"calibrated": False, "reason": "mixer_mic_missing", "card": card_idx}
+            lo, hi = ctypes.c_long(), ctypes.c_long()
+            if alsa.snd_mixer_selem_get_capture_volume_range(mic, ctypes.byref(lo), ctypes.byref(hi)) != 0:
+                return {"calibrated": False, "reason": "mixer_range_failed", "card": card_idx}
+            clamped = max(int(lo.value), min(int(hi.value), target_vol))
+            if alsa.snd_mixer_selem_set_capture_volume_all(mic, clamped) != 0:
+                return {"calibrated": False, "reason": "mixer_capture_write_failed", "card": card_idx}
+            return {"calibrated": True, "card": card_idx, "mic_capture_vol": clamped}
+        finally:
+            if sid:
+                alsa.snd_mixer_selem_id_free(sid)
+            alsa.snd_mixer_close(handle)
+    except Exception as exc:
+        return {"calibrated": False, "reason": type(exc).__name__, "card": card_idx}
+
+
 class _HeadlessTurnTakingPlaybackController(SoundDevicePlaybackController):
     """Observe both recorded and generated physical PCM at the shared backend."""
 
@@ -896,6 +988,8 @@ class HardwareIntegrationStand:
         self.transport=PosixSerialTransport(self.pty.slave_path)
         self.adapter=SerialHardwareAdapter(self.transport,raw_observer=self._observe_raw); self.adapter.connect()
         if self.hardware_mode == "physical":
+            cal = _calibrate_usb_audio_mixer()
+            logger.info("usb_audio_mixer_calibration %s", cal)
             self.playback = (
                 _HeadlessTurnTakingPlaybackController(
                     self.settings.audio_output_device or None,
@@ -3280,15 +3374,17 @@ class HardwareIntegrationStand:
                       "canonical_state": current.snapshot() if current else {"mode": "idle", "handset": "down"},
                       "host_write_completed": False, "firmware_acknowledged": False}
         self._collect_events()
-        if event.event_type in {"HandsetLifted", "HandsetPlaced", "ButtonPressed", "HardwareDisconnected"}:
+        if event.event_type in {"HandsetLifted", "HandsetPlaced", "ButtonPressed", "ButtonReleased", "ButtonHeld", "ButtonLongHeld", "HardwareDisconnected"}:
             snap = result.get("canonical_state") if isinstance(result, dict) else None
+            cur_s = self.application.canonical_runtime.sessions.get(event.session_id) if self.application and self.application.canonical_runtime else None
             logger.info(
-                "physical_event type=%s button=%s reason=%s mode=%s handset=%s",
+                "physical_event type=%s button=%s reason=%s mode=%s handset=%s interaction_idle=%s",
                 event.event_type,
                 event.payload.get("button_id") if isinstance(event.payload, dict) else None,
                 result.get("reason") if isinstance(result, dict) else None,
                 snap.get("mode") if isinstance(snap, dict) else None,
                 snap.get("handset") if isinstance(snap, dict) else None,
+                getattr(cur_s, "interaction_idle", None),
             )
         await self.hub.publish({"type": "stand_state", "state": self.panel_snapshot()})
         return result
@@ -5247,6 +5343,8 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         def console_css(): return FileResponse(console_root/"console.css",media_type="text/css", headers={"Cache-Control": "no-store"})
         @api.get("/console/button-cap.svg",include_in_schema=False)
         def console_button_cap(): return FileResponse(console_root/"button-cap.svg",media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
+        @api.get("/console/mishka-brand-banner.png", include_in_schema=False)
+        def console_brand_banner(): return FileResponse(console_root / "mishka-brand-banner.png", media_type="image/png", headers={"Cache-Control": "no-store"})
         # Exact build-owned assets only; never expose the console directory.
         def phone_asset_endpoint(name, content_type):
             def serve():
@@ -5281,6 +5379,8 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         if value not in {"exhibition", "clinical"}:
             raise HTTPException(status_code=422, detail="venue_context must be exhibition or clinical")
         object.__setattr__(stand.application.settings, "venue_context", value)
+        if stand.settings is not stand.application.settings:
+            object.__setattr__(stand.settings, "venue_context", value)
         return JSONResponse({"ok": True, "venue_context": value}, headers={"Cache-Control": "no-store"})
 
     @api.get("/stand/operator/session-journal", include_in_schema=False)

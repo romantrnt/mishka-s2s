@@ -235,3 +235,28 @@ async def _vertical_rfid_session() -> None:
         assert app.led.exhibition_effects.breathing_phase == "standby"
     finally:
         await stand.aclose()
+
+
+def test_rfid_standby_lights_all_seven_digits_and_both_emblems() -> None:
+    wire = _WireSpy()
+    adapter = SerialLightingAdapter("/dev/null", transport=wire, inter_command_delay_s=0.0, digit_mode="fill_color")
+    adapter.open()
+    class _AdapterOut:
+        def set_element(self, element_id: int, state: int, transition_ms: int = 0) -> None:
+            adapter.send(LightingCommand(element_id, state, transition_ms))
+        def set_elements(self, commands) -> None:
+            adapter.send_batch(commands)
+        def clear_all(self, transition_ms: int = 0) -> None:
+            adapter.send_batch(tuple(LightingCommand(eid, 0, transition_ms) for eid in LIGHTING_ELEMENT_IDS))
+    clock = [200.0]
+    engine = ExhibitionLightingEngine(_AdapterOut(), monotonic_now=lambda: clock[0], background_scheduler=False)
+    engine.start_rfid_accepted(now=clock[0])
+    for _ in range(12):
+        clock[0] += 0.06
+        engine.advance(clock[0])
+    assert engine.effect == "breathing"
+    assert engine.breathing_phase == "rfid_standby"
+    targets = _wire_targets(wire.lines)
+    for ind in INDICATOR_ELEMENTS:
+        assert targets.get(ind, 0) == 1
+    assert engine._breathing_elements == frozenset(BUTTON_FILL_ELEMENTS.values())

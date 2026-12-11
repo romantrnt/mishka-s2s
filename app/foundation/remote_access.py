@@ -9,46 +9,68 @@ from http.cookies import CookieError, SimpleCookie
 import html
 import json
 import math
+from pathlib import Path
 import re
 import secrets
 import time
 from urllib.parse import parse_qsl, urlsplit
 
 
+def _brand_banner_data_uri() -> str:
+    try:
+        raw = (Path(__file__).with_name("console") / "mishka-brand-banner.png").read_bytes()
+        return "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
+    except OSError:
+        return ""
+
+
+_BRAND_BANNER_URI = _brand_banner_data_uri()
+_BRAND_BANNER_HTML = (
+    f'<img class="brand-banner" src="{_BRAND_BANNER_URI}" alt="Наше Здоровье × ARCHIDIGITAL" width="1158" height="124">'
+    if _BRAND_BANNER_URI else ""
+)
+
 _LOGIN_HTML = """<!doctype html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#ffffff">
+<meta name="theme-color" content="#f5f6f5">
 <title>Телефон Мишки — вход</title>
 <style>
-  html,body { margin:0; padding:0; background:#fff; color:#000; font-family:Arial,sans-serif; }
-  body { display:flex; min-height:100dvh; align-items:center; justify-content:center; padding:24px; box-sizing:border-box; }
-  form { width:100%; max-width:320px; display:flex; flex-direction:column; gap:12px; }
-  h1 { margin:0 0 24px; font-size:32px; line-height:1.05; font-weight:800; letter-spacing:-1px; }
-  label { font-size:14px; }
-  input,button { width:100%; box-sizing:border-box; height:48px; padding:0 12px; font-size:16px; border-radius:0; -webkit-appearance:none; appearance:none; }
-  input { background:#fff; color:#000; border:1px solid #000; }
-  button { background:#000; color:#fff; border:1px solid #000; font-weight:700; cursor:pointer; margin-top:8px; touch-action:manipulation; }
-  button:hover { background:#303030; }
-  :focus-visible { outline:3px solid #bd2921; outline-offset:3px; }
-  .err { font-size:14px; color:#a51e17; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; padding:0; background:#f5f6f5; color:#111414; font:14px/1.45 Arial,sans-serif; }
+  body { display:flex; min-height:100dvh; align-items:center; justify-content:center; padding:20px; }
+  main { width:100%; max-width:360px; background:#fff; border:1px solid #cdd3d2; padding:24px; }
+  .brand-banner { display:block; height:28px; width:auto; max-width:100%; object-fit:contain; margin:0 0 18px; }
+  form { display:flex; flex-direction:column; gap:10px; }
+  h1 { margin:0 0 14px; font-size:22px; line-height:1.2; font-weight:700; }
+  label { font-size:13px; font-weight:600; color:#111414; margin-top:4px; }
+  input,button { width:100%; min-height:48px; padding:10px 12px; font-family:inherit; font-size:16px; border-radius:0; -webkit-appearance:none; appearance:none; }
+  input { background:#fff; color:#111414; border:1px solid #cdd3d2; }
+  input:hover { border-color:#535d60; }
+  button { background:#111414; color:#fff; border:1px solid #111414; font-weight:700; cursor:pointer; margin-top:10px; touch-action:manipulation; }
+  button:hover { background:#343a3a; }
+  :focus-visible { outline:3px solid #b82c23; outline-offset:3px; }
+  .err { font-size:13px; color:#b82c23; background:#fff4f1; border-left:3px solid #b82c23; padding:8px 10px; margin-bottom:4px; }
 </style>
 </head>
 <body>
-<form method="post" action="/stand/login" autocomplete="on">
+<main>
+  __BRAND_BANNER__
   <h1>Телефон Мишки</h1>
-  __ERROR__
-  <input name="return_to" type="hidden" value="__RETURN_TO__">
-  <label for="username">Логин</label>
-  <input id="username" name="username" type="text" placeholder="login" autocomplete="username" autocapitalize="none" spellcheck="false" required>
-  <label for="password">Пароль</label>
-  <input id="password" name="password" type="password" placeholder="pass" autocomplete="current-password" required>
-  <button type="submit">enter</button>
-</form>
+  <form method="post" action="/stand/login" autocomplete="on">
+    __ERROR__
+    <input name="return_to" type="hidden" value="__RETURN_TO__">
+    <label for="username">Логин</label>
+    <input id="username" name="username" type="text" placeholder="Введите логин" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+    <label for="password">Пароль</label>
+    <input id="password" name="password" type="password" placeholder="Введите пароль" autocomplete="current-password" required>
+    <button type="submit">Войти</button>
+  </form>
+</main>
 </body>
-</html>"""
+</html>""".replace("__BRAND_BANNER__", _BRAND_BANNER_HTML)
 
 
 def normalize_origin(value: str) -> str:
@@ -209,7 +231,10 @@ class PrivateStandGateway:
     def _allowed_origin(self, headers):
         origins = [value for key, value in headers if key.lower() == b"origin"]
         try:
-            return len(origins) == 1 and normalize_origin(origins[0].decode("ascii")) in self.allowed_origins
+            if len(origins) != 1:
+                return False
+            origin = normalize_origin(origins[0].decode("ascii"))
+            return origin in self.allowed_origins
         except (UnicodeError, ValueError):
             return False
 

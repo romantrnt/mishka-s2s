@@ -3,15 +3,18 @@ from datetime import datetime, timedelta, timezone
 import copy
 import importlib
 import json
+import logging
 import math
 import os
 from pathlib import Path
 import socket
 import stat
 import sys
+import tempfile
 import threading
 import time
 import zipfile
+from zoneinfo import ZoneInfo
 
 
 class MaxClientStartupError(RuntimeError):
@@ -177,18 +180,109 @@ class _LocalDemoProfilesClient(_ExpoClient):
                 'valid_until': _vendor_expiry(self.client.client)}
 
 
+_MOSCOW = ZoneInfo("Europe/Moscow")
+logger = logging.getLogger(__name__)
+
+
+def _synthetic_expo_renew_enabled(settings):
+    return (
+        getattr(settings, "max_client_source", None) == "local_demo"
+        and getattr(settings, "max_synthetic_data", False) is True
+        and getattr(settings, "runtime_mode", None) == "exhibition"
+        and getattr(settings, "venue_context", None) == "exhibition"
+    )
+
+
+class _SyntheticExpoDayRenewal:
+    """Own only the fictional local dealer's documented day renewal, not a scan."""
+    def __init__(self, path, renew_day, *, now=None, enabled=None, interval_s=30.0):
+        self.path, self.renew_day = path, renew_day
+        self.now = now or (lambda: datetime.now(timezone.utc))
+        self.enabled = enabled or (lambda: True)
+        self.interval_s = interval_s
+        self.stop = threading.Event()
+        self.thread = None
+
+    def run_if_due(self):
+        if not self.enabled():
+            return False
+        import fcntl  # The vendor's local demo configuration is Linux-only.
+        lock_path = self.path / ".mishka-expo-day.lock"
+        stamp = self.path / ".mishka-expo-renewed"
+        descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        with os.fdopen(descriptor, "rb+") as lock:
+            info = os.fstat(lock.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise ValueError("invalid_expo_day_lock")
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            now = self.now()
+            day = now.astimezone(_MOSCOW).date().isoformat()
+            try:
+                previous = stamp.read_text(encoding="ascii").strip()
+            except FileNotFoundError:
+                previous = ""
+            # Also skip backwards clock corrections, rather than rolling back
+            # already renewed bindings to a previous calendar day.
+            if previous >= day:
+                return False
+            self.renew_day(now)
+            temp = None
+            try:
+                with tempfile.NamedTemporaryFile(mode="w", encoding="ascii", dir=self.path,
+                        prefix=".mishka-expo-renewed-", delete=False) as out:
+                    temp = Path(out.name)
+                    out.write(day + "\n")
+                    out.flush()
+                    os.fsync(out.fileno())
+                temp.replace(stamp)
+            finally:
+                if temp is not None:
+                    temp.unlink(missing_ok=True)
+            return True
+
+    def _try_due(self):
+        try:
+            self.run_if_due()
+        except Exception as exc:
+            logger.warning("expo_demo_rfid_day_renew_failed reason=%s", type(exc).__name__)
+
+    def start(self):
+        if self.thread is not None:
+            return
+        self._try_due()
+        def run():
+            while not self.stop.wait(self.interval_s):
+                self._try_due()
+        self.thread = threading.Thread(target=run, name="mishka-expo-demo-day-renew", daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.stop.set()
+        if self.thread is not None:
+            self.thread.join(6.0)
+
+
 class _OwnedDemoClient:
     """Boundary owns this client, which also closes only its own demo server."""
-    def __init__(self, client, server=None, thread=None):
+    def __init__(self, client, server=None, thread=None, renewal=None):
         self.client, self.server, self.thread = client, server, thread
+        self.renewal = renewal
 
-    def start(self): return self.client.start()
+    def start(self):
+        if self.renewal is not None:
+            self.renewal.start()
+        return self.client.start()
     def poll(self): return self.client.poll()
     def patient(self): return self.client.patient()
     def clear(self): return self.client.clear()
 
     def close(self):
         try:
+            if self.renewal is not None:
+                self.renewal.close()
             return self.client.close()
         finally:
             server, self.server = self.server, None
@@ -225,7 +319,13 @@ def open_configured_client(settings):
     demo = _load_demo_bundle(settings.max_client_bundle)
     server = thread = None
     try:
-        demo.load_state(state)
+        root, _state, key = demo.load_state(state)
+        renewal = None
+        if _synthetic_expo_renew_enabled(settings):
+            renewal = _SyntheticExpoDayRenewal(
+                state, lambda now: demo.DemoDatabase(root / "demo.sqlite3", key, now=lambda: now).renew_day(),
+                enabled=lambda: _synthetic_expo_renew_enabled(settings),
+            )
         # Never replace an existing listener, even if TLS/authentication fails.
         # Only an explicitly refused loopback connection permits starting our
         # own unchanged DemoServer. No state, CA or credential is generated.
@@ -237,7 +337,7 @@ def open_configured_client(settings):
             thread = threading.Thread(target=server.serve_forever, name='max-local-demo', daemon=True)
             thread.start()
         client = demo.connect_demo(state, port=settings.max_demo_port)
-        owned = _OwnedDemoClient(client, server, thread)
+        owned = _OwnedDemoClient(client, server, thread, renewal)
         return _LocalDemoProfilesClient(owned, profiles) if profiles is not None else owned
     except BaseException as error:
         if server is not None:

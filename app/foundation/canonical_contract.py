@@ -1219,13 +1219,26 @@ def exhibition_age_words(age: int | float) -> str:
 
 
 def normalize_exhibition_repeat_answer(value: str) -> str | None:
-    """Reduce a natural yes/no answer to the repeat-menu decision."""
-    text = " ".join(str(value or "").casefold().strip().split())
+    """Reduce a whole-phrase yes/no answer to the repeat-menu decision."""
+    raw = str(value or "").casefold().replace("ё", "е")
+    text = " ".join(re.sub(r'[,.;:!?…"\'«»“”‘’`()—–-]+', " ", raw).split())
     if not text:
         return None
-    if re.search(r"\b(нет|неа|не хочу|не надо|не нужно|не повторяй|достаточно|понятно)\b", text):
+    from .voice_controls import navigation_intent
+    nav = navigation_intent(text, mode="root_menu")
+    if nav is not None and nav != "menu_repeat":
+        return None
+    if re.fullmatch(
+        r"(?:нет|неа|не надо|не нужно|не хочу|не повторяй|достаточно|понятно|все понятно|ясно|да нет|да не надо)"
+        r"(?:\s+(?:спасибо|пожалуйста|мишка|здоровяк)){0,2}",
+        text,
+    ):
         return "no"
-    if re.search(r"\b(да|давай|ага|угу|конечно|хочу|повтори|повторить|ещё раз|еще раз)\b", text):
+    if re.fullmatch(
+        r"(?:да|давай|ага|угу|конечно|повтори|повтори меню|повторить|повторить меню|еще раз|скажи еще раз)"
+        r"(?:\s+(?:пожалуйста|мишка|здоровяк)){0,2}",
+        text,
+    ):
         return "yes"
     return None
 
@@ -3027,7 +3040,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.silent_hold_generation += 1
                 state.state_version += 1
                 restore = ({"type": "profile_ready_lighting"} if state.mode == "profile_ready"
-                           else {"type": "lighting_dark"})
+                           else {"type": "standby_started"})
                 return self._decision(state, [restore], "silent_hold_cancelled")
             if button in state.readiness_held_buttons:
                 state.readiness_held_buttons.remove(button)
@@ -3065,9 +3078,10 @@ class CanonicalRuntime(SceneMenuMixin):
             button = int(event.payload["button_id"])
             menu_entry_effects = []
             menu_cancel_effects = []
-            if (button == 6 and state.handset == "down" and not state.interaction_open
-                    and (state.mode in {"idle", "profile_ready"}
-                         or (state.mode == "session_closed" and state.substate == "soft_end"))):
+            if (button == 6 and state.handset == "down"
+                    and ((not state.interaction_open and (
+                        state.mode in {"idle", "profile_ready", "session_closed"}
+                    )) or state.interaction_idle)):
                 if not state.silent_hold_active:
                     state.silent_hold_active = True
                     state.silent_hold_started_monotonic = monotonic_now
@@ -4603,6 +4617,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 ]
                 return self._decision(state, effects, "pickup_ring_before_deferred_action")
             if (state.interaction_route == "panel"
+                    and not state.interaction_idle
                     and state.mode not in {"idle", "awaiting_handset"}
                     and not state.pending_mode):
                 state.handset = "up"
@@ -4618,7 +4633,9 @@ class CanonicalRuntime(SceneMenuMixin):
                 return self._decision(state, effects, "panel_handset_lifted")
             state.interaction_route = "handset"
             state.handset = "up"; state.state_version += 1
-            if state.mode == "idle":
+            if state.mode == "idle" or state.interaction_idle:
+                state.interaction_idle = False
+                state.mode = "idle"
                 return self._start_exhibition_welcome(state, monotonic_now,
                     reason="exhibition_handset_lifted", preserve_lighting=preserve_lighting)
             if state.mode == "schedule_weather":
@@ -5455,7 +5472,29 @@ class CanonicalRuntime(SceneMenuMixin):
                 menu_result = self._scene_menu_answer(state,intent,transient_text,personal_welcome_answer_verified,catalogue_descriptor)
                 if menu_result is not None: return menu_result
             if self.exhibition_mode and state.mode == "exhibition_menu_repeat_listen":
-                repeat_answer = normalize_exhibition_repeat_answer(transient_text or "") or (intent if intent in {"yes", "no"} else None)
+                raw_repeat_text = str(transient_text or "").strip()
+                cmd_text = re.sub(
+                    r"^(?:да\s+)?(?:нет|неа|не надо|не нужно|не повторяй)[,\s]+",
+                    "",
+                    raw_repeat_text,
+                    flags=re.I,
+                ).strip()
+                if cmd_text and personal_welcome_answer_verified and severity == "none" and state.safety_severity == "none":
+                    direct = self._voice_direct_catalogue_launch(state, cmd_text, monotonic_now)
+                    if direct is not None:
+                        return direct
+                    from .voice_controls import navigation_intent
+                    cmd_intent = navigation_intent(cmd_text, mode="root_menu")
+                    if cmd_intent:
+                        routed = self._voice_root_selection(state, cmd_intent, cmd_text)
+                        if routed is not None:
+                            return routed
+                # A nonempty transcript takes precedence over a classifier's yes/no.
+                # A stray "да" inside another command must not replay the menu.
+                repeat_answer = (
+                    normalize_exhibition_repeat_answer(raw_repeat_text) if raw_repeat_text
+                    else intent if intent in {"yes", "no"} else None
+                )
                 if repeat_answer == "yes":
                     state.mode, state.substate = "exhibition_menu_replay_buttons", "awaiting_menu_audio"
                     state.expected_inputs = ["audio_completed", "handset_down"]
@@ -5473,28 +5512,14 @@ class CanonicalRuntime(SceneMenuMixin):
                     ], "exhibition_menu_replay_started", clear_audio=True)
                 if repeat_answer == "no":
                     state.mode, state.substate = "menu_ready", "menu_repeat_declined"
-                    state.expected_inputs = [f"button_{item}" for item in range(1, 8)] + ["handset_down"]
+                    state.expected_inputs = [f"button_{item}" for item in range(1, 8)] + ["speech", "handset_down"]
                     state.state_version += 1
                     state.menu_repeat_attempts = 0
                     return self._decision(state, [
-                        {"type": "capture_close"},
+                        {"type": "capture_open"},
                         {"type": "menu_tutorial_complete", "buttons": list(state.menu_lit_buttons)},
                     ], "exhibition_menu_repeat_declined", clear_audio=True)
-                state.menu_repeat_attempts += 1
-                if state.menu_repeat_attempts >= 2:
-                    state.mode, state.substate = "menu_ready", "menu_repeat_defaulted"
-                    state.expected_inputs = [f"button_{item}" for item in range(1, 8)] + ["handset_down"]
-                    state.state_version += 1
-                    return self._decision(state, [
-                        {"type": "capture_close"},
-                        {"type": "menu_tutorial_complete", "buttons": list(state.menu_lit_buttons), "repeat_defaulted": True},
-                        {"type": "lighting_preset", "preset": "ROOT_MENU"},
-                    ], "exhibition_menu_repeat_defaulted", clear_audio=True)
-                state.expected_inputs = ["audio_completed", "handset_down"]
-                state.state_version += 1
-                return self._decision(state, [
-                    {"type": "speak", "phrase_id": "PHRASE_074"},
-                ], "exhibition_menu_repeat_unclear", clear_audio=True)
+                return self._decision(state, [], "exhibition_menu_repeat_noise_ignored")
             if self.exhibition_mode and state.mode == "exhibition_age_selection":
                 if state.active_audio_id == "AGE_CLARIFY":
                     return self._session_action_noop(state, "exhibition_age_clarification_waiting")

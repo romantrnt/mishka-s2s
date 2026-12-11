@@ -341,7 +341,9 @@ async def test_real_stand_gateway_cookie_assets_and_settings_before_ready(tmp_pa
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway), base_url=ORIGIN,
                                      auth=("mishka", TOKEN)) as client:
-            document = await client.get("/console/operator")
+            op_doc = await client.get("/console/operator")
+            assert op_doc.status_code == 200 and "operator-settings.js" not in op_doc.text
+            document = await client.get("/console")
             assert document.status_code == 200 and "operator-settings.js" in document.text
             client.auth = None
             for path in ("/console/operator-settings.js", "/console/operator-settings.css"):

@@ -721,14 +721,21 @@ class ExhibitionLightingEngine:
 
     def start_rfid_accepted(
         self,
-        available_buttons: Sequence[int] = (6,),
+        available_buttons: Sequence[int] = tuple(range(1, 8)),
         *,
         now: float | None = None,
     ) -> dict[str, object]:
         """Smooth transition into rfid_standby where only available actions show digits."""
         avail = tuple(sorted({int(b) for b in available_buttons if int(b) in BUTTON_OUTPUT_ELEMENTS})) or (6,)
         avail_elements = tuple(el for b in avail for el in BUTTON_OUTPUT_ELEMENTS[b])
+        avail_indicators = tuple(el for el in avail_elements if el in INDICATOR_ELEMENTS)
         other_fills = tuple(BUTTON_FILL_ELEMENTS[b] for b in range(1, 8) if b not in avail)
+        if len(avail) == 7:
+            breathing_elements = EXHIBITION_FILL_ELEMENTS
+            base_elements = avail_indicators
+        else:
+            breathing_elements = other_fills or EXHIBITION_FILL_ELEMENTS
+            base_elements = avail_elements
         groups = tuple((BUTTON_FILL_ELEMENTS[b],) for b in range(1, 8)) + (avail_elements,)
         self.start_wave(
             now=now,
@@ -741,11 +748,11 @@ class ExhibitionLightingEngine:
         )
         self.wave_phase = "rfid_accepted"
         self._wave_final_breathing = (
-            other_fills or EXHIBITION_FILL_ELEMENTS,
+            breathing_elements,
             "rfid_standby",
             1600,
             False,
-            avail_elements,
+            base_elements,
         )
         return self.snapshot()
 

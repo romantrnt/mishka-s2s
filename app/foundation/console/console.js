@@ -670,7 +670,7 @@ function connect() {
     reconnectAttempt = 0;
     reconnectDelayOverride = 0;
     liveClientEntries = [];
-    $("connection").textContent = wsReloadRequired ? "RELOAD REQUIRED" : "SYNCING";
+    $("connection").textContent = wsReloadRequired ? "Обновите страницу" : "Синхронизация…";
     $("connection").classList.remove("offline");
     $("connection").classList.add("online");
     startWebsocketHeartbeat(socket);
@@ -693,7 +693,7 @@ function connect() {
     if (current?.simulator) suppressPhoneAudio = true;
     interruptAudioForInput();
     window.mishkaPhoneConnection?.(false);
-    $("connection").textContent = document.hidden ? "PAUSED" : "RECONNECTING";
+    $("connection").textContent = document.hidden ? "Пауза" : "Нет связи";
     $("connection").classList.remove("online");
     $("connection").classList.add("offline");
     renderRuntimeStatus();
@@ -762,14 +762,14 @@ function connect() {
             suppressPhoneAudio = true;
             clearMic();
             interruptAudioForInput();
-            $("connection").textContent = "RELOAD REQUIRED";
+            $("connection").textContent = "Обновите страницу";
             showError('Сервис перезапущен. Обновите страницу, чтобы продолжить.');
             window.mishkaPhoneConnection?.(false);
           }
           return;
         }
         wsSnapshotReady = !wsReloadRequired && !authBlocked;
-        $("connection").textContent = wsReloadRequired ? "RELOAD REQUIRED" : "CONNECTED";
+        $("connection").textContent = wsReloadRequired ? "Обновите страницу" : "На связи";
         const completion = message.audio_completion;
         const completionSessionId = state.simulator?.session?.session_id || session();
         // Canonical retries omit session_id; their public state must match this snapshot.
@@ -2487,6 +2487,7 @@ window.addEventListener('keyup', event => {
 // The device surface owns presentation and gestures; the backend owns behavior.
 window.MishkaConsole = Object.freeze({
   snapshot: () => current,
+  health: () => (typeof healthSnapshot !== 'undefined' ? healthSnapshot : null),
   acceptSnapshot: simulatorSnapshotIsCurrent,
   post, render, unlockAudio, startMic, clearMic, stopMic, interactionGuide, updateGuide, interactionActive, sessionActionIsCurrent,
   cleanup: ({preserveReconnect = false} = {}) => { if (!preserveReconnect) audioReconnectPending = false; suppressPhoneAudio = true; clearMic(); interruptAudioForInput(); },

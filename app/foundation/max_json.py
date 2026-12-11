@@ -306,7 +306,7 @@ class MaxJsonBoundary:
                 self.generation += 1
                 current = self.app.canonical_runtime.sessions.get(self.session_id)
                 if reason == "scan_started":
-                    if (current is None or (current.mode in {"idle", "profile_ready"} and current.handset == "down" and not current.silent_hold_active)):
+                    if (current is None or (current.mode == "idle" and current.handset == "down" and not current.silent_hold_active)):
                         await self.app._receive_canonical_event(
                             self.app._identity_event(self.session_id, "ClientRfidScanStarted", {"scan_generation": self.generation}),
                             identity_event_authorized=True,

@@ -20,13 +20,13 @@ def test_console_renders_each_real_descriptor_page(scene):
     for index in range(first.page_count):
         page=build_menu_page(scene,'3-5',index,stories=manifest(),game_specs=IMMERSIVE_GAME_SPECS)
         state={'session':{'state':'ACTIVE','node':scene,'handset_up':True},'canonical_state':{'mode':scene,'scene_menu_descriptor':page.as_dict()}}
-        script='const mic=null,micStarting=false,audioRetry=null; const microphoneAccepting=()=>false; const elements={}; const $=id=>elements[id]??=( {} ); const document={querySelector:()=>null}; const buttonLegendSummary=()=>"root";\n'+function+'\nupdateGuide('+json.dumps(state)+',{}); console.log(JSON.stringify(elements));'
+        script='const mic=null,micStarting=false,audioRetry=null; const microphoneAccepting=()=>false; const elements={}; const $=id=>elements[id]??=( {dataset:{}} ); const document={querySelector:()=>null}; const buttonLegendSummary=()=>"root";\n'+function+'\nupdateGuide('+json.dumps(state)+',{}); console.log(JSON.stringify(elements));'
         rendered=json.loads(subprocess.check_output([node,'-e',script],text=True))
         output=rendered['guide-text']['textContent']
         for item in page.items:assert f'{item.slot} — {item.title}' in output
         assert ('5 — помощь' in output) == (5 in page.buttons and not any(item.slot == 5 for item in page.items))
         assert ('6 — следующие варианты' in output) == (6 in page.buttons)
-        assert 'Чтобы вернуться, удерживай стрелочку' in output
+        assert 'Чтобы вернуться, нажми стрелочку' in output
 
 
 @pytest.mark.asyncio
@@ -58,7 +58,7 @@ async def test_story_guide_keeps_one_actual_public_set_before_and_after_topic_qu
             assert set(page)=={'scene','items','buttons','page','page_count'}
             assert all(set(item)=={'slot','title'} for item in page['items'])
             assert 'PRIVATE_' not in json.dumps(panel,ensure_ascii=False)
-            script='const mic=null,micStarting=false,audioRetry=null; const microphoneAccepting=()=>false; const elements={}; const $=id=>elements[id]??=( {} ); const document={querySelector:()=>null}; const buttonLegendSummary=()=>"root";\n'+function+'\nupdateGuide('+json.dumps(panel)+',{}); console.log(JSON.stringify(elements));'
+            script='const mic=null,micStarting=false,audioRetry=null; const microphoneAccepting=()=>false; const elements={}; const $=id=>elements[id]??=( {dataset:{}} ); const document={querySelector:()=>null}; const buttonLegendSummary=()=>"root";\n'+function+'\nupdateGuide('+json.dumps(panel)+',{}); console.log(JSON.stringify(elements));'
             rendered=json.loads(subprocess.check_output([node,'-e',script],text=True))
             output=rendered['guide-text']['textContent']
             assert '6 — своя сказка' in output

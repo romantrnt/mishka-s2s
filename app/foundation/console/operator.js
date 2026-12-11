@@ -46,7 +46,8 @@
   const label = (map, key, fallback='Неизвестно') => Object.hasOwn(map, key) ? map[key] : fallback;
   const clock = value => new Date(value * 1000).toLocaleTimeString('ru-RU', {hour:'2-digit',minute:'2-digit',second:'2-digit'});
   let cursor=0,stream='',items=[],timer=null,controller=null,stopped=false;
-  let journalSignature='',journalVisit='',journalEventsSignature='';
+  let journalSignature='',journalVisit='',journalEventsSignature='',journalFilter='all',lastSampledAt=null;
+  const journalRows=new Map();
   const journalKinds=new Set(['input','decision','output','playback','game','lifecycle','error']);
   const outputStates={planned:'Запланировано',queued:'В очереди',dispatch_started:'Начата передача на воспроизведение',started:'Началось',completed:'Завершилось',cancelled:'Отменено',failed:'Ошибка'};
   const playbackStates={queued:'Воспроизведение в очереди',dispatch_started:'Начата передача звука на воспроизведение',started:'Воспроизведение началось',completed:'Воспроизведение завершилось',cancelled:'Воспроизведение отменено',failed:'Ошибка воспроизведения'};
@@ -56,70 +57,237 @@
   const journalErrors={stt_failure:'Не удалось распознать речь',stt_busy:'Распознавание речи занято',vad_failure:'Не удалось обработать речевой фрагмент',audio_too_long:'Речевой фрагмент слишком длинный',audio_failed:'Ошибка воспроизведения',response_audio_failed:'Не удалось озвучить ответ',provider_or_validation_failure:'Ответ не подготовлен или не прошёл проверку'};
   const journalStages={vad:'Выделение речи',stt:'Распознавание речи',playback:'Воспроизведение звука',audio_pipeline:'Подготовка звука',dialogue_response:'Подготовка ответа Мишки',storage:'Локальная запись журнала'};
   const journalReactions={retry_input:'Ожидается повторный ввод',canonical_recovery:'Восстановление по правилам текущего сценария',safe_fallback:'Безопасный резервный ответ'};
-  const setText=(id,value)=>{if($(id).textContent!==value) $(id).textContent=value;};
+  const significantReasons = {
+    urgent_safety: {level:'urgent', badge:'Срочный сигнал', reason:'Сигнал безопасности · телефон остановлен'},
+    help_requested: {level:'urgent', badge:'Срочный сигнал', reason:'Запрошена помощь взрослого · телефон остановлен'},
+    help_priority: {level:'urgent', badge:'Срочный сигнал', reason:'Запрошена помощь взрослого · телефон остановлен'},
+    concern_dialogue_empathy: {level:'notice', badge:'Обращение', reason:'Жалоба или дискомфорт · без блокировки'},
+    ambiguous_pain_clarify: {level:'notice', badge:'Обращение', reason:'Упоминание боли · Мишка уточняет самочувствие'},
+    ambiguous_fear_clarify: {level:'notice', badge:'Обращение', reason:'Упоминание страха · Мишка уточняет самочувствие'},
+    procedure_pain_question: {level:'notice', badge:'Обращение', reason:'Вопрос о процедуре · без блокировки'},
+    procedure_pain_ambiguous: {level:'notice', badge:'Обращение', reason:'Вопрос о процедуре · без блокировки'},
+    concern_guidance: {level:'notice', badge:'Обращение', reason:'Обращение в разделе поддержки'},
+    support_response: {level:'notice', badge:'Обращение', reason:'Обращение в разделе поддержки'},
+    mood_report: {level:'notice', badge:'Обращение', reason:'Ответ о настроении'},
+  };
+  const idleModes = new Set(['idle','session_closed','awaiting_handset','profile_ready','unknown']);
+  const setText=(id,value)=>{const el=$(id);if(el&&el.textContent!==value) el.textContent=value;};
+  const makeBadge=(text,tone)=>{const b=document.createElement('span');b.className='badge';if(tone)b.dataset.tone=tone;b.textContent=text;return b;};
 
   function clearJournal() {
-    $('operator-journal-feed').replaceChildren();$('operator-journal-content').hidden=true;
-    $('operator-journal-latest').hidden=true;setText('operator-journal-count','');
+    $('operator-journal-feed')?.replaceChildren();
+    $('operator-significant-list')?.replaceChildren();
+    if($('operator-significant-panel')) $('operator-significant-panel').dataset.empty='true';
+    setText('operator-significant-count','0');
+    if($('operator-significant-empty')) $('operator-significant-empty').hidden=false;
+    if($('operator-journal-content')) $('operator-journal-content').hidden=true;
+    if($('operator-journal-latest')) $('operator-journal-latest').hidden=true;
+    setText('operator-journal-count','');
+    journalRows.clear();
     journalSignature='';journalVisit='';journalEventsSignature='';
   }
-  function journalRow(item) {
+
+  function extractSignificant(ordered) {
+    const bySequence=new Map();
+    const list=[];
+    for(let i=0;i<ordered.length;i++) {
+      const item=ordered[i];
+      if(item.kind!=='input'||!['voice','text'].includes(item.source)||typeof item.text!=='string'||!item.text.trim()) continue;
+      let match=null;
+      for(let j=i+1;j<ordered.length;j++) {
+        const next=ordered[j];
+        if(next.kind==='input'&&['voice','text'].includes(next.source)) break;
+        if(next.kind==='decision') {
+          if(next.reason&&Object.hasOwn(significantReasons,next.reason)) {match=significantReasons[next.reason];break;}
+          if(next.to_mode==='safety_stop'&&next.accepted===true) {match=significantReasons.urgent_safety;break;}
+        }
+      }
+      if(match) {
+        const entry={sequence:item.sequence,at:item.at,text:item.text,source:item.source,...match};
+        bySequence.set(item.sequence,entry);
+        list.push(entry);
+      }
+    }
+    return {bySequence,list};
+  }
+
+  function feedCategory(item, sig) {
+    if(sig) return 'significant';
+    if(item.kind==='input'&&['voice','text'].includes(item.source)) return 'speech';
+    if(item.kind==='output') return (item.source==='authored'||item.source==='recorded')?'activities':'speech';
+    if(item.kind==='game') return 'activities';
+    if(item.kind==='decision'&&['game_menu','game_active','fixed_story_menu','fixed_story_playing','personal_story_theme','personal_story_generating','personal_story_playing'].includes(item.to_mode)) return 'activities';
+    return 'events';
+  }
+
+  function matchesJournalFilter(li) {
+    if(journalFilter==='all') return true;
+    if(journalFilter==='significant') return li.dataset.significant==='true';
+    if(journalFilter==='speech') return li.dataset.category==='speech'||li.dataset.category==='significant';
+    return li.dataset.category===journalFilter;
+  }
+
+  function applyJournalFilter() {
+    const feed=$('operator-journal-feed');
+    if(!feed) return;
+    for(const li of feed.children) li.hidden=!matchesJournalFilter(li);
+  }
+
+  function updateRowSignificance(li, sig) {
+    const slot=li._sigSlot;
+    if(!slot) return;
+    if(sig) {
+      li.dataset.significance=sig.level;
+      li.dataset.significant='true';
+      slot.hidden=false;
+      slot.replaceChildren(makeBadge(sig.badge,sig.level),' ',sig.reason);
+    } else {
+      delete li.dataset.significance;
+      li.dataset.significant='false';
+      slot.hidden=true;
+      slot.replaceChildren();
+    }
+  }
+
+  function journalRow(item, sig) {
     const li=document.createElement('li'),time=document.createElement('time'),body=document.createElement('div');
     const stamp=new Date(item.at);time.textContent=stamp.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',second:'2-digit'});time.dateTime=stamp.toISOString();
-    const title=document.createElement('div');title.className='operator-row-title';
+    const head=document.createElement('div');head.className='operator-row-head';
+    const title=document.createElement('span');title.className='operator-row-title';
+    const sigSlot=document.createElement('div');sigSlot.className='operator-row-detail';sigSlot.hidden=true;
+    li._sigSlot=sigSlot;
     const fields=document.createElement('dl');fields.className='operator-journal-fields';
     const field=(name,value)=>{if(value===undefined||value===null||value==='') return;const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=name;dd.textContent=String(value);fields.append(dt,dd);};
+    let sourceBadge=null,quoteText='';
     if(item.kind==='input') {
-      title.textContent=item.source==='voice'?(item.recognized===false?'Речь не разобрана':'Распознано ASR · возможны ошибки'):label(journalSources,item.source,'Ввод пользователя');
-      field(item.source==='voice'?'Текст ASR (не подтверждён)':'Текст ввода',item.text);
-      if(item.source==='button') {field('Кнопка',item.button_id);field('Действие',label({pressed:'Нажата',released:'Отпущена',hold:'Удержание'},item.edge));}
-      if(item.source==='handset') field('Положение',label(statuses,item.handset));
-      if(Number.isFinite(item.confidence)) field('Оценка ASR',item.confidence);
+      if(item.source==='voice'||item.source==='text') {
+        sourceBadge=makeBadge('Ребёнок','child');
+        title.textContent=item.source==='voice'?(item.recognized===false?'Речь не разобрана':'Распознано ASR · возможны ошибки'):'Текстовый ввод';
+        if(typeof item.text==='string'&&item.text.trim()) quoteText=item.text;
+        if(Number.isFinite(item.confidence)) field('Оценка ASR',item.confidence);
+      } else {
+        sourceBadge=makeBadge('Событие','event');
+        title.textContent=label(journalSources,item.source,'Ввод устройства');
+        if(item.source==='button') {field('Кнопка',item.button_id);field('Действие',label({pressed:'Нажата',released:'Отпущена',hold:'Удержание'},item.edge));}
+        if(item.source==='handset') field('Положение',label(statuses,item.handset));
+      }
     } else if(item.kind==='decision') {
+      sourceBadge=makeBadge('Событие','event');
       title.textContent=item.accepted===true?'Действие принято':item.accepted===false?'Действие не принято':'Решение системы';
-      field('Действие',item.action);field('Причина',item.reason);field('Код',item.code);
       if(item.from_mode||item.to_mode) field('Переход',`${label(modes,item.from_mode,item.from_mode||'Неизвестно')} → ${label(modes,item.to_mode,item.to_mode||'Неизвестно')}`);
+      field('Действие',label(events,item.action,item.action));field('Причина',item.reason);field('Код',item.code);
     } else if(item.kind==='output') {
-      title.textContent='Ответ Мишки';field('Этап',item.state?label(outputStates,item.state):undefined);
-      field('Источник',label(journalSources,item.source));field('Текст ответа',item.text);field('Ответ',item.response_id);
+      sourceBadge=makeBadge('Мишка','mishka');
+      title.textContent='Ответ Мишки';
+      if(typeof item.text==='string'&&item.text.trim()) quoteText=item.text;
+      field('Этап',item.state?label(outputStates,item.state):undefined);
+      field('Источник',label(journalSources,item.source));
     } else if(item.kind==='playback') {
-      title.textContent=label(playbackStates,item.state,'Событие воспроизведения');field('Ответ',item.response_id);
+      sourceBadge=makeBadge('Событие','event');
+      title.textContent=label(playbackStates,item.state,'Событие воспроизведения');
       if(Number.isFinite(item.duration_ms)) field('Длительность, мс',item.duration_ms);
     } else if(item.kind==='game') {
-      title.textContent=label(gamePhases,item.phase,'Событие игры');field('Игра',item.game_name||item.game_id);field('Раунд',item.round);
+      sourceBadge=makeBadge('Игра','game');
+      title.textContent=label(gamePhases,item.phase,'Событие игры');
+      field('Игра',item.game_name||item.game_id);field('Раунд',item.round);
       field('Вопрос',item.question);field('Ответ',item.answer);field('Подсказка',item.hint);field('Событие',item.text);
       if(item.result) field('Результат',label(gameResults,item.result));
     } else if(item.kind==='lifecycle') {
+      sourceBadge=makeBadge('Событие','event');
       title.textContent=label({started:'Сеанс начат',ended:'Сеанс завершён',reset:'Сеанс сброшен'},item.state,'Событие сеанса');
     } else {
+      sourceBadge=makeBadge('Ошибка','urgent');
       title.textContent=label(journalErrors,item.code,'Ошибка: причина не уточнена');li.dataset.level='error';
       field('Этап',label(journalStages,item.stage,'Этап не определён'));field('Реакция системы',label(journalReactions,item.reaction,'Реакция не уточнена'));field('Код',item.code);
       if(item.stage&&!Object.hasOwn(journalStages,item.stage)) field('Технический этап',item.stage);
       if(item.reaction&&!Object.hasOwn(journalReactions,item.reaction)) field('Техническая реакция',item.reaction);
     }
-    body.append(title);
+    if(sourceBadge) head.append(sourceBadge);
+    head.append(title);
+    body.append(head);
+    if(quoteText) {const q=document.createElement('div');q.className='operator-row-quote';q.textContent=quoteText;body.append(q);}
     if(typeof item.label==='string'&&item.label&&item.label!==title.textContent) {const detail=document.createElement('div');detail.className='operator-row-detail';detail.textContent=item.label;body.append(detail);}
-    body.append(fields);li.append(time,body);return li;
+    body.append(sigSlot,fields);
+    li.append(time,body);
+    li.dataset.category=feedCategory(item,sig);
+    updateRowSignificance(li,sig);
+    li.hidden=!matchesJournalFilter(li);
+    journalRows.set(item.sequence,li);
+    return li;
   }
+
+  function renderSignificantList(list) {
+    const container=$('operator-significant-list'),panel=$('operator-significant-panel'),empty=$('operator-significant-empty');
+    if(!container) return;
+    setText('operator-significant-count',String(list.length));
+    if(panel) panel.dataset.empty=String(list.length===0);
+    if(empty) empty.hidden=list.length>0;
+    container.replaceChildren(...list.map(entry=>{
+      const li=document.createElement('li');li.className='operator-significant-item';li.dataset.level=entry.level;
+      const meta=document.createElement('div');meta.className='operator-significant-meta';
+      const stamp=new Date(entry.at);const time=document.createElement('time');
+      time.textContent=stamp.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',second:'2-digit'});time.dateTime=stamp.toISOString();
+      meta.append(makeBadge(entry.badge,entry.level),time);
+      const quote=document.createElement('p');quote.className='operator-significant-quote';quote.textContent=entry.text;
+      const reason=document.createElement('p');reason.className='operator-significant-reason';reason.textContent=entry.reason;
+      const jump=document.createElement('button');jump.type='button';jump.className='operator-significant-jump';jump.textContent='Показать в ленте';
+      jump.addEventListener('click',()=>{
+        const target=journalRows.get(entry.sequence);
+        if(!target) return;
+        if(target.hidden) setJournalFilter('all');
+        target.scrollIntoView?.({block:'center'});
+        target.classList?.add('is-focused');
+        setTimeout(()=>target.classList?.remove('is-focused'),1600);
+      });
+      li.append(meta,quote,reason,jump);
+      return li;
+    }));
+  }
+
+  function setJournalFilter(next) {
+    journalFilter=next;
+    if(typeof document.querySelectorAll==='function') {
+      for(const btn of document.querySelectorAll('[data-journal-filter]')) {
+        btn.setAttribute('aria-pressed',String(btn.dataset.journalFilter===next));
+      }
+    }
+    applyJournalFilter();
+  }
+
   function journalAtBottom() {
     const feed=$('operator-journal-feed');return feed.scrollHeight-feed.clientHeight-feed.scrollTop<=24;
   }
   function journalLatest() {
-    $('operator-journal-latest').hidden=journalAtBottom()||!$('operator-journal-feed').children.length;
+    if($('operator-journal-latest')) $('operator-journal-latest').hidden=journalAtBottom()||!$('operator-journal-feed').children.length;
   }
   function renderJournal(data) {
     if(!data||!['off','session','file'].includes(data.mode)) throw new Error('invalid_journal');
-    if(data.mode==='off') {clearJournal();$('operator-journal-error').hidden=true;setText('operator-journal-error','');setText('operator-journal-status','Журнал выключен');return;}
+    if(data.mode==='off') {clearJournal();if($('operator-journal-error'))$('operator-journal-error').hidden=true;setText('operator-journal-error','');setText('operator-journal-status','Журнал выключен');return;}
     if(!Array.isArray(data.events)||data.events.length>2048||data.events.some(item=>!item||!Number.isSafeInteger(item.sequence)||item.sequence<1||!journalKinds.has(item.kind)||typeof item.at!=='string'||!Number.isFinite(new Date(item.at).getTime()))) throw new Error('invalid_journal');
     if(new Set(data.events.map(item=>item.sequence)).size!==data.events.length) throw new Error('invalid_journal');
     const ordered=data.events.slice().sort((a,b)=>a.sequence-b.sequence);
     const nextVisit=typeof data.visit_id==='string'?data.visit_id:(ordered[0]?.at||'');
     const signature=JSON.stringify([data.mode,nextVisit,ordered,data.error,data.unsaved]);
     if(signature===journalSignature) return;
+    const {bySequence,list}=extractSignificant(ordered);
     const feed=$('operator-journal-feed'),follow=journalAtBottom()||nextVisit!==journalVisit,priorScroll=feed.scrollTop;
     const priorCount=feed.children.length;
-    if(nextVisit===journalVisit&&ordered.length>=priorCount&&JSON.stringify(ordered.slice(0,priorCount))===journalEventsSignature) feed.append(...ordered.slice(priorCount).map(journalRow));
-    else feed.replaceChildren(...ordered.map(journalRow));
+    if(nextVisit===journalVisit&&ordered.length>=priorCount&&JSON.stringify(ordered.slice(0,priorCount))===journalEventsSignature) {
+      for(const item of ordered.slice(0,priorCount)) {
+        const existing=journalRows.get(item.sequence);
+        if(existing) {
+          const sig=bySequence.get(item.sequence);
+          existing.dataset.category=feedCategory(item,sig);
+          updateRowSignificance(existing,sig);
+          existing.hidden=!matchesJournalFilter(existing);
+        }
+      }
+      feed.append(...ordered.slice(priorCount).map(item=>journalRow(item,bySequence.get(item.sequence))));
+    } else {
+      journalRows.clear();
+      feed.replaceChildren(...ordered.map(item=>journalRow(item,bySequence.get(item.sequence))));
+    }
+    renderSignificantList(list);
     journalSignature=signature;journalVisit=nextVisit;journalEventsSignature=JSON.stringify(ordered);
     $('operator-journal-content').hidden=false;$('operator-journal-empty').hidden=ordered.length>0;
     setText('operator-journal-count',`Событий: ${ordered.length}`);
@@ -138,7 +306,7 @@
     } catch(error) {
       if(stopped||document.hidden) return;
       clearJournal();setText('operator-journal-status','Журнал недоступен');$('operator-journal-error').hidden=false;
-      setText('operator-journal-error',error.message==='auth'?'Нет доступа к журналу. Войдите в панель телефона и обновите страницу.':error.message==='access_unconfigured'?'Доступ к журналу не настроен на сервере. Проверьте настройку доступа к стенду.':error.message==='invalid_journal'?'Не удалось прочитать формат журнала. Обновите страницу.':'Не удалось обновить журнал. Повторяем подключение; предыдущие записи скрыты.');
+      setText('operator-journal-error',error.message==='auth'?'Нет доступа к журналу. Войдите в панель и обновите страницу.':error.message==='access_unconfigured'?'Доступ к журналу не настроен на сервере. Проверьте настройку доступа к стенду.':error.message==='invalid_journal'?'Не удалось прочитать формат журнала. Обновите страницу.':'Не удалось обновить журнал. Повторяем подключение; предыдущие записи скрыты.');
     }
   }
 
@@ -148,7 +316,7 @@
     if(item.kind==='state') return ['Смена режима',`${label(modes,d.from,'Другой режим')} → ${label(modes,d.to,'Другой режим')}`];
     if(item.kind==='error') return ['Техническая ошибка',label(components,d.component,'Компонент не определён; проверьте диагностику телефона.')];
     if(item.kind==='alert_opened') return [d.kind==='urgent_safety'?'Сигнал безопасности':'Запрошена помощь взрослого','Локальный сигнал. Доставка и помощь не подтверждены.'];
-    if(item.kind==='support_notice') return [d.kind==='child_complaint'?'Тихий сигнал: жалоба ребёнка':'Тихий сигнал: возможный дискомфорт','Ребёнок сообщил о дискомфорте. Экстренная блокировка не включалась.'];
+    if(item.kind==='support_notice') return [d.kind==='child_complaint'?'Обращение: жалоба ребёнка':'Обращение: возможный дискомфорт','Ребёнок сообщил о дискомфорте. Блокировка телефона не включалась.'];
     if(item.kind==='alert_ended') return ['Сигнал больше не активен','Режим или сеанс завершён. Подтверждения помощи взрослого нет.'];
     if(item.kind==='reset') return ['Сброс сеанса','История технических событий сохранена до перезапуска процесса.'];
     if(item.kind==='started') return ['Технический буфер запущен','Здесь сохраняются только технические события.'];
@@ -186,19 +354,40 @@
     $('operator-gap').hidden=!data.gap;
     const alert=data.alert,active=alert&&['help_requested','urgent_safety'].includes(alert.kind);
     const nc=data.non_critical_alert,ncActive=!active&&nc&&['child_complaint','ambiguous_distress'].includes(nc.kind);
-    $('operator-alert').dataset.active=String(Boolean(active));$('operator-alert').dataset.stale='false';
-    $('operator-alert').dataset.level=active?'urgent':(ncActive?'non_critical':'');
-    $('operator-alert-title').textContent=active?(alert.kind==='urgent_safety'?'Сигнал безопасности: нужен взрослый рядом':'Нужна помощь взрослого рядом'):(ncActive?(nc.kind==='child_complaint'?'Тихий сигнал: жалоба ребёнка':'Тихий сигнал: возможный дискомфорт'):'Активных сигналов помощи нет');
-    $('operator-alert-text').textContent=active?'Проверьте, что происходит у телефона. Сигнал показан локально; автоматической отправки взрослому нет.':(ncActive?'Ребёнок сообщил о дискомфорте. Телефон продолжает работу без экстренной блокировки; проверьте состояние ребёнка рядом.':'Здесь появится запрос помощи или сигнал безопасности.');
-    const h=data.health||{},phoneLabel=h.hardware_mode==='simulator'?'Режим симулятора (не физический телефон)':(h.phone_connected===true?'Подключён по USB':(h.phone_connected===false?'Не подключён по USB (ожидание)':'Неизвестно')),fields=[['Телефон',phoneLabel],['Контур',label(statuses,h.runtime)],['Трубка',label(statuses,h.handset)],['Звук',label(statuses,h.audio)],['Кнопки',label(statuses,h.hid)],['Подсветка',label(statuses,h.lighting)],['Каналы света',Number.isInteger(h.lit_channels)&&h.lit_channels>=0&&h.lit_channels<=18?`${h.lit_channels} из 18`:'Неизвестно']];
-    $('operator-health').replaceChildren(...fields.map(([a,b])=>{const div=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=a;dd.textContent=b;div.append(dt,dd);return div;}));
-    $('operator-mode').textContent=`Режим: ${label(modes,data.mode,'другой режим')}`;
-    const venueSelect=$('operator-venue-context');
-    if(venueSelect&&document.activeElement!==venueSelect&&data.health&&data.health.venue_context){
-      venueSelect.value=data.health.venue_context;
+    const alertEl=$('operator-alert');
+    alertEl.dataset.active=String(Boolean(active));alertEl.dataset.stale='false';
+    alertEl.dataset.level=active?'urgent':(ncActive?'non_critical':'');
+    const badgeEl=$('operator-alert-badge'),boundaryEl=$('operator-alert-boundary');
+    if(badgeEl) {
+      badgeEl.hidden=!active&&!ncActive;
+      badgeEl.dataset.tone=active?'urgent':'notice';
+      badgeEl.textContent=active?'СРОЧНЫЙ СИГНАЛ':'ОБРАЩЕНИЕ';
     }
-    $('operator-updated').textContent=Number.isFinite(data.sampled_at)&&data.sampled_at>0&&data.sampled_at<1e12
-      ?`Обновлено ${clock(data.sampled_at)}`:'Время снимка неизвестно';
+    if(boundaryEl) boundaryEl.hidden=!active&&!ncActive;
+    $('operator-alert-title').textContent=active
+      ?(alert.kind==='urgent_safety'?'Подойдите к ребёнку — сигнал безопасности':'Подойдите к ребёнку — запрос помощи')
+      :(ncActive?(nc.kind==='child_complaint'?'Обращение: жалоба ребёнка':'Обращение: возможный дискомфорт'):'Сигналов внимания нет');
+    $('operator-alert-text').textContent=active
+      ?'Телефон переведён в безопасную остановку. Проверьте, что происходит у телефона.'
+      :(ncActive?'Ребёнок сообщил о дискомфорте. Телефон продолжает работу без блокировки; проверьте фразу в ленте.'
+      :'Обычные обращения и срочные сигналы появятся здесь.');
+    const h=data.health||{},phoneLabel=h.hardware_mode==='simulator'?'Симулятор (не физический телефон)':(h.phone_connected===true?'Подключён по USB':(h.phone_connected===false?'Не подключён по USB (ожидание)':'Неизвестно')),fields=[['Телефон',phoneLabel],['Контур',label(statuses,h.runtime)],['Трубка',label(statuses,h.handset)],['Звук',label(statuses,h.audio)],['Кнопки',label(statuses,h.hid)],['Подсветка',label(statuses,h.lighting)],['Каналы света',Number.isInteger(h.lit_channels)&&h.lit_channels>=0&&h.lit_channels<=18?`${h.lit_channels} из 18`:'Неизвестно']];
+    $('operator-health').replaceChildren(...fields.map(([a,b])=>{const div=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=a;dd.textContent=b;div.append(dt,dd);return div;}));
+    const put=(id,val)=>{const el=$(id);if(el&&el.textContent!==val)el.textContent=val;};
+    const isIdleMode=m=>['idle','session_closed','awaiting_handset','profile_ready','unknown'].includes(m);
+    const disconnected=h.hardware_mode!=='simulator'&&h.phone_connected===false;
+    const sessionActive=!disconnected&&(h.handset==='up'||(typeof data.mode==='string'&&!isIdleMode(data.mode)));
+    const primaryEl=$('operator-primary-state');
+    if(primaryEl) {
+      primaryEl.textContent=disconnected?'Телефон не подключён':sessionActive?'Сессия активна':'Ожидание';
+      primaryEl.dataset.state=disconnected?'disconnected':sessionActive?'active':'idle';
+    }
+    put('operator-handset-state',h.handset==='up'?'Трубка поднята':h.handset==='down'?'Трубка положена':'Трубка: неизвестно');
+    $('operator-mode').textContent=`Режим: ${label(modes,data.mode,'другой режим')}`;
+    put('operator-venue-badge',h.venue_context==='clinical'?'Площадка: Клиника':'Площадка: Выставка');
+    if($('operator-status-bar')) $('operator-status-bar').dataset.stale='false';
+    lastSampledAt=Number.isFinite(data.sampled_at)&&data.sampled_at>0&&data.sampled_at<1e12?data.sampled_at:null;
+    $('operator-updated').textContent=lastSampledAt?`Обновлено ${clock(lastSampledAt)}`:'Время снимка неизвестно';
     $('operator-connection').textContent='На связи';$('operator-connection').classList.remove('offline');$('operator-error').hidden=true;
     renderItems();
   }
@@ -214,37 +403,25 @@
       render(await response.json());
     } catch(error) {
       if(stopped) return;
-      $('operator-connection').textContent='Нет свежих данных';$('operator-connection').classList.add('offline');
+      $('operator-connection').textContent='Нет связи';$('operator-connection').classList.add('offline');
+      if($('operator-primary-state')) {$('operator-primary-state').textContent='Нет связи';$('operator-primary-state').dataset.state='offline';}
+      if($('operator-status-bar')) $('operator-status-bar').dataset.stale='true';
+      setText('operator-updated',lastSampledAt?`Последний снимок ${clock(lastSampledAt)} · данные устарели`:'Нет свежих данных');
       $('operator-alert').dataset.stale='true';$('operator-error').hidden=false;
-      $('operator-error').textContent=error.message==='auth'?'Нет доступа. Откройте панель телефона и войдите, затем обновите эту страницу.':'Не удалось обновить состояние. Показаны последние полученные данные; актуальность сигналов не подтверждена. Повторяем подключение.';
+      $('operator-error').textContent=error.message==='auth'?'Нет доступа. Откройте панель и войдите, затем обновите эту страницу.':'Нет связи с сервером. Последние данные могут быть устаревшими; актуальность сигналов не подтверждена.';
     } finally {await journalRequest;clearTimeout(timeout);controller=null;if(!stopped&&!document.hidden) timer=setTimeout(refresh,1000);}
   }
   $('operator-refresh').addEventListener('click',refresh);
   $('operator-filter').addEventListener('change',renderItems);
+  if(typeof document.querySelectorAll==='function') {
+    for(const btn of document.querySelectorAll('[data-journal-filter]')) {
+      btn.addEventListener('click',()=>setJournalFilter(btn.dataset.journalFilter||'all'));
+    }
+  }
   $('operator-journal-feed').addEventListener('scroll',journalLatest);
   $('operator-journal-latest').addEventListener('click',()=>{const feed=$('operator-journal-feed');feed.scrollTop=feed.scrollHeight;feed.focus();journalLatest();});
   document.addEventListener('visibilitychange',()=>{if(document.hidden){clearTimeout(timer);controller?.abort();}else refresh();});
   window.addEventListener('pagehide',()=>{stopped=true;clearTimeout(timer);controller?.abort();clearJournal();});
   window.addEventListener('pageshow',()=>{stopped=false;refresh();});
-  const venueSelect=$('operator-venue-context');
-  if(venueSelect){
-    venueSelect.addEventListener('change',async()=>{
-      const status=$('operator-venue-status');
-      if(status)status.textContent='Сохраняем…';
-      try{
-        const res=await fetch('/stand/operator/venue-context',{
-          method:'POST',
-          credentials:'same-origin',
-          headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({venue_context:venueSelect.value})
-        });
-        if(!res.ok)throw new Error('HTTP '+res.status);
-        if(status)status.textContent='Сохранено';
-        refresh();
-      }catch(e){
-        if(status)status.textContent='Ошибка сохранения';
-      }
-    });
-  }
   refresh();
 })();

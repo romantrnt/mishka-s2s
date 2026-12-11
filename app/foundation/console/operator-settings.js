@@ -3,10 +3,11 @@
   const $ = id => document.getElementById(id);
   if (!$('operator-settings')) return;
   const endpoint = '/stand/operator/settings';
-  const groups = {audio:'Звук',voice:'Голос',lighting:'Подсветка',conversation:'Разговор',session:'Сеанс',interaction:'Взаимодействие',llm:'Ответы Мишки',dialogue:'Разговор',tts:'Синтез речи'};
-  const modes = {next_playback:'Со следующего воспроизведения',next_capture:'Со следующей записи речи',next_action:'Со следующего действия',next_effect:'Со следующего светового эффекта',next_turn:'Со следующего ответа',next_session:'Со следующего сеанса',restart:'После перезапуска',immediate:'Сразу'};
+  const groupOrder = ['audio','lighting','dialogue'];
+  const groups = {audio:'Звук',voice:'Голос',lighting:'Подсветка',conversation:'Диалог',session:'Сеанс',interaction:'Взаимодействие',llm:'Диалог',dialogue:'Диалог',tts:'Звук'};
+  const modes = {next_playback:'Со следующего воспроизведения',next_capture:'После завершения сессии, при опущенной трубке',next_action:'Со следующего действия',next_effect:'Со следующего светового эффекта',next_turn:'Со следующего ответа',next_session:'После завершения сессии',restart:'После перезапуска',immediate:'Сразу'};
   const supportedTypes = new Set(['bool','int','float','enum']);
-  let snapshot = null, busy = false, available = false, conflict = false, freshConflict = false;
+  let snapshot = null, busy = false, available = false, conflict = false, freshConflict = false, pendingTimer = null;
   let drafts = new Map(), rows = new Map(), controller = null;
   const node = (tag, text, className) => {
     const item = document.createElement(tag);
@@ -82,12 +83,20 @@
     else row.state.textContent = 'Сохранено · применение не подтверждено';
     row.state.dataset.state = !editable(p) ? 'unsupported' : modified ? 'draft' : p.status === 'applied' && equal(p.value,p.applied_value) ? 'applied' : 'pending';
   }
+  function schedulePendingRefresh() {
+    clearTimeout(pendingTimer);
+    pendingTimer = null;
+    if (busy || !available || conflict || dirty() || (typeof document !== 'undefined' && document.hidden)) return;
+    const hasPending = Boolean(snapshot?.parameters?.some(p => editable(p) && p.status === 'pending_next_action'));
+    if (!hasPending) return;
+    pendingTimer = setTimeout(() => { if (!busy && !dirty()) load(); }, 3000);
+  }
   function controls() {
     const count = dirty();
     $('operator-settings').setAttribute('aria-busy',String(busy));
     $('operator-settings-refresh').disabled = busy;
     $('operator-settings-save').disabled = busy || !available || conflict || !count;
-    $('operator-settings-save').textContent = busy ? 'Подождите…' : 'Сохранить изменения';
+    $('operator-settings-save').textContent = busy ? 'Сохраняем…' : 'Сохранить изменения';
     $('operator-settings-defaults').disabled = busy || !available || !snapshot || !snapshot.parameters.some(editable);
     $('operator-settings-draft').textContent = count ? 'Несохранённых параметров: ' + count : 'Нет несохранённых изменений';
     $('operator-settings-conflict').hidden = !conflict;
@@ -95,13 +104,19 @@
     $('operator-settings-keep').disabled = busy || !available;
     $('operator-settings-discard').disabled = busy;
     for (const p of snapshot?.parameters || []) rows.get(p.key).input.disabled = busy || !available || !editable(p);
+    schedulePendingRefresh();
   }
   function render() {
     rows = new Map();
     const fields = $('operator-settings-fields');
     fields.replaceChildren();
     const sections = new Map();
-    for (const [index,p] of snapshot.parameters.entries()) {
+    const sorted = [...snapshot.parameters.entries()].sort(([,a],[,b]) => {
+      const ia = groupOrder.indexOf(String(a.group || ''));
+      const ib = groupOrder.indexOf(String(b.group || ''));
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
+    for (const [index,p] of sorted) {
       const group = String(p.group || 'Прочее');
       if (!sections.has(group)) {
         const fieldset=node('fieldset',undefined,'operator-settings-group'), legend=node('legend',groups[group] || group);
@@ -116,6 +131,7 @@
       if (Number.isFinite(p.max)) limits.push('до ' + format(p,p.max));
       if (Number.isFinite(p.step)) limits.push('шаг ' + format(p,p.step));
       limits.push('по умолчанию: ' + format(p,p.default));
+      if (editable(p) && modes[p.apply_mode]) limits.push('применение: ' + modes[p.apply_mode].toLocaleLowerCase('ru-RU'));
       const hint=node('p',limits.join(' · '),'operator-setting-hint');hint.id=id+'-hint';
       const reason = !supportedTypes.has(p.type) ? 'Этот тип настройки не поддерживается текущей версией панели.' : p.supported === false ? String(p.reason || 'Изменение не поддерживается текущим устройством.') : '';
       const unavailable=node('p',reason,'operator-setting-reason');unavailable.id=id+'-reason';unavailable.hidden=!reason;
@@ -142,7 +158,7 @@
     }
     $('operator-settings-form').hidden=false;
     const restart=snapshot.restart || {};
-    $('operator-settings-restart').textContent=restart.supported ? 'Настройки с отметкой «После перезапуска» применятся при следующем запуске телефона.' : 'Перезапуск из панели недоступен. ' + String(restart.reason || 'Используйте установленный операторский порядок запуска.');
+    $('operator-settings-restart').textContent=restart.supported ? 'Настройки с отметкой «После перезапуска» применятся при следующем запуске телефона.' : 'Перезапуск из панели недоступен. ' + String(restart.reason || 'Используйте установленный порядок запуска.');
     $('operator-settings-restart').hidden=false;
     controls();
   }
@@ -158,19 +174,20 @@
       const response=await fetch(endpoint,{method,headers,credentials:'same-origin',cache:'no-store',signal:controller.signal,...(body?{body:JSON.stringify(body)}:{})});
       let data;try{data=await response.json();}catch{data=null;}
       if(!response.ok){const error=new Error(data?.error?.message || 'Не удалось получить настройки.');error.status=response.status;error.fields=data?.error?.fields;throw error;}
-      if(!validSnapshot(data))throw new Error('Формат настроек не поддерживается. Обновите страницу или обратитесь к оператору.');
+      if(!validSnapshot(data))throw new Error('Формат настроек не поддерживается. Обновите страницу.');
       return {...data,parameters:data.parameters.map(p=>({...p,type:({integer:'int',number:'float'})[p.type] || p.type}))};
     } finally {clearTimeout(timeout);controller=null;}
   }
   function failure(error) {
-    if(error.status===409){conflict=true;freshConflict=false;$('operator-settings-conflict-text').textContent='Настройки изменились в другом окне. Черновик сохранён. Обновите настройки, затем выберите, какие значения оставить.';setError('Сохранение не выполнено: версия настроек изменилась.');}
-    else if(error.status===401 || error.status===403){available=false;setError('Нет доступа к настройкам. Войдите в операторскую панель и обновите страницу.');}
+    if(error.status===409){conflict=true;freshConflict=false;$('operator-settings-conflict-text').textContent='Настройки изменились в другом окне. Черновик сохранён. Обновите настройки, затем выберите, какие значения оставить.';setError('Не удалось сохранить: версия настроек изменилась.');}
+    else if(error.status===401 || error.status===403){available=false;setError('Нет доступа к настройкам. Войдите в панель и обновите страницу.');}
     else if(error.status===503 || error.name==='AbortError' || error instanceof TypeError){available=false;setError('Настройки сейчас недоступны. Черновик сохранён; проверьте соединение и нажмите «Обновить настройки».');}
-    else {if(!error.status)available=false;setError(error.message);if(error.status===422 && error.fields && typeof error.fields==='object')for(const [key,value]of Object.entries(error.fields))fieldError(key,Array.isArray(value)?value.join(' '):String(value));}
+    else {if(!error.status)available=false;setError('Не удалось сохранить: ' + error.message);if(error.status===422 && error.fields && typeof error.fields==='object')for(const [key,value]of Object.entries(error.fields))fieldError(key,Array.isArray(value)?value.join(' '):String(value));}
     $('operator-settings-status').textContent=[401,403,409,422].includes(error.status)?'Изменения не применены этой попыткой.':'Результат не подтверждён. Обновите настройки; черновик сохранён.';
   }
   async function load(discard=false) {
     if(busy)return;
+    clearTimeout(pendingTimer);pendingTimer=null;
     busy=true;setError('');controls();
     $('operator-settings-status').textContent='Обновление настроек…';
     try {
@@ -183,7 +200,7 @@
       }
       snapshot=data;available=true;
       const keys=new Set(data.parameters.map(p=>p.key));for(const key of drafts.keys())if(!keys.has(key))drafts.delete(key);
-      render();$('operator-settings-status').textContent=conflict?'Есть конфликт версий; выберите значения ниже.':'Настройки загружены. Текущее применение показано у каждого параметра.';
+      render();$('operator-settings-status').textContent=conflict?'Есть конфликт версий; выберите значения ниже.':'Настройки загружены. Время применения указано у каждого параметра.';
     }catch(error){failure(error);}finally{busy=false;controls();}
   }
   async function save(event) {
@@ -194,7 +211,7 @@
     if(Object.keys(errors).length){for(const [key,message]of Object.entries(errors))fieldError(key,message);setError('Проверьте выделенные значения. Изменения не отправлены.');rows.get(Object.keys(errors)[0]).input.focus();return;}
     if(!Object.keys(result).length)return;
     busy=true;controls();$('operator-settings-status').textContent='Сохранение настроек…';
-    try{snapshot=await request('PATCH',{revision:snapshot.revision,changes:result});drafts.clear();available=true;conflict=false;freshConflict=false;render();$('operator-settings-status').textContent='Настройки сохранены. Проверьте статус применения у каждого параметра.';}
+    try{snapshot=await request('PATCH',{revision:snapshot.revision,changes:result});drafts.clear();available=true;conflict=false;freshConflict=false;render();$('operator-settings-status').textContent='Сохранено. Статус применения указан у каждого параметра.';}
     catch(error){failure(error);}finally{busy=false;controls();}
   }
   $('operator-settings-refresh').addEventListener('click',()=>load());
@@ -203,6 +220,6 @@
   $('operator-settings-defaults').addEventListener('click',()=>{if(busy || !available)return;for(const p of snapshot.parameters)if(editable(p)){if(equal(p.default,p.value))drafts.delete(p.key);else drafts.set(p.key,p.type==='bool'?p.default:String(p.default));}setError('');render();$('operator-settings-status').textContent='Значения по умолчанию загружены в черновик. Для применения нажмите «Сохранить изменения».';});
   $('operator-settings-form').addEventListener('submit',save);
   window.addEventListener('beforeunload',event=>{if(dirty()){event.preventDefault();event.returnValue='';}});
-  window.addEventListener('pagehide',()=>controller?.abort());
+  window.addEventListener('pagehide',()=>{clearTimeout(pendingTimer);controller?.abort();});
   load();
 })();

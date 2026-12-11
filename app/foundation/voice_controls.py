@@ -5,7 +5,8 @@ import re
 
 
 ROOT_MODES = frozenset({'root_menu', 'menu_ready',
-    'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons', 'exhibition_menu_wave'})
+    'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons', 'exhibition_menu_wave',
+    'exhibition_menu_repeat_listen'})
 MENU_MODES = frozenset({'game_menu', 'fixed_story_menu', 'personal_story_theme', 'schedule_weather', 'support_menu'})
 STORY_PLAYING_MODES = frozenset({'fixed_story_playing', 'personal_story_playing', 'story_speech_analysis'})
 STORY_MODES = STORY_PLAYING_MODES | {'story_paused', 'story_pause_announcement', 'story_resume_announcement',
@@ -69,7 +70,8 @@ def _general_activity_intent(value: str) -> str | None:
 
 
 _REPORTED_SPEECH_RE = re.compile(
-    r'^(?:он|она|они|мама|папа|брат|сестра|друг|подруга|врач|доктор|'
+    r'^(?:(?:в сказке|в истории|в книжке|в мультике)\s+)?'
+    r'(?:он|она|они|мишка|здоровяк|герой|мама|папа|брат|сестра|друг|подруга|врач|доктор|'
     r'тетя|дядя|бабушка|дедушка|учитель|воспитатель|кто-?то|мальчик|девочка)'
     r'\s+(?:сказал[аи]?|говорит|говорил[аи]?|спросил[аи]?|попросил[аи]?|'
     r'крикнул[аи]?|прокричал[аи]?|шепнул[аи]?)\b'
@@ -154,7 +156,7 @@ def navigation_intent(text, *, mode=None, descriptor=None):
                             r'дальше|давай дальше|продолжай(?: сказку| историю)?)', value):
                 return 'resume_story'
         if re.fullmatch(r'(?:стоп|остановись|хватит(?: слушать)?|(?:выключи|останови)(?: сказку| историю)?|(?:закончить|закончи)(?: сказку| историю)|'
-                        r'(?:я )?не хочу(?: больше)? (?:слушать(?: сказку| историю)?|сказку|историю)|отмена)', value):
+                        r'(?:я )?не хочу(?: больше)? (?:(?:сказку|историю) слушать|слушать(?: сказку| историю)?|сказку|историю)|отмена)', value):
             return 'stop_story'
         if (mode in STORY_MODES and re.fullmatch(
                 r'(?:назад|вернись назад|вернемся назад|(?:я )?хочу выйти|(?:вернись |верни меня )?в (?:главное )?меню)', value)):

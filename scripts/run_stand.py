@@ -108,6 +108,11 @@ if __name__ == "__main__":
     # Uvicorn's WebSocket handshake access lines are emitted through the
     # uvicorn.error logger, while HTTP access lines use uvicorn.access.
     log_config["handlers"]["default"].setdefault("filters", []).append("stand_access_redaction")
+    log_config.setdefault("loggers", {})["mishka"] = {
+        "handlers": ["default"],
+        "level": os.getenv("MISHKA_LOG_LEVEL", "INFO").upper(),
+        "propagate": False,
+    }
     try:
         gateway = build_browser_gateway(application, settings, port=port)
         uvicorn.run(

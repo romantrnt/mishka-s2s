@@ -45,10 +45,19 @@ context.render({
 
 assert.strictEqual(els['operator-alert'].dataset.active, 'false');
 assert.strictEqual(els['operator-alert'].dataset.level, 'non_critical');
-assert(els['operator-alert-title'].textContent.includes('Тихий сигнал'));
+assert(els['operator-alert-title'].textContent.includes('Обращение'));
 assert.strictEqual(els['operator-timeline'].children.length, 1);
 
 els['operator-filter'].value = 'alerts';
 context.renderItems();
 assert.strictEqual(els['operator-timeline'].children.length, 1);
+const notice = { cursor: 1, at: 1700000000, kind: 'support_notice', level: 'info', data: { kind: 'child_complaint', seq: 1 } };
+const urgent = { cursor: 2, at: 1700000000, kind: 'alert_opened', level: 'info', data: { kind: 'urgent_safety', seq: 2 } };
+context.render({ stream: 's1', cursor: 2, gap: false, alert: { kind: 'urgent_safety' },
+  non_critical_alert: { kind: 'child_complaint' }, mode: 'bear_dialogue', health: {}, items: [notice, urgent, urgent] });
+assert.strictEqual(els['operator-alert'].dataset.active, 'true');
+assert.strictEqual(els['operator-alert'].dataset.level, 'urgent');
+assert.strictEqual(els['operator-timeline'].children.length, 2);
+assert(context.describe(notice)[0].includes('жалоба ребёнка'));
+assert(context.describe(urgent)[0].includes('Сигнал безопасности'));
 console.log('console_operator_non_critical_regression: PASS');

@@ -32,7 +32,7 @@ async def age_capture(*texts, held=(0,)):
                 entered[index].set()
                 if index in held:
                     await release[index].wait()
-                return STTResult(texts[index], .5477, 0.)
+                return STTResult(texts[index], .558, 0.)
 
         async def updated(_sid, result):
             results.append(result['reason'])

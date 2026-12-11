@@ -117,6 +117,7 @@ class OperatorMonitor:
                        "runtime": enum(runtime, RUNTIME_STATES),
                        "handset": enum(health.get("handset"), {"up", "down"}),
                        "hardware_mode": enum(health.get("hardware_mode"), {"physical", "simulator"}),
+                       "venue_context": enum(health.get("venue_context"), {"exhibition", "clinical"}, "exhibition"),
                        "phone_connected": bool(health.get("phone_connected")) if "phone_connected" in health else None}
         for key in ("audio", "hid", "lighting"):
             source = health.get(key)

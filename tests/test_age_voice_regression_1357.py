@@ -51,8 +51,8 @@ def test_negation_and_conflicting_ages_require_clarification(text, expected_kind
 
 @pytest.mark.asyncio
 async def test_1357_frames_during_retry_audio_survive_completion_and_select_age():
-    """Exact 13:57:34 scenario: mic frames arriving during retry audio must not drop 'Шесть лет.'."""
-    async with age_capture("непонятно", "Шесть лет.", held=(0,)) as (
+    """Recognized speech at confidence .558 during retry playback can select reversed spoken age."""
+    async with age_capture("непонятно", "шесть лет мне", held=(0,)) as (
         h,
         stand,
         recognized,

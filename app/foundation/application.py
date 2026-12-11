@@ -709,7 +709,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         if not callable(breathing):
             return None
         lighting = dict(breathing(now=self.monotonic_now(), elements=DIALOGUE_FILL_ELEMENTS,
-            base_elements=(), phase=phase, preserve_current=True))
+            base_elements=(), phase=phase, preserve_current=True, **self._runtime_breathing_options()))
         advance = getattr(self.led, "advance_effects", None)
         if callable(advance):
             advance(self.monotonic_now(), force=True)
@@ -733,7 +733,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             return None
         lighting = dict(breathing(now=self.monotonic_now(), phase=phase,
             elements=(BUTTON_FILL_ELEMENTS[1 if state.pending_initiative.ready else 7],),
-            base_elements=tuple(BUTTON_DIGIT_ELEMENTS[button][1] for button in buttons)))
+            base_elements=tuple(BUTTON_DIGIT_ELEMENTS[button][1] for button in buttons),
+            **self._runtime_breathing_options()))
         advance = getattr(self.led, "advance_effects", None)
         if callable(advance): advance(self.monotonic_now(), force=True)
         return lighting
@@ -1914,11 +1915,21 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         if seqs is None:
             seqs = self._silent_hold_sequences = {}
         seqs[session_id] = seq
-        return await self._receive_canonical_event(Event(
+        res = await self._receive_canonical_event(Event(
             "SilentHoldTick", session_id, seq, self.now(), "canonical_silent_hold_timer",
             {"generation": scope[1], "deadline": scope[2]},
             f"silent-hold:{scope[1]}:{seq}", self.monotonic_now(),
         ))
+        snap = res.get("canonical_state") if isinstance(res, dict) else None
+        cur_state = self.canonical_runtime.sessions.get(session_id) if self.canonical_runtime else None
+        logger.info(
+            "silent_hold_tick step=%s reason=%s mode=%s handset=%s",
+            getattr(cur_state, "silent_hold_step", None),
+            res.get("reason") if isinstance(res, dict) else None,
+            snap.get("mode") if isinstance(snap, dict) else None,
+            snap.get("handset") if isinstance(snap, dict) else None,
+        )
+        return res
 
     async def flush_silent_hold_timers(self) -> list[dict[str, Any]]:
         results = []
@@ -3274,7 +3285,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 start_accepted = getattr(self.led, "start_rfid_accepted", None)
                 start_ready = getattr(self.led, "start_profile_ready", None)
                 if callable(start_accepted):
-                    effect["lighting_effect"] = dict(start_accepted((6,), now=accepted_monotonic))
+                    effect["lighting_effect"] = dict(start_accepted(tuple(range(1, 8)), now=accepted_monotonic))
                     effect["resolution"] = "canonical_rfid_standby_started"
                 elif callable(start_ready):
                     effect["lighting_effect"] = dict(start_ready(now=accepted_monotonic))
@@ -3593,7 +3604,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 elements = (BUTTON_DIGIT_ELEMENTS[button][1],) + ((4,) if button == 6 else ())
                 effect["lighting_effect"] = self.led.start_breathing(
                     now=self.monotonic_now(), elements=elements, base_elements=(),
-                    phase="handset_required", preserve_current=False)
+                    phase="handset_required", preserve_current=False, **self._runtime_breathing_options())
             elif kind == "scene_menu_page":
                 descriptor=effect["descriptor"]
                 if (snapshot.get("mode") == "game_menu"
@@ -3611,7 +3622,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     if digits:
                         effect["lighting_effect"] = self.led.start_breathing(
                             now=self.monotonic_now(), elements=digits,
-                            base_elements=(), phase="handset_required")
+                            base_elements=(), phase="handset_required", **self._runtime_breathing_options())
                         continue
                 lit={
                     element
@@ -4731,9 +4742,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             silent_hold_candidate = (
                 int(event.payload.get("button_id") or 0) == 6
                 and (active is None or (
-                    active.handset == "down" and not active.interaction_open
-                    and (active.mode in {"idle", "profile_ready"}
-                         or (active.mode == "session_closed" and active.substate == "soft_end"))
+                    active.handset == "down"
+                    and ((not active.interaction_open and (
+                        active.mode in {"idle", "profile_ready", "session_closed"}
+                    )) or active.interaction_idle)
                 ))
             )
             if not silent_hold_candidate and (active is None or (not active.interaction_open and not authorized_ready)):
@@ -5163,7 +5175,15 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     await self._set_dialogue_lighting_phase(session_id, "listening")
             return accepted
         with self._game_audio_wait(session_id, pipeline, utterance_guard) as audio_wait:
-            kwargs = {"_speech_started": speech_started, "_on_ingress_end": _on_ingress_end} if isinstance(self.s2s_audio, LocalS2SPipeline) else {}
+            cur_st = self.canonical_runtime.sessions.get(session_id)
+            playback_active = bool(
+                cur_st is not None and (
+                    cur_st.active_audio_id
+                    or (self.bounded_s2s is not None and self.bounded_s2s.is_active(session_id)
+                        and (not callable(getattr(self.bounded_s2s, "is_speaking", None)) or self.bounded_s2s.is_speaking(session_id)))
+                )
+            )
+            kwargs = {"_speech_started": speech_started, "_on_ingress_end": _on_ingress_end, "playback_active": playback_active} if isinstance(self.s2s_audio, LocalS2SPipeline) else {}
             audio_result = await self.s2s_audio.feed_audio(session_id, samples, context, wait_for_turn=wait_for_turn, turn_handler=no_llm_turn, **kwargs)
             if (isinstance(self.s2s_audio, LocalS2SPipeline)
                     and getattr(pipeline, "_canonical_private_owner", None) is utterance_guard
