@@ -9,11 +9,24 @@ The December 4 audit of source `a348c21` found 11 WAV files, totalling
 140,648,892 bytes. The local paths, sizes and file hashes match the complete
 stopped server snapshot, including ignored paths. There are no additional
 recorded-story files in that snapshot. There are no byte-identical or
-PCM-identical duplicates among these 11 files, so all are retained.
+PCM-identical duplicates among these 11 files.
+
+The December 12 repository cleanup keeps only the five manifest-selected files
+in the working tree (76,937,940 bytes). The other six recordings are historical
+sources or replaced selections, not additional menu choices. Their 63,710,952
+bytes remain in Git history at `b6fc16e70d122231bb0278e98f2fa232f6d7dfef`.
+Both `mishka` and `mishka-expo` contained the same 11 files and manifest before
+this cleanup.
 
 ## Current files and purpose
 
-All files below are in `assets/stories/` and contain mono PCM16 at 24 kHz.
+All files below were audited under `assets/stories/` and contain mono PCM16 at 24 kHz.
+Only the five **Active slot** files remain in this checkout; **Historical** files
+can be recovered from the pinned commit without changing branches:
+
+```sh
+git show 'b6fc16e70d122231bb0278e98f2fa232f6d7dfef:assets/stories/05_Телефон.wav' > /tmp/05_Телефон.wav
+```
 Durations come from the complete frame count. Hashes below are 12-character
 prefixes for comparison; playback uses the full hashes in the manifest.
 “Source” means the imported file retained in Git, without a claim about its
@@ -22,15 +35,15 @@ original production session or an approved exact transcript.
 | File | Purpose | Seconds | File SHA256 | PCM SHA256 |
 |---|---|---:|---|---|
 | `01_Айболит_prepared.wav` | Active slot 1 | 522.716 | `0672e6d8f3bd` | `7f79a146949e` |
-| `01_Про Бегемота, который боялся прививок.wav` | Preserved source | 191.150 | `c790663aa7ce` | `d407216e9e48` |
-| `01_Про Бегемота, который боялся прививок_prepared.wav` | Preserved prior recording | 191.252 | `d1fc38389c88` | `5daaba425051` |
-| `02_Как бельчонок страх преодолел.wav` | Preserved source | 474.940 | `f3506fc89de5` | `7914125a9ecf` |
+| `01_Про Бегемота, который боялся прививок.wav` | Historical source | 191.150 | `c790663aa7ce` | `d407216e9e48` |
+| `01_Про Бегемота, который боялся прививок_prepared.wav` | Historical prior recording | 191.252 | `d1fc38389c88` | `5daaba425051` |
+| `02_Как бельчонок страх преодолел.wav` | Historical source | 474.940 | `f3506fc89de5` | `7914125a9ecf` |
 | `02_Как бельчонок страх преодолел_prepared.wav` | Active slot 2 | 492.582 | `860bb459cf87` | `0b0e0187b7a7` |
-| `03_У лукоморья дуб зелёный.wav` | Preserved source | 91.750 | `a421f00b7799` | `f71df9d80891` |
+| `03_У лукоморья дуб зелёный.wav` | Historical source | 91.750 | `a421f00b7799` | `f71df9d80891` |
 | `03_У лукоморья дуб зелёный_prepared.wav` | Active slot 3 | 105.069 | `e72dc31fb557` | `1278274d445e` |
-| `04_Кролик Мягкие Лапки и Звезда.wav` | Preserved source | 199.950 | `949744bec2d4` | `7c22c1595807` |
+| `04_Кролик Мягкие Лапки и Звезда.wav` | Historical source | 199.950 | `949744bec2d4` | `7c22c1595807` |
 | `04_Кролик Мягкие Лапки и Звезда_prepared.wav` | Active slot 4 | 243.531 | `e17655afcb0a` | `599f63d03636` |
-| `05_Телефон.wav` | Preserved source | 178.260 | `43b99136f636` | `1c625992ff0c` |
+| `05_Телефон.wav` | Historical source | 178.260 | `43b99136f636` | `1c625992ff0c` |
 | `05_Телефон_prepared.wav` | Active slot 5 | 238.964 | `e5906e4b10c0` | `2f3a55a7e944` |
 
 The two «Про Бегемота…» files are not alternative encodings of «Айболит».
@@ -70,7 +83,15 @@ measured durations, all five age-band catalogues and each selected playback
 path were checked through the canonical runtime. Existing application tests
 cover retained selection on pickup, short-arrow exit and stale callbacks.
 
-No audio or playback reference was removed. Voice prompts, generated-voice
+The six historical files are not selected by the manifest, application, tests,
+browser console or static Expo pages. Runtime selection resolves and hashes the
+manifest path; it does not discover stories by directory scan or filename prefix.
+There is no story-folder bundler that requires the historical files. A source
+archive of this cleanup branch therefore contains five recordings. Run
+`python scripts/audit_recorded_stories.py` to check for unlisted files, missing
+recordings, changed hashes and invalid WAV frames before packaging.
+
+No active audio or playback reference was changed. Voice prompts, generated-voice
 references, ringtone and welcome ring are outside this cleanup. Different PCM
 does not identify the speaker, arrangement or exact story text: listening,
 transcript and physical speaker acceptance are separate checks. The recorded
