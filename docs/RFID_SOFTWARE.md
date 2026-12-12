@@ -5,7 +5,7 @@
 Неизменённый клиент Макса владеет reader/UID/TLS/DB и передаёт готовую карточку.
 
 Актуальные инструкции: [MAX_JSON_RUNBOOK_RU.md](MAX_JSON_RUNBOOK_RU.md).
-Решения, тесты, миграция и ограничения: [INTEGRATION_RU.md](../INTEGRATION_RU.md).
+Контракт карточки, тесты и ограничения: [MAX_JSON_RUNTIME_RU.md](MAX_JSON_RUNTIME_RU.md).
 
 Исходная реализация и её история сохранены в замороженной ветке
 `rfid-standalone` / commit `f64ad3757c38914e3abc7c056ef888f36c37f87a`.
