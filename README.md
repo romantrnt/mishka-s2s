@@ -1,3 +1,5 @@
+[**English**](README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md)
+
 <img align="right" width="96" height="96" src="docs/readme/mascot.png" alt="">
 
 # MISHKA
@@ -10,9 +12,11 @@
 
 <img src="docs/images/showcase/partners.png" width="325" alt="Наше Здоровье × ARCHIDIGITAL">
 
-[Русский](README.ru.md) · [简体中文](README.zh-CN.md) · [MedTravelExpo 2026, booth 11B045](https://www.zdravo-expo.ru/common/img/uploaded/exhibitions/zdravookhraneniye/doc_2026/guide_rnz26.pdf#page=24)
+[MedTravelExpo 2026, booth 11B045](https://www.zdravo-expo.ru/common/img/uploaded/exhibitions/zdravookhraneniye/doc_2026/guide_rnz26.pdf#page=24)
 
 The browser demos show the console interface. The handset and physical lights run on the installation.
+
+The physical prototype was shown at MedTravelExpo 2026. These README languages describe the documentation; the phone speaks Russian.
 
 ## On the handset
 

@@ -1,6 +1,7 @@
+[**English**](README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md)
+
 <div align="center">
 
-[English](README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md)
 
 # MISHKA
 
@@ -15,6 +16,8 @@
 Pick up the handset or start with the keypad. MISHKA introduces itself in Russian, then offers a conversation, a story or a game. The seven illuminated keys give children another way to navigate. A separate screen shows the operator what is happening on the phone.
 
 The browser previews show the Expo interface without a backend. The physical prototype appeared at [MedTravelExpo 2026, booth 11B045](https://www.zdravo-expo.ru/common/img/uploaded/exhibitions/zdravookhraneniye/doc_2026/guide_rnz26.pdf#page=24).
+
+These README languages describe the documentation; the phone speaks Russian.
 
 ## On the handset
 
