@@ -1,4 +1,4 @@
-[**English**](README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md)
+[**English**](README.md) | [Русский](README.ru.md) | [简体中文](README.zh-CN.md)
 
 <div align="center">
 
