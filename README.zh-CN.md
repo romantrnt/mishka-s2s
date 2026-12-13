@@ -1,6 +1,9 @@
+[English](README.md) · [Русский](README.ru.md) · [**简体中文**](README.zh-CN.md)
+
+<img align="right" width="96" height="96" src="docs/readme/mascot.png" alt="">
+
 <div align="center">
 
-[English](README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md)
 
 # MISHKA
 
@@ -16,6 +19,10 @@
 
 网页展示的是展览版本的界面，不连实体设备。实体原型在 MedTravelExpo 2026 展出。
 
+[试用电话](https://romantrnt.github.io/mishka-s2s/docs/expo/) · [打开操作员面板](https://romantrnt.github.io/mishka-s2s/docs/expo/operator.html) · [展览源码](https://github.com/romantrnt/mishka-s2s/tree/mishka-expo) · [MedTravelExpo 2026，展位 11B045](https://www.zdravo-expo.ru/common/img/uploaded/exhibitions/zdravookhraneniye/doc_2026/guide_rnz26.pdf#page=24)
+
+README 的三种语言仅用于文档，电话仍说俄语。
+
 ## 功能
 
 - **聊天与游戏：** 询问、选择活动，用语音或按键回答。
@@ -25,6 +32,8 @@
 
 [交互指南](docs/product-guide.md) · [操作员面板](docs/operator-console.md) · [会话日志](docs/session-journal.md)
 
+**拿起 → 听 → 说话或按键。** 游戏会开始交互、接受语音或按键回答，并用灯光指出当前控件。明确的请求可从引导活动切换到另一模式。访客不需要档案；识别到档案后可调整问候和活动。
+
 ## 工作流程
 
 `听筒麦克风 → Whisper → 场景与对话模型 → 俄语语音合成 → 听筒扬声器`
@@ -33,9 +42,21 @@ Python 程序管理场景状态。对话模型生成回复，设备层处理听�
 
 [架构](docs/architecture.md) · [语音流程](docs/experimental-voice.md) · [设备接口](docs/remote-device-contract.md)
 
+```text
+麦克风 → Whisper → 会话路由 → 对话或场景
+                                  ↓
+听筒 ← 播放 ← 录制提示或合成回复
+听筒开关 + 键盘 → 会话路由 → 灯光控制器
+电话 + 操作员控制台 ← HTTP / WebSocket → 运行时
+```
+
+录制提示和合成回复共用会话播放路径。Whisper 提供转录，由会话判断其在当前场景中的含义；语言模型不直接驱动硬件。
+
 ## 启动设备
 
-准备 Python 3.12、相应的 PyTorch 环境、本地模型及 `.env` 后执行 `./start.sh`。见[部署指南](docs/OPERATIONS.md)与[环境模板](.env.example)。`mishka` 是主分支；[`mishka-expo`](https://github.com/romantrnt/mishka-s2s/tree/mishka-expo) 保存展览版本的源码。
+准备 Python 3.12、兼容的 PyTorch 与 GPU 驱动、本地模型及 `.env` 后执行 `./start.sh`。见[部署指南](docs/OPERATIONS.md)与[环境模板](.env.example)。`mishka` 是主分支；[`mishka-expo`](https://github.com/romantrnt/mishka-s2s/tree/mishka-expo) 保存展览版本的源码。
+
+电话控制台路径为 `/console`，操作员控制台为 `/console/operator`。`/ready` 只报告软件状态；声音、听筒、灯光和 RFID 应在实体设备检查。`mishka` 同时是 GitHub Pages 源分支。
 
 ## 界面预览
 
