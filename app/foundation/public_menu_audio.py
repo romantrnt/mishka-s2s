@@ -178,6 +178,41 @@ def _public_weather(application):
         return None
 
 
+def menu_parts(page, text):
+    """Split only at controls in the verified authored page, never arbitrary digits."""
+    from .clinic_content import MENU_BACK_GUIDE
+    words = ('', 'Один', 'Два', 'Три', 'Четыре', 'Пять', 'Шесть')
+    marks = [(0, ())]
+    for slot in page.buttons:
+        marker = MENU_BACK_GUIDE if slot == 7 else words[slot] + ' — '
+        start = text.find(' ' + marker, marks[-1][0])
+        if start >= 0:
+            marks.append((start + 1, (slot,)))
+    return tuple((text[start:end].strip(), cue)
+                 for (start, cue), (end, _) in zip(marks, marks[1:] + [(len(text), ())]))
+
+
+async def render_menu_parts(page, text, tts, convert, token, cancelled):
+    from .s2s import AudioChunk
+    samples, marks, rate = [], [], None
+    for part, cue in menu_parts(page, text):
+        if cancelled():
+            raise asyncio.CancelledError
+        audio = await tts.synthesize(part, token, cancelled)
+        if not valid_pcm(audio) or cancelled():
+            raise ValueError('menu_part_unavailable')
+        audio = await convert(audio, cancelled)
+        if (not valid_pcm(audio) or cancelled()
+                or (rate is not None and audio.sample_rate != rate)):
+            raise ValueError('menu_part_invalid')
+        rate = audio.sample_rate
+        marks.append((len(samples), cue))
+        samples.extend(audio.samples)
+        if len(samples) > rate * 60:
+            raise ValueError('menu_audio_too_long')
+    return AudioChunk(tuple(samples), rate, token, menu_marks=tuple(marks))
+
+
 class PublicMenuAudioCache:
     """Compact final PCM, with no stored child/session/playback identity."""
     def __init__(self, max_entries=32, max_bytes=64 * 1024 * 1024):
@@ -277,10 +312,10 @@ class PublicMenuAudioCache:
             return None
         self.hits += 1
         self._entries.move_to_end(key)
-        rate, data = item
+        rate, data, marks = item
         values = array('f')
         values.frombytes(data)
-        return AudioChunk(tuple(values), rate, token, session_id)
+        return AudioChunk(tuple(values), rate, token, session_id, menu_marks=marks)
 
     def put(self, key, audio):
         if key is None or key[0] != self._generation or not valid_pcm(audio):
@@ -295,7 +330,7 @@ class PublicMenuAudioCache:
         while self._entries and (len(self._entries) >= self.max_entries or self.bytes + size > self.max_bytes):
             _, evicted = self._entries.popitem(last=False)
             self.bytes -= len(evicted[1])
-        self._entries[key] = audio.sample_rate, data
+        self._entries[key] = audio.sample_rate, data, getattr(audio, "menu_marks", ())
         self.bytes += size
         return True
 
@@ -523,12 +558,15 @@ async def warm_public_menu_audio(application, *, progress=None):
                 hits += 1
             else:
                 async with asyncio.timeout(engine.config.max_turn_seconds):
-                    audio = await tts.synthesize(text, 0, cancelled)
-                    if cancelled():
-                        raise asyncio.CancelledError
-                    if not valid_pcm(audio):
-                        raise ValueError('public_menu_tts_failed')
-                    audio = await voice.convert_private(audio, cancelled)
+                    if getattr(application.audio, 'menu_cues_supported', False):
+                        audio = await render_menu_parts(page, text, tts, voice.convert_private, 0, cancelled)
+                    else:
+                        audio = await tts.synthesize(text, 0, cancelled)
+                        if cancelled():
+                            raise asyncio.CancelledError
+                        if not valid_pcm(audio):
+                            raise ValueError('public_menu_tts_failed')
+                        audio = await voice.convert_private(audio, cancelled)
                 if cancelled():
                     raise asyncio.CancelledError
                 if not valid_pcm(audio) or cache.key(application, page, text) != key:

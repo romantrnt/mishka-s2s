@@ -82,6 +82,9 @@ from app.foundation.runtime_env import (
 )
 
 _load_runtime_env()
+# Pin the venue for both console and simulator, including legacy getenv consumers.
+# Session policy and identity are validated separately by Settings.
+os.environ["MISHKA_VENUE_CONTEXT"] = "clinical"
 
 from app.foundation.stand import create_stand_app
 

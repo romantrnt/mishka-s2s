@@ -61,19 +61,21 @@ async def test_lift_does_not_replace_visual_activity_controls(buttons, expected_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("button,mode", [(2, "fixed_story_menu"), (3, "personal_story_theme")])
-async def test_clinical_voice_catalogues_reject_down_then_open_after_lift(button, mode):
+async def test_clinical_silent_catalogue_survives_lift_without_starting_a_story(button, mode):
     app, *_ = build_application(settings=Settings(profile="mock", runtime_mode="clinical"), background_scheduler=False)
     sid = "clinical-voice-catalogue"
     async def send(kind, seq, payload=None):
         return await app.receive_async(Event(kind, sid, seq, 1., "test", payload or {}, f"catalogue:{seq}", 1.))
     try:
         down = await send("ButtonPressed", 1, {"button_id": button})
-        assert down["reason"] == "handset_action_unavailable"
+        assert down["reason"] == "button_mode"
+        assert app.canonical_runtime.sessions[sid].mode == mode
         assert app.canonical_runtime.sessions[sid].pending_mode is None
         assert not app._active_audio
         await send("ButtonReleased", 2, {"button_id": button})
         await send("HandsetLifted", 3)
-        await send("ButtonPressed", 4, {"button_id": button})
+        assert app.canonical_runtime.sessions[sid].handset == "up"
+        assert app.canonical_runtime.sessions[sid].active_story_id is None
         assert app.canonical_runtime.sessions[sid].mode == mode
     finally:
         await app._cleanup_session_resources(sid)

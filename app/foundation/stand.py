@@ -457,6 +457,35 @@ def _software_runtime_usable(stand: Any, lifecycle: Any) -> bool:
     )
 
 
+def _operator_pickup_hint(snapshot, read_input, now):
+    """A read-only hint, never an admission, simulated edge or hardware action."""
+    h = snapshot.get("health") or {}
+    if (h.get("hardware_mode") != "physical" or h.get("phone_connected") is not True
+            or h.get("runtime") != "READY" or h.get("status") != "ready"
+            or h.get("hid") != "active" or h.get("handset") != "down"
+            or snapshot.get("mode") not in {"idle", "session_closed", "awaiting_handset"}
+            or snapshot.get("alert") or snapshot.get("non_critical_alert")):
+        return None
+    try:
+        item = read_input()
+        if (not isinstance(item, dict) or item.get("level_source") != "last_observed_hid"
+                or item.get("status") != "active" or item.get("space_pressed") is not False
+                or item.get("input_desynchronized") is not False
+                or not all(item.get(key) is True for key in
+                           ("physical_ready", "reader_alive", "semantic_input_accepted"))
+                or type(item.get("events")) is not int or item["events"] < 1):
+            return None
+        edge_at = (item.get("last_raw_key") or {}).get("at_monotonic")
+        # Let a genuine pickup settle. An initial level without an observed
+        # event is not enough to diagnose an early lift or start a visit.
+        if type(edge_at) in (int, float) and math.isfinite(edge_at) and 0 <= edge_at <= now - 3.0:
+            return "reseat_handset"
+    except Exception:
+        # Optional diagnostics must never suppress an operator safety alert.
+        return None
+    return None
+
+
 def _admission_reason(snapshot: dict[str, Any]) -> str:
     state = str(snapshot.get("state", "DEGRADED")).upper()
     if state == "BOOTING":
@@ -556,11 +585,11 @@ class UARTLEDController:
 
     def start_wave(self, *, now: float | None = None, groups=None, follow_up_groups=None,
                    hold_on_complete: bool = True, loop: bool = False, base_elements=None,
-                   stage_duration_ms: int | None = None, preserve_current: bool = False):
+                   stage_duration_ms: int | None = None, preserve_current: bool = False, follow_fill: bool = True):
         return self.exhibition_effects.start_wave(
             now=now, groups=groups, follow_up_groups=follow_up_groups,
             hold_on_complete=hold_on_complete, loop=loop,
-            base_elements=base_elements, stage_duration_ms=stage_duration_ms, preserve_current=preserve_current,
+            base_elements=base_elements, stage_duration_ms=stage_duration_ms, preserve_current=preserve_current, follow_fill=follow_fill,
         )
 
     def start_game_ripple(self, origin_button: int, *, now: float | None = None, stage_duration_ms: int = 140):
@@ -700,6 +729,7 @@ class UARTAudioOutput:
 
 class BrowserUARTAudioOutput(UARTAudioOutput):
     """Keep public UART assets, with a separate lease-bound private PCM port."""
+    menu_cues_supported = True
     browser_story_checkpoints = True
 
     @property
@@ -830,8 +860,16 @@ class _HeadlessTurnTakingPlaybackController(SoundDevicePlaybackController):
 
     def __init__(self, device, output_started, output_finished):
         super().__init__(device)
+        self.defer_usb = self.usb_confirmed = self.output_failed = False
+        self.endpoint_allowed = None
         self._output_started = output_started
         self._output_finished = output_finished
+
+    def readiness(self):
+        if self.defer_usb and (not self.usb_confirmed or self.output_failed
+                               or not self.endpoint_allowed()):
+            return {"ready": False, "provider": "sounddevice", "reason": "usb_output_unavailable"}
+        return super().readiness()
 
     async def _play_guarded(self, audio, owner_current=None, *, start_position_samples=None, on_started=None, _recorded=False):
         owner = self._output_started(audio.session_id)
@@ -842,6 +880,10 @@ class _HeadlessTurnTakingPlaybackController(SoundDevicePlaybackController):
             if on_started is not None:
                 options["on_started"] = on_started
             return await super()._play_guarded(audio, owner_current, **options)
+        except Exception:
+            if self.defer_usb:
+                self.output_failed = True
+            raise
         finally:
             self._output_finished(owner)
 
@@ -849,12 +891,19 @@ class _HeadlessTurnTakingPlaybackController(SoundDevicePlaybackController):
         owner = self._output_started(None)
         try:
             return await super().play_stream(chunk_aiter, on_chunk=on_chunk, owner_current=owner_current)
+        except Exception:
+            if self.defer_usb:
+                self.output_failed = True
+            raise
         finally:
             self._output_finished(owner)
 
 
 class HeadlessAudioOutput:
     """Scenario audio port that delegates playback to the local USB device."""
+
+    menu_cues_supported = True
+    recorded_start_callback = True
 
     private_pcm_supported = True
 
@@ -948,6 +997,10 @@ class HardwareIntegrationStand:
         self._settled_handset_downs = {}
         self.HANDSET_DOWN_SETTLE_S = 0.12
         self.HANDSET_SETTLED_DOWN_WAIT_S = 4.0
+        self._capture_stop_task = self._hid_loss_future = self._capture_hid_fault = None
+        self._usb = None
+        self._audio_bound = self._audio_cleanup_due = False
+        self._usb_attach_task = None
         self._admits_physical_users = None
         self._hid_generation = 0
         self._hid_status: dict[str, Any] = {"state": "not_started", "generation": 0}
@@ -994,8 +1047,12 @@ class HardwareIntegrationStand:
         self.transport=PosixSerialTransport(self.pty.slave_path)
         self.adapter=SerialHardwareAdapter(self.transport,raw_observer=self._observe_raw); self.adapter.connect()
         if self.hardware_mode == "physical":
-            cal = _calibrate_usb_audio_mixer()
-            logger.info("usb_audio_mixer_calibration %s", cal)
+            if self.settings.usb_best_effort:
+                from .clinical_usb import ClinicalUSB
+                self._usb = ClinicalUSB(self.settings)
+            else:
+                cal = _calibrate_usb_audio_mixer()
+                logger.info("usb_audio_mixer_calibration %s", cal)
             self.playback = (
                 _HeadlessTurnTakingPlaybackController(
                     self.settings.audio_output_device or None,
@@ -1009,6 +1066,13 @@ class HardwareIntegrationStand:
                 channels=1,
                 blocksize=512,
             )
+            if self._usb:
+                self.playback.defer_usb = self.audio_input.require_frames = True
+                self.audio_input.endpoint_allowed = lambda: self._audio_bound and self._usb.live("audio")
+                self.playback.endpoint_allowed = self.audio_input.endpoint_allowed
+                self.playback.hardware_current = lambda: (
+                    self._audio_bound and self.audio_input.is_ready() and not self.playback.output_failed
+                    and not self._physical_output_faulted())
             from .native_echo import NativeEchoFrontend
             self.native_echo = NativeEchoFrontend(sample_rate=self.settings.audio_sample_rate)
             self.playback.native_echo = self.audio_input.native_echo = self.native_echo
@@ -1016,8 +1080,17 @@ class HardwareIntegrationStand:
             try:
                 if not getattr(self.settings, "lighting_device", ""):
                     raise RuntimeError("MISHKA_LIGHTING_DEVICE is required in physical hardware mode")
+                light = self._usb.require("lighting") if self._usb else None
                 self.lighting_serial = SerialLightingAdapter(self.settings.lighting_device, baudrate=self.settings.lighting_baudrate, timeout_s=self.settings.lighting_timeout_s, digit_mode=self.settings.lighting_digit_mode)
+                if self._usb:
+                    self.lighting_serial.verify_fd = lambda fd: self._usb.check_fd("lighting", light, fd)
                 self.lighting_serial.open()
+                if self._usb:
+                    try:
+                        self._usb.confirm("lighting", light)
+                    except Exception:
+                        self.lighting_serial.close()
+                        raise
                 self.lighting_output = PhysicalLightingOutput(self.lighting_serial, auto_dark_recovery=True, on_fault=self._on_lighting_fault)
                 self._lighting_status = {"state": "available", "backend": "physical_serial_lighting"}
             except Exception as exc:
@@ -1146,6 +1219,9 @@ class HardwareIntegrationStand:
         self._headless_output_resume_at = time.monotonic() + HEADLESS_OUTPUT_TAIL_S
 
     def _headless_audio_accepting(self) -> bool:
+        if getattr(self, "_usb", None) and (not self._audio_bound or not self.audio_input.is_ready()
+                                              or self.playback.output_failed):
+            return False
         record = self.application.sessions.get(self.active_session_id)
         state = self.application.canonical_runtime.sessions.get(self.active_session_id)
         return bool(record and record.handset_up and state and state.handset == "up"
@@ -1730,6 +1806,8 @@ class HardwareIntegrationStand:
         pending_stop = getattr(self, "_capture_stop_task", None)
         if pending_stop is not None and not pending_stop.done():
             raise RuntimeError("audio capture cleanup is still pending")
+        if getattr(self, "_usb", None) and not self._prepare_clinical_audio():
+            return
         self._capture_stop_task = None
         loop = self._physical_loop or asyncio.get_running_loop()
         self._capture_generation = getattr(self, "_capture_generation", 0) + 1
@@ -1743,7 +1821,7 @@ class HardwareIntegrationStand:
             capture.start(loop, self._enqueue_headless_audio_frame, frame_context=self._headless_frame_owner)
             self._headless_audio_status = {
                 "state": "active",
-                "device": self.settings.audio_input_device or "default",
+                "device": capture.device if getattr(self, "_usb", None) else self.settings.audio_input_device or "default",
                 "sample_rate": self.settings.audio_sample_rate,
                 "channels": 1,
             }
@@ -1834,7 +1912,8 @@ class HardwareIntegrationStand:
             and getattr(self, "_lighting_fault", None) is None
             and not self._physical_output_faulted()
         )
-        if lighting_ready:
+        usb = getattr(self, "_usb", None)
+        if lighting_ready and (not usb or usb.live("lighting")):
             return True
         device_path = getattr(self.settings, "lighting_device", "")
         if not device_path or not Path(device_path).exists():
@@ -1854,13 +1933,22 @@ class HardwareIntegrationStand:
         self.lighting_serial = None
         self._lighting_fault = None
         try:
+            light = usb.require("lighting") if usb else None
             serial_adapter = SerialLightingAdapter(
                 device_path,
                 baudrate=self.settings.lighting_baudrate,
                 timeout_s=self.settings.lighting_timeout_s,
                 digit_mode=self.settings.lighting_digit_mode,
             )
+            if usb:
+                serial_adapter.verify_fd = lambda fd: usb.check_fd("lighting", light, fd)
             serial_adapter.open()
+            if usb:
+                try:
+                    usb.confirm("lighting", light)
+                except Exception:
+                    serial_adapter.close()
+                    raise
             new_output = PhysicalLightingOutput(serial_adapter, auto_dark_recovery=True, on_fault=self._on_lighting_fault)
             self.lighting_serial = serial_adapter
             self.lighting_output = new_output
@@ -1883,6 +1971,115 @@ class HardwareIntegrationStand:
             }
             return False
 
+    def _clinical_audio_live(self):
+        worker = self._headless_audio_task
+        return bool(self._audio_bound and not self.playback.output_failed
+                    and worker is not None and not worker.done()
+                    and self.audio_input.is_ready() and self._usb.live("audio")
+                    and self.playback.readiness().get("ready"))
+
+    async def _clinical_audio_loss(self):
+        self._audio_bound = self.playback.usb_confirmed = False
+        self._startup_state = "degraded"
+        self._cancel_pending_physical_inputs()
+        self._cancel_response_audio()
+        self._cancel_story_audio()
+        sid = self.active_session_id
+        self.application._cancel_game_timer(sid)
+        self.application._cancel_welcome_timer(sid)
+        self.application._cancel_menu_tutorial(sid)
+        self.application._cancel_lighting_wave(sid)
+        self.application._cancel_owned_text(sid)
+        try:
+            if sid in self.application.canonical_runtime.sessions:
+                self._physical_sequence += 1
+                result = await self.application.receive_async(Event(
+                    "HardwareDisconnected", sid, self._physical_sequence, time.time(),
+                    "physical_audio_loss", {}, f"audio-loss:{self._physical_sequence}"))
+                for output in result.get("outputs", []):
+                    if any(isinstance(output.get(key), dict) and output[key].get("status")
+                           in {"failed", "timed_out", "timeout"}
+                           for key in ("sync_cleanup", "audio_cleanup", "s2s_cleanup")):
+                        raise RuntimeError("audio_loss_cleanup_failed")
+            await self.playback.stop()
+        finally:
+            await self._stop_headless_audio_capture()
+        self._audio_cleanup_due = False
+
+    def _prepare_clinical_audio(self):
+        if self._audio_bound:
+            return True
+        pending = self._capture_stop_task
+        if (self._audio_cleanup_due or self.playback._play_lock.locked()
+                or self.playback._io_future is not None or self.playback._stream is not None
+                or (pending is not None and not pending.done()) or self.audio_input._stream is not None):
+            return False
+        try:
+            index = self._usb.audio_devices(self.settings.audio_sample_rate)
+            if self._usb.roles["audio"] == "0d8c:0014":
+                _calibrate_usb_audio_mixer()
+            if not self._usb.live("audio"):
+                raise RuntimeError("audio_replaced")
+            self.audio_input.device = self.playback.device = index
+            self.playback.output_failed = False
+            self._audio_bound = self.playback.usb_confirmed = True
+            return True
+        except Exception as exc:
+            self._headless_audio_status = {"state": "unavailable", "error_code": "audio_bind_failed",
+                                           "exception_type": type(exc).__name__}
+            self._startup_state = "degraded"
+            return False
+
+    async def _clinical_hardware_once(self):
+        usb = self._usb
+        # A Windows attachment is not proof of a usable Linux endpoint.
+        missing = [role for role in usb.roles if usb.inspect(role) is None]
+        hid_ok = (self.input_adapter is not None and self.input_adapter.is_ready()
+                  and self._hid_status.get("state") == "active"
+                  and self._capture_hid_fault is None and usb.live("hid"))
+        if self.lighting_serial is not None and not usb.live("lighting"):
+            self._on_lighting_fault(self.lighting_output, {})
+        if not hid_ok and self._hid_status.get("state") == "active":
+            self._on_hid_error({"kind": "device_disconnected"}, self._hid_generation)
+        if self._lighting_fault_future is not None:
+            await asyncio.shield(asyncio.wrap_future(self._lighting_fault_future))
+            self._lighting_fault_future = None
+        if self._hid_loss_future is not None:
+            await self._settle_hid_loss(self._hid_loss_future)
+        if self._audio_bound and not self._clinical_audio_live():
+            self._audio_cleanup_due = True
+        if self._audio_cleanup_due:
+            await self._clinical_audio_loss()
+        if missing and os.getenv("WSL_DISTRO_NAME") and (
+                self._usb_attach_task is None or self._usb_attach_task.done()):
+            # A delayed usbipd response must not block the other role checks.
+            from .runtime_env import attach_wsl_usb
+            async def attach():
+                try:
+                    await asyncio.to_thread(attach_wsl_usb, best_effort=True)
+                except Exception:
+                    self.errors.append({"at": time.time(), "stage": "usb_attach", "error_code": "usb_attach_failed"})
+            self._usb_attach_task = asyncio.create_task(attach(), name="clinical-usb-attach")
+        if self._closed:
+            return
+        lighting_ok = await self._recover_lighting_locked()
+        if not hid_ok:
+            await self._start_hardware_locked()
+        elif not self._audio_bound:
+            self._start_headless_audio_capture()
+        if not lighting_ok or not self.physical_hardware_ready():
+            self._startup_state = "degraded"
+            return
+        self._startup_state = "ready"
+        cur = self.application.canonical_runtime.sessions.get(self.active_session_id)
+        if (cur is not None and cur.mode == "safety_stop" and not cur.support_alert_kind
+                and cur.safety_severity == "none" and cur.handset == "down"):
+            # Never synthesize a hang-up or acknowledge an operator alert.
+            self._physical_sequence += 1
+            await self.application.receive_async(Event(
+                "SessionReset", self.active_session_id, self._physical_sequence, time.time(),
+                "physical_hotplug", {}, f"hotplug:{self._physical_sequence}"))
+
     async def _hardware_hotplug_loop(self) -> None:
         from .runtime_env import attach_wsl_usb
         while not self._closed and self.hardware_mode == "physical":
@@ -1890,6 +2087,10 @@ class HardwareIntegrationStand:
                 await asyncio.sleep(5.0)
                 if self._closed:
                     return
+                if getattr(self, "_usb", None):
+                    async with self._hardware_lifecycle_lock():
+                        await self._clinical_hardware_once()
+                    continue
                 lighting_ok = (
                     self.lighting_serial is not None
                     and getattr(self, "_lighting_status", {}).get("state") == "available"
@@ -1958,6 +2159,7 @@ class HardwareIntegrationStand:
                 and getattr(self, "_headless_audio_status", {}).get("state") == "active"):
             hid_diag = _hid_diagnostics(self.input_adapter); self._hid_status = {"state": "active", "generation": getattr(self, "_hid_generation", 0), "initial_level_sync": hid_diag.get("initial_level_sync"), "semantic_input_accepted": bool(hid_diag.get("semantic_input_accepted")), "physical_ready": bool(hid_diag.get("physical_ready"))}
             return
+        usb = getattr(self, "_usb", None)
         if not getattr(self.settings, "hid_device", ""):
             self._input_start_error = {"exception_type": "RuntimeError", "detail": "MISHKA_HID_DEVICE is required in physical hardware mode"}
             self._hid_status = {"state": "device_unavailable", "generation": getattr(self, "_hid_generation", 0), "error_code": "hid_unavailable", **self._input_start_error}
@@ -1984,7 +2186,16 @@ class HardwareIntegrationStand:
         )
         setattr(self.input_adapter, "on_error", lambda diagnostic, reader_generation=generation: self._on_hid_error(diagnostic, reader_generation))
         try:
+            hid = usb.require("hid") if usb else None
+            if usb:
+                self.input_adapter.verify_fd = lambda fd: usb.check_fd("hid", hid, fd)
             self.input_adapter.open()
+            if usb:
+                try:
+                    usb.confirm("hid", hid)
+                except Exception:
+                    self.input_adapter.close()
+                    raise
         except Exception as exc:
             self._input_start_error = {"exception_type": type(exc).__name__, "detail": "HID device open failed"}
             self._hid_status = {"state": "device_unavailable", "generation": generation, "error_code": "hid_unavailable", **self._input_start_error}
@@ -2005,10 +2216,13 @@ class HardwareIntegrationStand:
         hid_state = "active" if hid_diag.get("physical_ready") else ("initial_level_unavailable" if level_sync.get("status") == "unavailable" else "degraded")
         self._hid_status = {"state": hid_state, "generation": generation, "initial_level_sync": level_sync, "semantic_input_accepted": bool(hid_diag.get("semantic_input_accepted")), "physical_ready": bool(hid_diag.get("physical_ready"))}
         self._start_headless_audio_capture()
-        self._startup_state = "ready" if getattr(self, "_lighting_status", {"state": "available"}).get("state") == "available" and hid_diag.get("physical_ready") and getattr(self, "_headless_audio_status", {}).get("state") == "active" else "degraded"
+        self._startup_state = "ready" if (not usb or self._clinical_audio_live()) and getattr(self, "_lighting_status", {"state": "available"}).get("state") == "available" and hid_diag.get("physical_ready") and getattr(self, "_headless_audio_status", {}).get("state") == "active" else "degraded"
 
     async def stop_hardware(self):
         await self._stop_hardware_hotplug_monitor()
+        pending = getattr(self, "_usb_attach_task", None)
+        if pending is not None and not pending.done():
+            await asyncio.shield(pending)
         async with self._hardware_lifecycle_lock():
             await self._stop_hardware_locked()
 
@@ -2407,8 +2621,9 @@ class HardwareIntegrationStand:
                 last_rate = chunk_audio.sample_rate
                 if stream_started is None:
                     stream_started = self.monotonic_now()
-                if callable(on_cue):
-                    target_at = stream_started + queued_s
+                if callable(on_cue) and (first_frame or cue_buttons):
+                    target_at = max(self.monotonic_now(), stream_started + queued_s)
+                    stream_started = target_at - queued_s
                     async def _fire_cue(at_t, btns):
                         delay = at_t - self.monotonic_now()
                         if delay > 0:
@@ -2948,8 +3163,17 @@ class HardwareIntegrationStand:
             from .s2s import PCMPlaybackResult
             result = None
             if callable(guarded_play):
-                result = await guarded_play(audio, current, start_position_samples=start_sample,
-                    **self._journal_started_kwargs(guarded_play, journal_handle, current))
+                options = self._journal_started_kwargs(guarded_play, journal_handle, current)
+                if response_id == "PHRASE_008" and handle is not None:
+                    journal_started = options.get("on_started")
+                    def root_started():
+                        if current():
+                            if journal_started:
+                                journal_started()
+                            self.application._schedule_menu_tutorial_steps(
+                                session_id, token, int(1000 * len(samples) / rate))
+                    options["on_started"] = root_started
+                result = await guarded_play(audio, current, start_position_samples=start_sample, **options)
                 if physical and not isinstance(result, PCMPlaybackResult):
                     raise RuntimeError("physical_asset_progress_unavailable")
             elif physical:
@@ -4585,6 +4809,10 @@ class HardwareIntegrationStand:
         if self.hardware_mode != "physical" or self._closed or self._physical_output_faulted():
             return False
         try:
+            if getattr(self, "_usb", None) and not (
+                    self._usb.live("hid") and self._usb.live("lighting") and self._clinical_audio_live()
+                    and self._capture_hid_fault is None and self.input_adapter.is_ready()):
+                return False
             hid = _hid_diagnostics(self.input_adapter)
             return bool(
                 self._hid_status.get("state") == "active"
@@ -4601,11 +4829,9 @@ class HardwareIntegrationStand:
             return False
 
     def admission_dependencies_ready(self) -> bool:
-        # Both managed Max sources require actual hardware admission.
-        # It does not depend on RFID availability: anonymous use is supported.
-        return (self.settings.max_client_source not in {"local_demo", "expo_phone"}
-                or self.hardware_mode != "physical"
-                or self.physical_hardware_ready())
+        # Anonymous use may continue without RFID. All physical sessions
+        # require usable audio, handset and lighting, regardless of identity.
+        return self.hardware_mode != "physical" or self.physical_hardware_ready()
 
     def health_snapshot(self) -> dict[str, Any]:
         """Bounded, read-only operational contract with no session content."""
@@ -4651,12 +4877,21 @@ class HardwareIntegrationStand:
         managed_max = self.settings.max_client_source in {"local_demo", "expo_phone"}
         hardware_ready = self.physical_hardware_ready()
         runtime_admitted = bool(self._admits_physical_users and self._admits_physical_users())
-        if managed_max:
+        usb = getattr(self, "_usb", None)
+        if usb:
+            if not self._clinical_audio_live():
+                audio_state = "unavailable"
+            if not usb.live("hid"):
+                hid_state = "device_unavailable"
+            if not usb.live("lighting"):
+                lighting_state = "unavailable"
+            degraded = degraded or not hardware_ready
+        if managed_max or usb:
             degraded = degraded or not runtime_admitted
         return {
             "status": "degraded" if degraded else "ready",
             "hardware_mode": self.hardware_mode,
-            "venue_context": getattr(self.application.settings, "venue_context", "exhibition"),
+            "venue_context": getattr(self.application.settings, "venue_context", "clinical"),
             "phone_connected": hardware_ready,
             "physical_hardware_ready": hardware_ready,
             **({"software_runtime_usable": runtime_admitted,
@@ -4668,6 +4903,9 @@ class HardwareIntegrationStand:
             "mode": self.settings.runtime_mode,
             "canonical_state": mode,
             "handset": handset,
+            **({"usb_roles": dict(usb.status), "audio_input_ready": bool(self._audio_bound and self.audio_input.is_ready() and usb.live("audio")),
+                "audio_output_ready": bool(self._audio_bound and audio.get("ready") and usb.live("audio")),
+                "audio_fault": self._headless_audio_status.get("error_code")} if usb else {}),
             "audio": {"status": audio_state, "provider": audio.get("provider")},
             "hid": {"status": hid_state, "generation": int(hid_status.get("generation") or 0), "semantic_input_accepted": bool(hid_status.get("semantic_input_accepted", self.hardware_mode != "physical" or hid_state == "active")), "initial_level_sync": hid_status.get("initial_level_sync", {"status": "simulated" if self.hardware_mode != "physical" else "not_attempted"}), "physical_ready": bool(self.hardware_mode == "physical" and hid_state == "active" and live_hid.get("physical_ready", False)), "restart_allowed": bool(self.hardware_mode == "physical" and hid_state in {"device_unavailable", "initial_level_unavailable", "device_disconnected", "input_desynchronized", "reader_exception", "dispatch_failure", "stopped"})},
             "lighting": {"status": lighting_state},
@@ -5361,7 +5599,8 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
     if phone_client is not None:
         from .max_json import MaxJsonBoundary
         MaxJsonBoundary(stand.application, phone_client, session_id=stand.active_session_id,
-                        admits_users=api.state.lifecycle.admits_users)
+                        admits_users=api.state.lifecycle.admits_users,
+                        reader_endpoint=(lambda: stand._usb.inspect("rfid")) if stand._usb else None)
     from .remote_devices import install_remote_devices
     install_remote_devices(api, stand, scan_callback=simulator_scan,
                            admits_users=lambda: (api.state.lifecycle.admits_users()
@@ -5504,6 +5743,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
             after=after, stream=stream, health=stand.health_snapshot(),
             runtime=api.state.lifecycle.snapshot().get("state"),
             lighting=stand.lighting_output.snapshot())
+        value["health"]["pickup_hint"] = _operator_pickup_hint(value, stand._input_diagnostics, time.monotonic())
         return JSONResponse(value, headers={"Cache-Control": "no-store"})
     @api.post("/stand/operator/venue-context", include_in_schema=False)
     async def operator_set_venue_context(request: Request):
@@ -5512,11 +5752,9 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         except Exception as exc:
             raise HTTPException(status_code=400, detail="invalid json") from exc
         value = str((body or {}).get("venue_context") or "").strip().lower()
-        if value not in {"exhibition", "clinical"}:
-            raise HTTPException(status_code=422, detail="venue_context must be exhibition or clinical")
-        object.__setattr__(stand.application.settings, "venue_context", value)
-        if stand.settings is not stand.application.settings:
-            object.__setattr__(stand.settings, "venue_context", value)
+        # Legacy clients may confirm the fixed venue, never switch it.
+        if value != "clinical":
+            raise HTTPException(status_code=422, detail="venue_context is fixed to clinical")
         return JSONResponse({"ok": True, "venue_context": value}, headers={"Cache-Control": "no-store"})
 
     @api.get("/stand/operator/session-journal", include_in_schema=False)

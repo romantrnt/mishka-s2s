@@ -33,7 +33,7 @@ def child_harness():
 @pytest.mark.asyncio
 @pytest.mark.parametrize('button,utterance,scene,full,short', MENUS)
 @pytest.mark.parametrize('ending', ['interrupted', 'failed'])
-async def test_only_a_completed_first_listing_makes_later_entries_short(button, utterance, scene, full, short, ending):
+async def test_interrupted_visit_is_short_but_failed_audio_can_retry(button, utterance, scene, full, short, ending):
     h = Harness()
     try:
         await key(h, button)
@@ -45,7 +45,11 @@ async def test_only_a_completed_first_listing_makes_later_entries_short(button, 
             assert scene not in h.state.scene_menu_seen
         await h.send('SpeechReceived', text='В главное меню')
         await h.send('SpeechReceived', text=utterance)
-        assert h.state.mode == scene and h.state.active_audio_id == full
+        assert h.state.mode == scene
+        if ending == 'interrupted':
+            assert h.state.active_audio_id == short
+            await h.send('SpeechReceived', text='Повтори меню')
+        assert h.state.active_audio_id == full
         current = dict(h.app._active_audio[h.sid])
         assert current['playback_lease'] != first['playback_lease']
         await h.send('AudioCompleted', {**first, 'response_id': full})
@@ -53,13 +57,18 @@ async def test_only_a_completed_first_listing_makes_later_entries_short(button, 
 
         await h.complete()  # The exact first listing was heard; its repeat question is still playing.
         assert scene in h.state.scene_menu_seen
-        assert h.state.active_audio_id == 'PHRASE_009'
-        repeat_question = dict(h.app._active_audio[h.sid])
+        if ending == 'interrupted':
+            # An explicit repeat already answered the repeat question.
+            assert not h.state.active_audio_id
+            repeat_question = current
+        else:
+            assert h.state.active_audio_id == 'PHRASE_009'
+            repeat_question = dict(h.app._active_audio[h.sid])
         await h.send('SpeechReceived', text='В главное меню')
         await h.send('SpeechReceived', text=utterance)
         assert h.state.active_audio_id == short and h.state.scene_menu_phase == 'orienting'
         current = dict(h.app._active_audio[h.sid])
-        await h.send('AudioCompleted', {**repeat_question, 'response_id': 'PHRASE_009'})
+        await h.send('AudioCompleted', {**repeat_question, 'response_id': repeat_question['content_id']})
         assert h.app._active_audio[h.sid] == current
 
         await h.send('SpeechReceived', text='Повтори меню')
@@ -85,7 +94,7 @@ async def test_root_first_tour_is_remembered_after_hearing_and_resets_for_a_new_
         await h.complete()
         await h.send('ExhibitionOnboardingComplete')
         first = dict(h.app._active_audio[h.sid])
-        assert first['content_id'] == 'PHRASE_008'
+        assert first['content_id'] == 'SECTION_ROOT' and h.state.root_listing_pending
         await key(h, 1)  # Interrupt the root tour with a legitimate game chooser selection.
         await key(h, 7)
         assert h.state.mode == 'root_menu' and h.state.active_audio_id == first['content_id']
@@ -105,6 +114,8 @@ async def test_root_first_tour_is_remembered_after_hearing_and_resets_for_a_new_
         assert h.state.active_audio_id == 'WELCOME_RING'
         await h.complete()
         assert h.state.active_audio_id == first['content_id']
+        await h.complete()
+        assert h.state.active_audio_id == 'PHRASE_008'
     finally:
         h.app.led.cancel_effects(clear=True)
         await h.close()
@@ -152,7 +163,8 @@ async def test_repeating_an_unheard_first_listing_does_not_count_as_hearing_it()
         assert h.app._active_audio[h.sid] == repeated and 'game_menu' not in h.state.scene_menu_seen
         await h.send('SpeechReceived', text='В главное меню')
         await h.send('SpeechReceived', text='Игры')
-        assert h.state.active_audio_id == 'MENU_GAME'
+        assert h.state.active_audio_id == 'SECTION_GAME'
+        assert 'game_menu' not in h.state.scene_menu_seen
     finally:
         await h.close()
 
@@ -163,6 +175,8 @@ async def test_explicit_new_session_forgets_the_heard_root_tour(boundary):
     h = Harness()
     try:
         await h.send('SpeechReceived', text='Повтори меню')
+        assert h.state.active_audio_id == 'SECTION_ROOT'
+        await h.complete()
         assert h.state.active_audio_id == 'PHRASE_008'
         await h.complete()
         assert h.state.root_menu_heard

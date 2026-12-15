@@ -7,7 +7,7 @@ from .clinic_content import MENU_BACK_GUIDE
 MENU_PCM_MODES = {'MENU_FIXED_STORY': 'fixed_story_menu', 'MENU_GAME': 'game_menu', 'MENU_STORY_THEMES': 'personal_story_theme', 'MENU_DAY': 'schedule_weather', 'MENU_SUPPORT': 'support_menu'}
 SCENE_AUDIO = {mode: audio for audio, mode in MENU_PCM_MODES.items()}
 SECTION_PCM_MODES = {
-    'SECTION_ROOT': frozenset({'root_menu', 'menu_ready'}),
+    'SECTION_ROOT': frozenset({'root_menu', 'menu_ready', 'exhibition_menu_tutorial_buttons'}),
     'SECTION_GAME': frozenset({'game_menu'}),
     'SECTION_FIXED_STORY': frozenset({'fixed_story_menu'}),
     'SECTION_STORY_THEMES': frozenset({'personal_story_theme'}),
@@ -69,8 +69,7 @@ class SceneMenuMixin:
             personal_story_items=story_items,
             day_items=getattr(self,'day_menu_items',lambda sid:(('date','Дата'),))(state.session_id))
         if state.mode == 'personal_story_theme' and page.items:
-            page = replace(page, page=0, page_count=1,
-                spoken_text='Выбери готовую историю. ' + page.spoken_text)
+            page = replace(page, page=0, page_count=1)
         return replace(page, buttons=tuple(button for button in page.buttons
             if self.handset_button_available(state, button)))
 
@@ -138,7 +137,8 @@ class SceneMenuMixin:
         effects = [e for e in effects if e.get('phrase_id') not in {'PHRASE_054','PHRASE_055','PHRASE_075'}
             and not (e.get('type')=='typed_info_request' and e.get('kind')=='menu')
             and not (e.get('type') == 'lighting_preset' and e.get('preset') in {'GAME_MENU','STORY_MENU','PERSONAL_STORY','SCHEDULE_WEATHER'})]
-        if redraw:
+        if redraw or reason in {'scene_menu_audio_failed', 'scene_menu_skipped',
+                                 'scene_menu_repeat_question', 'scene_menu_finished'}:
             frame = {'type': 'scene_menu_page', 'descriptor': page.as_dict()}
             if reason in {'panel_handset_lifted', 'voice_open_activity', 'typed_menu_after_handset'}:
                 frame['transition_ms'] = 180
@@ -173,7 +173,7 @@ class SceneMenuMixin:
                 and should_prompt):
             narrate = (
                 listing_requested
-                or (entering and not already_seen)
+                or (entering and state.mode not in state.menu_entries and not already_seen)
                 or (changed and not already_seen and reason not in {'panel_handset_lifted', 'voice_open_activity', 'typed_menu_after_handset'})
                 or reason == 'scene_menu_page'
                 or (reason == 'scene_menu_refresh' and not already_seen)
@@ -267,6 +267,8 @@ class SceneMenuMixin:
         if event.event_type=='AudioFailed':
             state.scene_menu_phase='ready'
             state.scene_menu_answers[state.mode]='failed'
+            if state.mode not in state.scene_menu_seen and state.mode in state.menu_entries:
+                state.menu_entries.remove(state.mode)
             state.audio_status='failed'
             capture = 'capture_open' if state.mode in {'game_menu','support_menu'} and state.interaction_open else 'capture_close'
             return self._decision(state,[{'type':capture}],'scene_menu_audio_failed',clear_audio=True)

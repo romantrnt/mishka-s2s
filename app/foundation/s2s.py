@@ -286,6 +286,7 @@ class AudioChunk:
     session_id: str | None = None
     generation_id: int | None = None
     state: str = "queued"
+    menu_marks: tuple[tuple[int, tuple[int, ...]], ...] = ()
 
     def __post_init__(self) -> None:
         if self.sample_rate <= 0:
@@ -638,6 +639,7 @@ class DialogueResponseContract:
     authored_stories: bool = False
     game_offer_only: bool = False
     inline_execution_kind: str | None = None
+    allow_young_followup: bool = False
 
     @classmethod
     def from_context(cls, context):
@@ -647,6 +649,7 @@ class DialogueResponseContract:
         catalogue = context.node_id == "bear_dialogue"
         return cls(policy.max_words, policy.band == "1-3", catalogue,
                    tuple(key for key in context.verified_story_ids if key in STORY_TITLES) if catalogue else (),
+                   allow_young_followup=catalogue and not getattr(context, "_game_id", None),
                    initiatives=catalogue and not getattr(context, "_game_id", None),
                    authored_stories=catalogue and getattr(context, "authored_story_available", False) is True)
 
@@ -658,7 +661,7 @@ class DialogueResponseContract:
         single = sentence(self.max_words)
         if self.game_offer_only:
             return rf"^{word}(?:[,;:]? {word}){{0,{self.max_words - 1}}}\?$"
-        if self.young:
+        if self.young and not self.allow_young_followup:
             return rf"^{single}$"
         # Each possible first-sentence length leaves only the remaining words.
         pairs = [rf"{word}(?:[,;:]? {word}){{{first - 1}}}[.!?] {sentence(self.max_words - first)}"
@@ -745,7 +748,7 @@ class DialogueResponseContract:
         kind = value["type"]
         if kind in {"say", "say_led", "say_return", "say_initiative"}:
             text = value["text"]
-            if len(text.split()) > self.max_words or len(re.findall(r"[.!?]", text)) > (1 if self.young else 2):
+            if len(text.split()) > self.max_words or len(re.findall(r"[.!?]", text)) > (1 if self.young and not self.allow_young_followup else 2):
                 raise ValueError("age_word_budget_exceeded")
             if unrequested_return:
                 raise UnrequestedDialogueReturn("dialogue_return_unrequested")
@@ -2498,6 +2501,7 @@ class SoundDevicePlaybackController:
         self._io_future: asyncio.Task[Any] | None = None
         self._play_lock = asyncio.Lock()
         self.hardware_current = None
+        self.endpoint_allowed = None
         self._close_lock = asyncio.Lock()
         self.position_samples = 0
         self.start_position_samples = 0
@@ -2743,6 +2747,8 @@ class SoundDevicePlaybackController:
                     samples *= output_volume
                 if not current():
                     return outcome()
+                if self.endpoint_allowed is not None and not self.endpoint_allowed():
+                    raise RuntimeError("USB output identity unconfirmed")
                 _ensure_sounddevice_ready(sd, self._device_arg(), "output")
                 stream = sd.OutputStream(
                     samplerate=audio.sample_rate,
@@ -2889,6 +2895,8 @@ class SoundDevicePlaybackController:
                     if not current(first_token):
                         return PCMPlaybackResult(0, written, False, stream_started)
                     if stream is None:
+                        if self.endpoint_allowed is not None and not self.endpoint_allowed():
+                            raise RuntimeError("USB output identity unconfirmed")
                         _ensure_sounddevice_ready(sd, self._device_arg(), "output")
                         stream = sd.OutputStream(
                             samplerate=sample_rate,
@@ -3013,6 +3021,10 @@ class SoundDeviceCaptureController:
         self._frame_context = None
         self.native_echo = None
         self._frames = 0
+        self._capture_epoch = 0
+        self._heartbeat = None
+        self.require_frames = False
+        self.endpoint_allowed = None
         self._last_status = None
         self._last_error = None
 
@@ -3029,6 +3041,9 @@ class SoundDeviceCaptureController:
         return value
 
     def readiness(self) -> dict[str, Any]:
+        if self.endpoint_allowed is not None and not self.endpoint_allowed():
+            return {"ready": False, "provider": "sounddevice", "direction": "input",
+                    "reason": "usb_identity_unconfirmed"}
         package = importlib.util.find_spec("sounddevice") is not None
         if not package:
             return {"ready": False, "provider": "sounddevice", "direction": "input",
@@ -3047,12 +3062,27 @@ class SoundDeviceCaptureController:
                     "reason": f"{type(exc).__name__}: {str(exc)[:180]}"}
 
     def is_ready(self) -> bool:
-        return self._stream is not None
+        try:
+            stream = self._stream
+            return bool(stream is not None and self._last_error is None
+                        and not getattr(stream, "closed", False)
+                        and getattr(stream, "active", not self.require_frames)
+                        and (not self.require_frames or
+                             (self._heartbeat is not None and time.monotonic()-self._heartbeat < 2.0)))
+        except Exception:
+            return False
 
     def start(self, loop: asyncio.AbstractEventLoop, on_frame: Callable[..., None], *, frame_context=None) -> None:
         if self.is_ready():
             return
         import sounddevice as sd
+        if self._stream is not None:
+            raise RuntimeError("capture cleanup required")
+        if self.endpoint_allowed is not None and not self.endpoint_allowed():
+            raise RuntimeError("USB input identity unconfirmed")
+        self._capture_epoch += 1
+        epoch = self._capture_epoch
+        self._heartbeat = self._last_status = None
         self._loop = loop
         self._on_frame = on_frame
         self._frame_context = frame_context
@@ -3062,7 +3092,7 @@ class SoundDeviceCaptureController:
             self._stream = sd.InputStream(
                 samplerate=self.sample_rate, channels=self.channels,
                 dtype="float32", blocksize=self.blocksize, device=self._device_arg(),
-                callback=self._callback,
+                callback=lambda *args: self._callback(*args, epoch=epoch),
             )
             self._stream.start()
         except Exception as exc:
@@ -3073,7 +3103,9 @@ class SoundDeviceCaptureController:
             self._last_error = {"exception_type": type(exc).__name__, "detail": str(exc)[:180]}
             raise RuntimeError("local microphone capture unavailable") from exc
 
-    def _callback(self, indata, _frames, _time_info, status) -> None:
+    def _callback(self, indata, _frames, _time_info, status, *, epoch=None) -> None:
+        if epoch is not None and epoch != self._capture_epoch:
+            return
         if status:
             self._last_status = str(status)
         loop = self._loop
@@ -3093,6 +3125,11 @@ class SoundDeviceCaptureController:
             context = frame_context() if frame_context is not None else None
             if self.gain != 1.0:
                 values = np.clip(values * self.gain, -1.0, 1.0)
+            if epoch is not None and epoch != self._capture_epoch:
+                return
+            if not values.size:
+                return
+            self._heartbeat = time.monotonic()
             if frame_context is None:
                 loop.call_soon_threadsafe(on_frame, values)
             else:
@@ -3104,6 +3141,8 @@ class SoundDeviceCaptureController:
             self._last_error = {"exception_type": type(exc).__name__, "detail": str(exc)[:180]}
 
     def stop(self) -> None:
+        self._capture_epoch += 1
+        self._heartbeat = None
         if self.native_echo is not None:
             self.native_echo.reset("device_changed")
         stream, self._stream = self._stream, None
@@ -4587,13 +4626,20 @@ class BoundedConversationEngine:
         defer_legacy_speech = ordinary_dialogue and (context.node_id == "bear_dialogue" or (not return_allowed and not structured))
         if not activities_allowed:
             response_contract = DialogueResponseContract(response_contract.max_words, response_contract.young,
-                                                         False, response_contract.story_ids, speech_only=True, allow_return=False)
+                                                         False, response_contract.story_ids, speech_only=True, allow_return=False,
+                                                         allow_young_followup=initiative_semantics)
         elif ((attention_turn or (greeting_turn and len(text.split()) <= 3
                 and not re.search(r"игр|сказк|квиз|погод|врем|расписан|врач|загад|шутк", text, re.I)))
                 and not game_offer_repair
                 and not (execution_required and execution_kind in {"riddle", "joke", "wordplay"})
                 and not return_allowed):
             response_contract = replace(response_contract, catalogue=False, speech_only=True, allow_return=False)
+        from .system_prompt import conversation_style, unclear_reference, empty_agreement
+        clarify_reference = (initiative_semantics and not current_inline and not inline_kind
+                             and unclear_reference(text, context.history))
+        if clarify_reference:
+            response_contract = replace(response_contract, catalogue=False, initiatives=False,
+                                        speech_only=True, allow_return=False)
         if game_offer_repair and structured and activities_allowed and response_contract.initiatives:
             response_contract = replace(response_contract, game_offer_only=True)
         elif execution_required and execution_kind in {"riddle", "joke", "wordplay"} and not game_offer_repair and structured and response_contract.initiatives:
@@ -4614,8 +4660,12 @@ class BoundedConversationEngine:
         else:
             output_format = speech_form + 'Catalogue control actions are forbidden in this mode. '
         output_format += f'Never emit JSON, markdown, analysis, tool calls, URLs, hardware commands, unclosed tags, or plain text outside tags. Spoken text must use at most {age_words} words total; start immediately and stop after the complete response. '
+        young_style = ("YOUNG_SPEECH: usually one complete Russian sentence. A second short sentence "
+                       "is only for clarification or one concrete next step. At most 8 words in total. "
+                       if initiative_semantics else
+                       "YOUNG_SPEECH: one complete Russian sentence, at most 8 words. ")
         if context.profile.age_band == '1-3':
-            output_format += 'YOUNG_SPEECH: one complete thought in one Russian sentence and one say block; aim for 3-6 words, strict maximum 8. Do not add a follow-up question unless the current scenario requires it. '
+            output_format += young_style
         else:
             output_format += 'Use one or two short Russian spoken sentences. '
         if structured:
@@ -4625,7 +4675,7 @@ class BoundedConversationEngine:
                 + ('CATALOGUE_FORM: exactly one offer_game/game_id, open_catalog/catalog, play_story/story_id or request_information/kind without text or other actions, only for a meaningful child request. Ordinary conversation uses SPEECH_FORM. '
                    if response_contract.catalogue else 'Catalogue control actions are forbidden in this mode. ')
                 + f'Spoken text must use at most {age_words} words total. Express a shorter complete thought with normal separate words; never glue words or invent abbreviations to fit. '
-                + ('YOUNG_SPEECH: Сначала выбери одну простую законченную мысль на 3–6 слов. Вырази её сразу одним коротким русским предложением с обычными границами слов; не уплотняй длинную фразу склейкой или сокращениями. Strict maximum 8 words. Do not add a follow-up question unless the current scenario requires it. '
+                + (young_style
                    if response_contract.young else 'Use one or two short Russian sentences. '))
             if not return_allowed:
                 output_format = output_format.replace('or type=say_return with text/target only when the scenario requires it. ',
@@ -4668,6 +4718,11 @@ class BoundedConversationEngine:
             "A bare agreement without a current consumed proposal never authorizes executing an initiative. ")
         if attention_turn:
             output_format += ATTENTION_CONTINUATION
+        if initiative_semantics:
+            output_format += conversation_style(context.profile.age_band)
+            if clarify_reference:
+                output_format += (" Нет понятного указания, о ком речь. Возможно, вопрос о нас с ребёнком. "
+                                  "Проверь это одним коротким вопросом, не утверждай догадку. Только речь. ")
         output_format += greeting_instruction
         native_streaming = _native_audio_stream_method(turn_tts) is not None
         profile_context=context.profile.prompt_fields()
@@ -5041,6 +5096,13 @@ class BoundedConversationEngine:
                         failure_task.cancel()
                         with contextlib.suppress(asyncio.CancelledError):
                             await failure_task
+            if initiative_semantics and raw_spoken and not actions and not initiative_output:
+                if (empty_agreement(raw_spoken, context.profile.display_name)
+                        or (clarify_reference and (not raw_spoken.rstrip().endswith('?')
+                            or re.search(r'\b(?:о них|про них|об их)\b', raw_spoken, re.I)))):
+                    raise ResponseValidationError("dialogue_empty_or_unclear")
+                if response_contract.young and len(re.findall(r'[.!?]+', raw_spoken)) > 2:
+                    raise ValueError("age_word_budget_exceeded")
             if context.node_id == "bear_dialogue" and not getattr(context, "_game_id", None) and unsupported_game_offer(raw_spoken):
                 await queue.abort(context.session_id, invalidate=False)
                 action = ParsedOutput("action", "open_catalog", {"catalog": "games"})
@@ -5165,7 +5227,7 @@ class BoundedConversationEngine:
                     activities_allowed=False, expected_repair_token=token, inline_stop=inline_stop,
                     quality_repair=True, initiative_input_scope=initiative_input_scope,
                     initiative_button_nonce=initiative_button_nonce, _output_observer=_output_observer)
-            repair_continuation = attention_turn or exc.reason in {"dialogue_greeting_mismatch", "dialogue_unbound_game_offer"}
+            repair_continuation = attention_turn or exc.reason in {"dialogue_greeting_mismatch", "dialogue_unbound_game_offer", "dialogue_empty_or_unclear"}
             if repair_continuation and current_inline and context.initiative is None:
                 context.initiative = current_inline  # Preserve heard active content, never an offered consent.
             if repair_continuation and expected_repair_token is None:
@@ -5173,7 +5235,7 @@ class BoundedConversationEngine:
                     raise asyncio.CancelledError
                 self.metrics.event("attention_response_repair", generation_id=trace_generation_id)
                 return await self._run_text_turn(text, context, trace_generation_id=trace_generation_id,
-                    activities_allowed=activities_allowed and not attention_turn, expected_repair_token=token,
+                    activities_allowed=activities_allowed and not attention_turn and exc.reason != "dialogue_empty_or_unclear", expected_repair_token=token,
                     inline_stop=inline_stop, continuation_repair=True,
                     game_offer_repair=exc.reason == "dialogue_unbound_game_offer",
                     initiative_input_scope=initiative_input_scope, initiative_button_nonce=initiative_button_nonce,

@@ -564,7 +564,7 @@ def wmo_to_yandex_condition(code: Any) -> str:
 
 
 def _expo_weather_point_alias(text: str) -> bool:
-    if os.getenv("MISHKA_VENUE_CONTEXT", "exhibition").strip().lower() == "clinical":
+    if os.getenv("MISHKA_VENUE_CONTEXT", "clinical").strip().lower() == "clinical":
         return False
     key = _city_key(text) or ""
     return key in {"москва", "красногорск", "крокус", "крокус экспо", "выставка", "на выставке", "у нас"}
@@ -1109,9 +1109,15 @@ class ProductionScheduleWeatherService:
 
     async def weather_for_city(self, requested: str, profile: Any, schedule_ref: str,
                                *, allow_demo: bool = False) -> dict[str, Any] | None:
+        provider = self.weather_provider
+        # A seven-day offline forecast may have coordinates but no locality.
+        # Recognize aliases only at the actual Petersburg point.
+        if (os.getenv("MISHKA_VENUE_CONTEXT", "clinical").strip().lower() == "clinical"
+                and (getattr(provider, "latitude", None), getattr(provider, "longitude", None)) == (59.9343, 30.3351)
+                and weather_city_matches(requested, "Санкт-Петербург")):
+            return await self.weather(profile, schedule_ref, allow_demo=allow_demo)
         if _expo_weather_point_alias(requested):
             return await self.weather(profile, schedule_ref, allow_demo=allow_demo)
-        provider = self.weather_provider
         def point():
             return (getattr(provider, 'latitude', None), getattr(provider, 'longitude', None),
                     getattr(provider, 'endpoint', None))

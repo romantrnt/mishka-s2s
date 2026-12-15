@@ -219,7 +219,7 @@ def test_silent_panel_help_and_day_remain_visible_while_dialogue_is_disabled(but
         assert state.mode == "bear_dialogue"
         assert any(e["type"] == "capture_open" for e in ring_done["effects"])
         assert any(e["type"] == "dialogue_prompt" and e["content_id"] == "DIALOGUE_INTRO"
-                   and e["text"] == "Давай поговорим. Чтобы вернуться в меню, нажми семь." for e in ring_done["effects"])
+                   and e["text"] == "Я с радостью поговорю с тобой! Чтобы вернуться в меню, нажми стрелочку." for e in ring_done["effects"])
         assert state.pending_mode is None
     else:
         assert lifted["reason"] == "panel_handset_lifted"

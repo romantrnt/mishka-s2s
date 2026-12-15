@@ -167,6 +167,25 @@ class OwnedSpeechMixin:
             if getattr(task, '_mishka_session_id', None) == session_id:
                 task.cancel()
 
+    def _menu_light_callback(self, handle):
+        from .canonical_services import BUTTON_ELEMENTS
+        from .lighting import LIGHTING_ELEMENT_IDS, LightingCommand
+        def cue(buttons):
+            state = self.canonical_runtime.sessions.get(handle.session_id)
+            lease = self._active_audio.get(handle.session_id)
+            if (not lease or lease.get('playback_id') != handle.playback_id or not state
+                    or state.playback_lease != handle.playback_lease or not state.audio_open
+                    or state.active_audio_id != handle.response_id or state.scene_menu_phase != 'narrating'
+                    or state.mode != MENU_PCM_MODES.get(handle.response_id)):
+                return
+            allowed = state.scene_menu_descriptor['buttons']
+            lit = {element for button in buttons if button in allowed for element in BUTTON_ELEMENTS[button]}
+            cancel = getattr(self.led, 'cancel_effects', None)
+            if callable(cancel):
+                cancel(clear=False)
+            self.led.set_elements(tuple(LightingCommand(i, int(i in lit), 0) for i in LIGHTING_ELEMENT_IDS))
+        return cue
+
     async def _stream_menu_audio(self, session_id, text, effect, token, current):
         """None means unsupported; False forbids replay, True means queued."""
         from .experimental_voice import ExperimentalTTSProvider
@@ -188,6 +207,8 @@ class OwnedSpeechMixin:
             return None
         if len(self._owned_text_jobs) >= 2:
             return False
+        timed = not public_intro and getattr(self.audio, 'menu_cues_supported', False)
+        marks = []
         text = engine.normalizer.normalize(str(text or ''))
         if not text or len(text) > getattr(self, '_authored_speech_max_chars', engine.config.max_response_chars):
             return False
@@ -259,7 +280,10 @@ class OwnedSpeechMixin:
                 await bounded(tts.wait_for_idle(lambda: not live()))
                 if not live():
                     return
-                iterator = tts.synthesize_audio_stream(text, token, lambda: not live(), first_chunk=True).__aiter__()
+                from .public_menu_audio import menu_parts
+                parts = iter(menu_parts(page, text) if timed else ((text, ()),))
+                part, cue = next(parts)
+                iterator = tts.synthesize_audio_stream(part, token, lambda: not live(), first_chunk=True).__aiter__()
                 samples, rate, count = [], None, 0
                 while live():
                     # At most two pending chunks, in addition to the one playing.
@@ -271,7 +295,17 @@ class OwnedSpeechMixin:
                     try:
                         audio = await bounded(anext(iterator))
                     except StopAsyncIteration:
-                        break
+                        if cue or not count:
+                            raise ValueError("empty_menu_part")
+                        following = next(parts, None)
+                        if following is None:
+                            break
+                        await iterator.aclose()
+                        if not live():
+                            return
+                        part, cue = following
+                        iterator = tts.synthesize_audio_stream(part, token, lambda: not live(), first_chunk=True).__aiter__()
+                        continue
                     if not live():
                         return
                     count += 1
@@ -285,8 +319,11 @@ class OwnedSpeechMixin:
                     rate = audio.sample_rate
                     if len(samples) + len(audio.samples) > rate * lifetime:
                         raise ValueError('menu_native_pcm_limit')
+                    if timed and (count == 1 or cue):
+                        marks.append((len(samples), cue))
                     samples.extend(audio.samples)
-                    queue.put_nowait(audio)
+                    queue.put_nowait((audio, cue))
+                    cue = ()
                     changed.set()
                 if not samples or not live():
                     return
@@ -296,7 +333,7 @@ class OwnedSpeechMixin:
                 if not live():
                     return
                 if cache is not None:
-                    cache.put(key, AudioChunk(tuple(samples), rate, token))
+                    cache.put(key, AudioChunk(tuple(samples), rate, token, menu_marks=tuple(marks)))
                 status['complete'] = True
             except asyncio.CancelledError:
                 status['aborted'] = True
@@ -331,10 +368,10 @@ class OwnedSpeechMixin:
                 try:
                     while live():
                         if not queue.empty():
-                            audio = queue.get_nowait()
+                            audio, cue = queue.get_nowait()
                             changed.set()
                             return replace(audio, token=token, session_id=session_id,
-                                           generation_id=handle.generation), ()
+                                           generation_id=handle.generation), cue
                         if producer.done():
                             if status['complete']:
                                 raise StopAsyncIteration
@@ -374,7 +411,8 @@ class OwnedSpeechMixin:
             if callable(journal):
                 journal(session_id, handle.response_id, text, 'generated')
             effect.update(playback_id=handle.playback_id, generation=handle.generation, session_id=session_id)
-            self.audio.play_pcm_stream_owned(handle, Stream())
+            options = {'on_cue': self._menu_light_callback(handle)} if timed else {}
+            self.audio.play_pcm_stream_owned(handle, Stream(), **options)
             return True
         except asyncio.CancelledError:
             abort()
@@ -651,10 +689,15 @@ class OwnedSpeechMixin:
                     return cached
             from .name_audio import synthesize_private_text
             render_cancelled = lambda: cancelled() or (weather_guard is not None and not weather_guard())
-            audio = await synthesize_private_text(render_tts, text, token, render_cancelled,
-                observe=weather_stage)
-            if render_cancelled() or not valid_pcm(audio):return None
-            audio = await render_convert(audio, render_cancelled)
+            if (page is not None and getattr(self.audio, "menu_cues_supported", False)
+                    and getattr(self.audio, "private_pcm_stream_supported", False)):
+                from .public_menu_audio import render_menu_parts
+                audio = await render_menu_parts(page, text, render_tts, render_convert, token, render_cancelled)
+            else:
+                audio = await synthesize_private_text(render_tts, text, token, render_cancelled,
+                    observe=weather_stage)
+                if render_cancelled() or not valid_pcm(audio):return None
+                audio = await render_convert(audio, render_cancelled)
             if render_cancelled() or not valid_pcm(audio):return None
             if section_current is not None and not section_current():
                 return None
@@ -732,8 +775,17 @@ class OwnedSpeechMixin:
                 self.canonical_runtime.sessions[session_id].scene_menu_descriptor)
         effect.update(playback_id=handle.playback_id,generation=handle.generation,session_id=session_id)
         try:
-            self.audio.play_pcm_owned(handle,replace(audio,token=token,
-                session_id=session_id,generation_id=handle.generation))
+            if (response_id in MENU_AUDIO_IDS and getattr(audio, "menu_marks", ())
+                    and getattr(self.audio, "private_pcm_stream_supported", False)):
+                async def segments():
+                    marks = audio.menu_marks
+                    for (start, cue), (end, _) in zip(marks, marks[1:] + ((len(audio.samples), ()),)):
+                        yield replace(audio, samples=audio.samples[start:end], menu_marks=(),
+                                      token=token, session_id=session_id, generation_id=handle.generation), cue
+                self.audio.play_pcm_stream_owned(handle, segments(), on_cue=self._menu_light_callback(handle))
+            else:
+                self.audio.play_pcm_owned(handle,replace(audio,token=token,
+                    session_id=session_id,generation_id=handle.generation))
         except Exception:
             self._invalidate_audio_lease(session_id,'failed')
             raise

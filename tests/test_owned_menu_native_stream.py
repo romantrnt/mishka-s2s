@@ -270,8 +270,8 @@ async def test_partial_stream_never_replays_or_caches_after_failure_or_cancel(bo
         assert menu_key not in cache._entries and not h.app._owned_text_jobs
         if boundary == 'back':
             # The root tour was never heard in this fixture; its recorded prompt owns return.
-            assert h.state.active_audio_id == 'PHRASE_008'
-            assert h.app._active_audio[h.sid]['content_id'] == 'PHRASE_008'
+            assert h.state.active_audio_id == 'SECTION_ROOT'
+            assert h.app._active_audio[h.sid]['content_id'] == 'SECTION_ROOT'
         else:
             assert not h.played and cache.snapshot()['entries'] == 0
         if boundary != 'back':
@@ -407,6 +407,7 @@ async def test_fresh_actual_max_profile_revokes_stream_before_late_native_pcm(tm
         await asyncio.wait_for(sink.first.wait(), 1.)
         old_state = h.state
         h.client.value = doctor_card(['SYNTHETIC NEW SPECIALIST'])
+        h.client.value['identity']['first_name'] = 'Второй'
         h.client.events.append({'kind': 'patient_ready'})
         assert (await h.boundary.step())['reason'] == 'profile_ready'
         assert h.state is not old_state and h.state.substate == 'profile_ready'

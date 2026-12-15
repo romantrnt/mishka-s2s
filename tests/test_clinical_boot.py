@@ -1,0 +1,87 @@
+"""Dry-run boot gates, process attribution and loopback readiness. No real launch."""
+import json
+from pathlib import Path
+import sys
+import pytest
+from deploy.clinical import boot
+
+
+@pytest.fixture
+def checkout(tmp_path,monkeypatch):
+    monkeypatch.setattr(boot,"ROOT",tmp_path)
+    monkeypatch.setattr(boot,"EXPECTED",tmp_path)
+    monkeypatch.setattr(sys,"path",list(sys.path))
+    (tmp_path/".env").write_text(
+        "MISHKA_HARDWARE_MODE=physical\nMISHKA_PORT=18025\nMISHKA_VENUE_CONTEXT=clinical\n"
+        "MISHKA_USB_BEST_EFFORT=true\nMISHKA_ALLOW_DEGRADED_HARDWARE=true\n"
+        "STAND_ACCESS_TOKEN=test-only-synthetic\n")
+    (tmp_path/".env").chmod(0o600)
+    return tmp_path
+
+
+def test_plan_cannot_open_stand_or_network(checkout,monkeypatch):
+    def forbidden(*a,**kw):
+        pytest.fail("unexpected operation")
+    monkeypatch.setattr(boot,"exclusive",forbidden)
+    monkeypatch.setattr(boot.os,"execve",forbidden)
+    monkeypatch.setattr(boot.urllib.request,"build_opener",forbidden)
+    monkeypatch.setattr(sys,"argv",["boot.py"])
+    assert boot.main()==0
+    (checkout/".env").chmod(0o644)
+    with pytest.raises(RuntimeError):
+        boot.main()
+
+
+def test_owner_checks_cwd_command_and_exact_listening_inode(checkout):
+    proc=checkout/"proc"
+    proc.mkdir()
+    (proc/"cwd").symlink_to(checkout)
+    (proc/"cmdline").write_bytes(b"python\0-u\0"+str(checkout/"scripts/run_stand.py").encode()+b"\0")
+    assert boot.owner(proc,checkout)
+    assert not boot.owner(proc,checkout/"expo")
+    (proc/"cmdline").write_bytes(b"other\0")
+    assert not boot.owner(proc,checkout)
+    (proc/"fd").mkdir()
+    (proc/"fd/1").symlink_to("socket:[1234]")
+    (proc/"net").mkdir()
+    (proc/"net/tcp").write_text("header\n0: 00000000:4669 remote 0A x x x x x 1234\n")
+    (proc/"net/tcp6").write_text("header\n")
+    assert boot.listens(proc,18025)
+    assert not boot.listens(proc,18026)
+    (proc/"fd/1").unlink()
+    assert not boot.listens(proc,18025)
+
+
+@pytest.mark.parametrize("scenario",["degraded","ready","recovering","error_status","foreign_owner","changed_owner"])
+def test_verify_never_credits_expo_or_loses_local_token(checkout,monkeypatch,capsys,scenario):
+    from io import BytesIO
+    (checkout/"physical.pid").write_text("1234")
+    owners=iter([scenario!="foreign_owner",scenario!="changed_owner"])
+    monkeypatch.setattr(boot,"owner",lambda *_:next(owners))
+    monkeypatch.setattr(boot,"listens",lambda *_:True)
+    requests=[]
+    class Client:
+        def open(self,req,**kwargs):
+            assert req.host=="127.0.0.1:18025"
+            assert req.get_header("X-stand-token")=="test-only-synthetic"
+            requests.append(req.selector)
+            if req.selector=="/stand/health":
+                h=dict(hardware_mode="physical",venue_context="clinical",status="degraded" if scenario=="degraded" else "ready",
+                       physical_hardware_ready=scenario!="degraded")
+            else:
+                h=dict(software_runtime_usable=scenario!="degraded", ready=scenario not in {"degraded","recovering"})
+            result=BytesIO(json.dumps(h).encode())
+            result.status=503 if req.selector=="/ready" and scenario in {"recovering","error_status"} else 200
+            return result
+    monkeypatch.setattr(boot.urllib.request,"build_opener",lambda *_:Client())
+    if scenario.endswith("owner"):
+        with pytest.raises(RuntimeError):
+            boot.verify(boot.profile())
+        if scenario=="foreign_owner":
+            assert not requests
+        return
+    assert boot.verify(boot.profile())==(0 if scenario=="ready" else 3)
+    report=capsys.readouterr().out
+    assert "test-only-synthetic" not in report
+    assert not json.loads(report)["clinical_production_accepted"]
+    assert requests==["/stand/health","/ready"]

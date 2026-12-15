@@ -50,8 +50,12 @@ def test_menu_10x_stories_and_games_audio_memory_and_early_interrupt():
     press(7)
     assert "fixed_story_menu" not in st.scene_menu_seen
 
-    # 1. Re-enter Stories and complete 1st overview -> narrates full, then marked heard
-    d1 = press(2)
+    # Interruption counts as a visit, but an explicit request replays the list.
+    short = press(2)
+    assert any(e.get("text") == SECTION_TEXTS["SECTION_FIXED_STORY"] for e in short["effects"])
+    assert "fixed_story_menu" not in st.scene_menu_seen
+    d1 = ev("VoiceIntentReady", {"intent": "menu_repeat", "safety_severity": "none",
+                                 "safety_reason": "deterministic"}, text="повтори")
     assert any(e.get("type") == "narrate_scene_menu" for e in d1["effects"])
     st.active_audio_id = "MENU_FIXED_STORY"
     ev("AudioCompleted", {"response_id": "MENU_FIXED_STORY", "playback_lease": st.playback_lease})

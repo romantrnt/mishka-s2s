@@ -75,7 +75,7 @@ def strip_self_correction(text: str) -> str:
     raw = str(text or "")
     # Handle "Хочу играть… нет, лучше сказку" / "Игры, ой нет, сказки" -> keep post-correction tail.
     m = re.search(
-        r"(?:^|[,.;…—–-]+|\s+)(?:ой,?\s+нет|хотя\s+нет|а\s+нет|нет(?:[,\s]+(?:давай(?:те)?|хочу|включи|открой|покажи))?|передумал[аи]?)[,.;…:\s—–-]+(.+)$",
+        r"(?:^|[,.;…—–-]+|\s+)(?:ой,?\s+нет|хотя\s+нет|а\s+нет|нет(?:[,\s]+(?:давай(?:те)?|хочу|включи|открой|покажи))?)[,.;…:\s—–-]+(.+)$",
         raw,
         flags=re.I,
     )
@@ -500,6 +500,11 @@ def build_menu_page(scene: str, band: str, page: int = 0, *,
         if 'weather' not in available:
             prefix += 'Погоду сейчас не могу проверить. '
         spoken_text = prefix + spoken_text
+    from .scene_menus import SCENE_SECTION_AUDIO, SECTION_TEXTS
+    if scene in SCENE_SECTION_AUDIO:
+        if scene == 'personal_story_theme' and items:
+            spoken_text = 'Выбери готовую историю. ' + spoken_text
+        spoken_text = SECTION_TEXTS[SCENE_SECTION_AUDIO[scene]] + ' ' + spoken_text
     if len(spoken_text) > 320:
         # Never truncate a title or omit a control while routing still offers it.
         raise ValueError("menu_narration_too_long")

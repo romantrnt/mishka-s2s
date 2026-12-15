@@ -115,7 +115,8 @@ def test_disabled_provider_is_explicitly_unavailable(monkeypatch):
 def test_removed_duplicate_weather_adapter_has_no_env_reader():
     assert not Path("app/foundation/experience.py").exists()
     source = Path("app/foundation/schedule_weather.py").read_text()
-    assert "open-meteo" not in source.lower()
+    assert "https://api.open-meteo.com/" in source.lower()
+    assert "https://geocoding-api.open-meteo.com/" in source.lower()
 
 
 @pytest.mark.parametrize("legacy", [False, True])
@@ -187,7 +188,8 @@ def test_yandex_http_current_observation_and_closed_data_envelope(monkeypatch):
     def handle(request):
         calls.append(request)
         assert request.url.path == "/v2/forecast"
-        assert request.url.params["hours"] == "false"
+        assert request.url.params["hours"] == "true"
+        assert request.url.params["limit"] == "2"
         assert request.url.params["lang"] == "ru_RU"
         assert request.headers["X-Yandex-Weather-Key"] == "synthetic-weather-key"
         return httpx.Response(200, json=payload)

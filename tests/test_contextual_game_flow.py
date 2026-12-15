@@ -68,7 +68,7 @@ class Harness:
 
     async def offer(self, game_id):
         self.model.answers.insert(0, f'<action type="offer_game" game_id="{game_id}"/>')
-        await self.send('SpeechReceived', text='Хочу поиграть, что предложишь?')
+        await self.send('SpeechReceived', text='Что мы можем сделать вместе?')
         assert self.state.pending_game_offer == game_id
         assert self.state.active_audio_id == 'DIALOGUE_OFFER'
 

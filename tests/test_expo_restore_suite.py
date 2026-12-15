@@ -122,7 +122,8 @@ def test_story_stop_word_game_and_game_exit_delay():
     assert _exit_recognition_s(st) == 0.0
 
 
-def test_weather_city_aliases_and_open_meteo_cache(tmp_path):
+def test_weather_city_aliases_and_open_meteo_cache(tmp_path, monkeypatch):
+    monkeypatch.setenv("MISHKA_VENUE_CONTEXT", "exhibition")
     assert weather_request_scope("Какая погода в Москве?") == "configured_point"
     assert weather_request_scope("Какая погода в Красногорске?") == "configured_point"
     assert weather_request_scope("Какая погода в Петербурге?") == "unresolved_request"
@@ -164,7 +165,7 @@ def test_weather_city_aliases_and_open_meteo_cache(tmp_path):
 
 
 def test_console_gateway_only_exact_configured_lan_origin():
-    settings = Settings(stand_access_token="test-only-stand-token", allow_query_token=False, mutation_auth_policy="token_required")
+    settings = Settings(stand_access_token="synthetic-test-only", allow_query_token=False, mutation_auth_policy="token_required")
     async def dummy(scope, receive, send):
         pass
     gw = build_browser_gateway(dummy, settings, port=18025, environ={

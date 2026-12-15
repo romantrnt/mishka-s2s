@@ -22,6 +22,11 @@ from app.foundation.stand import HardwareIntegrationStand
 from app.foundation.config import Settings
 
 
+@pytest.fixture(autouse=True)
+def expo_lights(monkeypatch):
+    monkeypatch.setenv("MISHKA_VENUE_CONTEXT", "exhibition")
+
+
 class _WireSpy:
     def __init__(self) -> None:
         self.lines: list[str] = []
@@ -143,11 +148,13 @@ def _make_card(name: str = "Алиса", age: int = 5) -> dict:
     }
 
 
-def test_vertical_rfid_session_dedup_rejection_late_and_cleanup() -> None:
-    asyncio.run(_vertical_rfid_session())
+@pytest.mark.parametrize("venue", ["exhibition", "clinical"])
+def test_vertical_rfid_session_dedup_rejection_late_and_cleanup(monkeypatch, venue) -> None:
+    monkeypatch.setenv("MISHKA_VENUE_CONTEXT", venue)
+    asyncio.run(_vertical_rfid_session(venue))
 
-async def _vertical_rfid_session() -> None:
-    settings = Settings(profile="mock", hardware_mode="simulator", runtime_mode="exhibition", identity_mode="max_json", max_client_source="disabled")
+async def _vertical_rfid_session(venue) -> None:
+    settings = Settings(profile="mock", hardware_mode="simulator", runtime_mode="exhibition", venue_context=venue, identity_mode="max_json", max_client_source="disabled")
     clock = [1000.0]
     stand = HardwareIntegrationStand(settings, monotonic_now=lambda: clock[0], background_scheduler=False)
     app = stand.application
@@ -155,8 +162,15 @@ async def _vertical_rfid_session() -> None:
     boundary = MaxJsonBoundary(app, client, session_id="stand")
     boundary.start(background=False)
     try:
-        # 1. Cold start -> standby (fill-only)
-        assert app.led.exhibition_effects.breathing_phase == "standby"
+        def check_standby():
+            if venue == "clinical":
+                assert app.led.exhibition_effects.effect == "idle"
+                assert not any(app.led.output.snapshot().values())
+            else:
+                assert app.led.exhibition_effects.breathing_phase == "standby"
+
+        # 1. Cold start, hangup and safety exit must settle at the same idle state.
+        check_standby()
 
         # 2. Tap wristband -> scan_started -> immediate rfid_reading
         client.events.append({"kind": "clear", "reason_code": "scan_started"})
@@ -184,7 +198,7 @@ async def _vertical_rfid_session() -> None:
         await app.receive_async(Event("HandsetPlaced", "stand", 11, 1001.0, "test", {}))
         after = app.canonical_runtime.sessions.get("stand")
         assert after is None or (after.mode == "idle" and after.display_name is None and after.profile_ref is None)
-        assert app.led.exhibition_effects.breathing_phase == "standby"
+        check_standby()
 
         # 6. Rejected card -> rfid_rejected -> returns to standby (not rfid_standby)
         client.events.append({"kind": "clear", "reason_code": "scan_started"})
@@ -232,7 +246,7 @@ async def _vertical_rfid_session() -> None:
         assert app.canonical_runtime.sessions["stand"].mode == "safety_stop"
         assert app.led.output.snapshot()["14"] == 1
         await app.receive_async(Event("HandsetPlaced", "stand", 41, 1011.0, "test", {}))
-        assert app.led.exhibition_effects.breathing_phase == "standby"
+        check_standby()
     finally:
         await stand.aclose()
 

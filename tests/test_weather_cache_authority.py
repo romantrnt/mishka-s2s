@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from clinical_weather_fixtures import isolated_reserve
 
 from app.foundation.schedule_weather import (
     ProductionScheduleWeatherService, ScheduleWeatherProviderError,
@@ -34,6 +35,10 @@ class Provider(YandexWeatherProvider):
 
 
 async def spoken(service, question='Какая погода сегодня?'):
+    # A failed or stale point may trigger the Expo on-demand refresh.
+    # Test cache authority with the external network explicitly offline.
+    patch = pytest.MonkeyPatch()
+    patch.setenv("MISHKA_OFFLINE_MODE", "true")
     h, render = Harness(), Render()
     h.app.schedule_weather = service
     h.app.bounded_s2s.tts = h.app.bounded_s2s.voice = render
@@ -42,6 +47,7 @@ async def spoken(service, question='Какая погода сегодня?'):
         assert not h.model.calls
         return h.state.active_audio_id, render.texts
     finally:
+        patch.undo()
         await h.close()
 
 
@@ -82,7 +88,10 @@ async def test_old_point_cache_cannot_answer_after_configuration_change(tmp_path
     assert provider.calls == 1
     for query in ('Какая погода сегодня?', 'Какая погода в Санкт-Петербурге?'):
         audio, texts = await spoken(second, query)
-        assert audio == 'PHRASE_100' and not texts
+        if "Санкт-Петербурге" in query:
+            assert audio == "TYPED_WEATHER" and texts == ["Погоду в этом месте проверить не могу."]
+        else:
+            assert audio == "PHRASE_100" and not texts
     assert provider.calls == 1  # Speech never starts another external request.
 
 
@@ -106,7 +115,11 @@ async def test_matching_point_survives_restart_key_rotation_and_offline_day(tmp_
     assert 'от -2 до +4 °C' in texts[-1] and provider.calls == 0
     clock[0] = clock[0].replace(day=5, hour=0)
     audio, texts = await spoken(second)
-    assert audio == 'PHRASE_100' and not texts and provider.calls == 0
+    assert audio == 'TYPED_WEATHER' and provider.calls == 0
+    assert texts[-1].startswith("По сохранённым данным погоды") and "свежую погоду сейчас не обновить" in texts[-1]
+    clock[0] += timedelta(days=2)
+    audio, texts = await spoken(second)
+    assert audio == "PHRASE_100" and not texts and provider.calls == 0
     serialized = path.read_text()
     assert 'synthetic-key' not in serialized and '59.9' not in serialized and '30.3' not in serialized
 
@@ -118,7 +131,7 @@ async def test_unbound_legacy_cache_needs_one_successful_refresh(tmp_path):
     provider = Provider(clock)
     bundle = await provider.fetch_bundle()
     path.write_text(json.dumps({key: {**value, 'fetched_at': clock[0].isoformat()}
-                               for key, value in bundle.items()}))
+                               for key, value in bundle.items() if isinstance(value, dict)}))
     provider.offline = True
     service = ProductionScheduleWeatherService(provider,
         cache_store=WeatherCacheStore(path, now_fn=lambda: clock[0]))

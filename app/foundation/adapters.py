@@ -63,6 +63,12 @@ class RecordingLED:
     def clear_all(self, transition_ms=0):
         self.output.clear_all(transition_ms)
 
+    def start_breathing(self, **kwargs):
+        from .lighting import ExhibitionLightingEngine
+        if not hasattr(self, "exhibition_effects"):
+            self.exhibition_effects = ExhibitionLightingEngine(self.output, background_scheduler=False)
+        return self.exhibition_effects.start_breathing(**kwargs)
+
     def readiness_wave(self, total_duration_ms=1200):
         from .lighting import LightingController
         return LightingController(self.output).readiness_wave(total_duration_ms)

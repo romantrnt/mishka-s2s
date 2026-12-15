@@ -62,6 +62,18 @@ class FinishedMenuSpeech(Harness):
         assert self.recognizer.finished
         self.completions = tuple(self.app._audio_completions[self.sid])
 
+    async def replace_question(self):
+        # Unclear speech is noise under the current policy. Simulate a new
+        # wave owner, then render and complete the real second question.
+        result = await self.send('SpeechReceived', text='не понял')
+        assert result['reason'] == 'exhibition_menu_repeat_noise_ignored'
+        assert self.sid not in self.app._active_audio
+        self.state.mode = 'exhibition_menu_wave'
+        self.state.menu_prompt_after_wave = True
+        token = self.app.sessions.get(self.sid).cancellation_token
+        assert (await self.send('ExhibitionMenuWaveComplete', {'token': token}))['reason'] == 'exhibition_menu_repeat_prompt_started'
+        assert (await self.complete())['reason'] == 'exhibition_menu_repeat_listen_ready'
+
     async def finish_completion(self):
         self.release.set()
         await asyncio.wait_for(asyncio.gather(*self.completions, return_exceptions=True), 3)
@@ -77,7 +89,7 @@ class FinishedMenuSpeech(Harness):
     ('Нет', 'none', 'bear_dialogue'),
     ('Мне угрожают', 'urgent', 'safety_stop'),
     ('Позови взрослого', 'none', 'safety_stop'),
-    ('Мне грустно', 'concern', 'support_intake'),
+    ('Мне грустно', 'concern', 'bear_dialogue'),
 ])
 async def test_finished_menu_stt_after_tap_is_ordinary_stale_but_still_safety_classified(text, severity, expected):
     h = FinishedMenuSpeech(text, severity)
@@ -89,7 +101,11 @@ async def test_finished_menu_stt_after_tap_is_ordinary_stale_but_still_safety_cl
         assert h.classifications == [text]
         assert not h.model.calls
         assert h.state.mode == expected
-        if expected == 'bear_dialogue':
+        if severity == 'concern':
+            assert h.state.non_critical_alert_kind == 'child_complaint'
+            assert h.state.non_critical_alert_seq == 1
+            assert [u['reason'] for u in h.updates] == ['stale_concern_alert']
+        elif expected == 'bear_dialogue':
             assert h.state.active_audio_id == 'DIALOGUE_INTRO'
             assert h.app._active_audio[h.sid] == intro
             assert len(h.render.texts) == 1 and not h.updates
@@ -121,9 +137,7 @@ async def test_new_question_in_same_mode_revokes_finished_ordinary_answer():
     try:
         await h.start_completion()
         old_owner, old_version = h.state, h.state.state_version
-        result = await h.send('SpeechReceived', text='не понял')
-        assert result['reason'] == 'exhibition_menu_repeat_unclear'
-        await h.complete()
+        await h.replace_question()
         assert h.state is old_owner and h.state.mode == 'exhibition_menu_repeat_listen'
         assert h.state.state_version > old_version
         before = h.state.snapshot()
@@ -146,8 +160,7 @@ async def test_buffered_menu_utterance_keeps_first_phase_after_question_replacem
         pipeline = h.app.s2s_audio.ingress[h.sid]
         origin = pipeline._canonical_private_owner
         assert origin is not None and origin() and origin.lifecycle_current()
-        await h.send('SpeechReceived', text='не понял')
-        await h.complete()
+        await h.replace_question()
         assert not origin() and origin.lifecycle_current()
         version = h.state.state_version
         h.seq += 1

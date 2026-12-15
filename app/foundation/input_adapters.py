@@ -127,6 +127,14 @@ class KeyboardHIDInputAdapter:
             self._reset_reader_stats()
             try:
                 self._fd = os.open(self.device_path, os.O_RDONLY | os.O_NONBLOCK)
+                check = getattr(self, "verify_fd", None)
+                if check is not None:
+                    try:
+                        check(self._fd)
+                    except Exception:
+                        os.close(self._fd)
+                        self._fd = None
+                        raise
             except OSError as exc:
                 self._report_error("device_unavailable", exc)
                 raise

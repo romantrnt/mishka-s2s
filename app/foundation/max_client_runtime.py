@@ -184,13 +184,18 @@ _MOSCOW = ZoneInfo("Europe/Moscow")
 logger = logging.getLogger(__name__)
 
 
-def _synthetic_expo_renew_enabled(settings):
+def _synthetic_demo_recovery_enabled(settings):
     return (
         getattr(settings, "max_client_source", None) == "local_demo"
         and getattr(settings, "max_synthetic_data", False) is True
         and getattr(settings, "runtime_mode", None) == "exhibition"
-        and getattr(settings, "venue_context", None) == "exhibition"
+        and getattr(settings, "venue_context", None) in {"clinical", "exhibition"}
     )
+
+
+def _synthetic_expo_renew_enabled(settings):
+    # Clinical never rewrites binding dates, even with a synthetic client.
+    return _synthetic_demo_recovery_enabled(settings) and settings.venue_context == "exhibition"
 
 
 class _SyntheticExpoDayRenewal:
@@ -319,9 +324,10 @@ def open_configured_client(settings):
     demo = _load_demo_bundle(settings.max_client_bundle)
     server = thread = None
     try:
-        root, _state, key = demo.load_state(state)
+        validated_state = demo.load_state(state)
         renewal = None
         if _synthetic_expo_renew_enabled(settings):
+            root, _state, key = validated_state
             renewal = _SyntheticExpoDayRenewal(
                 state, lambda now: demo.DemoDatabase(root / "demo.sqlite3", key, now=lambda: now).renew_day(),
                 enabled=lambda: _synthetic_expo_renew_enabled(settings),
@@ -333,6 +339,15 @@ def open_configured_client(settings):
             with socket.create_connection(('127.0.0.1', settings.max_demo_port), timeout=2):
                 pass
         except ConnectionRefusedError:
+            if _synthetic_demo_recovery_enabled(settings):
+                # A busy listener is never replaced. Maintenance is restricted to
+                # the loopback-only demo after a verified connection refusal.
+                try:
+                    from .local_demo_tls import maintain_localhost_leaf
+                    maintain_localhost_leaf(state, demo.tls)
+                except Exception as exc:
+                    # Verification is still mandatory in demo.connect_demo.
+                    logger.warning("expo_local_demo_tls_maintenance_failed reason=%s", type(exc).__name__)
             server = demo.DemoServer(state, port=settings.max_demo_port)
             thread = threading.Thread(target=server.serve_forever, name='max-local-demo', daemon=True)
             thread.start()
@@ -350,9 +365,118 @@ def open_configured_client(settings):
         raise MaxClientStartupError('max_demo_connection_failed_check_api_ca_and_state') from None
 
 
+class _LocalDemoRetryClient:
+    """Guest-only until a real, authenticated synthetic client starts.
+
+    The worker never fabricates an event, takes a patient's lease, or accesses
+    the device after handoff. Poll/patient/clear remain one-owner operations.
+    """
+    local_demo_recovery_adapter = True
+
+    def __init__(self, opener, *, delays=(3, 6, 12, 24, 45, 60)):
+        self._open = opener
+        self._delays = tuple(delays)
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._changed = 0
+        self._client = self._thread = None
+        self._started = False
+        self._close_ok = True
+
+    def start(self):
+        with self._lock:
+            if self._started or self._stop.is_set():
+                return False
+            self._started = True
+            self._thread = threading.Thread(target=self._retry, name="max-local-demo-retry", daemon=True)
+            self._thread.start()
+        return True
+
+    def _retry(self):
+        attempt = 0
+        while not self._stop.wait(self._delays[min(attempt, len(self._delays) - 1)]):
+            attempt += 1
+            candidate = None
+            try:
+                with self._lock:
+                    generation = self._changed
+                candidate = self._open()
+                if not self._stop.is_set() and candidate.start():
+                    with self._lock:
+                        if not self._stop.is_set():
+                            # A visitor may have left while the reader was starting.
+                            if self._changed != generation:
+                                candidate.clear()
+                            self._client, candidate = candidate, None
+                            logger.info("expo_local_demo_connection_restored attempts=%d", attempt)
+                            return
+                if not self._stop.is_set():
+                    logger.warning("expo_local_demo_not_started attempt=%d", attempt)
+            except Exception as exc:
+                if attempt < 4 or attempt % 10 == 0:
+                    logger.warning("expo_local_demo_guest_only attempt=%d reason=%s", attempt, type(exc).__name__)
+            finally:
+                if candidate is not None:
+                    try:
+                        if candidate.close() is not True:
+                            self._close_ok = False
+                    except Exception:
+                        self._close_ok = False
+                    if not self._close_ok:
+                        # Do not create a second owner while cleanup is uncertain.
+                        logger.error("expo_local_demo_client_shutdown_incomplete")
+                        return
+
+    def poll(self):
+        with self._lock:
+            client = self._client
+        return client.poll() if client is not None else None
+
+    def patient(self):
+        with self._lock:
+            client = self._client
+        return client.patient() if client is not None else None
+
+    def clear(self):
+        with self._lock:
+            self._changed += 1
+            client = self._client
+        if client is not None:
+            return client.clear()
+
+    def close(self):
+        self._stop.set()
+        with self._lock:
+            thread = self._thread
+            client, self._client = self._client, None
+        if thread is not None:
+            thread.join(10)
+            if thread.is_alive():
+                return False
+        if client is not None:
+            self._close_ok = client.close() is True
+        return self._close_ok
+
+
+def _client_for_startup(settings):
+    try:
+        return open_configured_client(settings)
+    except MaxClientStartupError as exc:
+        # Never convert production, auth policy, invalid bundles or unsafe state
+        # permissions into a lower privilege mode. Only the explicitly synthetic,
+        # loopback exhibition integration may come up after guest voice starts.
+        if (not _synthetic_demo_recovery_enabled(settings)
+                or getattr(settings, "identity_mode", None) != "max_json"
+                or str(exc) not in {"max_demo_connection_failed_check_api_ca_and_state",
+                                    "max_demo_state_unavailable"}):
+            raise
+        logger.warning("expo_local_demo_guest_only startup=%s", str(exc))
+        return _LocalDemoRetryClient(lambda: open_configured_client(settings))
+
+
 def build_configured_app(settings, factory):
     settings.validate()
-    client = open_configured_client(settings)
+    client = _client_for_startup(settings)
     try:
         return factory(settings, phone_client=client)
     except BaseException:

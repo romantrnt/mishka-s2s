@@ -331,7 +331,7 @@ async def test_actual_app_hangup_revokes_hint_and_new_visit_starts_without_ident
     ('семь', 'none', 'exhibition_age_selection'),
     ('Мне угрожают', 'urgent', 'safety_stop'),
     ('Позови взрослого', 'none', 'safety_stop'),
-    ('Мне грустно', 'concern', 'support_intake'),
+    ('Мне грустно', 'concern', 'exhibition_age_selection'),
 ])
 async def test_finished_name_stt_cannot_answer_age_after_skip(text, severity, expected):
     h = FinishedMenuSpeech(text, severity)
@@ -346,7 +346,11 @@ async def test_finished_name_stt_cannot_answer_age_after_skip(text, severity, ex
         assert h.classifications == [text], 'same-visit speech still receives mandatory safety classification'
         assert h.state.mode == expected and h.state.age_years is None
         assert h.state.display_name is None and not h.model.calls
-        if expected == 'exhibition_age_selection':
+        if severity == 'concern':
+            assert h.state.non_critical_alert_kind == 'child_complaint'
+            assert h.state.non_critical_alert_seq == 1
+            assert [u['reason'] for u in h.updates] == ['stale_concern_alert']
+        elif expected == 'exhibition_age_selection':
             assert h.state.state_version == version and not h.updates
             assert (await h.button(7))['reason'] == 'exhibition_age_selected'
             assert h.state.age_years == 7

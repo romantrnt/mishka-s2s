@@ -35,6 +35,8 @@ async def menu(h, authorized, *, release_skip=True):
         if h.state.mode == 'exhibition_menu_tutorial_prompt':
             await h.complete()
         await h.complete()
+        if h.state.active_audio_id == 'PHRASE_008':
+            await h.complete()
         if h.state.mode == 'exhibition_menu_wave':
             token = h.app.sessions.get(h.boundary.session_id).cancellation_token
             await h.send('ExhibitionMenuWaveComplete', {'token': token})
@@ -47,7 +49,7 @@ async def menu(h, authorized, *, release_skip=True):
 
 
 @pytest.mark.parametrize("authorized", [False, True])
-@pytest.mark.parametrize("button,target", [(1,"game_menu"),(2,"fixed_story_menu"),(4,"support_intake"),
+@pytest.mark.parametrize("button,target", [(1,"game_menu"),(2,"fixed_story_menu"),(4,"support_menu"),
     (3,"personal_story_theme"),(5,"wellbeing_check"),(6,"bear_dialogue"),(7,"schedule_weather")])
 def test_all_root_buttons_reach_existing_destinations(authorized, button, target):
     async def run():

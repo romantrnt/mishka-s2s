@@ -41,12 +41,15 @@ async def test_pending_sequence_exit_is_revoked_by_clinical_hangup(sequence_game
     assert app.led.output.snapshot()==before
     await send('ButtonReleased',7)
     assert state.mode=='game_active' and state.game_engine_state.seven_exit_phase=='idle'
-    # A fresh physical hold owns progress and exits only on release at five seconds.
+    # Expo commits at the final hold tick. Release must not re-enter the menu.
     assert (await send('ButtonPressed',7))['reason']=='game_exit_pending'
-    for count in range(1,8):
+    for count in range(1,7):
         await tick()
         frame(range(1,count+1))
-    assert state.mode=='game_active' and state.game_engine_state.seven_exit_phase=='ready'
-    assert (await send('ButtonReleased',7))['reason']=='game_exited_by_long_button'
+    assert state.mode=='game_active' and state.game_engine_state.seven_exit_phase=='progress'
+    await tick()
+    assert state.mode=='root_menu' and state.game_engine_state is None
+    assert {k for k,v in app.led.output.snapshot().items() if v} == {"1","14","16"}
+    assert (await send('ButtonReleased',7))['reason']=='button_edge_ack'
     assert state.mode=='root_menu' and state.game_engine_state is None
     assert 'sequence' not in app._game_timer_scopes and 'sequence' not in app._active_audio

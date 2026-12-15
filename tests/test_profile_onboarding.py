@@ -79,6 +79,8 @@ def test_authorized_json_skips_interview_even_when_optional_fields_missing(name,
             else: assert h.state.age_band_source == "data14_age_years"
             assert not h.state.onboarding_name_collected
             assert (await h.complete())["reason"] == "exhibition_menu_buttons_started"
+            assert h.state.active_audio_id == 'SECTION_ROOT' and h.state.root_listing_pending
+            assert (await h.complete())['reason'] == 'root_menu_listing_started'
             assert h.played[-2:] == ["PHRASE_007", "PHRASE_008"]
             assert not set(h.played) & {"PHRASE_078", "PHRASE_099", "PHRASE_108", "PHRASE_075"}
             context = h.app._canonical_audio_context(h.boundary.session_id)

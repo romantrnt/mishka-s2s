@@ -51,7 +51,10 @@ async def test_accepted_card_wakes_a_parked_guest_with_a_new_120_second_deadline
     assert h.state is state and not state.interaction_idle and state.mode == "root_menu"
     assert state.display_name == "Карточноеимя" and state.identity_ready_deadline is None
     assert state.handset == ("down" if down else "up")
-    assert all(h.led.output.snapshot()[str(element)] for element in BUTTON_FILL_ELEMENTS.values())
+    if down:
+        assert {k for k,v in h.led.output.snapshot().items() if v} == {"1","14","16"}
+    else:
+        assert all(h.led.output.snapshot()[str(element)] for element in BUTTON_FILL_ELEMENTS.values())
     assert all(f"button_{button}" in state.expected_inputs for button in range(1, 8))
     assert ("speech" in state.expected_inputs) is not down
     assert any(effect["type"] == "capture_open" for effect in result["outputs"]) is not down

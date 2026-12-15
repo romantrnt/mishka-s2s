@@ -74,7 +74,8 @@ async def test_scoped_request_retains_age_mode_final_turn_and_one_mini_call(mode
     system=request['messages'][0]['content']
     assert f'The total word limit is {words}.' in system
     assert ('final word-game turn' in system)==(mode=='game_active')
-    assert ('Require one complete thought in one sentence' in system)==(band=='1-3')
+    assert ('Require one complete thought' in system)==(band=='1-3')
+    assert ('only for clarification or one concrete next step' in system)==(band=='1-3' and mode=='bear_dialogue')
     assert system.endswith(OllamaMiniLLMValidator.SPOKEN_QUALITY_INSTRUCTION)
     assert json.loads(request['messages'][1]['content'])=={'candidate':text,'context':"('Контекст',)"}
 

@@ -64,7 +64,11 @@ class SpokenResponseRequirement:
             "ребёнка или лимитом слов; не дописывай, не разделяй и не заменяй candidate. "
         )
         if policy.band == "1-3":
-            prompt += "Require one complete thought in one sentence; do not require an extra question. "
+            if self.mode == "bear_dialogue":
+                prompt += ("Require one complete thought, normally one simple sentence. Allow a second "
+                           "only for clarification or one concrete next step. Never require a question. ")
+            else:
+                prompt += "Require one complete thought in one sentence; do not require an extra question. "
         if self.mode == "game_active":
             prompt += "A continuing word-game turn may give a word and pass the turn to the child. "
         if self.final_word_turn:

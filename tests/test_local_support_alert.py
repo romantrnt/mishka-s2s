@@ -25,14 +25,20 @@ async def test_help_button_and_confirmation_work_for_four_entry_combinations(tmp
         await h.key(7)
         assert h.state.mode == 'safety_stop'
         alert = h.stand.panel_snapshot()['canonical_state']['support_alert']
-        assert alert == {'kind':'help_requested','message':'Нужна помощь взрослого рядом.',
+        assert alert == {'level':'urgent','kind':'help_requested','message':'Нужна помощь взрослого рядом.',
                          'adult_acknowledged':False}
+        operator = h.stand.operator.snapshot()
+        assert operator["alert"]["kind"] == "help_requested"
+        assert not operator["alert"]["adult_acknowledged"] and not operator["alert"]["delivery_confirmed"]
         assert h.state.handset == ('up' if up else 'down')
         # Even injected unrelated/private metadata must never enter the fixed alert.
         h.state.display_name = 'SYNTHETIC_PRIVATE_NAME'
         h.state.safety_severity = 'SYNTHETIC_PRIVATE_DETAIL'
         assert 'SYNTHETIC_' not in json.dumps(h.stand.panel_snapshot()['canonical_state']['support_alert'])
         await h.control('end')
+        closed = h.stand.operator.snapshot(after=operator["cursor"], stream=operator["stream"])
+        assert closed["alert"] is None
+        assert [item["kind"] for item in closed["items"]].count("alert_ended") == 1
         assert 'support_alert' not in h.stand.panel_snapshot()['canonical_state']
         if authorized:
             await h.ready()
@@ -53,7 +59,7 @@ async def test_handset_only_mode_has_button_back_and_day_menu_needs_no_lift(tmp_
         await h.key(6)
         assert h.state.mode == 'awaiting_handset'
         result = await h.key(7)
-        assert h.state.mode == 'root_menu' and h.state.pending_mode is None, result
+        assert h.state.mode == 'menu_ready' and h.state.pending_mode is None, result
         await h.key(7)
         assert h.state.mode == 'schedule_weather' and h.state.handset == 'down'
         assert h.stand.panel_snapshot()['canonical_state']['scene_menu_descriptor']['scene'] == 'schedule_weather'

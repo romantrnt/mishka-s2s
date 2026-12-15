@@ -164,3 +164,13 @@ def test_missing_required_usb_fails_before_pid_or_app(checkout):
     result = launch(root, env)
     assert result.returncode != 0 and "Required USB device 1234:abcd is missing" in result.stderr
     assert not result.stdout and not (root / "physical.pid").exists()
+
+
+def test_clinical_missing_usb_starts_application_in_best_effort(checkout):
+    root, env = checkout
+    calls = install_cli(root, env, [])
+    env.update(MISHKA_USB_IDS="0d8c:0014", MISHKA_USB_BEST_EFFORT="true")
+    result = launch(root, env)
+    assert result.returncode == 0 and json.loads(result.stdout)["MISHKA_ROOT"] == str(root)
+    assert "0d8c:0014" in result.stderr
+    assert [json.loads(line) for line in calls.read_text().splitlines()] == [["state"]]

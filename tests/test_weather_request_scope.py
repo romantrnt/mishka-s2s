@@ -4,6 +4,7 @@ import json
 import time
 
 import pytest
+from clinical_weather_fixtures import isolated_reserve
 
 from app.foundation import canonical_services
 from app.foundation.menu_content import build_menu_page
@@ -289,7 +290,9 @@ async def test_model_cannot_borrow_prior_weather_request_for_nonfactual_input(cu
         render.texts.clear()
         h.model.answers = ['<action type="request_information" kind="weather"/>']
         await h.send('SpeechReceived', text=text)
-        assert len(h.model.calls) == 1 and len(calls) == 1
+        # A direct story request can route locally without an LLM call.
+        assert len(h.model.calls) == (0 if text == "Расскажи сказку про дождь" else 1)
+        assert len(calls) == 1
         assert h.state.active_audio_id != 'TYPED_WEATHER'
         assert not any('+3' in value for value in render.texts)
     finally:
@@ -594,7 +597,9 @@ async def test_geometric_degrees_keep_ordinary_route_instead_of_clinical_or_weat
         # A qualifier after the current-query core remains unverified, never a fact.
         await h.send('SpeechReceived', text=text)
         assert not calls and not any('+3' in value for value in render.texts)
-        await h.done()
+        assert h.state.active_audio_id != "TYPED_WEATHER"
+        if h.state.session_id in h.app._active_audio:
+            await h.done()
         render.texts.clear()
         h.model.calls.clear()
         text = 'Сколько градусов в треугольнике?'

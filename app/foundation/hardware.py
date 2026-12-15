@@ -169,6 +169,14 @@ class PosixSerialTransport:
     def open(self):
         if self.baud not in self.BAUD: raise ValueError("unsupported UART baud")
         self.fd=os.open(self.path,os.O_RDWR|os.O_NOCTTY|os.O_NONBLOCK)
+        check = getattr(self, "verify_fd", None)
+        if check is not None:
+            try:
+                check(self.fd)
+            except Exception:
+                os.close(self.fd)
+                self.fd = None
+                raise
         # The old CDC output may be stalled: setraw's default TCSAFLUSH
         # waits for it to drain before our explicit queue discard below.
         tty.setraw(self.fd, when=termios.TCSANOW)

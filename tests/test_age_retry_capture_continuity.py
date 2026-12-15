@@ -261,8 +261,10 @@ async def test_retry_queued_frames_keep_the_same_complete_pcm_owner(queued_at):
             h.seq = max(h.seq, h.app.sessions.get(h.sid).last_sequence)
             await started(h)
             await frames(stand, .375, 12)
-            assert h.state.active_audio_id is None  # Existing real SpeechStarted accepted.
+            # Expo protects onboarding prompts from noisy SpeechStarted.
+            assert h.state.active_audio_id == "PHRASE_075"
             assert fresh() and not rejected()
+            await complete(h, stand)
         await finish_age(h, stand)
         assert results == ['exhibition_age_unrecognized', 'exhibition_age_selected']
         expected = np.asarray([.0078125] * 2048 + [.375] * (6144 if queued_at == 'interruption' else 4096)

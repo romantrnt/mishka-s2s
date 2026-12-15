@@ -133,7 +133,7 @@ class Settings:
 
     profile: str = "mock"
     runtime_mode: str = "exhibition"
-    venue_context: str = "exhibition"
+    venue_context: str = "clinical"
     # Child-data authorization is independent of operator authentication and
     # exhibition/clinical scenario policy. No production provider is assumed.
     identity_mode: str = "guest_only"
@@ -566,7 +566,7 @@ class Settings:
         scenario_id = _text("MISHKA_SCENARIO_ID", "canonical_product").lower()
         graph_backend = _text("MISHKA_GRAPH_BACKEND", "langgraph").lower()
         settings = cls(
-            profile=profile, runtime_mode=_text("MISHKA_RUNTIME_MODE", "exhibition").lower(), venue_context=_text("MISHKA_VENUE_CONTEXT", "exhibition").lower(), host=_text("MISHKA_HOST", "0.0.0.0"), port=_int("MISHKA_PORT", 8000),
+            profile=profile, runtime_mode=_text("MISHKA_RUNTIME_MODE", "exhibition").lower(), host=_text("MISHKA_HOST", "0.0.0.0"), port=_int("MISHKA_PORT", 8000),
             identity_mode=_text("MISHKA_IDENTITY_MODE", "guest_only").lower(),
             max_client_source=_text("MISHKA_MAX_CLIENT_SOURCE", "disabled").lower(),
             max_client_bundle=_text("MISHKA_MAX_CLIENT_BUNDLE", ""),

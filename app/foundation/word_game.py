@@ -154,6 +154,11 @@ def play(text, state, band, *, final=False, return_to_dialogue=False, hint_level
     praise = _praises[len(used) % len(_praises)]
     response = (f"{praise} Речной рак, твоё слово на букву {required.upper()}." if answer == "рак"
                 else f"{praise} {answer.capitalize()}, теперь твоё слово на букву {required.upper()}.")
+    if band == "1-3":
+        # Keep the praise and chain cue inside the youngest band's 8-word limit.
+        name = "Речной рак" if answer == "рак" else answer.capitalize()
+        short_praise = praise.rstrip("!")
+        response = f"{short_praise}, {name}, тебе на букву {required.upper()}."
     return WordTurn(response, WordState((*used, spelling(answer)), required), True)
 
 

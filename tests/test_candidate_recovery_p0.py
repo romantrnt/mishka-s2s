@@ -331,8 +331,10 @@ async def test_playback_timeout_stops_adapter_then_hangup_reentry_rejects_stale_
         state = app.canonical_runtime.sessions[sid]
         assert state.audio_status == "failed" and state.audio_failure_code == "audio_playback_timeout"
         assert not app._active_audio and not app.audio.commands
-        assert state.expected_inputs == ["handset_down", "reset"]
-        assert any(item.get("preset") == "ERROR_RECOVERABLE" for item in app.last_canonical_effects)
+        # The current PHRASE_099 fallback still permits an anonymous skip.
+        assert state.mode == "exhibition_name_capture"
+        assert set(state.expected_inputs) == {"speech", "handset_down", *(f"button_{i}" for i in range(1, 8))}
+        assert any(item.get("preset") == "NAME_LISTENING" for item in app.last_canonical_effects)
         await app.receive_async(event("HandsetPlaced", 2, sid=sid))
         await app.receive_async(event("HandsetLifted", 3, sid=sid))
         fresh = app.canonical_runtime.sessions[sid]

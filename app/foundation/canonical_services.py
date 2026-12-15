@@ -328,13 +328,15 @@ def conversational_information_intent(text: str) -> str | None:
         return None
     if re.search(r'\b(?:почему|зачем|что такое|как (?:образуется|меняется|устроен[ао]?))\b', value):
         return None
+    if re.search(r'\bградус\w*\b', value) and re.search(
+            r'\b(?:треугольник\w*|угол\w*|квадрат\w*|окружност\w*|поворот\w*|повернут\w*|нагреть)\b', value):
+        return None
     if _weather_observation_scope(value) is not None:
         return 'weather'
     if re.search(r'погод|температур[ауы]|градус(?:ов|а)?\s+(?:в|во|на)\b|(?:сколько\s+(?:градусов\s+|сейчас\s+)?(?:в|во)\s+\S+)|(?:нужно|надо|что|как)\s+(?:мне\s+)?(?:надеть|одеться)|на улице (?:дождь|снег|холодно|тепло)', value):
         return 'weather'
-    m_follow = re.fullmatch(r'(?:а\s+|и\s+)?(?:в|во)\s+(?:городе\s+)?([^\W\d_]+(?:[\s\-‐‑–][^\W\d_]+){0,2})[.!?…]*', value)
-    if m_follow and weather_city_candidate(m_follow.group(1), explicit_city='городе' in value):
-        return 'weather'
+    # A bare place belongs only to a heard weather turn. The existing
+    # dialogue-memory owner expands that follow-up into a full question.
     if re.search(r'какое?\s+(?:сегодня\s+)?число|какая\s+(?:сегодня\s+)?дата|какой\s+(?:сегодня\s+)?день|день\s+недел', value):
         return 'date'
     clinical_subject = r'(?:заняти\w*|расписани\w*|кабинет\w*|врач\w*|при[её]м\w*|доктор\w*|специалист\w*|процедур\w*)'
@@ -407,7 +409,12 @@ def weather_request_scope(text: str | None) -> str | None:
         return 'unresolved_request'
     if re.fullmatch(pattern, value):
         return 'configured_point'
-    if os.getenv('MISHKA_VENUE_CONTEXT', 'exhibition').strip().lower() != 'clinical':
+    if os.getenv('MISHKA_VENUE_CONTEXT', 'clinical').strip().lower() == 'clinical':
+        # A local qualifier cannot swallow a named city or an unsupported date.
+        local = re.sub(r'\b(?:у нас|в клинике)\b', '', value, count=1)
+        if local != value and re.fullmatch(pattern, ' '.join(local.split())):
+            return 'configured_point'
+    else:
         if re.search(r'\b(?:на выставке|у нас|в крокус\w*|в москве|в красногорске)\b', value):
             return 'configured_point'
     return 'unresolved_request'
@@ -417,7 +424,14 @@ def _named_weather_city(text: str | None) -> str | None:
     """Remove one explicit place only when the remaining current request is valid."""
     if (not isinstance(text, str) or len(text) > 512
             or any(mark in text for mark in ('"', "'", '«', '»', '“', '”', '‘', '’', '`'))
-            or weather_request_scope(text) != 'unresolved_request'):
+            ):
+        return None
+    # Extracting a place is distinct from granting a factual request.
+    # The router still requires a completed prior answer for "А в ...?".
+    short = re.fullmatch(r"(?:а|и)\s+((?:в|во)\s+[^?!.,]+)[?!.,]*", text.strip(), re.I)
+    if short:
+        text = "Какая погода " + short[1]
+    if weather_request_scope(text) != "unresolved_request":
         return None
     value = re.sub(r'\bскок\b', 'сколько', ' '.join(text.casefold().split()).strip(' .!?…'))
     m_short = re.fullmatch(

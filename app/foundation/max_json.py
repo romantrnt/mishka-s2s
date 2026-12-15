@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import time
 import uuid
 from datetime import datetime, timezone
 
@@ -157,7 +158,7 @@ class MaxJsonBoundary:
     restart that deadline at dequeue. MISHKA independently enforces server
     expiry and its ready-to-lift deadline. Pump failure clears private context.
     """
-    def __init__(self, application, client, *, session_id="max-json", now=None, admits_users=None):
+    def __init__(self, application, client, *, session_id="max-json", now=None, admits_users=None, reader_endpoint=None):
         if not application.max_json:
             raise ValueError("max_json_mode_required")
         if application._max_client_boundary is not None:
@@ -165,6 +166,9 @@ class MaxJsonBoundary:
         self.app, self.client, self.session_id = application, client, session_id
         self.now = now or (lambda: datetime.now(timezone.utc))
         self.admits_users = admits_users
+        self._reader_endpoint = reader_endpoint
+        self._reader_owner = reader_endpoint() if reader_endpoint else None
+        self._next_reader_check = 0.
         self.generation = 0
         self._context_namespace = uuid.uuid4().hex
         self._started = False
@@ -195,6 +199,8 @@ class MaxJsonBoundary:
                 self._healthy = True
 
     def _ready_current(self, generation, ready_event, *, retry_pending=True):
+        if self._reader_endpoint and (self._reader_owner is None or self._reader_endpoint() != self._reader_owner):
+            return False
         if self._closed or generation != self.generation:
             return False
         if self.admits_users is not None and not self.admits_users():
@@ -292,6 +298,29 @@ class MaxJsonBoundary:
             event, self._deferred_event = self._deferred_event, None
             if event is None:
                 event = self.client.poll()
+            # Max owns the reader. Linux read-back only vetoes untrusted
+            # metadata/authority, independently of anonymous admission.
+            if self._reader_endpoint and (event is not None or time.monotonic() >= self._next_reader_check):
+                self._next_reader_check = time.monotonic() + 1.
+                endpoint = self._reader_endpoint()
+                if endpoint != self._reader_owner:
+                    # A replug can be reported by the vendor before the next
+                    # periodic Linux check. That one connected event may be
+                    # the only one. Never carry a card or scan across owners.
+                    reconnect = self._reader_owner is None and endpoint is not None
+                    self._reader_owner = endpoint
+                    self._reader_ready = self._healthy = False
+                    self.clear_client()
+                    generation = self.generation
+                    await self._clear_context(reason_code="client_unavailable")
+                    if (reconnect and not self._closed and self.generation == generation
+                            and event and event.get("kind") == "reader_state"
+                            and self._reader_endpoint() == endpoint):
+                        self._observe_metadata(event)
+                    return {"reason": "reader_changed"}
+                if endpoint is None:
+                    self._reader_ready = self._healthy = False
+                    return {"reason": "reader_unavailable"}
             if event is None:
                 return None
             self._observe_metadata(event)
@@ -306,12 +335,17 @@ class MaxJsonBoundary:
                 self.generation += 1
                 current = self.app.canonical_runtime.sessions.get(self.session_id)
                 if reason == "scan_started":
+                    # Retire the previous card immediately, even if the lookup
+                    # stalls. Keep the existing guest and public-activity rules.
+                    cleared = await self._clear_context(reason_code=reason)
+                    current = self.app.canonical_runtime.sessions.get(self.session_id)
                     if (current is None or (current.mode == "idle" and current.handset == "down" and not current.silent_hold_active)):
                         await self.app._receive_canonical_event(
                             self.app._identity_event(self.session_id, "ClientRfidScanStarted", {"scan_generation": self.generation}),
                             identity_event_authorized=True,
                         )
-                    return {"reason": "rfid_scan_started"}
+                        return {"reason": "rfid_scan_started"}
+                    return cleared
                 self._last_accepted_fingerprint = None
                 clear_res = await self._clear_context(reason_code=reason)
                 if reason in {"no_personalization", "invalid_response", "api_error", "bridge_error", "rejected"}:

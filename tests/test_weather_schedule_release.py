@@ -7,6 +7,7 @@ import traceback
 
 import httpx
 import pytest
+from clinical_weather_fixtures import isolated_reserve
 
 from app.foundation.canonical_services import TypedInfoRenderer
 from app.foundation.config import Settings, SettingsError
@@ -34,7 +35,7 @@ async def test_real_http_adapter_uses_only_config_and_minimizes_response(monkeyp
         calls.append(request)
         assert request.method == "GET" and request.url.host == "api.weather.yandex.ru"
         assert request.url.path == "/v2/forecast"
-        assert dict(request.url.params) == {"lat": "1.25", "lon": "-2.5", "lang": "ru_RU", "limit": "1", "hours": "false"}
+        assert dict(request.url.params) == {"lat": "1.25", "lon": "-2.5", "lang": "ru_RU", "limit": "2", "hours": "true"}
         assert request.headers["X-Yandex-Weather-Key"] == "synthetic-release-key"
         assert request.content == b""
         assert "SYNTHETIC_VISITOR_MARKER" not in str(request.url)

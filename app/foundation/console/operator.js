@@ -371,7 +371,16 @@
       ?'Телефон переведён в безопасную остановку. Проверьте, что происходит у телефона.'
       :(ncActive?'Ребёнок сообщил о дискомфорте. Телефон продолжает работу без блокировки; проверьте фразу в ленте.'
       :'Обычные обращения и срочные сигналы появятся здесь.');
-    const h=data.health||{},phoneLabel=h.hardware_mode==='simulator'?'Симулятор (не физический телефон)':(h.phone_connected===true?'Подключён по USB':(h.phone_connected===false?'Не подключён по USB (ожидание)':'Неизвестно')),fields=[['Телефон',phoneLabel],['Контур',label(statuses,h.runtime)],['Трубка',label(statuses,h.handset)],['Звук',label(statuses,h.audio)],['Кнопки',label(statuses,h.hid)],['Подсветка',label(statuses,h.lighting)],['Каналы света',Number.isInteger(h.lit_channels)&&h.lit_channels>=0&&h.lit_channels<=18?`${h.lit_channels} из 18`:'Неизвестно']];
+    // Startup and physical holder hints never override a live visit or an alert.
+    const h=data.health||{};
+    const physicalIdle=h.hardware_mode==='physical'&&h.handset==='down'
+      &&!active&&!ncActive&&['idle','session_closed','awaiting_handset'].includes(data.mode);
+    const warming=physicalIdle&&['BOOTING','WARMING_UP'].includes(h.runtime);
+    const readyIdle=physicalIdle&&h.runtime==='READY'&&h.phone_connected===true&&h.hid==='active';
+    const reseat=readyIdle&&h.pickup_hint==='reseat_handset';
+    const legacyIdle=readyIdle&&!Object.hasOwn(h,'pickup_hint');
+    const handsetLabel=reseat?'Проверьте контакт':legacyIdle?'Ожидание снятия':label(statuses,h.handset);
+    const phoneLabel=h.hardware_mode==='simulator'?'Симулятор (не физический телефон)':(h.phone_connected===true?'Подключён по USB':(h.phone_connected===false?'Не подключён по USB (ожидание)':'Неизвестно')),fields=[['Телефон',phoneLabel],['Контур',label(statuses,h.runtime)],['Трубка',handsetLabel],['Звук',label(statuses,h.audio)],['Кнопки',label(statuses,h.hid)],['Подсветка',label(statuses,h.lighting)],['Каналы света',Number.isInteger(h.lit_channels)&&h.lit_channels>=0&&h.lit_channels<=18?`${h.lit_channels} из 18`:'Неизвестно']];
     $('operator-health').replaceChildren(...fields.map(([a,b])=>{const div=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=a;dd.textContent=b;div.append(dt,dd);return div;}));
     const put=(id,val)=>{const el=$(id);if(el&&el.textContent!==val)el.textContent=val;};
     const isIdleMode=m=>['idle','session_closed','awaiting_handset','profile_ready','unknown'].includes(m);
@@ -379,12 +388,16 @@
     const sessionActive=!disconnected&&(h.handset==='up'||(typeof data.mode==='string'&&!isIdleMode(data.mode)));
     const primaryEl=$('operator-primary-state');
     if(primaryEl) {
-      primaryEl.textContent=disconnected?'Телефон не подключён':sessionActive?'Сессия активна':'Ожидание';
-      primaryEl.dataset.state=disconnected?'disconnected':sessionActive?'active':'idle';
+      primaryEl.textContent=warming?'Идёт запуск':reseat?'Проверьте трубку':
+        disconnected?'Телефон не подключён':sessionActive?'Сессия активна':'Ожидание';
+      primaryEl.dataset.state=warming?'idle':reseat?'disconnected':disconnected?'disconnected':sessionActive?'active':'idle';
     }
-    put('operator-handset-state',h.handset==='up'?'Трубка поднята':h.handset==='down'?'Трубка положена':'Трубка: неизвестно');
+    put('operator-handset-state',warming?'Дождитесь готовности, затем снимите трубку':
+      reseat?'Положите трубку на 2–3 с, затем снимите снова':
+      legacyIdle?'Если трубка уже снята, положите её на 2–3 с и снимите снова':
+      h.handset==='up'?'Трубка поднята':h.handset==='down'?'Трубка положена':'Трубка: неизвестно');
     $('operator-mode').textContent=`Режим: ${label(modes,data.mode,'другой режим')}`;
-    put('operator-venue-badge',h.venue_context==='clinical'?'Площадка: Клиника':'Площадка: Выставка');
+    put('operator-venue-badge','Клиника «Наше Здоровье» · Санкт-Петербург');
     if($('operator-status-bar')) $('operator-status-bar').dataset.stale='false';
     lastSampledAt=Number.isFinite(data.sampled_at)&&data.sampled_at>0&&data.sampled_at<1e12?data.sampled_at:null;
     $('operator-updated').textContent=lastSampledAt?`Обновлено ${clock(lastSampledAt)}`:'Время снимка неизвестно';

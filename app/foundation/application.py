@@ -1544,16 +1544,29 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         sequence = self._menu_tutorial_sequences.get(session_id, 0) + 1
         self._menu_tutorial_sequences[session_id] = sequence
 
+        owner = (self._active_audio.get(session_id) or {}).get("playback_lease")
+        started_at = self.monotonic_now()
+
         async def advance() -> None:
             try:
-                started_at = self.monotonic_now()
                 for button, phase, offset_ms in EXHIBITION_MENU_PHASE_TIMINGS_MS:
                     deadline = started_at + float(offset_ms) / 1000.0
                     await asyncio.sleep(max(0.0, deadline - self.monotonic_now()))
                     state = self.canonical_runtime.sessions.get(session_id) if self.canonical_runtime is not None else None
                     record = self.sessions.get(session_id)
                     if (state is None or record is None or record.cancellation_token != token
-                            or state.mode not in {"exhibition_menu_tutorial_buttons", "exhibition_menu_replay_buttons"}):
+                            or state.playback_lease != owner or state.active_audio_id != "PHRASE_008"
+                            or not state.audio_open):
+                        return
+                    if state.mode in {"root_menu", "menu_ready"}:
+                        elements = {element for b in range(1, button + int(phase == "full"))
+                                    for element in BUTTON_ELEMENTS[b]}
+                        if phase == "digit":
+                            elements.add(BUTTON_DIGIT_ELEMENTS[button][1])
+                        self.led.set_elements(tuple(LightingCommand(i, int(i in elements), 0)
+                                                    for i in LIGHTING_ELEMENT_IDS))
+                        continue
+                    if state.mode not in {"exhibition_menu_tutorial_buttons", "exhibition_menu_replay_buttons"}:
                         return
                     next_sequence = self._menu_tutorial_sequences.get(session_id, 0) + 1
                     self._menu_tutorial_sequences[session_id] = next_sequence
@@ -2527,6 +2540,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 # transcript as a reliable name, age, command, or memory.
                 transient_text = None
                 intent = ("help_request" if explicit_help_request
+                          else "stale_concern" if stale_speech_phase and safety.severity == "concern"
                           else "input_retry" if safety.severity == "none" else "free_speech")
             personal_welcome_answer_verified = (safety.verified and safety.severity == "none"
                 and not uncertain_stt and bool((transient_text or "").strip()))
@@ -3644,6 +3658,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 cancel_effects=getattr(self.led,"cancel_effects",None)
                 if callable(cancel_effects): cancel_effects(clear=False)
                 buttons=descriptor["buttons"]
+                if (state_owner.scene_menu_phase == "narrating" and state_owner.audio_open
+                        and getattr(self.audio, "menu_cues_supported", False)
+                        and getattr(self.audio, "private_pcm_stream_supported", False)):
+                    buttons = ()
                 if (not state_owner.audio_open and snapshot.get("mode") in
                         {"fixed_story_menu", "personal_story_theme", "schedule_weather"}):
                     digits = tuple(BUTTON_DIGIT_ELEMENTS[int(item["slot"])][1] for item in descriptor["items"])
@@ -3958,7 +3976,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 if callable(cancel_effects):
                     cancel_effects(clear=False)
                 preset = str(effect.get("preset", ""))
-                if preset == "EXHIBITION_MENU_TUTORIAL":
+                if preset == "ROOT_MENU" and state_owner.root_listing_pending:
+                    commands = ()
+                elif preset == "EXHIBITION_MENU_TUTORIAL":
                     buttons = effect.get("buttons", ())
                     commands = tuple((element_id, 1) for button in buttons for element_id in BUTTON_ELEMENTS.get(int(button), ()))
                 elif preset == "EXHIBITION_MENU_TUTORIAL_DIGIT":
@@ -4145,9 +4165,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         logger.error("canonical phrase dispatch failed type=%s", type(exc).__name__)
                     else:
                         _set_audio_effect_status(effect, asset_status=str(asset.get("status") or "approved"), queued=True)
-                        if phrase_id == "PHRASE_008" and snapshot.get("mode") in {
-                            "exhibition_menu_tutorial_buttons", "exhibition_menu_replay_buttons",
-                        }:
+                        if phrase_id == "PHRASE_008" and not getattr(self.audio, "recorded_start_callback", False):
                             self._schedule_menu_tutorial_steps(
                                 event.session_id, record.cancellation_token,
                                 int(asset.get("duration_ms") or 18406),
@@ -5038,7 +5056,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 state_snapshot["dialogue_memory"]["last_story"] = getattr(state.dialogue_memory, "last_story", None)
         prompt = build_system_prompt(profile=private_profile or None, state=state_snapshot,
                                      approved_info=self._approved_information_facts(session_id),
-                                     venue_context=getattr(self.settings, "venue_context", "exhibition"))
+                                     venue_context=getattr(self.settings, "venue_context", "clinical"))
         profile_context = ProfileContext.from_profile(private_profile or None)
         selected_age = trusted_canonical_age(state_snapshot)
         if selected_age is not None:

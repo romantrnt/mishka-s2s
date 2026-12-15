@@ -254,6 +254,17 @@ def build_application(content_root: str | Path | None = None, settings: Settings
     app.history_repository=history
     return app, scenarios, metrics, publisher
 
+def _recovering_local_demo(application, identity_status):
+    """The legacy /ready contract stays unchanged outside a synthetic outage."""
+    owner = getattr(application, "_max_client_boundary", None)
+    client = getattr(owner, "client", None)
+    return (getattr(client, "local_demo_recovery_adapter", False) is True
+            and identity_status.get("source") == "local_demo"
+            and identity_status.get("synthetic") is True
+            and not (identity_status.get("identity_ready") is True
+                     and identity_status.get("reader_ready") is True))
+
+
 def create_app(application=None, *, include_test_routes: bool = False, admission_guard=None):
     try:
         from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
@@ -530,7 +541,8 @@ def create_app(application=None, *, include_test_routes: bool = False, admission
         local_demo = getattr(settings, "max_client_source", "disabled") == "local_demo"
         managed_max = getattr(settings, "max_client_source", "disabled") in {"local_demo", "expo_phone"}
         physical_hardware_ready = not simulated_hardware
-        if managed_max:
+        physical = getattr(settings, "hardware_mode", "") == "physical"
+        if managed_max or physical:
             owner = getattr(api.state, "stand", None)
             physical_hardware_ready = False
             if owner is not None:
@@ -549,6 +561,7 @@ def create_app(application=None, *, include_test_routes: bool = False, admission
         identity_status = application.identity_status() if hasattr(application, "identity_status") else {"identity_ready": False, "reader_ready": False, "synthetic": False}
         software_runtime_usable = bool(
             lifecycle_admission
+            and (not physical or physical_hardware_ready)
             and (not managed_max or physical_hardware_ready
                  or (simulated_hardware and getattr(settings, "max_synthetic_data", False)
                      and getattr(settings, "hardware_mode", "") == "simulator"))
@@ -574,16 +587,19 @@ def create_app(application=None, *, include_test_routes: bool = False, admission
             and bool(history_status.get("ready"))
             and bool(graph_status.get("ready"))
         )
+        recovering_demo = _recovering_local_demo(application, identity_status)
+        fully_ready = software_runtime_usable and not recovering_demo
         if response is not None:
-            response.status_code = 200 if software_runtime_usable else 503
+            response.status_code = 200 if fully_ready else 503
         return {
-            "ready": software_runtime_usable,
+            "ready": fully_ready,
             "guest_ready": software_runtime_usable,
+            **({"local_demo_recovery": "guest_only"} if recovering_demo else {}),
             "identity_ready": bool(identity_status.get("identity_ready")),
             "reader_ready": bool(identity_status.get("reader_ready")),
             "identity": identity_status,
             "readiness_contract": "software_admission",
-            "degraded": not software_runtime_usable,
+            "degraded": not fully_ready,
             "software_runtime_usable": software_runtime_usable,
             "production_ready": production_ready,
             "headless_ready": software_runtime_usable,

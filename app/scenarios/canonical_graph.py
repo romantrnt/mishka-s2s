@@ -41,6 +41,17 @@ ROOT_ENTRY_MODES = frozenset({
     "exhibition_menu_tutorial_buttons", "menu_ready",
     "automatic_mood_check", "awaiting_handset",
 })
+CONCERN_DIALOGUE_SOURCES = frozenset({
+    "voice_welcome", "personal_welcome_listen", "exhibition_introduction",
+    "exhibition_name_question", "exhibition_name_capture", "exhibition_age_prompt",
+    "exhibition_age_hint", "exhibition_age_selection", "exhibition_age_complete",
+    "exhibition_onboarding_complete", "exhibition_menu_tutorial_intro",
+    "exhibition_menu_tutorial_prompt", "exhibition_menu_tutorial_buttons",
+    "exhibition_menu_wave", "exhibition_menu_repeat_prompt",
+    "exhibition_menu_repeat_listen", "exhibition_menu_replay_buttons",
+    "menu_ready", "root_menu", "automatic_mood_check", "wellbeing_check",
+    "support_menu", "support_intake", "schedule_weather",
+})
 PIPELINE_NODES = ("ingress", "normalize_event", "session_guard", "safety_precheck", "route_mode", "policy_validate", "emit_effects", "persist_snapshot", "await_event")
 GRAPH_POLICY_VERSION = "canonical-product-policy-v3"
 
@@ -102,6 +113,13 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
     if current not in STATE_NAMES or target not in STATE_NAMES:
         return False
     if current == target:
+        return True
+    # The runtime's non-critical concern path records an operator notice in
+    # bear_dialogue. Do not roll it back during onboarding or root guidance.
+    # Urgent/help prechecks still require safety_stop; inactive owners and
+    # safety_stop cannot use this permission to reopen a conversation.
+    if (event_type == "VoiceIntentReady" and safety_level == "concern"
+            and target == "bear_dialogue" and current in CONCERN_DIALOGUE_SOURCES):
         return True
     if safety_level == 'none' and current == 'support_menu':
         if event_type in {'ButtonPressed','VoiceIntentReady'} and target in {'bear_dialogue','root_menu'}:

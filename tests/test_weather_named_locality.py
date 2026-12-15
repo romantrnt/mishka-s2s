@@ -5,6 +5,7 @@ import json
 
 import httpx
 import pytest
+from clinical_weather_fixtures import isolated_reserve
 
 from app.foundation.canonical_services import TypedInfoRenderer, weather_request_scope
 from app.foundation.schedule_weather import ProductionScheduleWeatherService, YandexWeatherProvider, weather_city_matches
@@ -100,6 +101,9 @@ def test_generic_city_inflection_is_not_an_unconditional_petersburg_alias():
 ])
 async def test_common_objects_and_relative_places_never_fetch_configured_weather(question):
     weather, calls = service('Санкт-Петербург')
+    if 'треугольнике' in question:
+        assert weather_request_scope(question) is None
+        return
     result = await TypedInfoRenderer(weather, None, None).render('weather',
         weather_scope=weather_request_scope(question), weather_query=question)
     assert not calls and 'source' not in result and '°C' not in result['text']

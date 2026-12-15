@@ -78,7 +78,7 @@ async def test_pickup_without_selection_relights_the_current_chooser_and_hangup_
             "phase": h.app.led.exhibition_effects.breathing_phase,
         }
         frames = h.app.led.output.batches[batches_before:]
-        frame = next(batch for batch in frames if len(batch) == 18
+        frame = next(batch for batch in reversed(frames) if len(batch) == 18
                      and {command.element_id for command in batch if command.state} == chooser_lights(up_buttons))
         # Actual binary targets fade in; the exit-only numeric digit stays dark.
         assert all(command.state in {0, 1} for command in frame)

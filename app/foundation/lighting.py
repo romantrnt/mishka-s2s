@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 import inspect
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 import time
@@ -297,6 +298,7 @@ class ExhibitionLightingEngine:
         self.output = output
         self.monotonic_now = monotonic_now
         self.frame_hook = frame_hook
+        self._dark_standby = os.getenv("MISHKA_VENUE_CONTEXT", "clinical").strip().lower() == "clinical"
         # Production uses a cancellable wakeup poll. Canonical effect timing
         # never comes from the sleep duration: advance() reads monotonic_now.
         # Deterministic simulator runs disable this poll and call advance()
@@ -686,7 +688,9 @@ class ExhibitionLightingEngine:
         return self.snapshot()
 
     def start_standby(self, *, now: float | None = None) -> dict[str, object]:
-        """Calm fill-only breathing in cold-start/idle standby; zero digits or emblems."""
+        """Ordinary idle only. RFID and active effects keep their own indications."""
+        if self._dark_standby:
+            return self.cancel_effects(clear=True)
         return self.start_breathing(
             now=now,
             elements=EXHIBITION_FILL_ELEMENTS,
@@ -757,7 +761,7 @@ class ExhibitionLightingEngine:
         return self.snapshot()
 
     def start_rfid_rejected(self, *, now: float | None = None) -> dict[str, object]:
-        """Clear retry cue on fills without digits, then return to fill-only standby."""
+        """Clear retry cue on fills without digits, then return to ordinary standby."""
         all_fills = EXHIBITION_FILL_ELEMENTS
         groups = (all_fills, (), all_fills, ())
         self.start_wave(
@@ -1004,6 +1008,8 @@ class ExhibitionLightingEngine:
                 self._wave_final_commands = None
                 final_breathing = self._wave_final_breathing
                 self._wave_final_breathing = None
+                if final_breathing is not None and final_breathing[1] == "standby" and self._dark_standby:
+                    return self.cancel_effects(clear=True)
                 if final_breathing is not None:
                     if len(final_breathing) == 5:
                         elements, phase, phase_duration_ms, fb_follow, fb_base = final_breathing
@@ -1146,7 +1152,9 @@ class SerialLightingAdapter:
         if self.transport is not None:
             return self.transport
         from .hardware import PosixSerialTransport
-        return PosixSerialTransport(self.path, baud=self.baudrate)
+        transport = PosixSerialTransport(self.path, baud=self.baudrate)
+        transport.verify_fd = getattr(self, "verify_fd", None)
+        return transport
 
     def open(self) -> None:
         with self._lock:

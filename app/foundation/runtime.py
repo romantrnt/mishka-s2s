@@ -384,7 +384,13 @@ class S2SRuntimeManager:
                     }
             playback_status=self.playback.readiness() if hasattr(self.playback,"readiness") else {"ready":False}
             stages["playback"]=playback_status
-            if not playback_status.get("ready"): raise RuntimeError("playback warmup failed")
+            if not playback_status.get("ready"):
+                if not (getattr(self.playback, "defer_usb", False)
+                        and self.settings.hardware_mode == "physical" and self.settings.allow_degraded_hardware):
+                    raise RuntimeError("playback warmup failed")
+                # The real E2E probe already owns a silent sink. Hardware is
+                # a separate, live admission requirement, including for guests.
+                stages["playback"] = {**playback_status, "deferred": True}
             # Model warmup is not production readiness. A real probe must
             # exercise PCM -> VAD -> STT -> LLM -> validation -> TTS ->
             # bounded queue -> playback. Fixture/mock probes are forbidden.

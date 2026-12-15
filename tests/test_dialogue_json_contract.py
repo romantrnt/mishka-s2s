@@ -75,7 +75,7 @@ async def test_actual_ollama_json_is_closed_before_speech(monkeypatch):
     '{"type":"say","text":true}',
     '{"type":"say","text":NaN}',
     '{"type":"say","text":"<say>Привет.</say>"}',
-    '{"type":"say","text":"Привет. Пока."}',
+    '{"type":"say","text":"Привет. Пока. Ещё?"}',
     '{"type":"say","text":"Привет  друг."}',
     '{"type":"say","text":"Привет\\nдруг."}',
     '{"type":"say","text":"Привет."} extra',
@@ -225,7 +225,7 @@ async def test_quality_scope_is_not_added_to_trusted_application_or_unscoped_sem
 async def test_speech_with_existing_led_or_return_is_still_supported(monkeypatch, action):
     wire(monkeypatch, json.dumps(action, ensure_ascii=False))
     e = engine()
-    result = await e.run_text_turn("Вернись в меню." if action["type"] == "say_return" else "Привет", context())
+    result = await e.run_text_turn("Вернись в меню." if action["type"] == "say_return" else "Что ты сейчас делаешь?", context())
     assert result.chunks == (action["text"],) and e.playback.played
     assert len(result.actions) == 1
     assert result.actions[0].value == ("led" if action["type"] == "say_led" else "return_to_scenario")
@@ -254,7 +254,7 @@ async def test_parallel_requests_keep_separate_wire_mode_age_and_catalogue(monke
     first.llm = second.llm = shared
     young,older = context(sid="young"),context("support_intake","6-7",sid="older")
     young.verified_story_ids = ("fixed_aibolit_v1",)
-    results = await asyncio.gather(first.run_text_turn("Привет",young),second.run_text_turn("Привет",older))
+    results = await asyncio.gather(first.run_text_turn("Что ты сейчас делаешь?",young),second.run_text_turn("Привет",older))
     assert all(result.chunks == ("Я слушаю тебя.",) for result in results)
     schemas = [request["format"] for request in requests]
     assert len(schemas) == 2
@@ -360,12 +360,13 @@ def test_older_sentence_grammar_preserves_normal_words_and_internal_punctuation(
         assert re.fullmatch(pattern,text) is None
 
 
-def test_young_sentence_pattern_is_byte_identical_and_still_single_sentence():
+def test_young_dialogue_allows_short_followup_but_keeps_single_sentence_for_support():
     pattern=DialogueResponseContract.from_context(context()).text_pattern
-    assert pattern==r"^[А-Яа-яЁё]+(?:-[А-Яа-яЁё]+)*(?:[,;:]? [А-Яа-яЁё]+(?:-[А-Яа-яЁё]+)*){0,7}[.!?]$"
+    assert DialogueResponseContract.from_context(context("support_intake")).text_pattern==r"^[А-Яа-яЁё]+(?:-[А-Яа-яЁё]+)*(?:[,;:]? [А-Яа-яЁё]+(?:-[А-Яа-яЁё]+)*){0,7}[.!?]$"
     assert re.fullmatch(pattern,"Я живу в добром лесу рядом с рекой.")
     assert re.fullmatch(pattern,"Я живу в добром волшебном лесу рядом с рекой.") is None
-    assert re.fullmatch(pattern,"Привет. Пока.") is None
+    assert re.fullmatch(pattern,"Я слушаю. Что случилось?")
+    assert re.fullmatch(pattern,"Привет. Пока. Ещё?") is None
 
 
 @pytest.mark.asyncio

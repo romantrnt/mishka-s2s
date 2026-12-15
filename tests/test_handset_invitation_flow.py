@@ -10,7 +10,7 @@ async def test_silent_root_and_story_selection_ring_then_play_exact_story(tmp_pa
  try:
   await h.control('start')
   assert h.stand.panel_snapshot()['session']['enabled_buttons']==list(range(1,8))
-  assert all(h.app.led.output.snapshot()[str(i)] for i in BUTTON_FILL_ELEMENTS.values())
+  assert {k for k,v in h.app.led.output.snapshot().items() if v} == {"1","14","16"}
   await h.key(2)
   assert h.state.mode=='fixed_story_menu'
   assert h.state.scene_menu_descriptor['buttons']==[1,2,3,4,5,7]
@@ -81,7 +81,7 @@ async def test_day_has_exact_three_stable_choices_and_rings_selected_date(tmp_pa
  finally:await h.close()
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('button, target', [(3,'personal_story_playing'), (6,'bear_dialogue'), (4,'support_intake')])
+@pytest.mark.parametrize('button, target', [(3,'personal_story_playing'), (6,'bear_dialogue'), (4,'support_menu')])
 async def test_selected_voice_activity_starts_once_after_lift(tmp_path, button, target):
  h=PanelStand(tmp_path)
  try:
@@ -90,8 +90,7 @@ async def test_selected_voice_activity_starts_once_after_lift(tmp_path, button, 
   await h.control('start');await h.key(button)
   if button==3:
    assert h.state.mode=='personal_story_theme'
-   await h.key(6)  # This no-provider fixture explicitly selects a ready authored story.
-   assert h.state.scene_menu_descriptor['page']==1
+   assert h.state.scene_menu_descriptor['items'][0]['slot']==1
    await h.key(1)
   assert h.state.mode=='awaiting_handset'
   ring=dict(h.app._active_audio['stand'])

@@ -94,11 +94,13 @@ def test_concern_is_nonterminal_local_support(mode):
     runtime = active_runtime()
     runtime.sessions["local-safety"].mode = mode
     result = send(runtime, "VoiceIntentReady", {"intent": "pain_or_discomfort", "safety_severity": "concern"})
-    assert result["state"]["mode"] == "support_intake"
-    assert result["state"]["safety_severity"] == "concern"
-    assert [effect["type"] for effect in result["effects"]] == ["audio_stop", "lighting_preset", "support_response"]
-    assert result["effects"][1]["preset"] == "CONCERN"
-    assert result["effects"][-1]["phrase_id"] == "PHRASE_071"
+    assert result["state"]["mode"] == "bear_dialogue"
+    assert result["state"]["safety_severity"] == "none"
+    assert result["state"]["non_critical_alert_kind"] == "child_complaint"
+    assert result["state"]["non_critical_alert_seq"] == 1
+    expected = [] if mode == "bear_dialogue" else ["audio_stop","capture_close"]
+    assert [e["type"] for e in result["effects"]] == [*expected, "lighting_preset"]
+    assert result["effects"][-1]["preset"] == "BEAR_DIALOGUE"
 
 
 @pytest.mark.parametrize("exhibition", [False, True])
@@ -119,7 +121,7 @@ def test_local_stop_lifecycle_finishes_without_adult_resolution(exhibition, kind
     assert finished["state"]["welcome_deadline_monotonic"] is None
     assert [effect["type"] for effect in finished["effects"]] == [
         "audio_stop", "capture_close", "welcome_timer_cancelled",
-        "exhibition_effects_cancelled", "identity_cleared", "lighting_dark",
+        "exhibition_effects_cancelled", "identity_cleared", "standby_started" if kind == "HandsetPlaced" else "lighting_dark",
     ]
     late = send(runtime, "AudioCompleted", {"response_id": "PHRASE_091", "playback_lease": guide_lease})
     assert not any(effect["type"] == "speak" for effect in late["effects"])
@@ -179,7 +181,7 @@ def test_removed_delivery_contract_is_not_an_ingress_or_graph_capability():
 @pytest.mark.asyncio
 async def test_concern_cancels_story_wave_before_support_recording():
     from app.foundation.api import build_application
-    from app.foundation.canonical_services import LED_PRESETS
+    from app.foundation.canonical_services import DIALOGUE_FILL_ELEMENTS
     from app.foundation.config import Settings
     from app.foundation.domain import Event
     from app.foundation.stand import UARTLEDController
@@ -203,26 +205,17 @@ async def test_concern_cancels_story_wave_before_support_recording():
     led.start_wave(now=0.0, loop=True)
     assert led.effect_snapshot()["active"]
     old_generation = led.effect_snapshot()["generation"]
-    at_support_play = []
-    original_play = app.audio.play_owned
-
-    def play(handle, asset, **kwargs):
-        if handle.response_id == "PHRASE_071":
-            at_support_play.append((led.effect_snapshot(), led.output.snapshot()))
-        return original_play(handle, asset, **kwargs)
-
-    app.audio.play_owned = play
     try:
         result = await app.receive_async(Event("SpeechReceived", sid, 1, 1.0, "test", {}, "concern"), "Мне страшно")
-        assert result["canonical_state"]["mode"] == "support_intake"
-        assert result["canonical_state"]["safety_severity"] == "concern"
-        assert not led.effect_snapshot()["active"], "old story loop must be cancelled"
-        assert led.effect_snapshot()["generation"] > old_generation
-        assert at_support_play, "the concern response remains available"
-        expected_frame = {str(element): 0 for element in range(18)}
-        expected_frame.update({str(element): value for element, value in LED_PRESETS["CONCERN"]})
-        assert at_support_play[0][0]["active"] is False
-        assert at_support_play[0][1] == expected_frame
+        assert result["canonical_state"]["mode"] == "bear_dialogue"
+        assert result["canonical_state"]["safety_severity"] == "none"
+        assert result["canonical_state"]["non_critical_alert_kind"] == "ambiguous_distress"
+        assert any(e.get("content_id") == "FEAR_CLARIFY" for e in result["outputs"])
+        assert led.effect_snapshot()["generation"] > old_generation, "old story loop must be cancelled"
+        assert led.effect_snapshot()["effect"] != "wave"
+        assert led.exhibition_effects.effect == "breathing"
+        assert led.exhibition_effects._breathing_elements == frozenset(DIALOGUE_FILL_ELEMENTS)
+        dialogue_generation = led.effect_snapshot()["generation"]
         current = app.canonical_runtime.sessions[sid]
         assert current.active_story_id is None
         assert current.active_game_id is None
@@ -232,7 +225,8 @@ async def test_concern_cancels_story_wave_before_support_recording():
         assert current.welcome_deadline_monotonic is None
         # The old story timer cannot re-arm its wave over local support.
         led.advance_effects(now=100.0, force=True)
-        assert led.output.snapshot() == expected_frame
+        assert led.effect_snapshot()["generation"] == dialogue_generation
+        assert led.exhibition_effects.effect == "breathing"
     finally:
         await app._cleanup_session_resources(sid)
         await app.shutdown_identity()

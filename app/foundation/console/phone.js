@@ -280,14 +280,9 @@ function mountPhone() {
     }
     list.replaceChildren(...chips.map(([text,tone])=>{const li=document.createElement('li');li.textContent=text;li.dataset.tone=tone;return li;}));
   }
-  function syncVenue(health) {
-    const sel=$('phone-venue-context');
-    if(sel&&document.activeElement!==sel&&health?.venue_context) sel.value=health.venue_context;
-  }
   function render() {
     if(document.body)document.body.dataset.panelMode=state&&!simulator?'observer':'simulator';
     const health=typeof bridge.health==='function'?bridge.health():null;
-    syncVenue(health);
     if(state&&!simulator){
       const live=connected(),physical=state.transport?.hardware?.acceptance==='physical',usbConnected=Boolean(health?.phone_connected);
       const handsetUp=Boolean(state.session?.handset_up);
@@ -487,20 +482,6 @@ function mountPhone() {
   window.mishkaPhoneError=showError;
   window.mishkaPhoneMedia=renderMedia;
   window.mishkaPhoneConnection=live=>{if(!live)cleanup({preserveReconnect:true});render();};
-  const venueSelect=$('phone-venue-context');
-  if(venueSelect&&typeof venueSelect.addEventListener==='function') {
-    venueSelect.addEventListener('change',async()=>{
-      const status=$('phone-venue-status');
-      if(status){status.textContent='Сохраняем…';status.dataset.state='draft';}
-      try {
-        const res=await fetch('/stand/operator/venue-context',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({venue_context:venueSelect.value})});
-        if(!res.ok) throw new Error('HTTP '+res.status);
-        if(status){status.textContent='Сохранено · со следующего ответа';status.dataset.state='applied';}
-      } catch(e) {
-        if(status){status.textContent='Не удалось сохранить';status.dataset.state='draft';}
-      }
-    });
-  }
   function tickMedia() {clearTimeout(mediaTimer);if(stopped||document.hidden)return;renderMedia();mediaTimer=setTimeout(tickMedia,350);}
   if(bridge.snapshot())update(bridge.snapshot());else render();
   tickMedia();threeView();

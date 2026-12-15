@@ -77,10 +77,16 @@ async def test_clinical_current_welcome_terminal_commits_usable_menu(entry, term
             assert any(effect.get('error_code') == 'synthetic_audio_failure' for effect in result['outputs']) is (terminal == 'AudioFailed')
             assert {f'button_{n}' for n in range(1,8)} <= set(h.state.expected_inputs)
             assert any(effect.get('preset') == 'ROOT_MENU' for effect in result['outputs'])
-            assert h.lighting.snapshot() == {str(n):dict(LED_PRESETS['ROOT_MENU']).get(n,0) for n in range(18)}
+            assert not any(h.lighting.snapshot().values())
             assert (await h.send(terminal, {**owner, 'response_id':owner['content_id']}))['reason'] == 'stale_audio_callback'
             assert h.app._active_audio[h.sid] == orientation
             await h.send('AudioCompleted', {**orientation, 'response_id':'SECTION_ROOT'})
+            listing = dict(h.app._active_audio[h.sid])
+            assert listing['content_id'] == 'PHRASE_008'
+            assert listing['playback_lease'] != orientation['playback_lease']
+            await h.send('AudioCompleted', {**listing, 'response_id':'PHRASE_008'})
+            assert h.state.root_menu_heard
+            assert h.lighting.snapshot() == {str(n):dict(LED_PRESETS['ROOT_MENU']).get(n,0) for n in range(18)}
             assert h.state.active_audio_id is None and h.sid not in h.app._active_audio
             previous_owner = owner
             # The resulting menu routes a real button; no manual state seeding.

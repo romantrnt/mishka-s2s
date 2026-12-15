@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
+from clinical_weather_fixtures import isolated_reserve
 
 from app.foundation.canonical_services import TypedInfoRenderer
 from app.foundation.schedule_weather import (
@@ -113,8 +114,9 @@ async def test_weather_outage_distinguishes_stale_current_from_forecast_and_midn
     clock[0] = datetime(2026, 12, 2, 0, 15, tzinfo=tz)
     date_res = await renderer.render("date")
     assert "второе декабря" in date_res["text"]
-    with pytest.raises(ScheduleWeatherProviderError, match="weather_cache_unavailable"):
-        await renderer.render("weather", weather_scope="configured_point")
+    stale = await renderer.render("weather", weather_scope="configured_point")
+    assert stale["text"].startswith("По сохранённым данным погоды")
+    assert "По прогнозу на сегодня" not in stale["text"] and "свежую погоду сейчас не обновить" in stale["text"]
 
     # Network returns: scheduled refresh restores fresh current observation!
     offline[0] = False

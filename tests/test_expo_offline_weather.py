@@ -131,6 +131,13 @@ def test_offline_weather_cache_fresh_forecast_stale_and_expired(tmp_path: Path, 
 
     monkeypatch.setattr(provider, "fetch_bundle", _fail_fetch)
     assert asyncio.run(store.refresh_if_due(provider, now_dt=now, force=True)) is False
+    # Use a synthetic reverse-geocoder cache, never the stand's runtime files.
+    import hashlib
+    endpoint = "https://nominatim.openstreetmap.org/reverse"
+    monkeypatch.setenv("MISHKA_WEATHER_GEOCODER_URL", endpoint)
+    key = hashlib.sha256(json.dumps((endpoint, provider.latitude, provider.longitude)).encode()).hexdigest()
+    provider._city_cache_path = tmp_path / "weather-city.json"
+    provider._city_cache_path.write_text(json.dumps({key: {"city": "Санкт-Петербург"}}))
     assert asyncio.run(provider.configured_city(allow_network=True)) == "Санкт-Петербург"
     provider._city_cache = {}
     provider._city_cache_path = tmp_path / "missing_city.json"
