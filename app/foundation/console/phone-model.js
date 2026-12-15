@@ -211,7 +211,8 @@ export function createPhoneModel(stage, handlers) {
         const lit=lights[fill]===1;
         const fillTargetColor=lit?key.color:'#8b8b8b';
         const fillTargetEmissive=lit?.32:0;
-        const transitionMs=Number(effect?.transition_ms)||0;
+        // The handset invitation fades only the indicated digits, never a previous fill.
+        const transitionMs=effect?.phase==='handset_required'?0:Number(effect?.transition_ms)||0;
         if(transitionMs>0&&!reduced.matches) {
           const fTarget=`${lit?1:0}:${effect?.generation||0}:${transitionMs}`;
           if(key.fillFade?.target!==fTarget) {

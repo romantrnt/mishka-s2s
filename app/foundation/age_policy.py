@@ -79,9 +79,12 @@ def trusted_canonical_age(state: Mapping[str, Any] | None) -> dict[str, Any] | N
                            value.get("age_band_source"))
     if source not in {"exhibition_button", "exhibition_voice"}:
         return None
-    if isinstance(years, bool) or not isinstance(years, int) or not 1 <= years <= 7:
+    if value.get("content_ceiling_only") is True and source == "exhibition_voice" and years is None:
+        expected_band = "6-7"
+    elif type(years) is int and 1 <= years <= 7:
+        expected_band = "1-3" if years <= 3 else "4-5" if years <= 5 else "6-7"
+    else:
         return None
-    expected_band = "1-3" if years <= 3 else "4-5" if years <= 5 else "6-7"
     if band != expected_band:
         return None
     policy = policy_for_band(expected_band, source=source).as_dict()

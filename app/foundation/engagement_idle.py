@@ -6,6 +6,7 @@ Provider/playback occupancy suspends waiting; completion is not user activity.
 import asyncio
 import uuid
 from .domain import Event
+from .age_policy import POLICIES
 
 class EngagementIdleMixin:
     def _init_engagement_idle(self):
@@ -90,6 +91,23 @@ class EngagementIdleMixin:
         if owner is not None:
             if (event.event_type=='GameTimer' or (event.event_type in {'SpeechReceived','VoiceIntentReady'} and not voice_activity)) and not owner['busy']:
                 owner['busy_resets_wait']=False
+            if event.source == 'dialogue_asr':
+                owner['busy_resets_wait'] = False
+            if (state.mode != 'bear_dialogue' or state.safety_severity != 'none'
+                    or not state.audio_open or reason in {'dialogue_recovery_prompt', 'input_safety_retry'}
+                    or (accepted and event.event_type in {'SpeechStarted', 'VoiceIntentReady', 'AudioFailed'})):
+                owner.pop('dialogue_hint', None)
+            elif reason in {'bear_dialogue_started', 'voice_open_pending_activity', 'panel_audio_pending_started'}:
+                owner['dialogue_hint'] = (0, None)
+            elif reason == 'dialogue_hint':
+                owner['busy_resets_wait'] = False
+            elif event.event_type == 'AudioCompleted' and 'dialogue_hint' in owner:
+                step, due = owner['dialogue_hint']
+                expected = 'DIALOGUE_INTRO' if step == 0 else 'DIALOGUE_RECOVERY'
+                if (due is None and event.payload.get('response_id') == expected
+                        and reason in {'dialogue_prompt_finished', 'dialogue_recovery_finished'}):
+                    delay = POLICIES.get(state.age_band, POLICIES['3-5']).first_hint_after_seconds
+                    owner['dialogue_hint'] = (step, now + delay * (step + 1))
             self._observe_engagement_busy(sid,owner,now)
             self._start_engagement_monitor()
 
@@ -133,6 +151,37 @@ class EngagementIdleMixin:
                 interaction_idle_authorized=True,_interaction_nonce=nonce))
         return results
 
+    async def flush_dialogue_hints(self):
+        # Only the monitor may speak. Ingress also polls expiry, before it admits
+        # a button or a PCM frame, and must never race that input with a hint.
+        for sid, owner in tuple(self._engagement_owners.items()):
+            step, due = owner.get('dialogue_hint', (0, None))
+            if due is None or self.monotonic_now() < due:
+                continue
+            state = self.canonical_runtime.sessions.get(sid)
+
+            def current():
+                return (self._engagement_owners.get(sid) is owner
+                    and self._engagement_scope(sid) == owner['scope']
+                    and self.canonical_runtime.sessions.get(sid) is state
+                    and state is not None and state.audio_open and state.mode == 'bear_dialogue'
+                    and state.safety_severity == 'none' and not state.active_audio_id
+                    and not state.pending_game_offer and not state.pending_initiative
+                    and not self._engagement_ingress.get((sid, owner['scope']))
+                    and not getattr(getattr(self.s2s_audio, 'ingress', {}).get(sid), '_dialogue_cut', False)
+                    and not self._engagement_busy(sid) and self.monotonic_now() < owner['deadline'])
+            if not current():
+                continue
+            if step == 0:
+                owner['dialogue_hint'] = (1, None)
+            else:
+                owner.pop('dialogue_hint')
+            await self._receive_canonical_event(Event('DialogueFallback', sid,
+                state.last_sequence_by_source.get('dialogue_wait', 0) + 1, self.now(),
+                'dialogue_wait', {'reason': 'dialogue_hint', 'step': step},
+                'dialogue-wait:' + uuid.uuid4().hex, self.monotonic_now()),
+                dialogue_fallback_authorized=True, _action_guard=current)
+
     def _start_engagement_monitor(self):
         if not self.background_scheduler or self._engagement_task is not None: return
         async def monitor():
@@ -140,6 +189,7 @@ class EngagementIdleMixin:
                 while self._engagement_owners:
                     await asyncio.sleep(.25)
                     await self.expire_engagement_sessions()
+                    await self.flush_dialogue_hints()
             except asyncio.CancelledError: pass
             finally:
                 if self._engagement_task is asyncio.current_task(): self._engagement_task=None

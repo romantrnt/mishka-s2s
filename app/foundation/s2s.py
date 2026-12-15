@@ -892,6 +892,7 @@ class AudioIngressPipeline:
         self._speech_confirmed = False
         # Monotonic so confirmation survives an utterance ending in the same feed.
         self.speech_confirmations = 0
+        self._dialogue_cut = False
         self._vad_capture_owner = object()
         self._capture_closed = False
         self._noise_rms_ema = 0.002
@@ -945,6 +946,10 @@ class AudioIngressPipeline:
             if playback_active and self._expo_barge_min_rms > 0.0:
                 gate_rms = max(gate_rms, self._expo_barge_min_rms)
             if probability < onset_threshold or (gate_rms > 0.0 and frame_rms < gate_rms):
+                if self._dialogue_cut:
+                    self.silence_ms += frame_ms
+                    if self.silence_ms >= self.config.vad_silence_ms:
+                        self._dialogue_cut = False
                 if self._pre_roll.maxlen:
                     self._pre_roll.extend(samples)
                 return "collecting", None
@@ -3565,7 +3570,8 @@ class AudioSynthesisQueue:
         # The currently playing chunk is the only additional PCM owner.
         slots = asyncio.Semaphore(2)
         cancelled = lambda: self.cancel.cancelled(session_id, token)
-        text = prepare_provider_tts_text(provider, text)
+        if not getattr(self.tts, "prepares_name_parts", False):
+            text = prepare_provider_tts_text(provider, text)
         iterator = stream_method(text, token, cancelled, first_chunk=(chunk_index == 0)).__aiter__()
         rate = None
         seconds = 0.0
@@ -4090,6 +4096,10 @@ class LocalS2SPipeline:
         from .stt_artifacts import is_subtitle_hallucination
         if is_subtitle_hallucination(result.text):
             result = STTResult("", 0.0, result.latency_ms, True, result.metadata)
+        if status == "dialogue_partial":
+            self.conversation.metrics.finish_voice_turn(session_id, "audio_too_long", generation_id=generation)
+            return AudioTurnResult("stt_unknown", stt=replace(result, unknown=True),
+                turn=TurnResult((), (), True, "audio_too_long"), barge_in=barge_in)
         if result.unknown or result.confidence < self.config.stt_confidence_threshold or not result.text.strip():
             self.conversation.metrics.finish_voice_turn(session_id, "stt_low_confidence", generation_id=generation)
             return AudioTurnResult("stt_unknown", stt=result, turn=TurnResult((), (), True, "stt_low_confidence"), barge_in=barge_in)
@@ -4116,6 +4126,7 @@ class LocalS2SPipeline:
         self.conversation.metrics.begin_voice_turn(session_id, generation_id=generation)
         self.conversation.metrics.mark_voice(session_id, "ingress", generation_id=generation)
         pipeline = self.ingress.setdefault(session_id, AudioIngressPipeline(self.vad, self.config))
+        cut_before = pipeline._dialogue_cut
         confirmations_before = pipeline.speech_confirmations
         vad_started = time.monotonic()
         try:
@@ -4147,7 +4158,20 @@ class LocalS2SPipeline:
             self.conversation.metrics.begin_voice_turn(session_id, generation_id=generation)
             self.conversation.metrics.mark_voice(session_id, "ingress", generation_id=generation)
         if status in {"collecting", "too_short"}:
+            if status == "too_short":
+                pipeline._dialogue_cut = False
+            if cut_before and not pipeline._dialogue_cut and not pipeline.active:
+                return AudioTurnResult("stt_unknown", turn=TurnResult((), (), True, "audio_too_long"))
             return AudioTurnResult(status,barge_in=barge_in)
+        # A duration cut is not a complete command. Keep the bounded audio for
+        # safety classification only, including a tail captured before the pause.
+        if (turn_handler is not None and context.scenario_id == "canonical_product"
+                and context.node_id == "bear_dialogue" and expo_voice_policy != "background"
+                and audio is not None):
+            continued = pipeline._dialogue_cut
+            pipeline._dialogue_cut = status == "max_duration"
+            if continued or pipeline._dialogue_cut:
+                status = "dialogue_partial"
         if status == "max_duration" or audio is None:
             self.conversation.metrics.mark_voice(session_id, "vad_decision", generation_id=generation)
             self.conversation.metrics.finish_voice_turn(session_id, "audio_too_long", generation_id=generation)
@@ -4606,7 +4630,7 @@ class BoundedConversationEngine:
         registry = getattr(self, "name_audio_registry", None)
         if registry is not None and context.profile.display_name:
             from .name_audio import VisitNameTTSProvider
-            turn_tts = VisitNameTTSProvider(turn_tts, context.profile.display_name, registry)
+            turn_tts = VisitNameTTSProvider(turn_tts, context.profile.display_name, registry, observe=self.metrics.event)
         queue=AudioSynthesisQueue(turn_tts,self.voice,self.playback,self.cancel,self.config,self.metrics,trace_generation_id=trace_generation_id,voice_mode=getattr(self.settings, "voice_conversion", "rvc_v2"), fallback_mode=getattr(self.settings, "rvc_fallback_mode", "passthrough"), lifecycle_hook=self.lifecycle_hook,retire_hook=self._retire_queue,output_observer=_output_observer)
         queue_started=time.perf_counter(); await queue.start(context.session_id,token)
         task = current
@@ -4718,11 +4742,12 @@ class BoundedConversationEngine:
             "A bare agreement without a current consumed proposal never authorizes executing an initiative. ")
         if attention_turn:
             output_format += ATTENTION_CONTINUATION
+        ceiling_only = context.profile.age_source == "exhibition_voice" and context.profile.age is None
         if initiative_semantics:
-            output_format += conversation_style(context.profile.age_band)
+            output_format += conversation_style(context.profile.age_band, ceiling_only=ceiling_only)
             if clarify_reference:
-                output_format += (" Нет понятного указания, о ком речь. Возможно, вопрос о нас с ребёнком. "
-                                  "Проверь это одним коротким вопросом, не утверждай догадку. Только речь. ")
+                output_format += (" Неясно, о ком речь. Задай один короткий вопрос без догадок, "
+                                  "например «Ты про нас с тобой?» Только речь. ")
         output_format += greeting_instruction
         native_streaming = _native_audio_stream_method(turn_tts) is not None
         profile_context=context.profile.prompt_fields()
@@ -4810,7 +4835,8 @@ class BoundedConversationEngine:
                 raw_tts = turn_tts
                 while isinstance(raw_tts, CachedTTSProvider):
                     raw_tts = raw_tts.delegate
-                first_text = prepare_provider_tts_text(getattr(raw_tts, "provider_name", None), first_text)
+                if not getattr(raw_tts, "prepares_name_parts", False):
+                    first_text = prepare_provider_tts_text(getattr(raw_tts, "provider_name", None), first_text)
                 cancelled_fn = lambda: self.cancel.cancelled(context.session_id, token)
                 try:
                     native_fn = _native_audio_stream_method(raw_tts)
@@ -5096,10 +5122,14 @@ class BoundedConversationEngine:
                         failure_task.cancel()
                         with contextlib.suppress(asyncio.CancelledError):
                             await failure_task
-            if initiative_semantics and raw_spoken and not actions and not initiative_output:
+            if (initiative_semantics and raw_spoken and not initiative_output
+                    and all(action.value == "led" for action in actions)):
                 if (empty_agreement(raw_spoken, context.profile.display_name)
-                        or (clarify_reference and (not raw_spoken.rstrip().endswith('?')
-                            or re.search(r'\b(?:о них|про них|об их)\b', raw_spoken, re.I)))):
+                        or (ceiling_only and re.search(
+                            r"\b(?:тебе (?:уже )?[а-яё -]{1,32} (?:год|года|лет)|(?:ты |^)(?:малыш(?:ка)?|дошкольни[кц]а?))\b",
+                            raw_spoken, re.I))
+                        or (clarify_reference and (not re.fullmatch(r'[^.!?]+\?', raw_spoken.strip())
+                            or re.search(r'\b(?:они|им|их|ними|них)\b', raw_spoken, re.I)))):
                     raise ResponseValidationError("dialogue_empty_or_unclear")
                 if response_contract.young and len(re.findall(r'[.!?]+', raw_spoken)) > 2:
                     raise ValueError("age_word_budget_exceeded")

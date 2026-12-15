@@ -349,21 +349,30 @@ async def synthesize_private_text(tts, text, token, cancelled, *, observe=None):
 
 class VisitNameTTSProvider:
     """A per-turn adapter: no mutable cross-visit name on the shared provider."""
-    def __init__(self, delegate, name, registry):
+    # Match on the original words, before provider stress marks or ё restoration.
+    prepares_name_parts = True
+
+    def __init__(self, delegate, name, registry, *, observe=None):
         from .s2s import CachedTTSProvider
         while isinstance(delegate, CachedTTSProvider):
             delegate = delegate.delegate
         self.delegate, self.name, self.registry = delegate, name, registry
+        self.observe = observe
         self.provider_name = getattr(delegate, 'provider_name', None)
         self.supports_native_stream = (callable(getattr(delegate, 'synthesize_audio_stream', None))
                                        and self.provider_name != 'qwen765')
         self._recorded = registry.resolve(name, case='nominative')
 
+    def _prepare(self, text):
+        from .s2s import prepare_provider_tts_text
+        return prepare_provider_tts_text(self.provider_name, text)
+
     def _template(self, text):
         import re
         if self._recorded is None or not valid_name(self.name):
             return None
-        matches = list(re.finditer(r"(?<![\w'’\-])" + re.escape(self.name) + r"(?![\w'’\-])", text, re.IGNORECASE))
+        boundary = r"[\w'’+\u0301‐‑-]"
+        matches = list(re.finditer(rf"(?<!{boundary}){re.escape(self.name)}(?!{boundary})", text, re.IGNORECASE))
         # Only one exact nominative occurrence is safe to splice. Declined or
         # repeated forms remain a whole phrase in the configured primary voice.
         if len(matches) != 1:
@@ -375,26 +384,29 @@ class VisitNameTTSProvider:
         from dataclasses import replace
         template = self._template(text)
         if template is None:
-            return await synthesize_private_text(self.delegate, text, token, cancelled)
-        audio, _ = await render_phrase_with_name(
+            return await synthesize_private_text(self.delegate, self._prepare(text), token, cancelled)
+        audio, realization = await render_phrase_with_name(
             template, self.name, registry=self.registry,
-            synthesize_fn=lambda part: synthesize_private_text(self.delegate, part, token, cancelled))
+            synthesize_fn=lambda part: synthesize_private_text(
+                self.delegate, self._prepare(part.lstrip(' ,:;')), token, cancelled))
         if cancelled() or not valid_pcm(audio):
             return None
+        if realization == "recorded_name_spliced" and self.observe:
+            self.observe(realization)
         return replace(audio, token=token)
 
     async def synthesize_stream_chunk(self, text, token, cancelled, *, first_chunk=True):
         if self._template(text) is None:
             method = getattr(self.delegate, 'synthesize_stream_chunk', None)
             if callable(method):
-                return await method(text, token, cancelled, first_chunk=first_chunk)
+                return await method(self._prepare(text), token, cancelled, first_chunk=first_chunk)
         return await self.synthesize(text, token, cancelled)
 
     async def synthesize_audio_stream(self, text, token, cancelled, *, first_chunk=True):
         if self._template(text) is None:
             native = getattr(self.delegate, 'synthesize_audio_stream', None)
             if callable(native):
-                async for chunk in native(text, token, cancelled, first_chunk=first_chunk):
+                async for chunk in native(self._prepare(text), token, cancelled, first_chunk=first_chunk):
                     if cancelled():
                         return
                     yield chunk

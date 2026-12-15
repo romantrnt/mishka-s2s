@@ -481,7 +481,7 @@ def timer_step(state: GameState, now: float) -> GameTransition:
         timer_generation=state.timer_generation + 1)
     if hint and state.game_id == 'word_game':
         state = replace(state, phase='awaiting_prompt', response_deadline=None, hint_deadline=None)
-        return GameTransition(state, (), 'wait_hint', speech_text='Я рядом. Можно назвать слово или нажать семь, чтобы закончить.')
+        return GameTransition(state, (), 'wait_hint', speech_text='Я рядом. Можно назвать слово. Чтобы закончить, удерживай стрелочку.')
     if hint and state.game_id in {'quiz', 'odd_one_out'}:
         challenge = current_challenge(state)
         hints = challenge.hints or ('Попробуем ещё раз. ' + challenge.prompt,)

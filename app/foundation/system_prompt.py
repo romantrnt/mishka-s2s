@@ -10,9 +10,12 @@ from .game_engine import AVAILABLE_GAME_SPECS, IMMERSIVE_GAME_SPECS
 
 MISHKA_SYSTEM_PROMPT_VERSION = "avatar-v4-forest-guide"
 
-def conversation_style(band):
+def conversation_style(band, *, ceiling_only=False):
     """Only dialogue uses these age-specific instructions, never fixed scenarios."""
-    if band == '1-3':
+    if ceiling_only:
+        level = ("Группа задаёт только сложность ответа. Объясняй ясно и уважительно. "
+                 "Не называй возраст, не обращайся как к малышу или дошкольнику.")
+    elif band == '1-3':
         level = ("Малыш. Одна простая законченная мысль о знакомом действии или предмете. "
                  "Обычно одна фраза. Вторая только для уточнения или одного понятного следующего шага.")
     elif band in {'3-5', '4-5'}:
@@ -23,7 +26,7 @@ def conversation_style(band):
                  "можешь сравнить два случая или вместе проверить догадку. Объясняй новые слова.")
     return (" " + level + " Отвечай тепло и конкретно на сказанное. Имя, похвала или согласие "
             "сами по себе не ответ. На короткое «почему» продолжи предыдущую мысль. "
-            "Заметь, чему ребёнок радуется или из-за чего огорчён. При знакомстве откликнись на представление. "
+            "Заметь радость или огорчение собеседника. При знакомстве откликнись на представление. "
             "Если разговор продолжается, оставь один естественный ход по теме, без обязательного вопроса. "
             "При прощании не удерживай. Не подменяй ответ приглашением играть. "
             "Распознавание может исказить местоимение или потерять вопросительную интонацию. "
@@ -36,10 +39,14 @@ def unclear_reference(text, history):
     words = re.findall(r"[а-яё]+", text.lower())
     if words[:1] in (['мишка'], ['здоровяк']):
         words = words[1:]
+    def social_turn(question):
+        value = " ".join(re.findall(r"\w+", question.casefold()))
+        value = re.sub(r"^(?:мишка|здоровяк) ", "", value)
+        return value in {"", "привет", "здравствуй", "мишка", "да", "нет", "ты меня слышишь",
+                         "как меня зовут", "как тебя зовут"}
+
     return (1 <= len(words) <= 3 and words[0] in {'они', 'он', 'она', 'им', 'их'}
-            and not any(re.sub(r"[^а-яё ]", "", question.casefold()).strip()
-                        not in {"", "привет", "здравствуй", "мишка", "да", "нет", "ты меня слышишь"}
-                        for question, _ in history[-2:]))
+            and all(social_turn(question) for question, _ in history[-2:]))
 
 
 def empty_agreement(text, name):

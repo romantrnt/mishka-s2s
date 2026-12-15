@@ -247,9 +247,9 @@ function mountPhone() {
     $('phone-sound').setAttribute('aria-pressed',String(media.audioReady&&!quiet));
     if(quiet)$('phone-media-status').textContent=state?.canonical_state?.handset==='down'
       ? state.canonical_state.mode==='awaiting_handset'
-        ? 'Подними трубку — начнётся выбранное занятие. Семь — отмена.'
+        ? 'Подними трубку — начнётся выбранное занятие. Чтобы отменить, нажми стрелочку.'
         : ['fixed_story_menu','personal_story_theme','schedule_weather'].includes(state.canonical_state.mode)
-          ? 'Выбери занятие кнопкой. Трубка позвонит; подними её, чтобы начать. Семь — назад.'
+          ? 'Выбери занятие кнопкой. Трубка позвонит; подними её, чтобы начать. Чтобы вернуться, нажми стрелочку.'
           : 'Тихий режим. Можно пользоваться кнопками. Для звука подними трубку.'
       : 'Тихий режим. Можно пользоваться кнопками. Для озвучивания нажми «Включить звук сеанса»; микрофон не нужен.';
     renderInstruction(media);

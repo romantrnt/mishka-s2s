@@ -75,8 +75,7 @@ _HOMOGRAPH_WORDS = frozenset({
     "стрелки", "стрелок",
     "хлопок", "хлопка",
     "стоит", "стоят",
-    "плачу",
-    "мою",
+    "плачу", "мою", "дома", "моем", "берет",
     "духи", "духов",
     "атлас", "атласа",
     "дорога", "дорогой",
@@ -159,11 +158,6 @@ _HOMOGRAPH_RULES: tuple[tuple[dict[str, tuple[str, str]], tuple[str, ...], tuple
         {"плачу": ("пл+ачу", "плач+у")},
         ("слез", "слёз", "грустн", "обид", "больно", "громк", "горьк"),
         ("касс", "билет", "денег", "рубл", "покупк", "карточк", "магазин", "счет", "счёт"),
-    ),
-    (
-        {"мою": ("м+ою", "мо+ю")},
-        ("рук", "лиц", "посуд", "голову", "волос", "овощ", "фрукт", "яблок", "мылом", "водой", "кран"),
-        ("игрушк", "книг", "сказк", "комнат", "машин", "кошк", "собак", "кроват", "шапк", "куртк", "любим"),
     ),
     (
         {"духи": ("д+ухи", "дух+и")},
@@ -550,7 +544,7 @@ def _disambiguate_homograph(
                     # Protein in/from a food source; bare nuts can instead be an animal's food.
                     best += weight * 2
                     continue
-                if any(low.startswith(cue) for cue in cues):
+                if any(low == cue if cue in {"у", "на", "в"} else low.startswith(cue) for cue in cues):
                     best += weight
             return best
 
@@ -568,6 +562,63 @@ def _disambiguate_homograph(
         return None
     chosen = stressed_a if sa > sb else stressed_b
     return _match_case(token, chosen)
+
+
+# A bare word or a cut chunk is not enough to choose a reading. Retain the
+# original spelling in that case, even if the dictionary has a punctuated alias.
+_LOCAL_READINGS = {"дома", "плачу", "мою", "моем", "берет", "стоит"}
+_ROOM_PAIRS = {
+    "сенсорная": {"комната"}, "сенсорную": {"комнату"},
+    "сенсорной": {"комнаты", "комнате", "комнатой", "комнатою"},
+    "сенсорною": {"комнатой", "комнатою"}, "сенсорные": {"комнаты"},
+    "сенсорных": {"комнат", "комнатах"}, "сенсорным": {"комнатам"},
+    "сенсорными": {"комнатами"},
+}
+
+
+def _local_reading(key, words, i, bounds, after):
+    start, end = bounds
+    prev = words[i - 1] if i > start else ""
+    nxt = words[i + 1] if i + 1 < end else ""
+    if key == "дома":
+        if prev in {"ты", "мы", "я", "уже", "быть", "остаться", "сидим", "у", "из", "около", "крыша"}:
+            return "д+ома"
+        if prev in {"эти", "новые", "высокие", "красивые", "строят", "стоят", "наши"}:
+            return "дом+а"
+    if key == "стоит":
+        tail = words[i + 1:min(end, i + 4)]
+        if tail and tail[0] == "ли":
+            tail = tail[1:]
+        if tail and tail[0] in {"мне", "нам", "тебе", "вам", "ему", "ей", "им"}:
+            tail = tail[1:]
+        if tail and (tail[0].endswith(("ать", "ять", "ить", "еть", "уть", "ыть", "ться", "тись", "чь"))
+                     or tail[0] in {"пойти", "идти", "уйти", "выйти", "прийти"}):
+            return "ст+оит"
+    if key == "мою":
+        if prev == "я" and nxt in {"игрушку", "машинку", "куклу", "посуду", "чашку", "голову", "пол"}:
+            return "м+ою"
+        if prev in {"дай", "верни", "возьми", "покажи", "про", "на", "в", "за"}:
+            return "мо+ю"
+        if nxt in {"руки", "лицо", "овощи", "волосы", "яблоко"}:
+            return "м+ою"
+    if key == "моем":
+        if prev == "мы" or nxt in {"руки", "посуду", "окна", "полы", "яблоки"}:
+            return "м+оем"
+        if prev in {"в", "во", "на", "о", "об", "при"}:
+            return "моём"
+    if key == "берет":
+        if prev in {"красный", "синий", "белый", "мой", "этот", "надел", "надень", "шерстяной"}:
+            return "бер+ет"
+        if prev in {"он", "она", "мишка", "миша"} or nxt in {"книгу", "мяч", "игрушку", "за", "меня", "руку"}:
+            return "берёт"
+    if key == "плачу":
+        if re.match(r",\s*а потом (?:буду улыбаться|улыбнусь|засмеюсь)\b", after, re.I):
+            return "пл+ачу"
+        if re.match(r",\s*потому что мне (?:грустно|больно|обидно)\b", after, re.I):
+            return "пл+ачу"
+        if nxt in {"картой", "наличными", "деньги"}:
+            return "плач+у"
+    return None
 
 
 def apply_stress(
@@ -608,6 +659,7 @@ def apply_stress(
         return silero_plus_to_acute(clean) if style == "acute" else clean
 
     raw_tokens = [m.group(0) for m in matches]
+    words = [_strip_stress_marks(word).lower() for word in raw_tokens]
     sent_bounds = _sentence_token_bounds(text, matches)
     clause_bounds = _sentence_token_bounds(text, matches, split_clauses=True)
     resolved: dict[int, str] = {}
@@ -615,6 +667,19 @@ def apply_stress(
     # 1. Contextual homograph pass scoped within clause boundaries (falling back to sentence).
     for idx, tok in enumerate(raw_tokens):
         if "+" in tok or _ACUTE in tok:
+            continue
+        key = words[idx]
+        if key in _LOCAL_READINGS:
+            end = matches[idx].end()
+            reading = _local_reading(key, words, idx, clause_bounds[idx], text[end:end + 64])
+            if not reading and key in {"плачу", "стоит"}:
+                reading = _disambiguate_homograph(tok, raw_tokens, idx, clause_bounds[idx])
+            resolved[idx] = fmt(_match_case(tok, reading)) if reading else tok
+            continue
+        # Clinic-specific preference, only for the full room name.
+        if (key in _ROOM_PAIRS and idx + 1 < len(words) and words[idx + 1] in _ROOM_PAIRS[key]
+                and text[matches[idx].end():matches[idx + 1].start()].isspace()):
+            resolved[idx] = fmt(tok[:1] + "+" + tok[1:])
             continue
         stress_word = _disambiguate_homograph(tok, raw_tokens, idx, clause_bounds[idx], sent_bounds[idx])
         if stress_word is not None:

@@ -111,7 +111,19 @@ def _noun(raw: str, unit: str, case: str) -> str:
     return forms[0 if ending%10==1 and ending!=11 else 1 if ending%10 in (2,3,4) and ending not in (12,13,14) else 2]
 
 
-def _quantity(raw: str, case: str) -> str:
+# For these inanimate feminine nouns only a count ending in «одна» changes
+# in the accusative. num2words('ru') would otherwise give animate «двух».
+def _one(raw: str) -> bool:
+    return raw.isdecimal() and raw.endswith('1') and not raw.endswith('11')
+
+
+_WAIT = re.compile(
+    r'\b(?:через|подожди(?:те)?)\s+(?:\d+\s*(?:ч|час(?:а|ов)?|мин|минут[уы]?)\s+(?:и\s+)?)?$',
+    re.I,
+)
+
+
+def _quantity(raw: str, case: str, prefix: str = '') -> str:
     match = _QUANTITY.fullmatch(raw)
     number,unit = match['number'],match['unit'].lower()
     celsius = bool(re.fullmatch(r'°\s*[cс]|℃',unit))
@@ -122,6 +134,10 @@ def _quantity(raw: str, case: str) -> str:
         key = 'meter' if rate[1]=='м' else 'kilometer'
         suffix = ' в секунду' if rate[2]=='с' else ' в час'
     else: key=_ALIASES[unit]
+    if (key in {'minute', 'second'} and case == 'nominative'
+            and _one(number) and _WAIT.search(prefix)):
+        noun = 'минуту' if key == 'minute' else 'секунду'
+        return f'{_words(number, "accusative", "feminine")} {noun}'
     pair = _RANGE_PARTS.fullmatch(number)
     if pair:
         return f'от {_words(pair["a"], "genitive", _UNITS[key][1])} до {_words(pair["b"], "genitive", _UNITS[key][1])} {_noun(pair["b"],key,"genitive")}{suffix}'
@@ -153,9 +169,29 @@ def _equations(text: str) -> str:
     return _ARITHMETIC.sub(replace,text)
 
 
+# Before unit matching: «12Г» and «12С» could otherwise become grams or seconds.
+# Require both the room label and the number marker (already expanded by TTS).
+_ROOM_LETTERS = {
+    'А': 'а', 'Б': 'бэ', 'В': 'вэ', 'Г': 'гэ', 'Д': 'дэ', 'Е': 'е', 'Ё': 'ё',
+    'Ж': 'жэ', 'З': 'зэ', 'И': 'и', 'Й': 'и краткое', 'К': 'ка', 'Л': 'эль',
+    'М': 'эм', 'Н': 'эн', 'О': 'о', 'П': 'пэ', 'Р': 'эр', 'С': 'эс', 'Т': 'тэ',
+    'У': 'у', 'Ф': 'эф', 'Х': 'ха', 'Ц': 'цэ', 'Ч': 'че', 'Ш': 'ша', 'Щ': 'ща',
+    'Ъ': 'твёрдый знак', 'Ы': 'ы', 'Ь': 'мягкий знак', 'Э': 'э', 'Ю': 'ю', 'Я': 'я',
+}
+_ROOM_ID = re.compile(
+    r'\b(?P<label>(?i:кабинет(?:е)?\s+(?:№\s*|номер\s+)))'
+    rf'(?P<num>[0-9]{{1,4}})(?P<letter>[{"".join(_ROOM_LETTERS)}])(?=$|\s|[.,!?…;:»)])'
+)
+
+
 def normalize_spoken_numbers(text: str) -> str:
     """Return a speakable copy, retaining punctuation and nonnumeric words."""
-    text=_equations(text)
+    def room(match):
+        label = re.sub(r'№\s*', 'номер ', match['label'])
+        return f'{label}{_words(match["num"])} {_ROOM_LETTERS[match["letter"]]}'
+
+    text = _equations(_ROOM_ID.sub(room, text))
+
     def replace(match):
         raw=match[0]; prefix=text[max(0,match.start()-40):match.start()]; case=_case(prefix)
         if re.search(r'\bс(?:о)?\s*$',prefix,re.I) and re.match(r'\s+до\b',text[match.end():],re.I): case='genitive'
@@ -179,18 +215,27 @@ def normalize_spoken_numbers(text: str) -> str:
         if match['clock']:
             parts=raw.split(':')
             return ' '.join(_words(part,case) if int(part)>=10 else ('ноль ноль' if int(part)==0 else 'ноль '+_words(str(int(part)),case)) if i else _words(str(int(part)),case) for i,part in enumerate(parts))
-        if match['quantity']: return _quantity(raw,case)
+        if match['quantity']: return _quantity(raw, case, prefix)
         if match['range']:
             pair=_RANGE_PARTS.fullmatch(raw)
             return f'от {_words(pair["a"],"genitive")} до {_words(pair["b"],"genitive")}'
         if match['ordinal']:
             number,suffix=raw.split('-')
             gender='feminine' if suffix in {'я','ая','ую','ю'} else 'neuter' if suffix in {'е','ое'} else 'masculine'
+            if (suffix == 'й' and re.search(r'\bв\s+$', prefix, re.I)
+                    and re.match(r'\s+комнате\b', text[match.end():], re.I)):
+                gender, case = 'feminine', 'prepositional'
             if suffix=='м':
                 if re.search(r'\b(?:в|на|о|об|при)\s*$',prefix,re.I): case='prepositional'
                 elif case!='instrumental': return _words(number)+' эм'
             case={'ю':'accusative','ую':'accusative','го':'genitive','му':'dative','ым':'instrumental','ом':'prepositional','ых':'genitive'}.get(suffix,case)
             return num2words(int(number),lang='ru',to='ordinal',gender=gender,case=case)
+        if raw.isdecimal() and case == 'nominative':
+            noun = re.match(r'\s+(минуту|секунду|игрушк[ауи])\b', text[match.end():], re.I)
+            if noun:
+                if noun[1].lower().endswith('у') and _one(raw):
+                    return _words(raw, 'accusative', 'feminine')
+                return _words(raw, case, 'feminine')
         return _words(raw,case)
     return _TOKEN.sub(replace,text)
 

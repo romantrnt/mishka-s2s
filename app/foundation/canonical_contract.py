@@ -1101,7 +1101,7 @@ def normalize_exhibition_name(value: str) -> str | None:
     }
     if not cue and text.strip(" .!?…").casefold() not in _NAME_ADDRESSES:
         stopwords |= _NAME_ADDRESSES
-    parts = re.findall(r"[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё-]*", candidate)
+    parts = re.findall(r"[A-Za-zА-Яа-яЁёӀӏ][A-Za-zА-Яа-яЁёӀӏ‐‑-]*", candidate)
     if not parts:
         return None
     first = parts[0].casefold()
@@ -1120,7 +1120,7 @@ def normalize_exhibition_name(value: str) -> str | None:
     if not selected:
         return None
     name = selected[0]  # Onboarding needs a first name, never surname/extra tokens.
-    if not re.fullmatch(r"[^\W\d_]+(?:[ '-][^\W\d_]+){0,2}", name, flags=re.UNICODE):
+    if not re.fullmatch(r"[^\W\d_]+(?:[‐‑-][^\W\d_]+){0,2}", name, flags=re.UNICODE):
         return None
     return name[:1].upper() + name[1:]
 
@@ -1429,7 +1429,7 @@ class CanonicalRuntime(SceneMenuMixin):
         policy = policy_for_band(band, source=source)
         if not (state.profile_status == "identified" and state.age_band_source in {"profile_dob", "data14_age_years", "expo_phone_age_years"}):
             state.age_band, state.age_band_source = band, source
-            state.age_policy, state.age_years = policy.as_dict(), policy_years
+            state.age_policy, state.age_years = policy.as_dict(), None if extended else policy_years
         if not extended:
             state.dialogue_memory.bounded_turns.append({"kind": "age_selection", "age": reported_age, "age_band": band, "source": source})
         state.dialogue_memory.touch(now)
@@ -1473,7 +1473,7 @@ class CanonicalRuntime(SceneMenuMixin):
         state.voice_retry_count = 0
         if state.profile_status != "identified":
             state.display_name = name
-            state.grammatical_gender = infer_grammatical_gender(name, name_confident=True)
+            state.grammatical_gender = "neutral"
         state.onboarding_name_collected = True
         state.dialogue_memory.bounded_turns.append({"kind": "name", "value": name})
         state.dialogue_memory.touch(now)
@@ -1911,12 +1911,19 @@ class CanonicalRuntime(SceneMenuMixin):
     def _dialogue_recovery(self, state, reason, *, unclear_input=False):
         if state.active_audio_id in {'PHRASE_104', 'PHRASE_074', 'DIALOGUE_RECOVERY'} and state.playback_lease:
             return self._session_action_noop(state, 'dialogue_recovery_waiting')
+        can_return = 'button_7' in state.expected_inputs and state.activity_return_mode != 'bear_dialogue'
         state.dialogue_recovery_count = min(3, state.dialogue_recovery_count + 1)
         state.expected_inputs = ['speech', 'button_5', 'button_7', 'handset_down']
         state.state_version += 1
         effects = [{'type': 'audio_stop'}, {'type': 'capture_open'},
                    {'type': 'lighting_preset', 'preset': 'BEAR_DIALOGUE' if state.mode == 'bear_dialogue' else 'SUPPORT'}]
-        if state.dialogue_recovery_count == 1:
+        if reason in {'asr_retry', 'oversized_input'} and state.dialogue_recovery_count <= 2:
+            text = 'Я не расслышал.' if reason == 'asr_retry' else 'Попробуем по частям.'
+            if state.dialogue_recovery_count == 2:
+                text = 'Можно повторить.' + (' Стрелочка вернёт в меню.' if can_return else '')
+            effects.append(self._dialogue_prompt('DIALOGUE_RECOVERY', text))
+            result = 'dialogue_recovery_prompt'
+        elif state.dialogue_recovery_count == 1:
             effects.append({'type': 'speak', 'phrase_id': 'PHRASE_074' if unclear_input else 'PHRASE_104'})
             result = 'input_safety_retry' if unclear_input else 'dialogue_fallback'
         elif state.dialogue_recovery_count == 2:
@@ -2277,8 +2284,6 @@ class CanonicalRuntime(SceneMenuMixin):
     def _game_prompt(self, state: CanonicalState, text: str | None = None, feedback_id: str | None = None) -> dict[str, Any]:
         engine = state.game_engine_state
         state._game_prompt_completed = None
-        if text == 'Я рядом. Можно назвать слово или нажать семь, чтобы закончить.':
-            text = 'Я рядом. Можно назвать слово. Чтобы закончить, удерживай стрелочку.'
         challenge = current_challenge(engine)
         spec = next(item for item in ALL_GAME_SPECS if item.game_id == engine.game_id)
         from .word_game import introduction
@@ -3711,6 +3716,14 @@ class CanonicalRuntime(SceneMenuMixin):
             return self._decision(state, [{'type':'audio_stop'}, story_wave,
                 {"type":"play_personal_story", "content_id":"PERSONAL_STORY"}], "personal_story_ready")
         if event.event_type == "DialogueFallback":
+            if event.payload.get("reason") == "dialogue_hint":
+                if (state.mode != "bear_dialogue" or not state.audio_open or state.active_audio_id
+                        or state.safety_severity != "none" or state.pending_initiative or state.pending_game_offer):
+                    return self._session_action_noop(state, "dialogue_hint_stale")
+                text = ("Можно начать с одного слова." if event.payload.get("step") == 0
+                        else "Можно просто помолчать. Я подожду.")
+                state.state_version += 1
+                return self._decision(state, [self._dialogue_prompt("DIALOGUE_RECOVERY", text)], "dialogue_hint")
             if event.payload.get("reason") == "initiative_offer":
                 if (initiative_offer is None or state.mode != "bear_dialogue"
                         or not state.interaction_open or state.safety_severity != "none"):

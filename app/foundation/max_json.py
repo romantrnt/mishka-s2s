@@ -181,7 +181,6 @@ class MaxJsonBoundary:
         self.facts = None
         self._deferred_event = None
         self._last_accepted_fingerprint = None
-        self._last_accepted_at = 0.0
         application._max_client_boundary = self
 
     def clear_client(self):
@@ -189,7 +188,6 @@ class MaxJsonBoundary:
         self.facts = None
         self._deferred_event = None
         self._last_accepted_fingerprint = None
-        self._last_accepted_at = 0.0
         self.client.clear()
 
     def _observe_metadata(self, event):
@@ -370,31 +368,19 @@ class MaxJsonBoundary:
             self._reader_ready = True
             prior = self.app.canonical_runtime.sessions.get(self.session_id)
             prior_request = prior.identity_request_id if prior is not None else None
-            # A bounded source queue may drop scan_started before ready. Each
-            # ready still denotes a new local context, never a patient identity.
-            self.generation += 1
-            self.facts = None
+            # Poll installs the card. Validate it before deciding whether this
+            # event can reuse the still-live, unclaimed Expo indication.
             generation = self.generation
             card = self.client.patient()
             fingerprint = None
-            if isinstance(card, dict):
-                import hashlib as _hl
-                ep = card.get("patient_profile") if isinstance(card.get("patient_profile"), dict) else {}
-                fp_src = json.dumps({
-                    "c": card.get("contract_version"),
-                    "n": ep.get("name"),
-                    "ag": ep.get("age_years"),
-                    "sx": ep.get("sex"),
-                    "fn": (card.get("identity") or {}).get("first_name") if isinstance(card.get("identity"), dict) else None,
-                    "b": (card.get("identity") or {}).get("birth_date") if isinstance(card.get("identity"), dict) else None,
-                    "a": (card.get("identity") or {}).get("age_years") if isinstance(card.get("identity"), dict) else None,
-                    "v": (card.get("visit") or {}).get("date") if isinstance(card.get("visit"), dict) else None,
-                }, sort_keys=True, ensure_ascii=False)
-                fingerprint = _hl.sha256(fp_src.encode("utf-8")).hexdigest()
             try:
                 profile, expiry, facts = _map_card(card,
-                    f"max-context:{self._context_namespace}:{generation}",
+                    f"max-context:{self._context_namespace}:{generation + 1}",
                     self.now(), self.app.monotonic_now())
+                if card.get("contract_version") == "expo.phone.v1":
+                    import hashlib
+                    encoded = json.dumps(card["patient_profile"], sort_keys=True, ensure_ascii=False)
+                    fingerprint = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
             except (KeyError, TypeError, ValueError, OverflowError):
                 self._healthy = False
                 self._last_accepted_fingerprint = None
@@ -408,12 +394,22 @@ class MaxJsonBoundary:
                 return {"reason": "invalid_client_profile"}
             finally:
                 card = None
+            # A DATA14 ready is a new grant even when scan_started fell out
+            # of the queue. Never infer a visitor identity from personal fields.
             if (fingerprint is not None and fingerprint == self._last_accepted_fingerprint
-                    and prior is not None and prior.profile_ref is not None
-                    and (prior.mode == "profile_ready" or prior.interaction_open)
+                    and self.facts is not None and prior is not None and prior.profile_ref
+                    and prior.mode == "profile_ready" and prior.handset == "down"
+                    and not prior.interaction_open and prior.identity_ready_deadline is not None
                     and prior.identity_expires_monotonic is not None
-                    and self.app.monotonic_now() < prior.identity_expires_monotonic):
-                return {"reason": "duplicate_rfid_suppressed", "auth_status": "duplicate_suppressed"}
+                    and expiry >= prior.identity_expires_monotonic):
+                if self.app._identity_scope_live(self.session_id, "personalize"):
+                    return {"reason": "duplicate_rfid_suppressed", "auth_status": "duplicate_suppressed"}
+                # The live check can drain a newer ready/clear into _deferred_event.
+                if generation != self.generation:
+                    return {"reason": "stale_profile_context"}
+            self.generation += 1
+            generation = self.generation
+            self.facts = None
             payload = {"request_id": uuid.uuid4().hex,
                        "client_generation": generation,
                        "expires_monotonic": expiry,
@@ -435,7 +431,6 @@ class MaxJsonBoundary:
                     self._healthy = True
                     self.facts = facts
                     self._last_accepted_fingerprint = fingerprint
-                    self._last_accepted_at = self.app.monotonic_now()
                 elif (current is None or not current.profile_ref or request_matches
                       or current.identity_request_id == prior_request):
                     # Retire prior app authority on a rejected ready; Max

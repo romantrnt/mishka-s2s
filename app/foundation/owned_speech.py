@@ -179,7 +179,10 @@ class OwnedSpeechMixin:
                     or state.mode != MENU_PCM_MODES.get(handle.response_id)):
                 return
             allowed = state.scene_menu_descriptor['buttons']
-            lit = {element for button in buttons if button in allowed for element in BUTTON_ELEMENTS[button]}
+            # Only verified submenu narration reaches this callback. The back
+            # phrase has its own timing mark but the physical arrow is printed.
+            lit = {element for button in buttons if button in allowed and button != 7
+                   for element in BUTTON_ELEMENTS[button]}
             cancel = getattr(self.led, 'cancel_effects', None)
             if callable(cancel):
                 cancel(clear=False)
