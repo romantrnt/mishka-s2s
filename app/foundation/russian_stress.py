@@ -682,6 +682,12 @@ def apply_stress(
         if "+" in tok or _ACUTE in tok:
             continue
         key = words[idx]
+        # The dictionary's «Здорово как!» would swallow the greeting's comma.
+        if (key == "здорово" and idx == sent_bounds[idx][0]
+                and re.match(r",\s*как\s+(?:у\s+(?:тебя|вас)\s+)?дела(?:\s+у\s+(?:тебя|вас))?\s*\?",
+                             text[matches[idx].end():], re.I)):
+            resolved[idx] = fmt(tok[:4] + "+" + tok[4:])
+            continue
         # Keep the speaker's comma in «Все, что ...».
         if key == "все" and re.match(r",\s*что\b", text[matches[idx].end():], re.I):
             particle = re.match(r",\s*что\s+ли\b", text[matches[idx].end():], re.I)
