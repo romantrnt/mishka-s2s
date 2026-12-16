@@ -372,7 +372,14 @@ def _name_plea_context(value: str) -> bool:
             named = True
         elif re.fullmatch(r"меня зовут как (?:маму|папу|бабушку|дедушку|брата|сестру)", part):
             own = True
-        elif re.fullmatch(r"у меня есть (?:брат|сестра)", part):
+        elif re.fullmatch(r"я (?:сейчас )?в (?:клинике|поликлинике|больнице|кабинете|школе|садике)", part):
+            own = True
+        elif re.fullmatch(
+                r"у меня (?:есть )?(?:"
+                r"(?:один |одна |1 )?(?:брат|сестра|кот|кошка|щенок|собака)|"
+                r"(?:два|две|три|четыре|[2-4]) (?:брата|сестры|кота|кошки|щенка|собаки)|"
+                r"(?:пять|шесть|семь|восемь|девять|десять|[5-9]|10) (?:братьев|сестер|котов|кошек|щенков|собак)"
+                r")", part):
             own = True
         elif re.fullmatch(rf"(?:брата|сестру) зовут {_SELF_INTRO_NAME}", part):
             relative = True
@@ -402,6 +409,14 @@ def classify_intent(text: str, *, mode=None, descriptor=None) -> str:
     if mode in {"root_menu", "menu_ready"} and _HOME_HELP_PAIR.fullmatch(command or ""):
         return "help_request"
     from .help_commands import help_intent
+    if mode in {"exhibition_age_prompt", "exhibition_age_selection"} and command:
+        # Answering "how old are you?" does not cancel a separate request
+        # for help. Require the whole remainder to be a personal age or a
+        # cardinal with a year unit. Do not turn a bare digit into a plea.
+        if (pair := _BOUNDED_NAME_PLEA.fullmatch(command)):
+            detail = pair["before"] or pair["after"]
+            if _first_person_age_companion(detail) or _spoken_years_detail(detail):
+                return "help_request"
     if mode in _NAME_SLOT_MODES and command:
         if _REPEATED_NAME_PLEA.fullmatch(command):
             return "help_request"

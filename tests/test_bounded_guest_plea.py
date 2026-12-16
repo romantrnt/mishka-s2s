@@ -104,8 +104,20 @@ def test_literal_boundaries(mode):
                                   'fixed_story_playing', 'bear_dialogue', 'wellbeing_check',
                                   'exhibition_age_prompt', 'exhibition_age_selection'])
 def test_no_other_scene_widens(mode):
+    # Only a complete age as the other clause also works at the age prompt.
+    # Keep this enumerated independently of the production matcher.
+    age_window = mode in {'exhibition_age_prompt', 'exhibition_age_selection'}
+    standalone_age = {
+        'Мне пять. Мне нужна помощь',
+        'Мне нужна помощь, мне пять лет.',
+        'Мне пять. Мне очень нужна помощь!',
+        'Мне сейчас очень нужна помощь, мне семь лет.',
+        'Мне шесть. Мне нужна помощь, пожалуйста.',
+    }
+    assert standalone_age <= set(REQUESTS)
     for text in REQUESTS:
-        assert classify_intent(text, mode=mode) != 'help_request', text
+        routed = classify_intent(text, mode=mode) == 'help_request'
+        assert routed == (age_window and text in standalone_age), text
 
 
 @pytest.mark.asyncio

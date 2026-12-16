@@ -83,16 +83,34 @@ _DETAIL = re.compile(
     rf"(?:сегодня\s+)?я\s+(?:приехал[аи]?|приш[её]л|пришла)\s+с\s+(?:мамой|папой|бабушкой|дедушкой))", re.I)
 
 
-def _personal_lead(text: str) -> bool:
+# Only on the identity path: these details cannot license an operator
+# request, set an age or tell us anything about an individual visitor.
+_VISIT_DETAIL = re.compile(
+    rf"(?:мне(?: уже)? {_AGE_WORD}(?: с половиной)? годик(?:а|ов)?|"
+    rf"у меня (?:есть )?{_AGE_WORD} (?:собаки|собак|кошки|кошек|кот(?:а|ов)|"
+    r"щенк(?:а|ов)|брат(?:а|ьев)|сестры|сест[её]р)|"
+    r"я (?:сейчас )?в (?:клинике|поликлинике|больнице|кабинете|школе|садике))")
+
+
+def _personal_lead(text: str, *, identity_details: bool = False) -> bool:
     parts = re.split(r"[,;.!?…:—–]+|\s+(?:а|и)\s+", text.casefold())
     for clause in parts:
         clause = re.sub(rf"^(?:(?:{_FILL}|алло|привет(?:ик)?|{_ADDRESS}|"
                         r"здравствуй(?:те)?|нет|да|спасибо|на самом деле|а|и|но)(?:\s+|$))+", "", clause.strip())
         if not clause or clause in {"я","меня"}:
             continue
-        if not _DETAIL.fullmatch(clause):
+        if not _DETAIL.fullmatch(clause) and not (identity_details and _VISIT_DETAIL.fullmatch(clause)):
             return False
     return True
+
+
+def _before_own_cue(value: str) -> str:
+    """ASR can spell the same seam as 'лет, и ...' or 'лет и ...'.
+
+    Strip only a final conjunction touching a self-introduction cue, not
+    content between clauses. Use the same boundary for title rejection.
+    """
+    return re.sub(r"[\s,;.!?…:—–]+(?:а|и)\s*$", "", value, flags=re.I)
 
 
 def _indirect_declaration(text: str) -> bool:
@@ -109,7 +127,10 @@ def _indirect_declaration(text: str) -> bool:
     activity = re.search(r"\b(?:люблю|обожаю|играю|рисую|собираю|умею)\b", prefix)
     if not activity:
         return False
-    body = prefix[activity.end():]
+    body = _before_own_cue(prefix[activity.end():])
+    if re.search(r"\b(?:песню|песенку|книгу|книжку|историю|сказку|рассказ|мультфильм|фильм|мультик|фразу)"
+                 r"\s+(?:где|как|что|мне|меня|я|мы|он|она|в котор(?:ой|ом))\b", body):
+        return True  # Unquoted title or reported first-person line, not a self-introduction.
     if re.search(r"\b(?:где|допустим|"
                  r"песня|песню|песенку|книгу|книжку|мультфильм|мультик|фильм|историю|сказку|"
                  r"рассказ|фразу|пример|название|шутку|слова|цитату|"
@@ -120,11 +141,57 @@ def _indirect_declaration(text: str) -> bool:
                 or re.search(r"\b(?:про|об|о)\s*$", body))
 
 
+_OTHER_ROLE = (
+    r"(?:папа|папочка|мама|мамочка|отец|мать|т[её]тя|т[её]тушка|дядя|дядюшка|"
+    r"брат|братишка|братик|сестра|сестр(?:ичка|[её]нка)|бабушка|бабуля|дедушка|дедуля|"
+    r"сын|сынок|дочь|дочка|кузен|кузина|племянни(?:к|ца)|родственни(?:к|ца)|"
+    r"друг|подруга|товарищ|приятель(?:ница)?|сосед(?:ка)?|одноклассни(?:к|ца)|"
+    r"учитель|учительница|врач|доктор|с[её]стры|братья|родственники|одноклассники|воспитатели)"
+)
+_RELATION_ADJECTIVE = (
+    r"(?:младш(?:ий|ая)|старш(?:ий|ая)|лучш(?:ий|ая)|двоюродн(?:ый|ая)|"
+    r"родн(?:ой|ая)|любим(?:ый|ая)|нов(?:ый|ая))"
+)
+_RELATION_QUALIFIER = rf"(?:{_RELATION_ADJECTIVE}\s+){{0,2}}"
+_POSSESSIVE = r"(?:мой|моя|наш|наша|твой|твоя|его|е[её]|их|мамин|мамина|папин|папина)"
+
+
+def _other_reply(rest: str) -> bool:
+    """A second speaker saying 'and me, NAME' is not a correction."""
+    return bool(re.match(rf"^(?:а|и)\s+меня\s+{_NAME_TOKEN}(?=$|[.,;:!?…])", rest, re.I))
+
+
+def guest_names_someone_else(candidate: str) -> bool:
+    """Bare answers like «Анна моя мама» name someone else."""
+    return bool(
+        re.match(r"^(?:брата|сестру|братика|сестр[её]нку|друга|подругу|маму|папу|врача)\b", candidate, re.I)
+        or re.match(
+            rf"^(?:{_NAME_TOKEN}[\s,;:—–]+)?(?:это\s+)?(?:{_POSSESSIVE}\s+)?"
+            rf"{_RELATION_QUALIFIER}(?:{_OTHER_ROLE}|кот|котик|кошка|щенок|собака|п[её]с)"
+            r"(?=$|[\s,;:.!?…—–])", candidate, re.I))
+
+
+def guest_names_caller(first: str) -> bool:
+    """«Бабушка меня зовут» can be a call, not a guest declaration."""
+    return bool(re.fullmatch(
+        rf"{_OTHER_ROLE}|пора|врачи|родители|дети|бабушку|дедушку|знакомые", first, re.I))
+
+
 def _not_naming(token: str, rest: str) -> bool:
     """'Меня зовут' also means someone is calling me. Reject a conflicting
     clause *before* projecting long replies down to a synthetic short one.
     Unknown, rare and hyphenated names need no vocabulary entry.
     """
+    # Check before projecting away the family member. Otherwise «меня
+    # зовут мой брат» can silently turn into a visitor named «Мой».
+    if ((rest and re.fullmatch(_POSSESSIVE, token, re.I)
+         and not re.match(r"^(?:а|и|но|я|мне|у меня)\b", rest, re.I))
+            or (re.fullmatch(_RELATION_ADJECTIVE, token, re.I)
+                and re.match(rf"{_RELATION_QUALIFIER}{_OTHER_ROLE}\b", rest, re.I))):
+        return True
+    # «Меня зовут Лена, а меня Андрей» contains two possible speakers.
+    if _other_reply(rest):
+        return True
     if token.casefold() in {"как", "ко"} and rest:
         return True  # Comparison, not the supported standalone name homonym.
     if re.fullmatch(
@@ -137,6 +204,8 @@ def _not_naming(token: str, rest: str) -> bool:
             r"перв(?:ый|ая)|втор(?:ой|ая)|трет(?:ий|ья)|четв[её]рт(?:ый|ая)|"
             r"(?:пят|девят|десят)(?:ый|ая)|(?:шест|седьм|восьм)(?:ой|ая)|"
             r"(?:двух|тр[её]х|четыр[её]х|пяти|шести|семи|восьми|девяти|десяти)летн(?:ий|яя)|"
+            r"(?:подо|ото|за|вы|про|при|у|по)йти|встать|сесть|посидеть|провести|"
+            r"ответить|отвечать|забыть|поиграть|рассказать|позвонить|снимать|дышать|принимать|слушать|"
             r"[а-яё]{2,}ться|[а-яё]{2,}(?:овать|евать|ировать)|ждать|стой|погоди|подожди", token, re.I):
         return True
     if rest and re.fullmatch(r"([а-яё])[а-яё]?[‐‑-]\1[‐‑-]\1[а-яё]?", token, re.I):
@@ -147,6 +216,7 @@ def _not_naming(token: str, rest: str) -> bool:
     if re.match(r"^(?:(?:а|и|но|хотя|ой|вообще|на самом деле|просто)\s+){0,4}"
                 r"(?:нет|это (?:неправда|не так|шутка|не я)|"
                 r"(?:это )?я (?:просто )?(?:пошутил[а]?|шучу|соврал[а]?|обманул[а]?|ошиб(?:ся|лась))|"
+                r"(?:я )?не уверен(?:а)?(?: в (?:этом|имени))?$|"
                 r"(?:я )?не знаю(?: своего имени)?$)\b", words):
         return True
     other = re.fullmatch(rf"(?:а|но|хотя)\s+(?:на самом деле\s+|вообще(?:-то)?\s+)?я\s+"
@@ -164,6 +234,10 @@ def focused_name_reply(value: str, *, for_identity: bool = True) -> str | None:
     if not value or len(value) > 320:
         return None
     text = " ".join(value.split())
+    if for_identity:
+        short = re.match(rf"^(?:(?:это )?я )?{_NAME_TOKEN}[\s,;:.!…—–]+(.+)$", text, re.I)
+        if short and _other_reply(short[1]):
+            return ""
     if not re.search(r"\b(?:зовут|имя|зови)\b", text, re.I):
         return None
     if any(c in text for c in '"«»“”‘’\x27⟪⟫' + chr(96)):
@@ -173,12 +247,24 @@ def focused_name_reply(value: str, *, for_identity: bool = True) -> str | None:
     # A complete, already-supported inversion belongs to the old parser.
     if re.search(r"\bменя\s+зовут[\s.!?…]*$", text, re.I):
         return None
+    # Permit only a complete inverted cue on its own clause. Normalize
+    # before title and competing-cue checks, never inside an example.
+    if for_identity:
+        text = re.sub(r"\b(а|и) зовут меня (?=\w)", r"\1 меня зовут ", text, flags=re.I)
     if for_identity and _indirect_declaration(text):
         return ""
     original = text
     short_tail = re.fullmatch(rf"((?:{_ADDRESS}\s*[, ]+\s*)?(?:{_NAME_TOKEN}\s+меня|меня\s+{_NAME_TOKEN})"
                             r"\s+зовут)[,;.\s]+(.+)", text, re.I)
-    if short_tail and _personal_lead(short_tail[2].strip(" .!?…")) and not _REPORTED.search(text):
+    joined_family_detail = False
+    if short_tail:
+        rest = short_tail[2].strip(" .!?…")
+        # «Андрюша меня зовут, а брата Ваня»: only the inverted own
+        # clause can nominate a name. A second unknown statement cannot.
+        joined_family_detail = for_identity and re.fullmatch(
+            rf"(?:а|и)\s+(?:(?:моего|мою)\s+)?(?:брата|сестру|маму|папу|друга|подругу)\s+"
+            rf"(?!(?:нет|не|как|кто|зовут|позови|помоги)\b){_NAME_TOKEN}", rest, re.I)
+    if short_tail and (joined_family_detail or _personal_lead(short_tail[2].strip(" .!?…"))) and not _REPORTED.search(text):
         # Keep previous certainty and inflection policy for the whole inversion.
         initial = re.sub(rf"^{_ADDRESS}\s*[, ]+\s*", "",short_tail[1], flags=re.I)
         return initial if reversed_name_declaration(initial) else ""
@@ -209,7 +295,17 @@ def focused_name_reply(value: str, *, for_identity: bool = True) -> str | None:
         return ""
     cue = cues[0]
     prefix = text[:cue.start()].strip()
-    if prefix and not _personal_lead(prefix):
+    age_lead = False
+    if for_identity:
+        prefix = _before_own_cue(prefix).strip(' ,;:!?.…—–')
+        prefix = re.sub(rf"^подожди[,;.!…] +(?=мне (?:уже )?{_AGE_WORD}\b)", "", prefix, flags=re.I)
+        # A bounded age fragment before an explicit self-introduction is
+        # not an answer to the later age question. Never carry the number.
+        if re.fullmatch(rf"(?:мой|моя) (?:старш(?:ий|ая)|младш(?:ий|ая)) (?:брат|сестра) {_NAME_TOKEN}", prefix, re.I):
+            prefix = re.sub(r" (?:старш(?:ий|ая)|младш(?:ий|ая)) ", " ", prefix, flags=re.I)
+        age_lead = re.fullmatch(
+            rf"{_AGE_WORD}(?:\s+с половиной)?\s+(?:год|года|лет|годик|годика|годиков)", prefix, re.I)
+    if prefix and not (age_lead or _personal_lead(prefix, identity_details=for_identity)):
         # Preserve the old uncertainty route, never upgrade it to a fact.
         if re.fullmatch(r"(?:(?:мне )?кажется|наверное|возможно|вроде(?: бы)?|"
                         r"(?:я )?не уверен(?:а)?|поправлю|точнее)[ ,;:-]*", prefix, re.I):
@@ -220,7 +316,10 @@ def focused_name_reply(value: str, *, for_identity: bool = True) -> str | None:
         # A second cue must explain why it supersedes the first.
         between = text[cue.end():cues[1].start()].strip(" ,;.!?:—–")
         words = " ".join(re.sub(r"[,;.!?:…—–]+"," ",between).split())
-        if not (re.fullmatch(rf"{_NAME_TOKEN} (?:нет(?: точнее)?|точнее|вернее|поправлю)", words, re.I)
+        requested_alias = (for_identity and cues[0][0].casefold() == "меня зовут"
+                           and cues[1][0].casefold() == "зови меня"
+                           and re.fullmatch(_NAME_TOKEN, words, re.I))
+        if not (requested_alias or re.fullmatch(rf"{_NAME_TOKEN} (?:нет(?: точнее)?|точнее|вернее|поправлю)", words, re.I)
                 or (cues[1][0].casefold() == "зови меня" and re.fullmatch(
                     rf"{_NAME_TOKEN} (?:но|но лучше|а лучше|лучше|можно просто)", words, re.I))):
             return ""
@@ -233,8 +332,10 @@ def focused_name_reply(value: str, *, for_identity: bool = True) -> str | None:
         repaired = True
     elif re.match(r"не\b", tail, re.I):
         return ""
-    repair = re.fullmatch(rf"{_NAME_TOKEN}[ ,;]+(?:нет[ ,]+точнее|точнее|вернее|то есть|"
-                          rf"но (?:можно |лучше )?просто)\s+({_NAME_TOKEN})[.!?]*", tail, re.I)
+    opening = r"[ ,;.!?…]+" if for_identity else r"[ ,;]+"
+    separator = r"[,;:]?\s+" if for_identity else r"\s+"
+    repair = re.fullmatch(rf"{_NAME_TOKEN}{opening}(?:нет[ ,]+точнее|точнее|вернее|то есть|"
+                          rf"но (?:можно |лучше )?просто){separator}({_NAME_TOKEN})[.!?]*", tail, re.I)
     if repair:
         tail = repair[1]
         repaired = True

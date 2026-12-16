@@ -30,7 +30,8 @@ from .lighting import BUTTON_FILL_ELEMENTS, BUTTON_WAVE_ELEMENTS
 from .visit_profile import VisitProfile, infer_grammatical_gender, normalize_interests
 from .voice_catalog import load_phrase_catalog
 from .name_understanding import (
-    NAME_ANSWER_MODES, focused_name_reply, name_question, reversed_name_declaration,
+    NAME_ANSWER_MODES, focused_name_reply, guest_names_caller, guest_names_someone_else,
+    name_question, reversed_name_declaration,
 )
 from .identity import can_adopt_profile_in_visit
 
@@ -1265,6 +1266,8 @@ def _exhibition_name_candidate(value: str, *, for_identity: bool) -> str | None:
             r"^(?:сейчас|щас|потом|(?:по)?позже|дальше|далее|впер[её]д|подожди|погоди|постой|"
             r"продолжай|секунд(у|очку)|минут(у|ку)|вчера|завтра|сегодня)\b", candidate, re.I):
         return None
+    if for_identity and not cue and guest_names_someone_else(candidate):
+        return None  # «Андрей мой папа» is not the name of this visitor.
     if cue in {"", "я", "это я"} and _bare_name_is_address_or_other_speech(text, candidate, cue):
         return None
     # A volume comment can arrive as one fragment with an ASR comma.
@@ -1299,6 +1302,8 @@ def _exhibition_name_candidate(value: str, *, for_identity: bool) -> str | None:
         return None
     first = parts[0].casefold()
     implicit = cue in {"", "я", "это я"}
+    if for_identity and cue in {"меня зовут", "я", "это я"} and guest_names_caller(first):
+        return None
     role = _name_reply_role(first, descriptive=for_identity and implicit and len(parts) > 1)
     if for_identity and implicit and (
             _EXPO_AGE_NUMBER_TOKEN.fullmatch(first) or role == "description"

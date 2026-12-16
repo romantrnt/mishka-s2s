@@ -1284,9 +1284,13 @@ class HardwareIntegrationStand:
                 and sid not in self._audio_collection_leases
                 and (self._headless_audio_queue is None or self._headless_audio_queue.empty()))
 
+    def _headless_io_ready(self) -> bool:
+        return not getattr(self, "_usb", None) or (
+            self._audio_bound and self.audio_input.is_ready() and not self.playback.output_failed
+        )
+
     def _headless_audio_accepting(self) -> bool:
-        if getattr(self, "_usb", None) and (not self._audio_bound or not self.audio_input.is_ready()
-                                              or self.playback.output_failed):
+        if not self._headless_io_ready():
             return False
         record = self.application.sessions.get(self.active_session_id)
         state = self.application.canonical_runtime.sessions.get(self.active_session_id)
@@ -1643,10 +1647,22 @@ class HardwareIntegrationStand:
                 and self.application._profile_context_generations.get(sid, 0) == profile_generation
                 and self._native_duplex_ready()
                 and self.application._age_retry_capture_current(sid, age_origin))
+        def submitted_age_current():
+            # Only for the exact retry owner validated below. Endpointing
+            # releases the PCM slot before recognition finishes, so another
+            # frame is not admissible even though this answer is still owned.
+            ingress, start_count, _ = age_origin
+            return bool(self.hardware_mode == 'physical' and self._headless_io_ready()
+                and state.active_audio_id == 'PHRASE_075' and state.playback_lease
+                and record.current_node == 'exhibition_age_selection'
+                and state.audio_open and not state.interaction_idle
+                and not ingress.active and ingress.speech_confirmations == start_count + 1
+                and getattr(ingress, '_canonical_private_owner', None) is None)
         def ordinary_phase_current():
             current = runtime.sessions.get(sid) if runtime is not None else None
             age_retry_current = age_retry_capture_current()
-            return (accepting and owner_current() and (self._headless_audio_accepting() or menu_tour_capture_current())
+            return (accepting and owner_current() and (self._headless_audio_accepting() or menu_tour_capture_current()
+                    or (age_retry_current and submitted_age_current()))
                     and (not turn_taking or getattr(self, "_headless_output_epoch", 0) == output_epoch)
                     and (catalogue_scope is None or self.application._catalogue_voice_scope(sid) == catalogue_scope)
                     and (story_owner is None or story_scope(current) == story_owner)
