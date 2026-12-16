@@ -5389,7 +5389,7 @@ class HardwareIntegrationStand:
             from .game_engine import IMMERSIVE_GAME_SPECS, ALL_GAME_SPECS
             if canonical.get("active_game_id") in tuple(spec.game_id for spec in ALL_GAME_SPECS):
                 canonical_safe["active_game_id"] = canonical["active_game_id"]
-                if canonical.get("game_seven_action") in ("confirm", "play", "hold"):
+                if canonical.get("game_seven_action") in ("confirm", "play", "hold", "back"):
                     canonical_safe["game_seven_action"] = canonical["game_seven_action"]
             if canonical.get("game_audio_stage") in ("idle", "starting", "prompt", "playing", "prompt_failed"):
                 canonical_safe["game_audio_stage"] = canonical["game_audio_stage"]

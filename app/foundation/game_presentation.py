@@ -598,7 +598,7 @@ class GamePresentationMixin:
 
     def _schedule_game_prompt_prewarm(self, session_id: str, state) -> None:
         from .game_engine import current_challenge, hold_exit_policy
-        from .canonical_contract import IMMERSIVE_GAME_SPECS, game_answer_buttons
+        from .canonical_contract import IMMERSIVE_GAME_SPECS, SHORT_GAME_BACK_HINT, game_answer_buttons
         self._cancel_game_prewarm(session_id)
         engine_state = getattr(state, "game_engine_state", None)
         if engine_state is None or not getattr(state, "interaction_open", False):
@@ -625,6 +625,8 @@ class GamePresentationMixin:
              else "Чтобы выйти, удерживай стрелочку.")
             if engine_state.round == 0 else None
         )
+        if exit_hint and engine_state.short_back_to_menu:
+            exit_hint = SHORT_GAME_BACK_HINT
         effect = {
             "game_id": engine_state.game_id,
             "prompt": prompt,

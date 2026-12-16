@@ -184,7 +184,7 @@ function buttonGuide(state) {
     personal_story_theme:'Новая сказка',support_menu:'Клиника и полезные фразы',schedule_weather:'Мой день'};
   if ((node === 'wellbeing_check' && !['pain_or_discomfort','fear'].includes(scene.support_question))
       || (node === 'game_active' && scene.substate !== 'game_exit_confirmation'
-        && (!['play','hold','confirm'].includes(scene.game_seven_action) || !scene.active_game_id
+        && (!['play','hold','confirm','back'].includes(scene.game_seven_action) || !scene.active_game_id
           || (scene.game_seven_action === 'play' && scene.active_game_id !== 'free_lights'
             && (scene.game_audio_stage !== 'playing' || scene.game_phase !== 'playing')))))
     return {labels, heading, stale:true};
@@ -241,6 +241,7 @@ function buttonGuide(state) {
       add(7,'Закончить игру');
     } else if (action === 'confirm') add(7,'Выбрать, закончить ли игру');
     else if (scene.game_exit_hold?.phase === 'ready') add(7,'Можно отпустить стрелочку');
+    else if (action === 'back') add(7,'Назад к играм');
     else if (action === 'play' || action === 'hold') {
       const short = action === 'play' && ({quiz:'Коротко — ответ семь. ',free_lights:'Коротко — зажечь огонёк. ',
         repeat_pattern:'Коротко — повторить огонёк. '})[scene.active_game_id];
@@ -1863,6 +1864,16 @@ function interactionGuide(state, media) {
     const title = {free_lights: 'Живой свет', quiz: 'Вопросы Мишки', repeat_pattern: 'Повтори огоньки',
       odd_one_out: 'Выбери лишнее', word_game: 'Игра в слова', catch_light: 'Поймай огонёк', find_pair: 'Два огонька', press_together: 'Нажми вместе'}[game.active_game_id] || 'Игра';
     if (game.game_exit_hold?.phase === 'ready') return [title, 'Игра завершена. Можно отпустить стрелочку.'];
+    if (game.game_seven_action === 'back') {
+      if (game.game_exit_hold?.phase === 'pending') return [title, 'Отпусти стрелочку, чтобы вернуться к играм.'];
+      const hint = game.game_audio_stage === 'prompt_failed' ? 'Нажми 5, чтобы повторить инструкцию.'
+        : game.game_phase === 'demonstrate' ? 'Посмотри, как загораются огоньки.'
+        : ['starting', 'prompt'].includes(game.game_audio_stage) ? 'Дослушай Мишку.'
+        : {catch_light:'Нажми светящуюся кнопку.', find_pair:'Нажми две светящиеся кнопки по очереди.',
+           press_together:'Нажми обе светящиеся кнопки вместе. Можно удержать одну и нажать вторую.',
+           repeat_pattern:'Повтори подсвеченные кнопки в том же порядке.'}[game.active_game_id];
+      if (hint) return [title, hint + ' Чтобы вернуться к играм, нажми стрелочку.'];
+    }
     if (game.game_seven_action === 'play' && game.game_exit_hold?.phase === 'pending')
       return [title, 'Для хода отпусти семёрку сразу. Для выхода продолжай удерживать.'];
     if (['pending','progress'].includes(game.game_exit_hold?.phase)) return [title, 'Удерживай стрелочку. Огоньки заполняются. Когда они заполнятся, можно отпустить.'];

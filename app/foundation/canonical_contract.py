@@ -34,6 +34,7 @@ from .identity import can_adopt_profile_in_visit
 RAM_TTL_SECONDS = 300
 GAME_MEMORY_EXIT_REASONS = frozenset({"game_completed", "word_game_finished",
     "game_exited_by_long_button", "game_exited_by_button", "game_exited_by_voice"})
+SHORT_GAME_BACK_HINT = "Чтобы вернуться к играм, нажми стрелочку."
 GAME_MEMORY_MAX_ROUNDS = 1_000_000
 GAME_MEMORY_RUN_ID = re.compile(r"[0-9a-f]{32}")
 EXHIBITION_WELCOME_DELAY_SECONDS = 5.0
@@ -421,6 +422,8 @@ class CanonicalState:
             pending = engine.seven_exit_phase == "pending" and engine.seven_answer_generation == engine.round_generation
             if not engine.immersive:
                 value["game_seven_action"] = "confirm"
+            elif engine.short_back_to_menu and engine.seven_exit_phase in {"idle", "pending"}:
+                value["game_seven_action"] = "back"
             elif playing and (engine.seven_exit_phase == "idle" or pending) and 7 in game_answer_buttons(engine):
                 value["game_seven_action"] = "play"
             else:
@@ -2317,13 +2320,19 @@ class CanonicalRuntime(SceneMenuMixin):
             level=state.game_progress.get(selected.game_id, 0), seed=state.game_entry_seed, immersive=True)
         if selected.mechanic == "sequence" and not state.audio_open:
             engine = begin_demonstration(engine, now)
+        state.game_return_mode = ("bear_dialogue" if from_dialogue
+                                  else "game_menu" if state.mode == "game_menu"
+                                  else None)
+        # Only four-key games launched from Games can offer two short steps
+        # back to Home. Never repurpose an answer removed by a quiz hint.
+        if (state.game_return_mode == "game_menu"
+                and engine.game_id in {"catch_light", "find_pair", "press_together", "repeat_pattern"}
+                and game_answer_buttons(engine, include_narrowed=False) == (1, 2, 3, 4)):
+            engine = replace(engine, short_back_to_menu=True)
         state.game_engine_state = engine
         state.game_audio_stage = "starting" if state.audio_open else "playing"
         if not state.audio_open:
             state.game_engine_state = finish_prompt(engine, now).state
-        state.game_return_mode = ("bear_dialogue" if from_dialogue
-                                  else "game_menu" if state.mode == "game_menu"
-                                  else None)
         state.activity_return_mode = "bear_dialogue" if from_dialogue else None
         state.pending_game_offer = state.game_offer_id = None
         state.game_offer_ready = False
@@ -2368,6 +2377,8 @@ class CanonicalRuntime(SceneMenuMixin):
         exit_hint = (None if engine.game_id == "quiz" else
                      ("А если захочешь выйти, удерживай стрелочку, пока не загорятся все кнопки." if hold_exit_policy(engine)
                       else "Чтобы выйти, удерживай стрелочку.") if engine.round == 0 and text is None else None)
+        if exit_hint and engine.short_back_to_menu:
+            exit_hint = SHORT_GAME_BACK_HINT
         return {"type":"game_prompt", "content_id":"GAME_PROMPT", "game_id":engine.game_id,
             "challenge_id":challenge.id if challenge else None, "prompt":prompt,
             "rules_intro": rules_intro,
@@ -2514,6 +2525,8 @@ class CanonicalRuntime(SceneMenuMixin):
                                    sequence=engine.last_sequence + 1, now=now, paused=staged,
                                    cancelled=event.payload.get('cancelled') is True)
         state.game_engine_state = outcome.state
+        if outcome.status == "back_requested":
+            return self._game_exit(state, "game_exited_by_button")
         if outcome.status == "exit_requested":
             return self._game_exit(state, "game_exited_by_long_button")
         if outcome.status == 'exit_pending':
@@ -2640,7 +2653,8 @@ class CanonicalRuntime(SceneMenuMixin):
             elif (outcome.status in {"retry", "sequence_retry"}
                     and engine.game_id in {"catch_light", "find_pair", "press_together", "repeat_pattern"}
                     and state.audio_open and not outcome.speech_text):
-                retry_txt = ("Попробуй ещё раз. Чтобы выйти, удерживай стрелочку."
+                back_hint = SHORT_GAME_BACK_HINT if engine.short_back_to_menu else "Чтобы выйти, удерживай стрелочку."
+                retry_txt = ("Попробуй ещё раз. " + back_hint
                              if state.game_attempts % 2 == 1 else "Ничего страшного, попробуй ещё раз.")
                 state.game_attempts += 1
                 effects = [{"type": "audio_stop"}, *effects,
@@ -5129,7 +5143,8 @@ class CanonicalRuntime(SceneMenuMixin):
             } and state.mode not in {"game_menu", "fixed_story_menu", "personal_story_theme", "schedule_weather"} and not (
                 state.mode == "game_active" and state.game_engine_state is not None
                 and getattr(state.game_engine_state, 'immersive', False)
-                and button in game_answer_buttons(state.game_engine_state, include_narrowed=False)
+                and (state.game_engine_state.short_back_to_menu
+                     or button in game_answer_buttons(state.game_engine_state, include_narrowed=False))
             ) and not (self.exhibition_mode and state.mode == "exhibition_age_selection"):
                 state.pending_name = None
                 state.name_confirmation_ready = False

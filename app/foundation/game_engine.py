@@ -15,7 +15,7 @@ EXIT_READY_S = 1.50
 
 
 def _exit_recognition_s(state: 'GameState') -> float:
-    return EXIT_RECOGNITION_S if 7 in game_answer_buttons(state) else 0.0
+    return EXIT_RECOGNITION_S if state.short_back_to_menu or 7 in game_answer_buttons(state) else 0.0
 
 @dataclass(frozen=True)
 class GameSpec:
@@ -100,6 +100,7 @@ class GameState:
     seven_exit_phase: str = 'idle'
     seven_exit_step: int = 0
     seven_gesture_generation: int = 0
+    short_back_to_menu: bool = False
 
 @dataclass(frozen=True)
 class GameTransition:
@@ -358,6 +359,8 @@ def advance(state: GameState, *, edge: str, button: int, sequence: int, now: flo
             return GameTransition(state, desired_buttons(state), 'exit_aborted')
         if phase == 'ready' or now >= started + EXIT_READY_S:
             return GameTransition(state, desired_buttons(state), 'exit_requested')
+        if state.short_back_to_menu and phase == 'pending' and now < started + EXIT_RECOGNITION_S:
+            return GameTransition(state, (), 'back_requested')
         if phase == 'pending' and now < started + _exit_recognition_s(state) and not paused and answer_generation == state.round_generation and 7 in game_answer_buttons(state):
             return _apply_game_button(state, 7, now, held, down)
         return GameTransition(state, desired_buttons(state), 'exit_aborted')
