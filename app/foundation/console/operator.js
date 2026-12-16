@@ -60,7 +60,6 @@
   const significantReasons = {
     urgent_safety: {level:'urgent', badge:'Срочный сигнал', reason:'Сигнал безопасности · телефон остановлен'},
     help_requested: {level:'urgent', badge:'Срочный сигнал', reason:'Запрошена помощь взрослого · телефон остановлен'},
-    help_priority: {level:'urgent', badge:'Срочный сигнал', reason:'Запрошена помощь взрослого · телефон остановлен'},
     concern_dialogue_empathy: {level:'notice', badge:'Обращение', reason:'Жалоба или дискомфорт · без блокировки'},
     ambiguous_pain_clarify: {level:'notice', badge:'Обращение', reason:'Упоминание боли · Мишка уточняет самочувствие'},
     ambiguous_fear_clarify: {level:'notice', badge:'Обращение', reason:'Упоминание страха · Мишка уточняет самочувствие'},
@@ -96,10 +95,14 @@
       let match=null;
       for(let j=i+1;j<ordered.length;j++) {
         const next=ordered[j];
-        if(next.kind==='input'&&['voice','text'].includes(next.source)) break;
+        // A later device action cannot make an earlier quote significant.
+        if(next.kind==='input'||next.kind==='lifecycle') break;
         if(next.kind==='decision') {
+          if(next.action&&!['SpeechReceived','VoiceIntentReady'].includes(next.action)) continue;
+          if(next.accepted===false) break;
           if(next.reason&&Object.hasOwn(significantReasons,next.reason)) {match=significantReasons[next.reason];break;}
-          if(next.to_mode==='safety_stop'&&next.accepted===true) {match=significantReasons.urgent_safety;break;}
+          if(next.to_mode==='safety_stop'&&next.accepted===true) match=significantReasons.urgent_safety;
+          break;
         }
       }
       if(match) {
