@@ -1756,18 +1756,18 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     wait["pipeline"]._canonical_game_audio_wait = None
 
     @contextlib.contextmanager
-    def _game_audio_wait(self, session_id, pipeline, guard):
+    def _game_audio_wait(self, session_id, pipeline, guard, *, decoding=False):
         owner = self._game_speech_check_owner(session_id)
         wait = None
         if pipeline is not None and owner is not None and self._game_voice_scope(session_id) is not None and guard is not None and guard():
             prior = getattr(pipeline, "_canonical_game_audio_wait", None)
-            if (pipeline.active and prior is not None and self._game_audio_waits.get(prior["token"]) is prior
+            if (not decoding and pipeline.active and prior is not None and self._game_audio_waits.get(prior["token"]) is prior
                     and prior["owner"] == owner and prior["guard"]()):
                 wait = prior
             else:
                 config = self.s2s_audio.config
                 wait = {"token": object(), "owner": owner, "pipeline": pipeline, "guard": guard,
-                        "deadline": self.monotonic_now() + config.max_speech_ms / 1000 + config.stt_timeout_s,
+                        "deadline": self.monotonic_now() + (0 if decoding else config.max_speech_ms / 1000) + config.stt_timeout_s,
                         "completion": None}
                 self._game_audio_waits[wait["token"]] = wait
                 pipeline._canonical_game_audio_wait = wait
@@ -1780,7 +1780,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             # Silence/pre-roll never holds a reminder. A confirmed onset may
             # span uploads, but its fixed wall deadline survives every frame.
             if wait is not None and (failed or not (wait["completion"] is not None or
-                    (pipeline.active and getattr(pipeline, "_canonical_game_audio_wait", None) is wait))):
+                    (not decoding and pipeline.active and getattr(pipeline, "_canonical_game_audio_wait", None) is wait))):
                 self._finish_game_audio_wait(wait)
 
     def _game_audio_wait_deadline(self, session_id, owner):
@@ -5422,7 +5422,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         # In EXPO, raw PCM/VAD must not defer an automatic hint. The
         # post-ASR safety check retains its independent exact-question guard.
         game_wait_guard = None if self.canonical_runtime.exhibition_mode else utterance_guard
-        with self._game_audio_wait(session_id, pipeline, game_wait_guard) as audio_wait:
+        with contextlib.ExitStack() as waits:
+            audio_wait = waits.enter_context(self._game_audio_wait(session_id, pipeline, game_wait_guard))
             cur_st = self.canonical_runtime.sessions.get(session_id)
             playback_active = bool(
                 cur_st is not None and (
@@ -5440,6 +5441,16 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     kwargs["_background_predecessors"] = tuple(
                         disposition for task in self._audio_completions.get(session_id, ())
                         if (disposition := getattr(task, "_canonical_disposition", None)) is not None)
+                    if cur_st is not None and cur_st.mode == "game_active" and cur_st.active_game_id == "word_game":
+                        # The pipeline calls this only after admitting a complete utterance
+                        # for STT. Defer the ordinary hint, never a key or exit gesture.
+                        def admitted():
+                            nonlocal audio_wait
+                            audio_wait = waits.enter_context(self._game_audio_wait(
+                                session_id, pipeline, utterance_guard, decoding=True))
+                            if _on_ingress_end is not None:
+                                _on_ingress_end()
+                        kwargs["_on_ingress_end"] = admitted
             audio_result = await self.s2s_audio.feed_audio(session_id, samples, context, wait_for_turn=wait_for_turn, turn_handler=no_llm_turn, **kwargs)
             if (isinstance(self.s2s_audio, LocalS2SPipeline)
                     and getattr(pipeline, "_canonical_private_owner", None) is utterance_guard
