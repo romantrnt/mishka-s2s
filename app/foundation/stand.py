@@ -4595,7 +4595,7 @@ class HardwareIntegrationStand:
             return [button for button in buttons
                     if type(button) is int and 1 <= button <= 7
                     and f"button_{button}" in state.expected_inputs]
-        if mode in {"personal_story_generating", "personal_story_validating"}:
+        if mode in {"personal_story_generating", "personal_story_validating", "fixed_story_choice_wave"}:
             if state is None or state.mode != mode or state.safety_severity != "none":
                 return []
             return [button for button in range(1, 8) if f"button_{button}" in state.expected_inputs]
@@ -5224,11 +5224,13 @@ class HardwareIntegrationStand:
         from .game_engine import IMMERSIVE_GAME_SPECS, ALL_GAME_SPECS
         mode = canonical.get("mode")
         page = canonical.get("scene_menu_descriptor")
-        if not isinstance(page, dict) or page.get("scene") != mode:
+        # The return animation keeps the exact public page pinned by the runtime.
+        scene = "fixed_story_menu" if mode == "fixed_story_choice_wave" else mode
+        if not isinstance(page, dict) or page.get("scene") != scene:
             return None
         if mode == "game_menu":
             titles = {item.game_id: item.display_title for item in ALL_GAME_SPECS if item.available}
-        elif mode == "fixed_story_menu":
+        elif scene == "fixed_story_menu":
             titles = {key: item.get("display_title") for key, item in self.application.canonical_runtime.stories.stories.items()
                       if isinstance(item, dict)}
         elif mode == "personal_story_theme":
@@ -5259,6 +5261,10 @@ class HardwareIntegrationStand:
                     or titles.get(item["id"]) != item["title"]):
                 return None
             safe.append({"slot": item["slot"], "title": item["title"]})
+        if mode == "fixed_story_choice_wave":
+            expected = canonical.get("expected_inputs", ())
+            buttons = [b for b in buttons if b != 6 and f"button_{b}" in expected]
+            safe = [item for item in safe if item["slot"] in buttons]
         public = {"scene": mode, "items": safe, "buttons": list(buttons)}
         if (mode == 'personal_story_theme' and type(page.get('page')) is int
                 and page['page'] == 0 and type(page.get('page_count')) is int
@@ -5305,6 +5311,10 @@ class HardwareIntegrationStand:
                 "message": "Ребёнок поделился переживанием в разговоре.",
                 "adult_acknowledged": False,
             }
+        if (canonical.get("mode") == "personal_story_theme"
+                and canonical.get("substate") == "individual_story_topic"):
+            # Only the public question state, never the visitor's chosen subject.
+            canonical_safe["story_topic_requested"] = True
         if canonical.get('mode') in {'personal_story_generating', 'personal_story_playing'}:
             owner = self.application._personal_stories.get(self.active_session_id)
             canonical_safe['story_audio_phase'] = ('accepted' if owner is None else
@@ -5331,6 +5341,8 @@ class HardwareIntegrationStand:
             from .game_engine import IMMERSIVE_GAME_SPECS, ALL_GAME_SPECS
             if canonical.get("active_game_id") in tuple(spec.game_id for spec in ALL_GAME_SPECS):
                 canonical_safe["active_game_id"] = canonical["active_game_id"]
+                if canonical.get("game_seven_action") in ("confirm", "play", "hold"):
+                    canonical_safe["game_seven_action"] = canonical["game_seven_action"]
             if canonical.get("game_audio_stage") in ("idle", "starting", "prompt", "playing", "prompt_failed"):
                 canonical_safe["game_audio_stage"] = canonical["game_audio_stage"]
             game = canonical.get("game_engine_state")

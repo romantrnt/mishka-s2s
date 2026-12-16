@@ -181,16 +181,26 @@ class MaxJsonBoundary:
         self.facts = None
         self._deferred_event = None
         self._last_accepted_fingerprint = None
+        self._schedule_scan_seen = False
         application._max_client_boundary = self
+
+    def can_offer_schedule_scan(self, session_id):
+        # A suggestion only, never profile or schedule authority. Keep no scan details.
+        return (session_id == self.session_id and self._started and not self._closed
+                and self._healthy and self._reader_ready and not self._schedule_scan_seen
+                and self._deferred_event is None and self.app.identity_status()["reader_ready"])
 
     def clear_client(self):
         self.generation += 1
         self.facts = None
         self._deferred_event = None
         self._last_accepted_fingerprint = None
+        self._schedule_scan_seen = False
         self.client.clear()
 
     def _observe_metadata(self, event):
+        if event.get('kind') in {'clear', 'patient_ready'}:
+            self._schedule_scan_seen = True
         if event.get('kind') == 'reader_state':
             self._reader_ready = event.get('state') in {'connected', 'ready'}
             if self._reader_ready:

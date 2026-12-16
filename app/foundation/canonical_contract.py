@@ -234,6 +234,8 @@ class DialogueMemory:
     last_story: dict[str, Any] | None = field(default=None, repr=False)
     greeting_exchanged: bool = field(default=False, repr=False)
     story_context_notes: list[str] = field(default_factory=list, repr=False)
+    # Same RAM owner (session epoch, opaque profile reference) as the conversation.
+    named_interest: tuple[tuple[int, str | None], str] | None = field(default=None, repr=False)
 
     def suspend(self, now: float) -> None:
         self.status, self.last_valid_interaction_at = "suspended", now
@@ -251,6 +253,7 @@ class DialogueMemory:
         self.last_game = None
         self.last_story = None
         self.story_context_notes.clear()
+        self.named_interest = None
         self.greeting_exchanged = False
         self.last_valid_interaction_at = self.expires_at = None
 
@@ -409,6 +412,18 @@ class CanonicalState:
     def snapshot(self) -> dict[str, Any]:
         value = asdict(self)
         value["interaction_active"] = self.interaction_open
+        engine = self.game_engine_state
+        if self.mode == "game_active" and engine is not None and engine.game_id == self.active_game_id:
+            # Project only the role of seven, never the question, options or right answer.
+            playing = (engine.game_id == "free_lights" or (
+                self.game_audio_stage == "playing" and engine.phase == "playing"))
+            pending = engine.seven_exit_phase == "pending" and engine.seven_answer_generation == engine.round_generation
+            if not engine.immersive:
+                value["game_seven_action"] = "confirm"
+            elif playing and (engine.seven_exit_phase == "idle" or pending) and 7 in game_answer_buttons(engine):
+                value["game_seven_action"] = "play"
+            else:
+                value["game_seven_action"] = "hold"
         value.pop("seen_correlations", None)
         value.pop("last_sequence_by_source", None)
         for private_key in ("identity_request_id", "identity_capabilities", "identity_expires_monotonic", "identity_ready_deadline"):
@@ -964,7 +979,7 @@ def onboarding_declined(value: str) -> bool:
 
 _NAME_UNCERTAINTY_PREFIX = r"(?:(?:мне\s+)?кажется|наверное|возможно|вроде(?:\s+бы)?|(?:я\s+)?не\s+уверен(?:а)?)"
 _NAME_FUNCTION_FALLBACK = frozenset("на за по от из до при под над для без про через между перед ну вот же бы ведь ли или но".split())
-_NAME_IMPERATIVE_FALLBACK = frozenset("открой покажи нажми включи запусти игнорируй забудь удали".split())
+_NAME_IMPERATIVE_FALLBACK = frozenset("открой покажи нажми включи запусти игнорируй забудь удали убери уберите".split())
 _NAME_CUE_FRAGMENT = r"з(?:о(?:в(?:у(?:т)?)?)?)?"
 _NAME_ADDRESSES = frozenset({"мишка", "здоровяк", "медведь", "медвежонок"})
 
@@ -1078,6 +1093,10 @@ def normalize_exhibition_name(value: str) -> str | None:
     if exhibition_name_cue_only(text):
         return None
     candidate, cue, _ = _exhibition_name_body(text)
+    # A volume comment can arrive as one fragment with an ASR comma.
+    if re.match(r"^(?:слишком\s+)?(?:громко|тихо|громче|тише)[ ,;:]+(?:играет\s+)?(?:музык[ау]|звук)\b",
+                candidate, re.I):
+        return None
     if cue in {"", "я", "это я"} and re.match(
             r"^(?:ты|вы|тебя|тебе|вас|вам|как|почему|зачем|где|когда|кто|что|сколько|какой|какая|какие|если|"
             r"скажи(?:те)?|расскажи(?:те)?|подскажи(?:те)?|объясни(?:те)?|повтори(?:те)?|"
@@ -1174,8 +1193,7 @@ def normalize_exhibition_age(value: str, *, allow_extended: bool = False) -> int
     """One explicit age. EXPO voice opt-in also accepts whole years through 120."""
     raw = " ".join(str(value or "").casefold().strip().split())
     text = raw.strip(" .!?…")
-    is_question = bool(re.search(r"\?[.!?…]*$", raw))
-    if not text or len(text) > 120 or onboarding_declined(text):
+    if not text or len(text) > 120 or "?" in raw or onboarding_declined(text):
         return None
     text = re.sub(r"^(?:(?:ну|эм+|э+|хм)(?:\s*[,;:]\s*|\s+))+", "", text)
     if allow_extended:
@@ -1192,15 +1210,12 @@ def normalize_exhibition_age(value: str, *, allow_extended: bool = False) -> int
     if correction:
         if normalize_exhibition_age(correction[1], allow_extended=allow_extended) is None:
             return None
-        corrected = normalize_exhibition_age(correction[2], allow_extended=allow_extended)
-        return None if is_question and corrected is not None and corrected >= 8 else corrected
+        return normalize_exhibition_age(correction[2], allow_extended=allow_extended)
     if (re.search(r"\b(?:не|нет|ни|скоро|будет)\b", text)
             or re.search(r"(?:[+−-]\s*|[–—])(?=\d)", text)):
         return None
     extended, extended_cleaned = _expo_extended_age(text) if allow_extended else (None, text)
     if extended is not None:
-        if is_question:
-            return None  # An age question is not a confirmed report.
         parsed_ages, half, cleaned = {extended}, False, extended_cleaned
     else:
         # Reject out-of-range numbers or multiple distinct numbers (never guess).
@@ -1242,12 +1257,23 @@ def normalize_exhibition_age(value: str, *, allow_extended: bool = False) -> int
     return years + .5 if half else years
 
 
+# Only the current age question can interpret a short answer despite ASR punctuation.
+def _current_age_answer(value: str | None) -> int | float | None:
+    return normalize_exhibition_age((value or "").replace("?", " "), allow_extended=True)
+
+
+_AGE_DOUBT = re.compile(
+    r"\b(?:(?:но\s+)?(?:я\s+)?не\s+уверен(?:а)?|кажется|наверное?|примерно|около|"
+    r"может(?:\s+быть)?|возможно|вроде(?:\s+бы)?|что\s+ли)\b"
+)
+
+
 def is_private_extended_age_only(value: str) -> bool:
     """Redact age-only hypotheses, even negated/ambiguous; not mixed disclosures."""
     if type(value) is not str or len(value) > 120:
         return False
-    text = re.sub(r"\b(?:не|нет|ни|наверное|наверно|кажется|примерно|около|может быть|вроде(?: бы)?)\b[ ,]*",
-                  "", value.casefold()).strip()
+    text = _AGE_DOUBT.sub(" ", value.casefold().replace("?", " "))
+    text = re.sub(r"\b(?:не|нет|ни)\b[ ,]*", "", text).strip(" ,")
     text = re.sub(r"[?!.…]+$", "", text).strip()
 
     def simple_age(part):
@@ -1273,12 +1299,16 @@ def exhibition_age_is_range(value: str, *, allow_extended: bool = False) -> bool
 
 
 def exhibition_age_clarification_kind(value: str, *, allow_extended: bool = False) -> str | None:
-    """Classify an unresolved age utterance as negation or conflicting ages."""
-    text = " ".join(str(value or "").casefold().strip().split()).strip(" .!?…")
+    """Classify uncertainty, negation or conflicting ages in the open age slot."""
+    text = " ".join(str(value or "").casefold().replace("?", " ").split()).strip(" .!…")
     if not text or len(text) > 120:
         return None
     if exhibition_age_is_range(text, allow_extended=allow_extended):
         return "conflict"
+    without_doubt = _AGE_DOUBT.sub(" ", text)
+    if without_doubt != text and normalize_exhibition_age(
+            without_doubt.strip(" ,"), allow_extended=allow_extended) is not None:
+        return "uncertain"
     if allow_extended:
         parts = re.split(r"\s*(?:[,;–—]|\bили\b|\bлибо\b)\s*", text)
         choices = {age for part in parts if
@@ -1637,7 +1667,8 @@ class CanonicalRuntime(SceneMenuMixin):
         return bool(state.profile_ref or state.display_name or state.onboarding_name_collected or state.pending_name or state.reported_age
                     or state.history_tail or state.dialogue_memory.bounded_turns
                     or state.dialogue_memory.story_checkpoint or state.dialogue_memory.last_game
-                    or state.dialogue_memory.last_story or state.dialogue_memory.greeting_exchanged or state.active_story_id
+                    or state.dialogue_memory.last_story or state.dialogue_memory.named_interest
+                    or state.dialogue_memory.greeting_exchanged or state.active_story_id
                     or state.active_game_id or state.pending_game_offer or state.activity_notice_target or state.pending_initiative or state.game_progress)
 
     def _start_exhibition_welcome(self, state, monotonic_now, *, reason, preserve_lighting=False):
@@ -1953,28 +1984,29 @@ class CanonicalRuntime(SceneMenuMixin):
             self._dialogue_prompt("DIALOGUE_INTRO", f"Давай поговорим. Чтобы вернуться {back}, нажми стрелочку.")]
 
     def _start_support_conversation(self, state, choice, *, current_question=None):
-        from .clinic_content import ASK_INTRO, TELL_INTRO, clinic_intro
+        from .clinic_content import (ASK_INTRO, TELL_INTRO, DIRECT_ASK_INTRO, DIRECT_TELL_INTRO, clinic_intro)
+        guided = state.mode == 'support_menu'
         state.mode = 'bear_dialogue'
         state.activity_return_mode = None
         state.pending_initiative = None
         state.pending_game_offer = state.game_offer_id = None
         state.game_offer_ready = False
         state.support_question_kind = None
-        state.support_conversation_choice = choice
+        # A question already supplied by voice is not an opt-in for later turns.
+        state.support_conversation_choice = None if current_question else choice
         state.state_version += 1
         state.expected_inputs = ['speech', 'button_7', 'handset_down']
         state.dialogue_memory.touch(self.now())
         effects = [{'type':'audio_stop'}, {'type':'capture_close'},
             {'type':'lighting_preset','preset':'BEAR_DIALOGUE'}, {'type':'capture_open'}]
         if current_question:
-            from .canonical_services import conversational_information_intent
-            information = conversational_information_intent(current_question)
-            effects.append(self._information_effect(state, information) if information else
-                {'type':'bounded_dialogue_turn','intent':'free_speech'})
+            effects.append(self._dialogue_information_effect(state, current_question) or
+                           {'type': 'bounded_dialogue_turn', 'intent': 'free_speech'})
         else:
             effects.append(self._dialogue_prompt('CLINIC_INTRO' if choice == 'clinic' else 'DIALOGUE_INTRO',
                 {'clinic':clinic_intro(state.accessibility_policy.get('content_constraints', ())),
-                 'tell':TELL_INTRO,'ask':ASK_INTRO}[choice]))
+                 'tell': TELL_INTRO if guided else DIRECT_TELL_INTRO,
+                 'ask': ASK_INTRO if guided else DIRECT_ASK_INTRO}[choice]))
         return self._decision(state, effects, 'support_conversation_started', clear_audio=True)
 
     def _activity_back(self, state, reason):
@@ -2118,10 +2150,34 @@ class CanonicalRuntime(SceneMenuMixin):
             return self._start_fixed_story(state, named_story)
         return None
 
+    @staticmethod
+    def _wellbeing_nonanswer(text, intent, question):
+        from .canonical_services import wellbeing_reassurance
+        from .voice_controls import command_text
+        value = command_text(text) or ""
+        if intent == "no":
+            return not (wellbeing_reassurance(text, question)
+                        or re.fullmatch(r"(?:нет|неа)(?:,? спасибо)?", value))
+        # Generic yes includes prefixes such as "хочу". Only exempt complete
+        # neutral utterances, never a bare yes or a request with extra clauses.
+        return intent == "yes" and bool(re.fullmatch(
+            r"(?:да,? нет|да,? (?:у меня )?все (?:в порядке|хорошо)|"
+            r"(?:да,? нет,? )?(?:я )?хочу (?:(?:послушать )?(?:сказку|историю)|"
+            r"поиграть|поговорить))", value))
+
     def _repeat_wellbeing_question(self, state):
         question = state.support_question_kind or 'pain_or_discomfort'
         state.state_version += 1
         return self._decision(state, [{'type': 'support_question', 'question': question}], 'wellbeing_repeat')
+
+    def _dialogue_information_effect(self, state, text, followup=None):
+        from .canonical_services import dialogue_information_request
+        kind, reply = dialogue_information_request(text)
+        if reply:
+            return self._dialogue_prompt('DAY_CLARIFY', reply)
+        if kind or followup:
+            return self._information_effect(state, kind or followup)
+        return None
 
     def _information_effect(self, state, kind, *, button_choice=False):
         resolve = getattr(self, 'information_kind', None)
@@ -2675,6 +2731,14 @@ class CanonicalRuntime(SceneMenuMixin):
     def _decision(self, state: CanonicalState, effects: list[dict[str, Any]], reason: str, *,
                   reset_session: bool = False, clear_audio: bool = False,
                   _scene_menu_listing: bool = False) -> dict[str, Any]:
+        # Ask/tell only disambiguates speech in the selected live conversation.
+        if state.mode != "bear_dialogue" or not state.audio_open:
+            state.support_conversation_choice = None
+        # Retire only the live visit notice and its duplicate guard. The operator
+        # keeps the event history. A suspended conversation is still the same visit.
+        if state.mode in {"idle", "session_closed", "soft_end"}:
+            state.non_critical_alert_kind = state.non_critical_alert_episode_id = None
+            state.non_critical_alert_seq = 0
         # A nonterminal concern belongs to its support episode, never the next activity.
         if state.safety_severity == 'concern' and state.mode in {'root_menu', 'menu_ready', 'bear_dialogue'}:
             state.safety_severity = 'none'
@@ -2793,7 +2857,7 @@ class CanonicalRuntime(SceneMenuMixin):
                     if getattr(self, "menu_voice_capable", False):
                         from .scene_menus import section_prompt
                         state.root_listing_pending = True
-                        effects[index] = section_prompt("root_menu")
+                        effects[index] = section_prompt("root_menu", listing=True)
         if not state.audio_open:
             effects = [effect for effect in effects if effect.get("type") != "capture_open"]
             state.expected_inputs = [item for item in state.expected_inputs if item != "speech"]
@@ -2959,6 +3023,11 @@ class CanonicalRuntime(SceneMenuMixin):
             if event.event_type == "ButtonReleased":
                 _, rejected = self._track_button_gesture(state, event)
                 return self._session_action_noop(state, rejected or "safety_stop_active")
+            # A quiet help request can start with the handset already down.
+            # Replaying that level is not a hangup and must not end the alert.
+            if (event.event_type == "HandsetPlaced" and state.handset == "down"
+                    and state.support_alert_kind in {"help_requested", "urgent_safety"}):
+                return self._session_action_noop(state, "handset_already_placed")
             if event.event_type in {"HandsetPlaced", "SessionCancel", "SessionReset"}:
                 return self._finish_local_safety(state, event,
                     panel_end=session_action_authorized and event.event_type == "SessionCancel")
@@ -5131,12 +5200,20 @@ class CanonicalRuntime(SceneMenuMixin):
                      "base": "story_menu", "source": "canonical", "hold_on_complete": False,
                      "completion_event": "StoryChoiceWaveComplete", "stage_ms": 420},
                 ], "story_stopped_by_button", clear_audio=True)
-            if state.mode == "fixed_story_menu" and button == 7:
+            if state.mode == "fixed_story_choice_wave" and button != 7:
+                # The common gesture guard above has already required a fresh press.
+                story_id = (self._menu_selection(replace(state, mode="fixed_story_menu"), button)
+                            if 1 <= button <= 5 else None)
+                if story_id is None:
+                    return self._session_action_noop(state, "story_menu_ignored")
+                return self._start_fixed_story(state, story_id)
+            if state.mode in {"fixed_story_menu", "fixed_story_choice_wave"} and button == 7:
                 if state.activity_return_mode == 'bear_dialogue':
                     return self._activity_back(state, 'story_menu_back')
                 state.root_menu_back_guard_until = monotonic_now + 0.65
                 state.mode, state.state_version = "root_menu", state.state_version + 1
-                return self._decision(state, [{"type": "lighting_preset", "preset": "ROOT_MENU"}], "story_menu_back")
+                return self._decision(state, [{"type": "audio_stop"},
+                    {"type": "lighting_preset", "preset": "ROOT_MENU"}], "story_menu_back", clear_audio=True)
             if state.mode == "game_menu" and button == 7:
                 if state.activity_return_mode == 'bear_dialogue':
                     return self._activity_back(state, 'game_menu_back')
@@ -5351,8 +5428,10 @@ class CanonicalRuntime(SceneMenuMixin):
                 fallback_effects = ([{"type": "speak", "phrase_id": "PHRASE_075"}]
                     if state.interaction_open and state.mode in button_fallback_modes else [])
                 return self._decision(state, fallback_effects, "input_retry_button_fallback")
-            if (intent == 'wellbeing_repeat' and state.mode == 'wellbeing_check'
-                    and severity == 'none' and personal_welcome_answer_verified):
+            if (state.mode == 'wellbeing_check' and severity == 'none' and personal_welcome_answer_verified
+                    and (intent == 'wellbeing_repeat' or (
+                        state.support_question_kind in {'pain_or_discomfort', 'fear'}
+                        and self._wellbeing_nonanswer(transient_text or '', intent, state.support_question_kind)))):
                 return self._repeat_wellbeing_question(state)
             if intent == "help_request" or (state.mode == "wellbeing_check" and intent == "yes"):
                 return self._enter_local_safety(state, severity="concern", reason="help_requested")
@@ -5481,7 +5560,7 @@ class CanonicalRuntime(SceneMenuMixin):
             if (self.exhibition_mode and state.mode == "exhibition_age_prompt"
                     and personal_welcome_answer_verified and severity == "none"):
                 # An exact answer can take this prompt's lease, never raw VAD.
-                age = normalize_exhibition_age(transient_text or "", allow_extended=True)
+                age = _current_age_answer(transient_text)
                 if age is not None:
                     return self._select_exhibition_age(state, age, source="exhibition_voice", now=now)
                 return self._session_action_noop(state, "exhibition_age_not_ready")
@@ -5750,15 +5829,15 @@ class CanonicalRuntime(SceneMenuMixin):
                         self._store_exhibition_name(state, corrected_name, now)
                         state.state_version += 1
                         return self._decision(state, [{"type": "capture_open"}], "exhibition_name_corrected")
-                age_years = normalize_exhibition_age(transient_text or "", allow_extended=True)
+                age_years = _current_age_answer(transient_text)
                 clarify_kind = (exhibition_age_clarification_kind(transient_text or "", allow_extended=True)
                                 if age_years is None else None)
-                if age_years is None and clarify_kind in {"conflict", "negation"}:
+                if age_years is None and clarify_kind in {"conflict", "uncertain", "negation"}:
                     state.expected_inputs = [*(f"button_{button}" for button in range(1, 8)), "speech", "handset_down"]
                     state.state_version += 1
-                    if clarify_kind == "conflict" and state.age_clarification_issued:
-                        return self._decision(state, [], "exhibition_age_range_unresolved")
-                    if clarify_kind == "conflict":
+                    if clarify_kind in {"conflict", "uncertain"}:
+                        if state.age_clarification_issued:
+                            return self._decision(state, [], "exhibition_age_range_unresolved")
                         state.age_clarification_issued = True
                     clarify_text = ("Тогда сколько тебе лет? Скажи число или нажми кнопку."
                                     if clarify_kind == "negation" else
@@ -5866,6 +5945,9 @@ class CanonicalRuntime(SceneMenuMixin):
                         return self._start_exhibition_age(state, "exhibition_name_skipped_to_age")
                     return self._confirm_exhibition_name(state, name, now)
                 return self._commit_exhibition_name(state, name, now)
+            if (state.mode == "wellbeing_check" and state.support_question_kind in {"pain_or_discomfort", "fear"}
+                    and severity == "none" and personal_welcome_answer_verified):
+                return self._repeat_wellbeing_question(state)
             if state.mode == "wellbeing_check" or (state.mode == "support_intake"
                     and not is_information_dialogue(state.mode, state.safety_severity)):
                 state.state_version += 1
@@ -5896,14 +5978,15 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.state_version += 1
                 # A model action is not the authority for real-world facts.
                 # This runs only after the mandatory input safety/owner gates.
-                from .canonical_services import conversational_information_intent
-                information = conversational_information_intent(transient_text or "")
-                if (information is None and personal_welcome_answer_verified
+                followup = None
+                if (personal_welcome_answer_verified
                         and information_followup in {'date', 'weather', 'schedule', 'what_next', 'where_now', 'card_doctors'}):
-                    information = information_followup
-                if information:
-                    return self._decision(state, [{'type':'audio_stop'}, {'type':'capture_close'},
-                        self._information_effect(state, information)], 'typed_info_requested', clear_audio=True)
+                    followup = information_followup
+                effect = self._dialogue_information_effect(state, transient_text or "", followup)
+                if effect:
+                    reason = 'typed_info_requested' if effect['type'] == 'typed_info_request' else 'information_clarified'
+                    return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_close'}, effect],
+                                          reason, clear_audio=True)
                 return self._decision(state, ([{'type':'audio_stop'}, {'type':'capture_close'}] if pending_information or dialogue_entry or pending_activity_notice or pending_initiative else [])
                     + [{"type": "bounded_dialogue_turn", "intent": intent}],
                     "support_dialogue_turn" if state.mode == "support_intake" else "dialogue_turn",
@@ -5966,18 +6049,16 @@ class CanonicalRuntime(SceneMenuMixin):
                         return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_open'},
                             self._dialogue_prompt('MENU_CLARIFY', MENU_CLARIFY_ROOT_TEXT)],
                             'voice_menu_clarification', clear_audio=True)
-                    from .canonical_services import conversational_information_intent
                     state.mode = "bear_dialogue"
                     state.substate = None
                     state.activity_return_mode = None
                     state.dialogue_memory.touch(now)
                     state.state_version += 1
-                    information = conversational_information_intent(transient_text)
-                    if information:
+                    effect = self._dialogue_information_effect(state, transient_text)
+                    if effect:
+                        reason = 'typed_info_requested' if effect['type'] == 'typed_info_request' else 'information_clarified'
                         return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_close'},
-                            {'type': 'lighting_preset', 'preset': 'BEAR_DIALOGUE'},
-                            self._information_effect(state, information)],
-                            'typed_info_requested', clear_audio=True)
+                            {'type': 'lighting_preset', 'preset': 'BEAR_DIALOGUE'}, effect], reason, clear_audio=True)
                     state.dialogue_memory.bounded_turns.append({"intent": intent})
                     return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_close'},
                         {'type': 'lighting_preset', 'preset': 'BEAR_DIALOGUE'},

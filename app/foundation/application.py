@@ -59,10 +59,6 @@ def _seven_is_exit_only(state):
 # PHRASE_008 is one approved 18.406 s WAV. These offsets are the measured
 # starts of each spoken digit and its following action phrase in that file.
 STORY_PLAYBACK_WAVE_GROUPS = tuple((BUTTON_FILL_ELEMENTS[button],) for button in range(1, 8))
-STORY_CHOICE_WAVE_GROUPS = tuple((BUTTON_FILL_ELEMENTS[button],) for button in range(1, 6))
-STORY_MENU_BASE_ELEMENTS = tuple(
-    BUTTON_DIGIT_ELEMENTS[button][1] for button in range(1, 7)
-)
 
 EXHIBITION_MENU_PHASE_TIMINGS_MS = (
     (1, "digit", 380), (1, "full", 1520),
@@ -1518,6 +1514,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 state = self.canonical_runtime.sessions.get(session_id) if self.canonical_runtime is not None else None
                 record = self.sessions.get(session_id)
                 if state is None or record is None or record.cancellation_token != token:
+                    return
+                if event_type == "StoryChoiceWaveComplete" and (
+                        state is not state_owner or state.mode != "fixed_story_choice_wave"
+                        or self._lighting_wave_tasks.get(session_id) is not asyncio.current_task()):
                     return
                 next_sequence = self._lighting_wave_sequences.get(session_id, 0) + 1
                 self._lighting_wave_sequences[session_id] = next_sequence
@@ -3027,6 +3027,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             )
         epoch = self._session_epochs.get(event.session_id, 0)
         state_owner = self.canonical_runtime.sessions.get(event.session_id)
+        if (previous_state is not None and previous_state.mode == "fixed_story_choice_wave"
+                and snapshot.get("mode") != "fixed_story_choice_wave"):
+            self._cancel_lighting_wave(event.session_id)
         if public_story and public_story["offset_ms"] is None:
             transfer = {"old": public_story["old"], "story_id": public_story["story_id"],
                         "duration_ms": public_story["duration_ms"], "resume": public_story["resume"],
@@ -3276,6 +3279,18 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             self._prepare_private_welcome(event.session_id)
         if snapshot.get("mode") != "voice_welcome":
             self._discard_private_welcome(event.session_id)
+
+        def story_frame(frame, effect):
+            # Decoration must not prevent the question, a new story or back.
+            try:
+                cancel = getattr(self.led, "cancel_effects", None)
+                if callable(cancel):
+                    cancel(clear=False)
+                self.led.set_elements(frame)
+            except Exception as exc:
+                effect["resolution"] = "story_lighting_unavailable"
+                logger.warning("Story lighting unavailable: %s", type(exc).__name__)
+
         for effect_index, effect in enumerate(effects):
             if not still_current():
                 return stale_result()
@@ -3353,8 +3368,16 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     continue
                 start_wave = getattr(self.led, "start_wave", None)
                 start_age_wave = getattr(self.led, "start_age_selection_wave", None)
+                pattern = str(effect.get("pattern") or "")
+                if pattern == "story_choice_wave":
+                    slots = [item["slot"] for item in state_owner.scene_menu_descriptor["items"]]
+                    choice_ms = self._runtime_effect_value("lighting.story_choice_stage_ms", int(effect.get("stage_ms") or 420))
+                    # Keep the prompt's five-stage window even on a short page or without LEDs.
+                    self._schedule_lighting_wave_completion(event.session_id, record.cancellation_token,
+                        "StoryChoiceWaveComplete", 5 * choice_ms)
+                    if not slots:
+                        continue
                 if callable(start_wave):
-                    pattern = str(effect.get("pattern") or "")
                     wave_groups = None
                     selected_stage_ms = None
                     if pattern == "age_digits_wave" and callable(start_age_wave):
@@ -3377,27 +3400,28 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                             base_elements=(),
                             hold_on_complete=False, loop=True, stage_duration_ms=self._runtime_effect_value("lighting.story_wait_stage_ms", 900),
                             follow_fill=False)
-                    elif pattern == "story_playback_wave":
-                        wave_groups = STORY_PLAYBACK_WAVE_GROUPS
-                        lighting = start_wave(
-                            now=accepted_monotonic, groups=wave_groups, hold_on_complete=True,
-                            loop=True, stage_duration_ms=self._runtime_effect_value("lighting.story_playback_stage_ms", int(effect.get("stage_ms") or 620)),
-                        )
-                    elif pattern == "story_choice_wave":
-                        wave_groups = STORY_CHOICE_WAVE_GROUPS
-                        selected_stage_ms = self._runtime_effect_value("lighting.story_choice_stage_ms", int(effect.get("stage_ms") or 420))
-                        lighting = start_wave(
-                            now=accepted_monotonic, groups=wave_groups, hold_on_complete=False,
-                            base_elements=STORY_MENU_BASE_ELEMENTS,
-                            stage_duration_ms=selected_stage_ms,
-                        )
+                    elif pattern in {"story_playback_wave", "story_choice_wave"}:
+                        if pattern == "story_choice_wave":
+                            options = dict(groups=tuple((BUTTON_FILL_ELEMENTS[b],) for b in slots),
+                                base_elements=tuple(BUTTON_DIGIT_ELEMENTS[b][1] for b in slots),
+                                hold_on_complete=False, stage_duration_ms=choice_ms)
+                        else:
+                            options = dict(groups=STORY_PLAYBACK_WAVE_GROUPS, hold_on_complete=True,
+                                loop=True, stage_duration_ms=self._runtime_effect_value(
+                                    "lighting.story_playback_stage_ms", int(effect.get("stage_ms") or 620)))
+                        try:
+                            lighting = dict(start_wave(now=accepted_monotonic, **options))
+                        except Exception as exc:
+                            effect["resolution"] = "story_wave_unavailable"
+                            logger.warning("Story wave unavailable: %s", type(exc).__name__)
+                            continue
                     else:
                         lighting = start_wave(now=accepted_monotonic, hold_on_complete=bool(effect.get("hold_on_complete", True)), preserve_current=bool(effect.get("preserve_current", False)))
                     effect["lighting_effect"] = dict(lighting)
                     effect["generation"] = lighting.get("generation")
                     effect["resolution"] = "canonical_exhibition_wave_started"
                     completion_event = str(effect.get("completion_event") or "")
-                    if completion_event in {"ExhibitionOnboardingComplete", "ExhibitionMenuWaveComplete", "StoryChoiceWaveComplete"}:
+                    if completion_event in {"ExhibitionOnboardingComplete", "ExhibitionMenuWaveComplete"}:
                         delay_ms = (len(wave_groups or READINESS_WAVE_GROUPS) * selected_stage_ms
                                     if selected_stage_ms is not None else int(effect.get("completion_delay_ms") or
                                        len(wave_groups or READINESS_WAVE_GROUPS) * int(effect.get("stage_ms") or EXHIBITION_WAVE_STAGE_MS)))
@@ -3673,8 +3697,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         and getattr(getattr(self.led, "exhibition_effects", None), "wave_phase", None) == "game_success"):
                     # This same completion's wave already owns the final menu frame.
                     continue
+                after_wave = decision["reason"] == "story_choice_wave_complete"
                 cancel_effects=getattr(self.led,"cancel_effects",None)
-                if callable(cancel_effects): cancel_effects(clear=False)
+                if not after_wave and callable(cancel_effects): cancel_effects(clear=False)
                 buttons=descriptor["buttons"]
                 if (state_owner.scene_menu_phase == "narrating" and state_owner.audio_open
                         and getattr(self.audio, "menu_cues_supported", False)
@@ -3702,9 +3727,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         else BUTTON_ELEMENTS.get(int(button), ())
                     )
                 }
-                self.led.set_elements(tuple(LightingCommand(element, int(element in lit),
+                frame = tuple(LightingCommand(element, int(element in lit),
                     int(effect.get('transition_ms', 0)) if element != BUTTON_DIGIT_ELEMENTS[7][1] else 0)
-                    for element in LIGHTING_ELEMENT_IDS))
+                    for element in LIGHTING_ELEMENT_IDS)
+                if after_wave:
+                    story_frame(frame, effect)
+                else:
+                    self.led.set_elements(frame)
             elif kind == "narrate_scene_menu":
                 from .scene_menus import MENU_PCM_MODES
                 def menu_current():
@@ -3996,10 +4025,14 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         and getattr(effects_engine, "wave_phase", None) == "game_success"):
                     continue
                 cancel_effects = getattr(self.led, "cancel_effects", None)
-                if callable(cancel_effects):
+                choice_frame = preset == "STORY_MENU" and state_owner.mode == "fixed_story_choice_wave"
+                back_frame = preset == "ROOT_MENU" and decision["reason"] == "story_menu_back"
+                if callable(cancel_effects) and not (choice_frame or back_frame):
                     cancel_effects(clear=False)
-                preset = str(effect.get("preset", ""))
-                if preset == "ROOT_MENU" and state_owner.root_listing_pending:
+                if choice_frame:
+                    commands = tuple((BUTTON_DIGIT_ELEMENTS[item["slot"]][1], 1)
+                                     for item in state_owner.scene_menu_descriptor["items"])
+                elif preset == "ROOT_MENU" and state_owner.root_listing_pending:
                     commands = ()
                 elif preset == "EXHIBITION_MENU_TUTORIAL":
                     buttons = effect.get("buttons", ())
@@ -4056,7 +4089,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 desired = {element_id: 0 for element_id in LIGHTING_ELEMENT_IDS}
                 for element_id, state in commands:
                     desired[int(element_id)] = int(state)
-                self.led.set_elements(game_light_frame(effect.get("buttons", ()), effect.get("display", "digits"))
+                frame = (game_light_frame(effect.get("buttons", ()), effect.get("display", "digits"))
                     if preset == "GAME_OUTPUT" else tuple(
                     LightingCommand(
                         element_id,
@@ -4066,6 +4099,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     )
                     for element_id, state in desired.items()
                 ))
+                if choice_frame or back_frame:
+                    story_frame(frame, effect)
+                else:
+                    self.led.set_elements(frame)
             elif kind == "resume_fixed_story":
                 story_id = str(effect.get("story_id") or "")
                 manifest = getattr(self.canonical_runtime, "stories", None)
@@ -4264,6 +4301,15 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         await self.expire_identity_leases()
                         if not still_current():
                             return stale_result()
+                        interest = None
+                        if (not effect.get("game_id") and state_owner.mode == "bear_dialogue"
+                                and event.event_type == "SpeechReceived" and personal_welcome_answer_verified
+                                and state_owner.safety_severity == "none" and payload.get("safety_severity") == "none"):
+                            from .dialogue_memory import visit_interest
+                            interest = visit_interest(transient_text)
+                            if interest is not None:
+                                # A correction or refusal takes effect before generation.
+                                state_owner.dialogue_memory.named_interest = None
                         live_context = self._bounded_dialogue_context(event.session_id, game_id=effect.get("game_id"))
                         turn_context = copy.deepcopy(live_context)
                         def reserve_initiative(nonce):
@@ -4331,6 +4377,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         turn_context.__dict__.pop("_word_reserve", None)
                         turn_context.__dict__.pop("_initiative_reserve", None)
                         self.conversation_contexts[event.session_id] = turn_context
+                        if interest and ordinary_dialogue and turn.chunks and not turn.fallback_reason:
+                            state_owner.dialogue_memory.named_interest = (turn_context._owner, interest)
                         fallback_reason = turn.fallback_reason
                         if fallback_reason == "initiative_not_current":
                             effect["resolution"] = "initiative_not_current"
@@ -4633,8 +4681,12 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                             and previous_state.scene_menu_descriptor.get('scene') == 'schedule_weather'
                             and any(item.get('id') == 'weather' and (
                                 (event.event_type == 'ButtonPressed' and item.get('slot') == payload.get('button_id'))
-                                or (event.event_type in {'SessionAudioEnabled', 'HandsetLifted'}
-                                    and previous_state.pending_tool == 'weather'))
+                                # Only the owned pickup ring can complete the deferred button choice.
+                                or (previous_state.pending_tool == 'weather' and (
+                                    event.event_type in {'SessionAudioEnabled', 'HandsetLifted'}
+                                    or (event.event_type in {'AudioCompleted', 'AudioFailed'}
+                                        and previous_state.pickup_ring_pending
+                                        and decision['reason'] == 'typed_info_after_handset'))))
                                 for item in previous_state.scene_menu_descriptor.get('items', ()) if isinstance(item, dict))):
                         request_scope = 'configured_point'
                     if state_owner.mode == "support_intake" and is_information_dialogue(state_owner.mode, state_owner.safety_severity):
@@ -4645,6 +4697,11 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         self._weather_audio_stage('data_start')
                     info = await TypedInfoRenderer(self.schedule_weather, profile, schedule_ref).render(
                         tool_kind, allow_demo=getattr(self.settings, "profile", "") == "mock",
+                        schedule_retry_button=(public_schedule and profile is None
+                            and state_owner.mode == 'schedule_weather'
+                            and self.canonical_runtime._menu_selection(state_owner, 1) == 'schedule'
+                            and self.max_json and self._max_client_boundary is not None
+                            and getattr(self._max_client_boundary, "can_offer_schedule_scan", lambda _: False)(event.session_id)),
                         weather_scope=request_scope, weather_query=_weather_query or transient_text)
                     if tool_kind == 'weather':
                         self._weather_audio_stage('data_ready')
@@ -4979,6 +5036,15 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         if fresh.node_id == 'bear_dialogue':
             from .clinic_content import PUBLIC_CLINIC_CONTEXT
             fresh.system_prompt += PUBLIC_CLINIC_CONTEXT
+            # Keep one guarded engine. The entry is a cue, not evidence about
+            # a visitor's needs, relationships or the audio they actually heard.
+            focus = {
+                'clinic': 'На «а ещё?» про клинику добавь один другой проверенный факт, например про спортивный зал.',
+                'tell': 'Если просят помочь выразить просьбу, предложи одну простую фразу от первого лица.',
+                'ask': 'Если просят помочь сформулировать вопрос, дай один пример. На сам вопрос ответь прямо.',
+            }.get(state.support_conversation_choice)
+            if focus:
+                fresh.system_prompt += '\n' + focus + ' При смене темы следуй текущей реплике.\n'
             from .menu_content import catalogue_items
             import json
             recordings = tuple(catalogue_items('fixed_story_menu', state.age_band,
@@ -5055,6 +5121,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             state = None
             state_snapshot = {"mode": state_snapshot.get("mode"), "handset": state_snapshot.get("handset"),
                               "profile_status": "anonymous"}
+        named_interest = None
         # Onboarding identity is session-scoped RAM, not a persisted profile.
         # Keep it available to the bounded voice context after the anonymous
         # name/age exchange while leaving the public snapshot redacted.
@@ -5078,11 +5145,20 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if (is_information_dialogue(state.mode, state.safety_severity)
                     and state.dialogue_memory.status != "expired"
                     and (state.dialogue_memory.expires_at is None or self.now() < state.dialogue_memory.expires_at)):
+                if state.mode == 'bear_dialogue' and state.interaction_open and state.safety_severity == 'none':
+                    detail = state.dialogue_memory.named_interest
+                    if detail and detail[0] == (self._session_epochs.get(session_id, 0), state.profile_ref):
+                        named_interest = detail[1]
                 state_snapshot["dialogue_memory"]["last_game"] = state.dialogue_memory.last_game
                 state_snapshot["dialogue_memory"]["last_story"] = getattr(state.dialogue_memory, "last_story", None)
         prompt = build_system_prompt(profile=private_profile or None, state=state_snapshot,
                                      approved_info=self._approved_information_facts(session_id),
                                      venue_context=getattr(self.settings, "venue_context", "clinical"))
+        if named_interest:
+            import json
+            prompt += ('\nVISIT_INTEREST_DATA=' + json.dumps(named_interest, ensure_ascii=False)
+                       + '\nЭту тему собеседник сам назвал в этом сеансе. Используй её только к месту. '
+                         'При смене темы следуй за собеседником. Не обещай помнить после разговора.\n')
         profile_context = ProfileContext.from_profile(private_profile or None)
         selected_age = trusted_canonical_age(state_snapshot)
         if selected_age is not None:

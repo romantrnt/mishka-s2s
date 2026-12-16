@@ -85,7 +85,7 @@ _HOMOGRAPH_WORDS = frozenset({
     "пропасть",
     "писать",
     "вина", "вину",
-    "пиры",
+    "пиры", "поля", "все",
 })
 
 # Safe non-Russian tokens from replace-rus.txt whose orthography intentionally differs.
@@ -586,11 +586,24 @@ def _local_reading(key, words, i, bounds, after):
         if prev in {"эти", "новые", "высокие", "красивые", "строят", "стоят", "наши"}:
             return "дом+а"
     if key == "стоит":
-        tail = words[i + 1:min(end, i + 4)]
+        tail = words[i + 1:min(end, i + 6)]
         if tail and tail[0] == "ли":
             tail = tail[1:]
         if tail and tail[0] in {"мне", "нам", "тебе", "вам", "ему", "ей", "им"}:
             tail = tail[1:]
+        # Optional time particles in «стоит ли нам сейчас идти домой».
+        # Never cross a clause or borrow the locative cue «домой».
+        if tail[:2] in (["всё", "же"], ["все", "же"]):
+            tail = tail[2:]
+        elif tail and tail[0] in {"сейчас", "сегодня", "завтра", "сначала", "сразу", "пока"}:
+            tail = tail[1:]
+        # "Кровать", "мать" and numerals like "пять" are not infinitives.
+        # Leave the price/location decision to the surrounding words.
+        if tail and (tail[0] in {"кровать", "мать", "пять", "девять", "десять"}
+                     or tail[0].endswith("дцать")
+                     or (nxt == "печь" and tail == ["печь"]
+                         and prev in {"доме", "углу", "кухне", "избе", "комнате", "рядом"})):
+            return None
         if tail and (tail[0].endswith(("ать", "ять", "ить", "еть", "уть", "ыть", "ться", "тись", "чь"))
                      or tail[0] in {"пойти", "идти", "уйти", "выйти", "прийти"}):
             return "ст+оит"
@@ -669,6 +682,22 @@ def apply_stress(
         if "+" in tok or _ACUTE in tok:
             continue
         key = words[idx]
+        # Keep the speaker's comma in «Все, что ...».
+        if key == "все" and re.match(r",\s*что\b", text[matches[idx].end():], re.I):
+            particle = re.match(r",\s*что\s+ли\b", text[matches[idx].end():], re.I)
+            resolved[idx] = tok if particle else _match_case(tok, "всё")
+            continue
+        # The dictionary's capitalized Поля means fields. Restrict the name
+        # reading to a direct greeting, preserving both fields and manual marks.
+        if tok == "Поля" and (
+                re.search(r"\b(?:привет|здравствуй|доброе утро),\s*$", text[:matches[idx].start()], re.I)
+                or re.match(r",\s*(?:привет|здравствуй|как дела)\b", text[matches[idx].end():], re.I)):
+            resolved[idx] = fmt("П+оля")
+            continue
+        # In "ели белки и жиры" the verb is not evidence for squirrels.
+        if key == "белки" and re.match(r"(?:,\s*|\s+и\s+)(?:жиры|углеводы)\b", text[matches[idx].end():], re.I):
+            resolved[idx] = fmt(_match_case(tok, "белк+и"))
+            continue
         if key in _LOCAL_READINGS:
             end = matches[idx].end()
             reading = _local_reading(key, words, idx, clause_bounds[idx], text[end:end + 64])
@@ -699,6 +728,9 @@ def apply_stress(
         matched = False
         if candidates:
             for cs, pat_tokens, dst_phrase in candidates:
+                # Old engine aliases like «Все' четыре» are not TTS punctuation.
+                if head == "все" and "'" in dst_phrase:
+                    continue
                 plen = len(pat_tokens)
                 if idx + plen > total or any(k in occupied for k in range(idx, idx + plen)):
                     continue

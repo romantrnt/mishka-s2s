@@ -18,7 +18,7 @@
     game_menu:'Выбор игры',game_active:'Игра',fixed_story_menu:'Выбор записанной сказки',fixed_story_playing:'Записанная сказка',
     personal_story_theme:'Выбор истории',personal_story_generating:'Подготовка истории',personal_story_playing:'История',
     story_paused:'Сказка на паузе',story_pause_announcement:'Переход к паузе',story_resume_announcement:'Возвращение к сказке',
-    story_speech_analysis:'Обработка команды к сказке',bear_dialogue:'Разговор с Мишкой',support_intake:'Рассказать или спросить',
+    story_speech_analysis:'Обработка команды к сказке',bear_dialogue:'Разговор с Мишкой',support_menu:'Клиника и полезные фразы',support_intake:'Разговор о самочувствии',
     wellbeing_check:'Вопрос о самочувствии',safety_stop:'Безопасная остановка',schedule_weather:'День и планы',awaiting_handset:'Ожидание трубки',
     anonymous_visual:'Гостевой режим без звука',automatic_mood_check:'Вопрос о настроении',complaint_intake:'Рассказ о самочувствии',
     dialogue_memory_expired:'Контекст разговора завершён',dialogue_suspended_ram:'Разговор приостановлен',

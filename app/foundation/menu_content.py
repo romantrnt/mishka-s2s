@@ -326,7 +326,10 @@ def catalogue_choice(text, scene, band, *, stories=None, game_specs=(), descript
     contrast = _EXPLICIT_CONTRAST_RE.fullmatch(cleaned)
     if contrast:
         cleaned = contrast.group(1).strip(' ,.!?…,«»"')
-    if _NEGATIVE_OR_OPINION.search(cleaned):
+    # The past-tense guard читал* also matches the noun in «Облачная читальня».
+    # Only an exact current title may proceed, never a correction or fuzzy alias.
+    blocked = _NEGATIVE_OR_OPINION.search(cleaned)
+    if blocked and (scene != 'personal_story_theme' or blocked[0] != 'читальня' or cleaned != value):
         return None
     if any(mark in str(text or '') for mark in ('"', "'", '«', '»', '“', '”', '‘', '’', '`')):
         # Allow a single quoted title inside a direct request ("Мишка, включи «викторину»"),
@@ -344,12 +347,12 @@ def catalogue_choice(text, scene, band, *, stories=None, game_specs=(), descript
     if scene == 'personal_story_theme' and descriptor:
         choices = tuple((item['id'], item['title']) for item in descriptor.get('items', ()))
     for item_id, title in choices:
-        aliases = _catalogue_aliases(item_id, title, scene)
+        aliases = [title] if blocked else _catalogue_aliases(item_id, title, scene)
         if any(re.fullmatch(prefix+r'[«"]?'+re.escape(_choice_text(alias))+r'[»"]?(?:,? пожалуйста)?', cleaned) for alias in aliases):
             matches.append(item_id)
     if len(matches) == 1:
         return matches[0]
-    if len(matches) > 1 or not choices:
+    if blocked or len(matches) > 1 or not choices:
         return None
     return _fuzzy_catalogue_choice(cleaned, scene, choices, dialogue_context=dialogue_context)
 
@@ -501,7 +504,7 @@ def build_menu_page(scene: str, band: str, page: int = 0, *,
             prefix += 'Погоду сейчас не могу проверить. '
         spoken_text = prefix + spoken_text
     from .scene_menus import SCENE_SECTION_AUDIO, SECTION_TEXTS
-    if scene in SCENE_SECTION_AUDIO:
+    if scene in SCENE_SECTION_AUDIO and scene != 'support_menu':
         if scene == 'personal_story_theme' and items:
             spoken_text = 'Выбери готовую историю. ' + spoken_text
         spoken_text = SECTION_TEXTS[SCENE_SECTION_AUDIO[scene]] + ' ' + spoken_text

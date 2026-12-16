@@ -4,7 +4,7 @@ import json
 import re
 from dataclasses import asdict, dataclass
 from typing import Any, Mapping
-from .age_policy import profile_context, trusted_canonical_age
+from .age_policy import dialogue_age, profile_context, trusted_canonical_age
 from .canonical_contract import GAME_MEMORY_EXIT_REASONS, GAME_MEMORY_MAX_ROUNDS, GAME_MEMORY_RUN_ID
 from .game_engine import AVAILABLE_GAME_SPECS, IMMERSIVE_GAME_SPECS
 
@@ -14,7 +14,7 @@ def conversation_style(band, *, ceiling_only=False):
     """Only dialogue uses these age-specific instructions, never fixed scenarios."""
     if ceiling_only:
         level = ("Группа задаёт только сложность ответа. Объясняй ясно и уважительно. "
-                 "Не называй возраст, не обращайся как к малышу или дошкольнику.")
+                 "Не называй возраст или возрастную группу собеседника.")
     elif band == '1-3':
         level = ("Малыш. Одна простая законченная мысль о знакомом действии или предмете. "
                  "Обычно одна фраза. Вторая только для уточнения или одного понятного следующего шага.")
@@ -26,12 +26,34 @@ def conversation_style(band, *, ceiling_only=False):
                  "можешь сравнить два случая или вместе проверить догадку. Объясняй новые слова.")
     return (" " + level + " Отвечай тепло и конкретно на сказанное. Имя, похвала или согласие "
             "сами по себе не ответ. На короткое «почему» продолжи предыдущую мысль. "
-            "Заметь радость или огорчение собеседника. При знакомстве откликнись на представление. "
+            "Откликнись на одну деталь рассказа или чувство собеседника. Не пересказывай всю реплику. "
+            "Если тебя поправили, прими поправку и продолжи с новой деталью. При знакомстве откликнись на представление. "
             "Если разговор продолжается, оставь один естественный ход по теме, без обязательного вопроса. "
             "При прощании не удерживай. Не подменяй ответ приглашением играть. "
             "Распознавание может исказить местоимение или потерять вопросительную интонацию. "
             "При неясном смысле мягко уточни одну вероятную мысль, не выдумывай третьих лиц. "
             "На ясный вопрос ответь прямо, не переспрашивай. Не обещай исключительной дружбы. ")
+
+
+def _reply_words(text):
+    return " ".join(re.findall(r"\w+", text.casefold().replace("ё", "е")))
+
+
+def simpler_reply_requested(text, history):
+    """Only direct requests about a previous reply which the model can still see."""
+    if not history or not history[-1][1].strip():
+        return False
+    return bool(re.fullmatch(
+        r"(?:(?:мишка|здоровяк) )?(?:пожалуйста )?"
+        r"(?:(?:я )?(?:не поняла?|не понимаю)|(?:мне )?непонятно|"
+        r"(?:скажи|объясни) (?:пожалуйста )?(?:проще|попроще|по другому|другими словами))"
+        r"(?: пожалуйста)?", _reply_words(text)))
+
+
+def unhelpful_rephrase(reply, previous):
+    words = _reply_words(reply)
+    return words == _reply_words(previous) or bool(re.fullmatch(
+        r"(?:(?:я )?не расслышал|(?:повтори|скажи еще раз)(?: пожалуйста)?)", words))
 
 
 def unclear_reference(text, history):
@@ -47,6 +69,37 @@ def unclear_reference(text, history):
 
     return (1 <= len(words) <= 3 and words[0] in {'они', 'он', 'она', 'им', 'их'}
             and all(social_turn(question) for question, _ in history[-2:]))
+
+
+def ungrounded_address(reply, question, history):
+    """Check direct advice, not fictional family members or a visitor's own words."""
+    value = " ".join(reply.casefold().replace("ё", "е").split())
+    if re.search(r"(?:^|[.!?] )(?:теперь |давай |сначала )?(?:встань(?:те)?(?: на ноги)?|"
+                 r"попробуй(?:те)? встать|подними(?:те)? (?:обе |одну |левую |правую )?рук[уи]|хлопни(?:те)? в ладоши|"
+                 r"помаши(?:те)? рукой|топни(?:те)? ногой)\b", value):
+        return True
+    advice = (r"\b(?:попроси(?:ть|те)?|скажи(?:те)?|сказать|обратись|обратиться|"
+              r"позови(?:те)?|позвать|спроси(?:ть|те)?|расскажи(?:те)?)\b")
+    visitor = [q.casefold().replace("ё", "е") for q, _ in history[-2:]
+               if not q.startswith("[Событие приложения:")] + [question.casefold().replace("ё", "е")]
+    # A named relative may be absent. A question about them does not give the
+    # device their location or make them available to help.
+    for noun in (r"\bмам(?:а|у|е|ой|ы|очк[ауеи])\b", r"\bпап(?:а|у|е|ой|ы|очк[ауеи])\b",
+                 r"\bродител(?:и|ей|ям|ях|ями)\b"):
+        heard = next((q for q in reversed(visitor) if re.search(noun, q)), "")
+        missing = re.search(rf"\b(?:без|нет|не с|где|куда|потерял[аи]?|ищу)\b[^.!?]{{0,24}}{noun}|"
+                            rf"{noun}[^.!?]{{0,22}}\b(?:нет|не здесь|не рядом|не со мной|уш(?:ел|ла|ли)|дома)\b", heard)
+        if (not heard or missing) and re.search(rf"{advice}[^.!?]{{0,25}}{noun}", value):
+            return True
+        if not heard and re.search(rf"\bтво[ияеюй]\s+{noun}", value):
+            return True
+        if not missing and not re.search(rf"{noun}[^.!?]{{0,40}}\b(?:тебя|тобой|тебе)\b", value):
+            continue
+        subject = rf"(?:{noun}|он[аи]?)" if missing else noun
+        if re.search(rf"(?:^|[.!?] )(?:(?:тво[ияеюй]|а) )?{subject} (?:сейчас |тебя |уже ){{0,2}}"
+                     r"(?:здесь|рядом|там|ждет|ждут|стоит|сидит|идет|идут|в |у |на )[^.!?]*(?:[.!]|$)", value):
+            return True
+    return False
 
 
 def empty_agreement(text, name):
@@ -191,6 +244,11 @@ MISHKA_SYSTEM_PROMPT = """Ты — Мишка, также Здоровяк: до
 - Основной собеседник — ребёнок примерно от 1–2 до 7 лет; возможен взрослый с
   сопоставимым способом общения. Не называй человека «малышом», не сюсюкай,
   не говори свысока и не считай молчание непослушанием.
+- Если нужен помощник, говори «взрослый рядом». Не придумывай родных. Если
+  собеседник сам назвал близкого, сохрани его слово. Не угадывай, где тот.
+  Если его рядом нет или его ищут, не предлагай обратиться к нему.
+  Не требуй выполнить движение. Предлагай доступный выбор без проверки умений.
+  Не делай выводов о языке, семье и происхождении по имени или внешности.
 - Будь спокойным, надёжным, терпеливым, чуть старше и опытнее собеседника, но не
   властным. Не превращайся в клоуна, лектора, врача, родителя или психолога.
 - Называй себя Мишкой или Здоровяком. Имя ребёнка используй только если оно есть
@@ -290,7 +348,9 @@ MISHKA_SYSTEM_PROMPT = """Ты — Мишка, также Здоровяк: до
 - Этот список не подтверждает этаж, номер кабинета, время работы, доступность
   занятия, дежурство специалиста или назначение конкретному ребёнку. Не добавляй
   эти сведения и не отправляй ребёнка куда-либо без данных текущего визита.
-- «О клинике», «Рассказать Мишке» и «Спросить Мишку»: это единый живой разговор — ребёнок может
+- Кнопка 4 помогает узнать о клинике и подобрать слова. По просьбе предложи одну
+  короткую фразу для взрослого. Не проси повторять её. Кнопка 6 открывает свободный
+  разговор из главного меню. В обоих случаях следуй теме собеседника. Он может
   делиться личными мыслями и переживаниями, спрашивать о клинике, маршруте, кабинете
   или общих темах и возвращаться к своему рассказу. Отвечай тепло, без анкетных
   допросов и не открывай игры или сказки, если ребёнок сам не попросил; на вопросы о
@@ -449,6 +509,9 @@ def build_system_prompt(*, profile: Mapping[str, Any] | None, state: Mapping[str
     if selected_age is not None:
         context.update(selected_age)
         context["profile_data_incomplete"] = False
+    context["age_years"] = dialogue_age(context["age_years"])
+    context["age_policy"]["age_years"] = dialogue_age(context["age_policy"]["age_years"])
+    context["accessibility"] = any(context["accessibility"].values())
     runtime = {"scenario": state.get("mode") or state.get("node") or "idle", "active_prompt": state.get("active_prompt_id"), "handset": state.get("handset") or "down", "active_story": state.get("active_story_id"), "active_game": state.get("active_game_id"), "expected_inputs": list(state.get("expected_inputs") or [])[:8], "safety_state": state.get("safety_severity") or "none", "dialogue_memory": (state.get("dialogue_memory") or {}).get("status", "active") if isinstance(state.get("dialogue_memory"), Mapping) else "active"}
     runtime["interaction_active"] = bool(state.get("interaction_active", state.get("handset") == "up"))
     runtime["interaction_route"] = state.get("interaction_route") if state.get("interaction_route") in {"panel", "handset"} else None

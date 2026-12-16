@@ -161,6 +161,95 @@ function interactionActive(state = current) {
   return typeof active === 'boolean' ? active : Boolean(state?.session?.handset_up);
 }
 
+function storyTopicQuestion(state) {
+  return state?.session?.node === 'personal_story_theme' && state.session.handset_up
+    && state.canonical_state?.story_topic_requested === true ? 'Про что хочешь сказку?' : '';
+}
+
+// Read only the current, already redacted panel. Labels never enable an input.
+function buttonGuide(state) {
+  const node = state?.session?.node, scene = state?.canonical_state || {};
+  const sim = state?.simulator;
+  const enabled = state?.session?.enabled_buttons;
+  const labels = {};
+  const add = (id, title) => {
+    if (!enabled.includes(id) || (sim && !sim.devices?.buttons?.some(key => key.id === id && key.enabled))) return;
+    if (typeof title === 'string' && title.trim()) labels[id] = title.trim();
+  };
+  let heading = '';
+  if (!node || !Array.isArray(enabled) || scene.mode !== node || (sim && sim.session?.node !== node))
+    return {labels, heading, stale:true};
+  const page = scene.scene_menu_descriptor;
+  const menus = {game_menu:'Выбери игру',fixed_story_menu:'Выбери сказку',fixed_story_choice_wave:'Ещё одну сказку?',
+    personal_story_theme:'Новая сказка',support_menu:'Клиника и полезные фразы',schedule_weather:'Мой день'};
+  if ((node === 'wellbeing_check' && !['pain_or_discomfort','fear'].includes(scene.support_question))
+      || (node === 'game_active' && scene.substate !== 'game_exit_confirmation'
+        && (!['play','hold','confirm'].includes(scene.game_seven_action) || !scene.active_game_id
+          || (scene.game_seven_action === 'play' && scene.active_game_id !== 'free_lights'
+            && (scene.game_audio_stage !== 'playing' || scene.game_phase !== 'playing')))))
+    return {labels, heading, stale:true};
+  if (Object.hasOwn(menus,node) && !scene.pending_information_kind
+      && !['accepted','preparing'].includes(scene.story_audio_phase)
+      && (page?.scene !== node || !Array.isArray(page.items) || !Array.isArray(page.buttons)))
+    return {labels, heading, stale:true};
+  if (!interactionActive(state)) {
+    if (['idle','profile_ready','session_closed'].includes(node) && enabled.length === 1)
+      add(6,'Удерживать для тихого старта');
+  } else if (['menu_ready','root_menu','exhibition_menu_tutorial_buttons','exhibition_menu_replay_buttons',
+              'exhibition_menu_wave','exhibition_menu_repeat_prompt','exhibition_menu_repeat_listen'].includes(node)) {
+    heading = node.startsWith('exhibition_menu_repeat') ? 'Повторить меню?' : 'Что выберем?';
+    ['Игры','Слушать сказку','Новая сказка','Клиника и полезные фразы',
+     'Помощь','Поговорить с Мишкой','Мой день'].forEach((text,i) => add(i+1,text));
+  } else if (scene.pending_information_kind || node === 'awaiting_handset') {
+    add(7,'Назад');
+  } else if (Object.hasOwn(menus,node) && page?.scene === node && Array.isArray(page.items)
+             && Array.isArray(page.buttons) && !['accepted','preparing'].includes(scene.story_audio_phase)) {
+    heading = storyTopicQuestion(state) || menus[node];
+    for (const item of page.items) {
+      if (Number.isInteger(item?.slot) && item.slot >= 1 && item.slot <= 5 && page.buttons.includes(item.slot))
+        add(item.slot,item.title);
+    }
+    if (page.buttons.includes(5) && !labels[5] && node !== 'fixed_story_choice_wave') add(5,'Помощь');
+    if (page.buttons.includes(6) && node !== 'fixed_story_choice_wave')
+      add(6,node === 'personal_story_theme' ? 'Своя сказка' : 'Следующие варианты');
+    if (page.buttons.includes(7)) add(7,'Назад');
+  } else if (node === 'wellbeing_check' && ['pain_or_discomfort','fear'].includes(scene.support_question)) {
+    heading = scene.support_question === 'fear' ? 'Тебе страшно?' : 'Тебе больно или очень неудобно?';
+    add(1,'Нет');
+    if (state.session.handset_up) add(5,'Повторить вопрос');
+    add(7,'Да, нужна помощь взрослого');
+  } else if (node === 'exhibition_name_capture') {
+    for (let i=1;i<=7;i++) add(i,'Пропустить имя');
+  } else if (['exhibition_age_prompt','exhibition_age_hint','exhibition_age_selection'].includes(node)) {
+    ['Один год','Два года','Три года','Четыре года','Пять лет','Шесть лет','Семь лет'].forEach((text,i)=>add(i+1,text));
+  } else if (['bear_dialogue','support_intake'].includes(node)) {
+    const offer = scene.pending_game_offer || scene.expected_inputs?.includes('button_1')
+      || ['INITIATIVE_OFFER','ACTIVITY_UNAVAILABLE'].includes(sim?.prompt?.phrase_id);
+    if (offer) add(1,'Начать');
+    add(5,'Помощь');
+    add(7,offer ? 'Остаться в разговоре' : 'Назад в меню');
+  } else if (['fixed_story_playing','personal_story_playing','story_paused','story_pause_announcement',
+              'story_resume_announcement','personal_story_generating','personal_story_validating'].includes(node)) {
+    add(5,'Помощь');
+    if (node === 'story_paused') add(6,'Продолжить сказку');
+    if (node.endsWith('_playing')) add(6,'Пауза');
+    add(7,'Закончить сказку');
+  } else if (node === 'game_active') {
+    const action = scene.game_seven_action;
+    if (scene.substate === 'game_exit_confirmation') {
+      add(6,'Продолжить игру');
+      add(7,'Закончить игру');
+    } else if (action === 'confirm') add(7,'Выбрать, закончить ли игру');
+    else if (scene.game_exit_hold?.phase === 'ready') add(7,'Можно отпустить стрелочку');
+    else if (action === 'play' || action === 'hold') {
+      const short = action === 'play' && ({quiz:'Коротко — ответ семь. ',free_lights:'Коротко — зажечь огонёк. ',
+        repeat_pattern:'Коротко — повторить огонёк. '})[scene.active_game_id];
+      add(7,(short || '') + 'Удерживать для выхода из игры');
+    }
+  }
+  return {labels, heading};
+}
+
 function sessionActionIsCurrent(payload) {
   const simulator = current?.simulator;
   if (!simulator || authBlocked || !['start', 'end', 'skip_interview', 'enable_audio'].includes(payload.action)
@@ -407,6 +496,7 @@ async function runPost(item) {
       clearMic();
       interruptAudioForInput();
       stopPolling();
+      clearDiagnosticKeyNames();
       window.mishkaPhoneConnection?.(false);
     }
     showError(error);
@@ -692,6 +782,7 @@ function connect() {
       || Boolean(current?.simulator && interactionActive(current) && !suppressPhoneAudio));
     if (current?.simulator) suppressPhoneAudio = true;
     interruptAudioForInput();
+    clearDiagnosticKeyNames();
     window.mishkaPhoneConnection?.(false);
     $("connection").textContent = document.hidden ? "Пауза" : "Нет связи";
     $("connection").classList.remove("online");
@@ -726,6 +817,8 @@ function connect() {
       }
       if (message.type === "admission_error") {
         wsSnapshotReady = false;
+        clearDiagnosticKeyNames();
+        window.mishkaPhoneConnection?.(false);
         cancelOrdinaryPosts();
         clearMic();
         const error = message.error || {};
@@ -764,6 +857,7 @@ function connect() {
             interruptAudioForInput();
             $("connection").textContent = "Обновите страницу";
             showError('Сервис перезапущен. Обновите страницу, чтобы продолжить.');
+            clearDiagnosticKeyNames();
             window.mishkaPhoneConnection?.(false);
           }
           return;
@@ -1182,8 +1276,18 @@ function normalizeLightingState(snapshot) {
   return { valid: true, state: Object.fromEntries(LIGHTING_ELEMENT_IDS.map(id => [String(id), source[String(id)]])), issues: [] };
 }
 
+function clearDiagnosticKeyNames() {
+  for (const [id, button] of buttonRefs) {
+    button.disabled = true;
+    button.classList.remove('pressed');
+    button.title = 'Кнопка ' + id + ', недоступна';
+    button.setAttribute('aria-label', button.title);
+    button.setAttribute('aria-pressed', 'false');
+  }
+}
 function renderButtons(state, led, contract, lighting) {
   const session = state.session || {};
+  const {labels} = buttonGuide(state);
   const guestButtons = new Set([1, 2, 3, 4, 5, 7]);
   const guestMode = !session.state || ['NONE', 'IDLE', 'STANDBY', 'ENDED'].includes(session.state);
   const sessionActive = Boolean(session.handset_up) && !guestMode;
@@ -1206,7 +1310,7 @@ function renderButtons(state, led, contract, lighting) {
     const compensationOn = compensationId !== null && lighting[compensationId] === 1;
     const fillPresentation = Object.values(ELEMENT_PRESENTATION).find(item => item.buttonId === id && item.kind === 'fill');
     const colorDef = LED_COLORS[fillPresentation?.color] || LED_COLORS.invalid;
-    const buttonLabel = contract.valid ? contract.labels[id] : colorDef.label;
+    const buttonLabel = 'Кнопка ' + id + (enabled && labels[id] ? ', ' + labels[id] : '') + (enabled ? '' : ', недоступна');
     for (const led of Object.values(LED_COLORS)) button.classList.remove(led.className);
     button.classList.remove('led-target', 'profile-wave');
     button.style.removeProperty('--led-color');
@@ -1219,8 +1323,9 @@ function renderButtons(state, led, contract, lighting) {
     button.classList.toggle('pressed', buttonInputs[id] === 'pressed');
     button.classList.toggle('disabled', !enabled);
     button.disabled = !enabled;
-    button.setAttribute('aria-label', 'Кнопка ' + id + ', ' + buttonLabel + ', ' + buttonInputs[id] + ', ' + (enabled ? 'enabled' : 'disabled'));
-    button.title = enabled ? ('Кнопка ' + id + ': ' + buttonLabel) : (id === 6 && sessionActive ? 'Мишка/LLM: поднимите трубку' : 'Кнопка недоступна на этом этапе');
+    button.setAttribute('aria-label', buttonLabel);
+    button.setAttribute('aria-pressed', String(buttonInputs[id] === 'pressed'));
+    button.title = buttonLabel;
     const digit = button.querySelector('.button-digit');
     const symbol = button.querySelector('.button-symbol');
     if (digit) digit.classList.toggle('element-on', digitOn);
@@ -1748,14 +1853,18 @@ function interactionGuide(state, media) {
     if ((page.buttons || []).includes(6)) choices.push(storyPage
       ? '6 — своя сказка' : '6 — следующие варианты');
     if ((page.buttons || []).includes(7)) choices.push('Чтобы вернуться, нажми стрелочку');
-    return [{game_menu: 'Игры', fixed_story_menu: 'Сказки', personal_story_theme: 'Истории', schedule_weather: 'Мой день и погода', support_menu: 'Рассказать или спросить'}[node], choices.join('; ') + '.'];
+    const question = storyTopicQuestion(state);
+    if (question) return ['Своя сказка', question + ' ' + choices.join('; ') + '.'];
+    return [{game_menu: 'Игры', fixed_story_menu: 'Сказки', personal_story_theme: 'Истории', schedule_weather: 'Мой день и погода', support_menu: 'Клиника и полезные фразы'}[node], choices.join('; ') + '.'];
   }
   if (node === 'game_active') {
     const game = state.canonical_state || {};
-    if (game.substate === 'game_exit_confirmation') return ['Закончить игру?', '6 — продолжить; чтобы закончить, удерживай стрелочку; 5 — помощь.'];
+    if (game.substate === 'game_exit_confirmation') return ['Закончить игру?', '6 — продолжить игру. 7 — закончить игру. 5 — помощь.'];
     const title = {free_lights: 'Живой свет', quiz: 'Вопросы Мишки', repeat_pattern: 'Повтори огоньки',
       odd_one_out: 'Выбери лишнее', word_game: 'Игра в слова', catch_light: 'Поймай огонёк', find_pair: 'Два огонька', press_together: 'Нажми вместе'}[game.active_game_id] || 'Игра';
     if (game.game_exit_hold?.phase === 'ready') return [title, 'Игра завершена. Можно отпустить стрелочку.'];
+    if (game.game_seven_action === 'play' && game.game_exit_hold?.phase === 'pending')
+      return [title, 'Для хода отпусти семёрку сразу. Для выхода продолжай удерживать.'];
     if (['pending','progress'].includes(game.game_exit_hold?.phase)) return [title, 'Удерживай стрелочку. Огоньки заполняются. Когда они заполнятся, можно отпустить.'];
     if (game.game_audio_stage === 'prompt_failed') return [title, 'Не удалось озвучить вопрос. Нажми 5, чтобы повторить, или удерживай стрелочку для выхода.'];
     if (['starting', 'prompt'].includes(game.game_audio_stage)
@@ -1775,7 +1884,9 @@ function interactionGuide(state, media) {
       free_lights: 'Нажимай кнопки 1–7 и играй с огоньками. Для выхода удерживай стрелочку, пока не загорятся все кнопки. Игра закончится сразу.',
       repeat_pattern: 'Повтори подсвеченные кнопки в том же порядке. Для выхода удерживай стрелочку, пока не загорятся все кнопки. Игра закончится сразу.',
       odd_one_out: 'Нажми подсвеченную кнопку с лишним предметом. Для выхода удерживай стрелочку, пока не загорятся все кнопки. Игра закончится сразу.',
-      quiz: 'Вопрос ' + (Number(game.game_round || 0) + 1) + ' из 8. Нажми подсвеченную кнопку с ответом. Для ответа 7 коротко нажми и отпусти. Для выхода удерживай стрелочку, пока не загорятся все кнопки. Игра закончится сразу.',
+      quiz: 'Вопрос ' + (Number(game.game_round || 0) + 1) + ' из 8. Нажми подсвеченную кнопку с ответом. ' +
+        (game.game_seven_action === 'play' ? 'Для ответа 7 коротко нажми и отпусти. ' : '') +
+        'Для выхода удерживай стрелочку, пока не загорятся все кнопки. Игра закончится сразу.',
     }[game.active_game_id] || 'Следуй текущей подсветке и подсказке Мишки.'];
   }
   if (node === 'support_intake') {
@@ -1852,11 +1963,17 @@ function updateGuide(state, contract = validateButtonContract(state.button_contr
       && ['child_complaint', 'ambiguous_distress'].includes(support?.kind);
     helpAlert.hidden = !(urgent || nonCritical);
     helpAlert.dataset.level = urgent ? 'urgent' : (nonCritical ? 'non_critical' : '');
-    helpAlert.textContent = urgent
+    const notice = urgent
       ? 'Нужна помощь взрослого рядом. Подтверждение взрослого не получено.'
       : (nonCritical
           ? 'Тихий сигнал оператору: ребёнок поделился переживанием в разговоре (подтверждение просмотра не получено).'
           : '');
+    if (helpAlert.textContent !== notice) helpAlert.textContent = notice;
+  }
+  if (state.simulator && typeof wsSnapshotReady !== 'undefined' && (!wsSnapshotReady || wsReloadRequired || authBlocked)) {
+    $('guide-title').textContent = 'Нет связи с телефоном';
+    $('guide-text').textContent = 'Дождись подключения и подсказок.';
+    return;
   }
   const skipHint = 'Выбери нужную кнопку 1–7. Ждать конца подсказки не нужно.';
     const labels = {
@@ -1865,7 +1982,7 @@ function updateGuide(state, contract = validateButtonContract(state.button_contr
     game_active: ['1 · Игра', 'Следуйте текущей подсветке.'],
     fixed_story_menu: ['Сказки', 'Варианты загружаются из текущего меню.'],
     fixed_story_playing: ['2 · Сказка', 'Идёт утверждённая запись. 6 — пауза; чтобы остановить сказку, нажми стрелочку.'],
-    support_menu: ['4 · Рассказать или спросить', 'Варианты загружаются из текущего меню.'],
+    support_menu: ['4 · Клиника и полезные фразы', 'Варианты загружаются из текущего меню.'],
     support_intake: ['4 · Расскажи Мишке', 'Расскажите, спросите или сообщите, что случилось.'],
     personal_story_theme: ['3 · Истории', '1–5 — готовые истории; 6 — своя сказка.'],
     wellbeing_check: ['5 · Помощь', '1 — нет, 7 — да.'],
@@ -1898,12 +2015,14 @@ function updateGuide(state, contract = validateButtonContract(state.button_contr
     const normalizedState = String(state.session.state || '').trim().toUpperCase();
   const content = interactionGuide(state, {microphone: Boolean(mic), pending: micStarting, microphoneAccepting: microphoneAccepting(), audioRetry: Boolean(audioRetry), audioRetryReason: audioRetry?.reason})
     || (normalizedState === 'ENDED' ? map.session_closed : ((labels[node] || map[node] || (['NONE', 'IDLE', 'STANDBY'].includes(normalizedState) ? ['Готов к знакомству', 'Поднимите трубку или подайте действие через симулятор.'] : ['Тест продолжается', 'Следуйте текущему состоянию.']))));
-  if (normalizedState !== 'ENDED' && node === 'game_active' && state.canonical_state?.substate === 'game_exit_confirmation') {
+  if (state.simulator && Array.isArray(state.session.enabled_buttons) && buttonGuide(state).stale) {
+    content[0] = 'Обновляем подсказки';
+    content[1] = 'Подожди, пока обновятся кнопки.';
+  } else if (normalizedState !== 'ENDED' && node === 'game_active' && state.canonical_state?.substate === 'game_exit_confirmation') {
     content[0] = 'Закончить игру?';
-    content[1] = '6 — продолжить; чтобы закончить, удерживай стрелочку; 5 — помощь.';
-  }
-  if (normalizedState !== 'ENDED' && node === 'wellbeing_check' && !interactionActive(state)) {
-    content[1] = (state.canonical_state?.support_question === 'fear' ? 'Тебе страшно?' : 'Что-то болит или неприятно?') + ' 1 — нет; 7 — нужна помощь взрослого; 5 — повторить.';
+    content[1] = '6 — продолжить игру. 7 — закончить игру. 5 — помощь.';
+  } else if (normalizedState !== 'ENDED' && node === 'wellbeing_check' && !state.session.handset_up) {
+    content[1] = (state.canonical_state?.support_question === 'fear' ? 'Тебе страшно?' : 'Что-то болит или неприятно?') + ' 1 — нет; 7 — нужна помощь взрослого.';
   }
   const unavailable = state.simulator && (!state.simulator.admission?.input_ready || !state.simulator.admission?.connected);
   $('guide-title').textContent = unavailable ? 'Телефон пока недоступен' : content[0];
@@ -2131,7 +2250,10 @@ function releaseButton(id, sessionId = session(), cancelled = false, owner = nul
   buttonInputs[id] = 'released';
   buttonInputOwners.delete(id);
   const button = buttonRefs.get(id);
-  if (button) button.classList.remove('pressed');
+  if (button) {
+    button.classList.remove('pressed');
+    button.setAttribute('aria-pressed', 'false');
+  }
   const record=buttonGestures.get(id);
   if(record){
     buttonGestures.delete(id);record.cancelled=cancelled;
@@ -2163,7 +2285,8 @@ function createButtons() {
     button.innerHTML = '<span class="button-shell"><span class="button-base" aria-hidden="true"></span><span class="button-led-disc" aria-hidden="true"></span><span class="button-cap" aria-hidden="true"></span>'
       + (symbol ? '<span class="button-symbol ' + symbolClass + '" aria-hidden="true">' + symbol + '</span>' : '')
       + '<span class="button-digit">' + id + '</span></span>';
-    button.setAttribute('aria-label', `Кнопка ${id}, OFF, RELEASED, disabled`);
+    button.setAttribute('aria-label', 'Кнопка ' + id + ', недоступна');
+    button.setAttribute('aria-pressed', 'false');
     let down = 0;
     button.onpointerdown = async event => {
       event.preventDefault();
@@ -2173,6 +2296,7 @@ function createButtons() {
       buttonInputs[id] = 'pressed';
       buttonInputOwners.set(id,event.pointerId);
       button.classList.add('pressed');
+      button.setAttribute('aria-pressed', 'true');
       button.setPointerCapture(event.pointerId);
     };
     button.onpointerup = async event => {
@@ -2462,6 +2586,7 @@ window.addEventListener('keydown', event => {
       buttonInputs[id] = 'pressed';
       buttonInputOwners.set(id,event.code);
       button.classList.add('pressed');
+      button.setAttribute('aria-pressed', 'true');
       post('/stand/button', { button_id: id, state: 'pressed' }).catch(() => {});
     }
   } else if (event.code === 'Space') {
@@ -2489,7 +2614,7 @@ window.MishkaConsole = Object.freeze({
   snapshot: () => current,
   health: () => (typeof healthSnapshot !== 'undefined' ? healthSnapshot : null),
   acceptSnapshot: simulatorSnapshotIsCurrent,
-  post, render, unlockAudio, startMic, clearMic, stopMic, interactionGuide, updateGuide, interactionActive, sessionActionIsCurrent,
+  post, render, unlockAudio, startMic, clearMic, stopMic, interactionGuide, updateGuide, buttonGuide, interactionActive, sessionActionIsCurrent,
   cleanup: ({preserveReconnect = false} = {}) => { if (!preserveReconnect) audioReconnectPending = false; suppressPhoneAudio = true; clearMic(); interruptAudioForInput(); },
   media: () => ({ microphone: Boolean(mic), microphoneAccepting: microphoneAccepting(), pending: micStarting, audioReady, audioRetry: Boolean(audioRetry),
     audioRetryReason: audioRetry?.reason, audioRetryMessage: audioRetry ? audioRetryText(audioRetry.reason) : '',

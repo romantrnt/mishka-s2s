@@ -369,7 +369,7 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
             or (current == "automatic_mood_check" and target == "root_menu")
             or (current == "game_menu" and target in {"game_active", "awaiting_handset"})
             or (current == "game_active" and target in {"root_menu", "game_menu"})
-            or (current == "fixed_story_menu" and target in {"fixed_story_playing", "awaiting_handset", "root_menu"})
+            or (current in {"fixed_story_menu", "fixed_story_choice_wave"} and target in {"fixed_story_playing", "awaiting_handset", "root_menu"})
             or (current in {"fixed_story_playing", "story_speech_analysis"} and target in {"story_pause_announcement", "fixed_story_choice_wave", "root_menu"})
             or (current in {"story_pause_announcement", "story_resume_announcement", "story_paused"} and target in {"story_resume_announcement", "fixed_story_choice_wave", "root_menu"})
             or (current in {"support_intake", "bear_dialogue", "personal_story_generating",

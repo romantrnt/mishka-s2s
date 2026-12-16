@@ -196,15 +196,30 @@ def navigation_intent(text, *, mode=None, descriptor=None):
         if (mode in STORY_MODES and re.fullmatch(
                 r'(?:назад|вернись назад|вернемся назад|(?:я )?хочу выйти|(?:вернись |верни меня )?в (?:главное )?меню)', value)):
             return 'stop_story'
+    # Repeat the first menu cue, or choose its clinic item once inside 4.
+    if mode in {'root_menu', 'menu_ready', 'support_menu'} and re.fullmatch(
+            r'(?:(?:я )?хочу )?узнать о клинике', value):
+        return 'menu_select_1' if mode == 'support_menu' else 'open_support_menu'
     if mode in MENU_MODES:
         if mode == 'game_menu' and game_exit_requested(text):
             return 'menu_back'
         if re.fullmatch(r'(?:назад|отмена|вернись назад|вернемся назад|выйти|выйди|(?:я )?хочу выйти|'
                         r'(?:вернись |верни меня )?в (?:главное )?меню)', value):
             return 'menu_back'
+        if mode == 'support_menu':
+            # In section 4, "what is here?" asks about the clinic. Explicit
+            # requests to list options still belong to the current chooser.
+            if re.fullmatch(r'(?:расскажи(?: мне)? )?(?:о клинике|про клинику)|'
+                            r'что (?:здесь|тут|в клинике) есть|что есть в клинике', value):
+                return 'menu_select_1'
+            if value in {'как сказать что нужно', 'как сказать, что нужно', 'как сказать о просьбе'}:
+                return 'menu_select_2'
+            if value in {'как задать вопрос', 'как спросить'}:
+                return 'menu_select_3'
         if menu_help_requested(text):
             return 'menu_repeat'
-        if mode == 'support_menu' and value == 'о клинике':
+        if mode == 'schedule_weather' and re.fullmatch(
+                r'(?:(?:покажи|расскажи|открой|скажи)(?: мне)? )?(?:мое )?расписание(?: на сегодня)?', value):
             return 'menu_select_1'
         if (mode == 'personal_story_theme' and isinstance(descriptor, dict)
                 and descriptor.get('scene') == mode
@@ -252,7 +267,7 @@ def navigation_intent(text, *, mode=None, descriptor=None):
             ('open_personal_story_theme', r'(?:(?:новые|авторские) (?:сказки|истории)|новая (?:сказка|история)|новую (?:сказку|историю)|(?:я )?хочу (?:новую|авторскую) (?:сказку|историю)|(?:расскажи|сочини|придумай)(?: мне)? новую (?:сказку|историю)|(?:давай(?:те)? )?(?:открой|откроем|включи|включим|покажи|покажем|запусти|запустим)(?: мне)? (?:новые|авторские) (?:сказки|истории))'),
             ('open_fixed_story_menu', r'(?:сказки|меню сказок|записанные сказки|выбор сказок|(?:я )?хочу (?:(?:послушать|слушать) )?(?:записанную )?(?:сказку|сказки|истории)|(?:давай(?:те)? )?(?:открой|откроем|включи|включим|покажи|покажем)(?: мне)? (?:меню сказок|сказки|записанные сказки|выбор сказок)|(?:давай(?:те)? )?(?:послушаем|включи|включим|расскажи)(?: мне)? сказку)'),
             ('open_bear_dialogue', r'(?:(?:поговорим|поболтаем|давай(?:те)? (?:поговорим|поболтаем|общаться)|(?:я )?хочу (?:поговорить|поболтать|пообщаться))(?: с тобой| с мишкой)?|поговори со мной|(?:открой|включи) (?:разговор|болталку)|болталка)'),
-            ('open_support_menu', r'(?:расскажи или спроси|рассказать или спросить|меню вопросов)'),
+            ('open_support_menu', r'(?:расскажи или спроси|рассказать или спросить|меню вопросов|клиника и полезные фразы)'),
             ('open_wellbeing_check', r'(?:проверь(?: мое)? самочувствие|проверка самочувствия|поговорим о самочувствии)'),
             ('open_schedule_weather', r'(?:мой день|расписание|(?:давай(?:те)? )?(?:открой|откроем|покажи|покажем|включи|включим)(?: мне)? (?:мой день|расписание))'),
             ('help_request', r'(?:помоги(?: мне)?|помощь|мне нужна помощь)'),
@@ -273,9 +288,11 @@ def navigation_intent(text, *, mode=None, descriptor=None):
         named_story = (catalogue_choice(cleaned_raw, 'fixed_story_menu', '3-5', stories=stories_view,
                                         dialogue_context=root_scope)
                        if (current_request_evidence(cleaned_raw, 'play_story') or '?' not in cleaned_raw) else None)
-        if named_game is not None and named_story is None and mode != 'game_menu':
+        # Keep the named choice ahead of the generic category shortcut.
+        # In the current menu, _scene_menu_answer still verifies the actual item.
+        if named_game is not None and named_story is None:
             return 'play_named_game'
-        if named_story is not None and named_game is None and mode != 'fixed_story_menu':
+        if named_story is not None and named_game is None:
             return 'play_named_story'
         general = None if mode == 'personal_story_theme' else _general_activity_intent(value)
         if general is not None:

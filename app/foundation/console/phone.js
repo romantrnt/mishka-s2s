@@ -76,7 +76,7 @@ function mountPhone() {
     game_menu:'Выбор игры',game_active:'Игра',fixed_story_menu:'Выбор записанной сказки',fixed_story_playing:'Записанная сказка',
     personal_story_theme:'Выбор истории',personal_story_generating:'Подготовка истории',personal_story_playing:'История',
     story_paused:'Сказка на паузе',story_pause_announcement:'Переход к паузе',story_resume_announcement:'Возвращение к сказке',
-    story_speech_analysis:'Обработка команды к сказке',bear_dialogue:'Разговор с Мишкой',support_intake:'Рассказать или спросить',
+    story_speech_analysis:'Обработка команды к сказке',bear_dialogue:'Разговор с Мишкой',support_menu:'Клиника и полезные фразы',support_intake:'Разговор о самочувствии',
     wellbeing_check:'Вопрос о самочувствии',safety_stop:'Безопасная остановка',schedule_weather:'День и планы',awaiting_handset:'Ожидание трубки',
     anonymous_visual:'Гостевой режим без звука',automatic_mood_check:'Вопрос о настроении',complaint_intake:'Рассказ о самочувствии',
     dialogue_memory_expired:'Контекст разговора завершён',dialogue_suspended_ram:'Разговор приостановлен',
@@ -153,13 +153,16 @@ function mountPhone() {
   const input=new DeviceInput({send,snapshot:()=>simulator,enabled:id=>{const ok=canMutate()&&Boolean(simulator.devices.buttons.find(key=>key.id===id)?.enabled);return ok;},change:()=>{const cur=input.pressed();if(cur.size){for(const pid of cur)playSoftTapTone(pid);}renderMechanical();},error:showError});
   function renderMechanical() {
     const pressed=input.pressed();
+    const labels=canMutate()&&typeof state!=='undefined'&&state?.session ? bridge.buttonGuide?.(state)?.labels : null;
     model?.update(simulator,pressed,typeof state!=='undefined'?state?.lighting_effects:null);
     for(const [id,key] of keys) {
       const canonical=simulator?.devices?.buttons?.find(item=>item.id===id);
       const down=pressed.has(id)||Boolean(canonical?.pressed);
       key.dataset.pressed=String(down);key.setAttribute('aria-pressed',String(down));
       key.disabled=!canMutate()||!canonical?.enabled;
-      key.setAttribute('aria-label',`Кнопка ${id}${id===6?', Мишка':id===7?', погода':''}, ${canonical?.color||'цвет неизвестен'}${key.disabled?', недоступна':''}`);
+      const label='Кнопка '+id+(labels?.[id]?', '+labels[id]:'')+(key.disabled?', недоступна':'');
+      if(key.title!==label)key.title=label;
+      if(key.getAttribute?.('aria-label')!==label)key.setAttribute('aria-label',label);
       const lighting=simulator?.devices?.lighting||((typeof state!=='undefined'&&!simulator)?state?.physical_lighting:null);
       key.dataset.fill=String(lighting?.[channels[id][0]]===1);
       key.dataset.digit=String(lighting?.[channels[id][1]]===1);
@@ -214,23 +217,71 @@ function mountPhone() {
     finally {if(generation===handsetGeneration){handsetPending=null;render();}}
   }
   async function reset() {if(!simulator)return;cleanup();try{await send({action:'reset'});}catch(error){showError(error);}}
+  function renderChoices(guide) {
+    const list=$('phone-choices');
+    if(!list)return;
+    const items=guide?.heading ? Object.entries(guide.labels) : [];
+    const key=JSON.stringify(items);
+    // The media timer also runs while the user is reading. Keep the same DOM.
+    if(list.dataset.items!==key){
+      list.dataset.items=key;
+      list.hidden=items.length===0;
+      list.replaceChildren(...items.map(([slot,text])=>{
+        const li=document.createElement('li'), n=document.createElement('b'), label=document.createElement('span');
+        li.dataset.slot=slot;
+        n.textContent=slot+' ';label.textContent=text;
+        li.append(n,label);
+        return li;
+      }));
+    }
+    if(!items.length)return;
+    // Follow an actual single lit digit. Group lighting or a wave is not a suggestion.
+    const lighting=simulator?.devices?.lighting;
+    const lit=Object.keys(channels).filter(id=>lighting?.[channels[id][1]]===1);
+    const wave=['wave','wave_hold'].includes(state.lighting_effects?.effect)
+      || ['fixed_story_choice_wave','exhibition_menu_wave'].includes(state.session.node);
+    const marked=!wave && lit.length===1 ? lit[0] : '';
+    for(const li of list.children)li.toggleAttribute('data-lit',li.dataset.slot===marked);
+  }
   function renderInstruction(media=bridge.media()) {
-    if(state&&!simulator){const physicalOk=Boolean(bridge.health?.()?.phone_connected);$('phone-instruction').textContent=physicalOk?('Режим: '+modeLabel(state.session?.node)+'. Управляйте трубкой и кнопками на телефоне.'):'Телефон не подключён по USB. Подключите устройство или проверьте настройки ниже.';return;}
-    const live=connected(),up=bridge.interactionActive(state);
-    const hint=bridge.interactionGuide(state,media);
-    const tutorial=['exhibition_menu_tutorial_intro','exhibition_menu_tutorial_prompt','exhibition_menu_tutorial_buttons','exhibition_menu_wave','exhibition_menu_repeat_prompt','exhibition_menu_repeat_listen','exhibition_menu_replay_buttons'].includes(simulator?.session?.node);
-    const skipHint='Выбери нужную кнопку 1–7. Ждать конца подсказки не нужно.';
-    const tutorialHint=(simulator?.session?.node==='exhibition_menu_repeat_listen'?'Скажите «да» или «нет». ':'')+skipHint;
-    const prompt=tutorial?tutorialHint:simulator?.prompt?.text;
-    const dialogueMicOff=state?.session.node==='bear_dialogue'&&!media.microphone;
-    $('phone-instruction').textContent=media.reloadRequired?'Сервис перезапущен. Обновите страницу, чтобы продолжить.':!simulator?'Подключение к телефону…':!live?'Соединение с телефоном потеряно':!media.inputReady?'Дождитесь актуального состояния телефона.':!simulator.admission?.input_ready?'Телефон пока недоступен':!simulator.admission.connected?'Устройство ввода отключено':state?.session.node==='session_closed'&&hint?hint[1]:(state?.session.node==='awaiting_handset'||dialogueMicOff?hint?.[1]:prompt) || hint?.[1] || (tutorial?tutorialHint:up?'Выберите кнопку на лапе':'Поднимите трубку');
+    const header=$('phone-instruction');
+    const ready=canMutate()&&!media.reloadRequired;
+    const guide=ready ? bridge.buttonGuide?.(state) : null;
+    renderChoices(guide);
+    let instruction;
+    if(state&&!simulator) {
+      const usb=bridge.health?.()?.phone_connected;
+      instruction=usb==null ? 'Проверяем подключение телефона по USB.' : usb
+        ? 'Режим: '+modeLabel(state.session?.node)+'. Управляйте трубкой и кнопками на телефоне.'
+        : 'Телефон не подключён по USB. Подключите устройство или проверьте настройки ниже.';
+    } else if(media.reloadRequired) instruction='Сервис перезапущен. Обновите страницу, чтобы продолжить.';
+    else if(!simulator) instruction='Подключение к телефону…';
+    else if(!connected()) instruction='Соединение с телефоном потеряно';
+    else if(!media.inputReady) instruction='Дождитесь актуального состояния телефона.';
+    else if(!simulator.admission?.input_ready) instruction='Телефон пока недоступен';
+    else if(!simulator.admission.connected) instruction='Устройство ввода отключено';
+    else if(guide?.stale) instruction='Подожди, пока обновятся кнопки.';
+    else {
+      const node=state.session.node;
+      const hint=bridge.interactionGuide(state,media);
+      const tutorial=node?.startsWith('exhibition_menu_');
+      const showHint=node==='awaiting_handset'||node==='session_closed'||(node==='bear_dialogue'&&!media.microphone);
+      const prompt=showHint ? hint?.[1] : tutorial ? '' : simulator.prompt?.text;
+      const title=guide?.heading && Object.keys(guide.labels).length ? guide.heading : '';
+      const tutorialHint=(node==='exhibition_menu_repeat_listen'?'Скажите «да» или «нет». ':'')+
+        'Выбери нужную кнопку 1–7. Ждать конца подсказки не нужно.';
+      instruction=tutorial && (!title || node==='exhibition_menu_repeat_listen') ? tutorialHint :
+        prompt || title || hint?.[1] || (bridge.interactionActive(state)?'Выберите кнопку на лапе':'Поднимите трубку');
+    }
+    if(header.textContent!==instruction)header.textContent=instruction;
   }
   function renderMedia() {
     const media=bridge.media();
     if(state&&!simulator){
       $('phone-mic-indicator').textContent='Микрофон браузера выключен';$('phone-mic-indicator').dataset.live='false';
       $('phone-microphone').disabled=true;$('phone-sound').disabled=true;
-      $('phone-media-status').textContent='Звук физического телефона — через динамик платы. Экран не включает микрофон браузера.';
+      const status='Звук физического телефона — через динамик платы. Экран не включает микрофон браузера.';
+      if($('phone-media-status').textContent!==status)$('phone-media-status').textContent=status;
       renderInstruction(media);return;
     }
     const live=media.microphone;
@@ -238,20 +289,21 @@ function mountPhone() {
     $('phone-mic-indicator').textContent=label;$('phone-mic-indicator').dataset.live=String(live);
     const button=$('phone-microphone');button.textContent=live?'Выключить микрофон':media.pending?'Отменить включение':'Включить микрофон';
     button.disabled=!(live||media.pending||canMutate()&&simulator?.microphone?.eligible);
-    $('phone-media-status').textContent=microphoneError|| (media.audioRetry?(media.audioRetryMessage||'Мишка не расслышал. Попробуй ещё раз.')+' ':'')+(live?(media.microphoneAccepting?'● Мишка слушает через микрофон браузера':'Микрофон включён · Мишка пока не принимает речь'):media.pending?'Разрешите микрофон в запросе браузера':simulator?.microphone?.eligible?'Мишка готов слушать · микрофон выключен':media.playing?'Мишка говорит · микрофон выключен':'Микрофон выключен');
+    let status=microphoneError|| (media.audioRetry?(media.audioRetryMessage||'Мишка не расслышал. Попробуй ещё раз.')+' ':'')+(live?(media.microphoneAccepting?'● Мишка слушает через микрофон браузера':'Микрофон включён · Мишка пока не принимает речь'):media.pending?'Разрешите микрофон в запросе браузера':simulator?.microphone?.eligible?'Чтобы говорить, включи микрофон.':media.playing?'Мишка говорит · микрофон выключен':'Микрофон выключен');
     $('phone-media-status').dataset.live=String(live);
     const quiet=state?.canonical_state?.silent_mode===true;
     const enabling=sessionPending?.action==='enable_audio';
     $('phone-sound').textContent=enabling?'Включаем звук…':quiet?'Включить звук сеанса':media.audioReady?'Звук включён':'Включить звук';
     $('phone-sound').disabled=enabling||Boolean(sessionPending)||(quiet&&!bridge.sessionActionIsCurrent(sessionScope('enable_audio')));
     $('phone-sound').setAttribute('aria-pressed',String(media.audioReady&&!quiet));
-    if(quiet)$('phone-media-status').textContent=state?.canonical_state?.handset==='down'
+    if(quiet)status=state?.canonical_state?.handset==='down'
       ? state.canonical_state.mode==='awaiting_handset'
         ? 'Подними трубку — начнётся выбранное занятие. Чтобы отменить, нажми стрелочку.'
         : ['fixed_story_menu','personal_story_theme','schedule_weather'].includes(state.canonical_state.mode)
           ? 'Выбери занятие кнопкой. Трубка позвонит; подними её, чтобы начать. Чтобы вернуться, нажми стрелочку.'
           : 'Тихий режим. Можно пользоваться кнопками. Для звука подними трубку.'
       : 'Тихий режим. Можно пользоваться кнопками. Для озвучивания нажми «Включить звук сеанса»; микрофон не нужен.';
+    if($('phone-media-status').textContent!==status)$('phone-media-status').textContent=status;
     renderInstruction(media);
     if(state)bridge.updateGuide(state);
   }
@@ -288,12 +340,14 @@ function mountPhone() {
       const handsetUp=Boolean(state.session?.handset_up);
       $('phone-connection').dataset.live=String(live&&usbConnected);
       $('phone-connection').dataset.state=!live?'offline':usbConnected?'active':'disconnected';
-      $('phone-connection').textContent=!live?'Нет связи':usbConnected?'Телефон подключён':'Телефон не подключён';
+      $('phone-connection').textContent=!live?'Нет связи':health?.phone_connected==null?'Ожидаем состояние USB':usbConnected?'Телефон подключён':'Телефон не подключён';
       if($('phone-mode-badge')) $('phone-mode-badge').textContent='Режим: '+modeLabel(state.session?.node);
       if($('phone-handset-badge')) $('phone-handset-badge').textContent=handsetUp?'Трубка поднята':'Трубка положена';
       if($('phone-open-tools')) $('phone-open-tools').textContent='Диагностика';
       renderAvailability(true,live,health);
-      $('phone-context').textContent=physical?(usbConnected?'Физический телефон · звук через динамик платы':'Физический телефон не подключён по USB'):'Управление с этого экрана недоступно';
+      $('phone-context').textContent=physical && health?.phone_connected==null
+        ? 'Физический телефон · звук через динамик платы. Статус USB ещё не получен.'
+        : physical?(usbConnected?'Физический телефон · звук через динамик платы':'Физический телефон не подключён по USB'):'Управление с этого экрана недоступно';
       $('phone-tools-intro').textContent='Наблюдение за физическим устройством. Виртуальные кнопки, RFID и журнал симулятора здесь недоступны.';
       $('phone-render-notice').textContent='Показаны команды подсветки. Фактический свет и слышимость проверяются на устройстве.';
       for(const button of Object.values(sessionButtons))if(button){button.hidden=true;button.disabled=true;}
@@ -312,7 +366,7 @@ function mountPhone() {
     $('phone-connection').textContent=media.authBlocked?'Доступ отклонён · обновите страницу':media.reloadRequired?'Сервис перезапущен · обновите страницу':!live?'Нет связи · переподключение…':!media.inputReady||!simulator?'Ожидание актуального состояния…':!admitted?'Сценарий ещё не готов':!simulator.admission.connected?'Виртуальный ввод отключён':'Симулятор подключён';
     if($('phone-mode-badge')) $('phone-mode-badge').textContent='Режим: '+modeLabel(simulator?.session?.node||state?.session?.node);
     if($('phone-handset-badge')) $('phone-handset-badge').textContent=up?'Трубка поднята':'Трубка положена';
-    if($('phone-open-tools')) $('phone-open-tools').textContent='Инструменты симулятора';
+    if($('phone-open-tools')) $('phone-open-tools').textContent='Инструменты';
     renderAvailability(false,live,health);
     $('phone-context').textContent=simulator?.devices?.rfid?.synthetic?'Симулятор устройства · синтетическое RFID · звук через браузер':'Симулятор устройства · звук через браузер';
     const handsetLabel=up?'Положить трубку':'Поднять трубку';

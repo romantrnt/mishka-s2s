@@ -1,22 +1,24 @@
-"""Public clinic copy approved by Roman on 2026-12-02, separate from Max facts."""
+"""Public clinic guidance, separate from private schedule and visitor facts."""
 import re
 
-SUPPORT_MENU_ITEMS = (('clinic', 'О клинике'), ('tell', 'Рассказать Мишке'), ('ask', 'Спросить Мишку'))
-SUPPORT_MENU_TEXT = ('Один — о клинике. Два — рассказать Мишке. Три — спросить Мишку. '
-    'А можешь просто сказать мне, чего хочешь. Чтобы вернуться, нажми стрелочку.')
-_CLINIC_INTRO_PREFIX = ('В нашей клинике есть бассейн, спортивный зал и даже сенсорная комната. '
-    'У стойки регистрации тебя встретят и помогут взрослым с документами. '
-    'Хочешь узнать, что ещё есть в клинике? Спроси меня. ')
-CLINIC_INTRO = _CLINIC_INTRO_PREFIX + 'Например: «Где меня будут ждать родители?»'
-TELL_INTRO = 'Я слушаю. Что хочешь мне рассказать?'
-ASK_INTRO = 'Что хочешь у меня спросить?'
-STORY_PAUSE_GUIDE = 'Шесть — продолжить. Чтобы закончить, нажми стрелочку.'
 MENU_BACK_GUIDE = 'Чтобы вернуться, нажми стрелочку.'
+SUPPORT_SECTION_TEXT = 'Клиника и полезные фразы.'
+SUPPORT_MENU_ITEMS = (('clinic', 'О клинике'), ('tell', 'Как сказать, что нужно'), ('ask', 'Как задать вопрос'))
+SUPPORT_MENU_TEXT = (SUPPORT_SECTION_TEXT + ' Один — о клинике. Два — как сказать, что нужно. '
+                     'Три — как задать вопрос. ' + MENU_BACK_GUIDE)
+CLINIC_INTRO = 'В клинике есть необычное зеркало. Оно повторяет движения.'
+CLINIC_INTRO_NEUTRAL = 'В клинике есть бассейн и сенсорная комната.'
+TELL_INTRO = 'Взрослому можно сказать «Мне нужна пауза». Я слушаю.'
+ASK_INTRO = 'Можно спросить «Что будет дальше?» Я слушаю.'
+# An explicit request to talk from outside the chooser needs no example.
+DIRECT_TELL_INTRO = 'Я слушаю. Что хочешь мне рассказать?'
+DIRECT_ASK_INTRO = 'Что хочешь у меня спросить?'
+STORY_PAUSE_GUIDE = 'Шесть — продолжить. Чтобы закончить, нажми стрелочку.'
 DEFAULT_DIALOGUE_INTRO = 'Я с радостью поговорю с тобой! Чтобы вернуться в меню, нажми стрелочку.'
 DEFAULT_DIALOGUE_RETURN = 'Вернулись к разговору. Чтобы вернуться в меню, нажми стрелочку.'
 CONCERN_GUIDE = ('Я слушаю. Если нужна помощь, позови взрослого рядом. '
     'Чтобы вернуться в меню, нажми стрелочку. Или скажи: «Давай о другом».')
-PAIN_CLARIFY = 'Тебе сейчас больно или ты про то, как было на уколе?'
+PAIN_CLARIFY = 'Тебе сейчас больно или это было раньше?'
 FEAR_CLARIFY = 'Ты про то, что было раньше, или тебе сейчас страшно?'
 PROCEDURE_PAIN_QUESTION = (
     'У всех бывает по-разному: кто-то чувствует короткий щипок, а кто-то почти ничего. '
@@ -29,8 +31,8 @@ PROCEDURE_PAIN_CLARIFY = (
 
 
 def clinic_intro(constraints=()):
-    if {'avoid_parent_assumptions', 'adult_neutral'}.intersection(constraints):
-        return _CLINIC_INTRO_PREFIX + 'Например: «Где можно подождать?»'
+    if {'avoid_parent_assumptions', 'avoid_body_assumptions', 'adult_neutral'}.intersection(constraints):
+        return CLINIC_INTRO_NEUTRAL
     return CLINIC_INTRO
 
 PUBLIC_CLINIC_CONTEXT = '''

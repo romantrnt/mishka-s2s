@@ -12,6 +12,43 @@ _PRIVATE_INFORMATION_LABELS = {"schedule": "расписании", "what_next": 
                                "card_doctors": "врачах в карточке"}
 
 
+def visit_interest(text: str) -> str | None:
+    """One checked detail, '' to clear, None for an unrelated turn."""
+    from .story_creative_context import extract_story_context_hint
+    from .word_game import _morphology
+    value = ' '.join((text or '').casefold().split()).strip(' .!…')
+    if '?' in value or len(value) > 160:
+        return None
+    if re.match(r'^(?:(?:я |мне )?(?:больше )?не (?:люблю|нравится|нравятся|хочу об этом)|'
+                r'забудь|давай о другом|не запоминай)\b', value):
+        return ''
+    answer = re.fullmatch(r'(?:(?:я )?(?:очень )?люблю|мне (?:очень )?нрав(?:ится|ятся)) (.+)', value)
+    if not answer:
+        return None
+    # The same closed noun vocabulary as 3→6. No invented story, name,
+    # reported speech or private phrase becomes a personal interest.
+    hint = extract_story_context_hint(value)
+    if not hint:
+        # Keep only a verified noun if a simple modifier is outside that vocabulary.
+        plain = re.sub(r' (?:старые|новые|разные|настоящие) ([а-яё]+)$', r' \1', value)
+        if plain != value:
+            hint = extract_story_context_hint(plain)
+    if not hint:
+        return None
+    # Do not broaden a named hobby («плавать» does not mean all sports).
+    if answer[1] in {'плавать', 'петь', 'танцевать', 'рисовать'}:
+        return answer[1]
+    topic = hint[0]
+    morph = _morphology()
+    if morph is None:
+        # Keep the fallback narrow when names cannot be disambiguated.
+        return topic if topic in {'поезда', 'космос', 'море', 'музыка', 'динозавров'} else None
+    if any({'Name', 'Surn', 'Patr'} & set(parse.tag.grammemes)
+           for word in re.split(r'[ -]', topic) for parse in morph.parse(word) if parse.is_known):
+        return None
+    return topic
+
+
 class DialogueMemoryMixin:
     def _information_context(self, session_id):
         current = self.conversation_contexts.get(session_id)
@@ -87,6 +124,10 @@ class DialogueMemoryMixin:
     def _finish_information_delivery(self, session_id, event_type, previous_state, state, payload):
         context = self._information_context(session_id)
         for kind, receipt in self._current_information(session_id).items():
+            # A public clarification is a new answer but is never added to model history.
+            # «Повтори» must not revive a previously spoken private appointment.
+            if event_type == "SpeechReceived" and state is not None and state.active_audio_id == "DAY_CLARIFY":
+                receipt.pop("history_pair", None)
             lease = receipt.get("lease")
             if not lease:
                 continue
@@ -204,6 +245,7 @@ class DialogueMemoryMixin:
             payload = event_payload or {}
             if greeting_reset:
                 state.dialogue_memory.greeting_exchanged = False
+                state.dialogue_memory.named_interest = None
                 current = self.conversation_contexts.get(session_id)
                 if current is not None:
                     current.greeting_exchanged = False

@@ -252,24 +252,83 @@ def game_confirmation_intent(text: str) -> str:
     return "free_speech"
 
 
+def day_person_location(text: str) -> bool:
+    """A schedule can identify a room, never the whereabouts of a person."""
+    from .voice_controls import command_text
+    return bool(re.fullmatch(
+        r'(?:а )?где (?:(?:сейчас|находится|находятся|мой|моя|мои|наш|наша|наши) ){0,3}'
+        r'(?:мама|мамочка|папа|бабушка|дедушка|родители|брат|сестра|врач|доктор|специалист)'
+        r'(?: сейчас)?', command_text(text) or ''))
+
+
 def day_information_intent(text: str) -> str | None:
     """Context-only requests; facts always come from the typed provider."""
-    value = text.casefold()
-    explicit = conversational_information_intent(text)
-    if explicit:
-        return explicit
-    if re.search(r"погод|температур|на улице|дожд|снег", value):
-        return "weather"
-    if re.search(r"какое?\s+(?:сегодня\s+)?число|дат[ауы]|день\s+недел|какой\s+(?:сегодня\s+)?день", value):
-        return "date"
-    if re.fullmatch(r'(?:(?:мишка|пожалуйста|а|ну)[, :]+)*(?:(?:мо[её] )?расписание)(?: на сегодня)?[.!? ]*', value):
+    from .voice_controls import command_text
+    value = command_text(text)
+    if not value:
+        # A quoted locality can receive a fixed weather limitation only.
+        # Quoted commands and reported questions never acquire private scope.
+        if (isinstance(text, str) and re.match(r'^\s*(?:какая\s+)?погода\s+(?:для|во?)\s+[«"“]', text, re.I)
+                and weather_request_scope(text) == 'unresolved_request'):
+            return 'weather'
+        return None
+    if day_person_location(text):
+        return None
+    factual = _information_subject(text)
+    if factual in {'weather', 'date'}:
+        return factual
+    value = re.sub(r'^(?:а |ну )', '', value)
+    if value in {'на улице', 'дождь', 'снег'}:
+        return 'weather'
+    if value in {'дата', 'дату', 'сегодняшняя дата', 'число', 'день недели'}:
+        return 'date'
+    # A mentioned appointment is not consent to read a private plan. Match the
+    # entire request, including who it concerns. Never discard a trailing purpose.
+    value = re.sub(r'^(?:(?:скажи|покажи|расскажи|подскажи)(?: мне)?|'
+                   r'можно(?: мне)? узнать|(?:я )?(?:хочу узнать|не знаю|не помню))[, :]+', '', value)
+    if re.fullmatch(r'(?:какое )?(?:(?:мое|у меня|у нас|сегодня) ){0,2}расписание'
+                    r'(?: на сегодня| сегодня| у меня| у нас)?|'
+                    r'что (?:у меня |у нас )?(?:сегодня )?по расписанию(?: на сегодня)?', value):
         return 'schedule'
-    if re.search(r"что\s+(?:будет\s+)?(?:потом|дальше)|следующ|после\s+этого", value):
-        return "what_next"
-    if re.search(r'\bградус(?:ов|а|ы)?\b', value):
-        return None  # An unrecognized unit question is not a clinical destination.
-    if re.search(r"куда|где|сейчас|текуще", value):
-        return "where_now"
+    if re.fullmatch(r'что (?:у меня |у нас )?(?:будет )?(?:потом|дальше|после этого)(?: по расписанию)?|'
+                    r'(?:какое )?следующее (?:занятие|дело)|следующий прием', value):
+        return 'what_next'
+    if re.fullmatch(r'куда (?:мне|нам)(?: сейчас| дальше| теперь)?|'
+                    r'(?:где )?(?:текущее занятие|занятие сейчас)', value):
+        return 'where_now'
+
+    # The existing card and schedule gates still decide access. Asking a name
+    # requires only the source-qualified doctor list, never a location lookup.
+    if re.fullmatch(r'как зовут (?:моего|нашего) (?:врача|доктора|специалиста)', value):
+        return 'card_doctors'
+    if factual == 'card_doctors':
+        words = (r'(?:у меня|у нас|со мной|с нами|меня|нас|мой|мои|лечащий|сегодня|сейчас|будет|будут|'
+                 r'врачи?|доктора?|специалисты?|принимает|принимают|принимать|примет|примут|'
+                 r'занимается|занимаются|заниматься|прием|занятие|процедура)')
+        if re.fullmatch(rf'(?:кто|какой|какие|с кем)(?: {words}){{1,7}}', value):
+            return factual
+
+    when = r'(?:(?:на )?когда|во сколько|через сколько(?: минут)?)'
+    if re.fullmatch(rf'(?:{when}|какая) (?:(?:у меня|моя|у нас) )?следующая запись'
+                    r'(?: к врачу| у врача| в клинике| на прием)?', value):
+        return 'what_next'
+    event = r'(?:прием|занятие|процедура)'
+    if re.fullmatch(rf'(?:{when}|какая|какое|какой) (?:(?:у меня|у нас|мой|мое|моя|мне на|нам на|'
+                    rf'сегодня|будет|начнется|начинается|следующий|следующее|следующая) ){{0,4}}{event}'
+                    r'(?: у меня| у нас| сегодня| к врачу| у врача| в клинике| на прием)?|'
+                    rf'{when} (?:меня|нас) (?:примет|принимает) (?:врач|доктор|специалист)|'
+                    r'кто мой следующий (?:врач|доктор|специалист)', value):
+        if factual in {'what_next', 'where_now'}:
+            return factual
+    if factual == 'where_now' and re.fullmatch(
+            r'(?:куда|в какой кабинет) (?:мне |нам )?(?:(?:сейчас|дальше|теперь) )?идти'
+            r'(?: сейчас| дальше| по расписанию| к врачу| на (?:прием|занятие|процедуру))?|'
+            r'куда (?:мне |нам )?на (?:прием|занятие|процедуру)|'
+            r'к какому (?:врачу|доктору|специалисту) (?:мне |нам )?идти|'
+            r'(?:какой|где(?: находится)?) (?:мой |у меня )?кабинет|'
+            r'как (?:пройти|попасть|добраться) в (?:мой )?кабинет|'
+            r'(?:где|в каком кабинете) (?:у меня |мой |мое |моя )?(?:прием|занятие|процедура)', value):
+        return factual
     return None
 
 
@@ -314,7 +373,37 @@ def _weather_observation_scope(value: str) -> str | None:
 
 
 def conversational_information_intent(text: str) -> str | None:
-    """Explicit factual subject; character/location talk is ordinary dialogue."""
+    """The same scope check applies to a model action and to a direct question."""
+    return dialogue_information_request(text)[0]
+
+
+def dialogue_information_request(text: str) -> tuple[str | None, str | None]:
+    """Return either an admitted fact, a public reply or neither for ordinary chat."""
+    from .scene_menus import DAY_PERSON_TEXT, DAY_UNKNOWN_TEXT, DAY_CANCEL_TEXT
+    subject = _information_subject(text)
+    if subject in {'weather', 'date'}:
+        return subject, None
+    if day_person_location(text):
+        return None, DAY_PERSON_TEXT
+    if not subject:
+        # «Что дальше?» alone has no appointment context outside the day menu.
+        if re.search(r'\b(?:следующая запись|по расписанию)\b', text, re.I):
+            scoped = day_information_intent(text)
+            if scoped in {'what_next', 'schedule'}:
+                return scoped, None
+        return None, None
+    # A broad clinical subject is not authority to read the visitor's own data.
+    scoped = day_information_intent(text)
+    if scoped:
+        return scoped, None
+    from .voice_controls import command_text
+    if re.match(r'^(?:хватит|отмена|передумал[а]?)\b', command_text(text) or ''):
+        return None, DAY_CANCEL_TEXT
+    return None, DAY_UNKNOWN_TEXT
+
+
+def _information_subject(text: str) -> str | None:
+    """An early subject match still requires private scope before dispatch."""
     value = re.sub(r'\bскок\b', 'сколько', ' '.join(text.casefold().split()))
     value = re.sub(r'^(?:(?:мишка|пожалуйста)[, ]+)*(?:я )?не (?:знаю|помню|могу вспомнить)[,:]?\s+', '', value)
     if re.search(r'\b(?:не|нет)\b', value):
@@ -478,8 +567,9 @@ class RecordedPhraseResolver:
     def diagnose(self, phrase_id: str, content_hash: str = "") -> dict[str, Any]:
         return self.manifest.diagnose(phrase_id, content_hash)
 
-SCHEDULE_GUEST_TEXT = 'Твоё расписание: сначала приложи браслет.'
-SCHEDULE_MISSING_TEXT = 'Твоё расписание: точного плана на сегодня у меня пока нет.'
+SCHEDULE_GUEST_TEXT = 'Пока не могу сказать, что у тебя по расписанию.'
+SCHEDULE_GUEST_DAY_TEXT = SCHEDULE_GUEST_TEXT + ' Можно приложить браслет и снова нажать один.'
+SCHEDULE_MISSING_TEXT = 'Я пока не вижу расписания на сегодня. Можно спросить взрослого рядом.'
 
 class TypedInfoRenderer:
     """Render only typed provider facts; it never asks an LLM for information."""
@@ -531,10 +621,10 @@ class TypedInfoRenderer:
                 text += f", {item['floor']} этаж"
         return text
 
-    async def _schedule_overview(self) -> dict[str, str]:
+    async def _schedule_overview(self, *, retry_button=False) -> dict[str, str]:
         prefix = 'Твоё расписание: '
         if not isinstance(self.profile, Mapping):
-            return {'kind': 'schedule', 'text': SCHEDULE_GUEST_TEXT}
+            return {'kind': 'schedule', 'text': SCHEDULE_GUEST_DAY_TEXT if retry_button else SCHEDULE_GUEST_TEXT}
         missing = {'kind': 'schedule', 'text': SCHEDULE_MISSING_TEXT}
         if not self.profile:
             return missing
@@ -621,10 +711,11 @@ class TypedInfoRenderer:
             'showers','wet-snow','thunderstorm-with-rain','thunderstorm-with-hail'} else ''
         return text + ' ' + clothes + rain
 
-    async def render(self, kind: str, *, allow_demo: bool = False,
+    async def render(self, kind: str, *, allow_demo: bool = False, schedule_retry_button: bool = False,
                      weather_scope: str | None = None, weather_query: str | None = None) -> dict[str, Any]:
         if kind == "menu":
-            return {"kind": "menu", "text": "Один — расписание. Два — дата. Три — погода. Чтобы вернуться, удерживай стрелочку."}
+            from .clinic_content import MENU_BACK_GUIDE
+            return {"kind": "menu", "text": "Один — расписание. Два — дата. Три — погода. " + MENU_BACK_GUIDE}
         if kind == "date":
             timezone = stand_timezone(dict(self.profile) if isinstance(self.profile, Mapping) else None)
             current = self.now().astimezone(timezone)
@@ -638,7 +729,7 @@ class TypedInfoRenderer:
         if kind == 'card_doctors':
             return {'kind':kind, 'text':self._card_doctors_text()}
         if kind == 'schedule':
-            return await self._schedule_overview()
+            return await self._schedule_overview(retry_button=schedule_retry_button)
         if kind not in {"weather", "what_next", "where_now"}:
             raise ValueError("unknown typed information kind")
         if kind == 'weather' and weather_scope != 'configured_point':
@@ -650,7 +741,7 @@ class TypedInfoRenderer:
                 named_weather = getattr(self.service, 'weather_for_city', None)
                 if callable(named_weather):
                     try:
-                        weather = await named_weather(requested_city, dict(self.profile or {}), self.schedule_ref or '',
+                        weather = await named_weather(requested_city, {}, '',
                                                       allow_demo=allow_demo)
                     except ScheduleWeatherProviderError as exc:
                         if str(exc) == 'weather_city_offline':
@@ -659,7 +750,7 @@ class TypedInfoRenderer:
                             return {'kind': kind, 'text': 'Не удалось найти такой город. Назови его точнее.'}
                         raise
                 else:
-                    weather = await self.service.weather(dict(self.profile or {}), self.schedule_ref or '', allow_demo=allow_demo)
+                    weather = await self.service.weather({}, '', allow_demo=allow_demo)
                     if not weather_city_matches(requested_city, weather.get('city')):
                         weather = None
                 if weather is not None:
@@ -679,8 +770,12 @@ class TypedInfoRenderer:
             raise ScheduleWeatherProviderError("typed_information_unavailable")
         # Production services expose independent typed calls so a weather
         # outage does not make the child's schedule unavailable, and vice versa.
-        if kind == "weather" and callable(getattr(self.service, "weather", None)):
-            weather = await self.service.weather(dict(self.profile or {}), self.schedule_ref or "", allow_demo=allow_demo)
+        if kind == "weather":
+            # The aggregate report can read appointments even for an empty profile.
+            # A public weather question never authorizes that call or needs a card.
+            if not callable(getattr(self.service, "weather", None)):
+                raise ScheduleWeatherProviderError("typed_information_unavailable")
+            weather = await self.service.weather({}, "", allow_demo=allow_demo)
             return {"kind": kind, "text": self._weather_text(weather), "source": weather["source"]}
         if kind in {"what_next", "where_now"} and callable(getattr(self.service, "schedule", None)):
             schedule = await self.service.schedule(dict(self.profile), self.schedule_ref or "")
@@ -688,8 +783,6 @@ class TypedInfoRenderer:
             return {"kind": kind, "text": self._schedule_text(item, include_location=kind == "where_now")}
         report = await self.service.build(dict(self.profile or {}), self.schedule_ref or "")
         report = validate_report(report, allow_demo=allow_demo)
-        if kind == "weather":
-            return {"kind": kind, "text": self._weather_text(report["weather"]), "source": report["source"]}
         item = self._select_schedule_item(report["schedule"], kind)
         return {"kind": kind, "text": self._schedule_text(item, include_location=kind == "where_now"), "source": report["source"]}
 

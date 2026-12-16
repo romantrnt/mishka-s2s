@@ -4,7 +4,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#f5f6f5"><title>Телефон Мишки</title><link rel="icon" href="data:,">
 <link rel="stylesheet" href="/console/console.css?v=20261215-clinical">
-<link rel="stylesheet" href="/console/phone.css?v=20261215-clinical">
+<link rel="stylesheet" href="/console/phone.css?v=20261216-current">
 <link rel="stylesheet" href="/console/operator-settings.css?v=20261215-clinical">
 </head>
 <body data-phone="true">
@@ -36,7 +36,10 @@
       <span id="phone-mode-badge" class="phone-meta-item">Режим: ожидание</span>
       <span id="phone-handset-badge" class="phone-meta-item">Трубка: неизвестно</span>
     </div>
-    <ul id="phone-availability" class="phone-availability" aria-label="Доступность управления"></ul>
+    <details class="phone-options">
+      <summary>Возможности устройства</summary>
+      <ul id="phone-availability" class="phone-availability" aria-label="Доступность управления"></ul>
+    </details>
   </section>
 
   <section class="panel phone-control-panel" aria-label="Управление устройством">
@@ -47,9 +50,9 @@
       </div>
       <div class="phone-conversation" aria-label="Управление разговором">
         <h1 id="phone-instruction" aria-live="polite">Подключение к телефону…</h1>
-        <p id="phone-context">Ожидание состояния устройства</p>
         <p id="phone-support-alert" role="status" aria-live="polite" hidden></p>
         <p id="phone-error" class="phone-error" role="alert" hidden></p>
+        <ol id="phone-choices" class="phone-choices" aria-label="Кнопки на лапе" role="list" hidden></ol>
         <div class="phone-main-actions" data-simulator-control>
           <button id="phone-start" type="button" class="phone-primary" hidden disabled>Начать</button>
           <button id="phone-end" type="button" hidden disabled>Завершить</button>
@@ -60,6 +63,7 @@
         </div>
         <p id="phone-media-status" class="phone-media-status" role="status">Микрофон выключен</p>
         <p class="phone-shortcuts" data-simulator-control>1–7 — кнопки на лапе <span aria-hidden="true">·</span> Пробел — трубка</p>
+        <p id="phone-context">Ожидание состояния устройства</p>
         <details class="phone-transcript"><summary>Что говорит Мишка</summary><p id="phone-prompt">Записанная реплика появится здесь. Текст личных ответов скрыт.</p></details>
       </div>
     </div>
@@ -130,7 +134,7 @@
     <div class="phone-footer"><span id="runtime-state">Тёмное ожидание</span><span id="audio-state">AUDIO: IDLE</span></div>
   </div>
   <div class="device-actions"><button id="handset-up" class="primary-button">Поднять трубку</button><button id="handset-down" class="secondary-button">Положить / stop</button></div>
-  <section class="panel compact input-panel"><h2>Input</h2><div class="control-row audio-unlock"><button id="enable-audio" class="primary-button">Включить звук</button><span id="audio-help">Нужно один раз нажать перед тестом голоса.</span></div><form id="text-form"><input id="text" placeholder="После кнопки 4: например «Как настроение?»" maxlength="512"><button class="primary-button">Send</button></form><div class="quick-prompts"><button type="button" data-prompt="Привет">Привет</button><button type="button" data-prompt="Как настроение?">Настроение</button><button type="button" data-prompt="Расскажи сказку">Сказка</button><button type="button" data-prompt="Мне немного грустно">Мне грустно</button></div><div class="control-row"><button id="mic" class="secondary-button">Start microphone</button><span id="mic-state">idle</span></div><label class="file">WAV ≤15 s<input id="wav" type="file" accept="audio/wav,.wav"></label><button id="send-raw" class="secondary-button full">Send raw UART</button><textarea id="raw" rows="3" aria-label="Raw UART frame" placeholder="JSONL frame"></textarea></section>
+  <section class="panel compact input-panel"><h2>Input</h2><div class="control-row audio-unlock"><button id="enable-audio" class="primary-button">Включить звук</button><span id="audio-help">Нужно один раз нажать перед тестом голоса.</span></div><form id="text-form"><input id="text" placeholder="Поговорить с Мишкой — кнопка 6 в главном меню" maxlength="512"><button class="primary-button">Send</button></form><div class="quick-prompts"><button type="button" data-prompt="Привет">Привет</button><button type="button" data-prompt="Как настроение?">Настроение</button><button type="button" data-prompt="Расскажи сказку">Сказка</button><button type="button" data-prompt="Мне немного грустно">Мне грустно</button></div><div class="control-row"><button id="mic" class="secondary-button">Start microphone</button><span id="mic-state">idle</span></div><label class="file">WAV ≤15 s<input id="wav" type="file" accept="audio/wav,.wav"></label><button id="send-raw" class="secondary-button full">Send raw UART</button><textarea id="raw" rows="3" aria-label="Raw UART frame" placeholder="JSONL frame"></textarea></section>
 </main>
 <template id="log-row"><div class="log-row"><span class="log-meta"></span><div class="log-content"><div class="log-summary"></div></div></div></template>
 </div>
@@ -146,7 +150,7 @@
 </dialog>
 
 <footer class="operator-footer">Панель управления телефоном и настройками. Геоданные: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a>.</footer>
-<script src="/console/console.js?v=20261215-clinical"></script>
-<script type="module" src="/console/phone.js?v=20261215-clinical"></script>
+<script src="/console/console.js?v=20261216-topic"></script>
+<script type="module" src="/console/phone.js?v=20261216-current"></script>
 <script src="/console/operator-settings.js?v=20261215-clinical" defer></script>
 </body></html>

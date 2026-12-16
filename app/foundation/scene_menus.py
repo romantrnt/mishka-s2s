@@ -2,7 +2,7 @@
 import re
 from dataclasses import replace
 from .menu_content import build_menu_page
-from .clinic_content import MENU_BACK_GUIDE
+from .clinic_content import MENU_BACK_GUIDE, SUPPORT_SECTION_TEXT
 
 MENU_PCM_MODES = {'MENU_FIXED_STORY': 'fixed_story_menu', 'MENU_GAME': 'game_menu', 'MENU_STORY_THEMES': 'personal_story_theme', 'MENU_DAY': 'schedule_weather', 'MENU_SUPPORT': 'support_menu'}
 SCENE_AUDIO = {mode: audio for audio, mode in MENU_PCM_MODES.items()}
@@ -14,27 +14,36 @@ SECTION_PCM_MODES = {
     'SECTION_DAY': frozenset({'schedule_weather'}),
     'SECTION_SUPPORT': frozenset({'support_menu'}),
 }
+# Reuse both recorded labels. Only PHRASE_008 speaks the digits and owns their light cues.
+ROOT_LISTING_INTRO = 'Ты в главном меню. Чтобы узнать о клинике, выбери «Рассказать или спросить». Чтобы поболтать, выбери «Поговорить».'
 SECTION_TEXTS = {
     'SECTION_ROOT': 'Ты в главном меню.',
     'SECTION_GAME': 'Ты в меню игр.',
     'SECTION_FIXED_STORY': 'Ты в меню сказок.',
     'SECTION_STORY_THEMES': 'Ты в меню историй.',
     'SECTION_DAY': 'Ты в меню «Мой день».',
-    'SECTION_SUPPORT': 'Ты в меню «Рассказать или спросить».',
+    'SECTION_SUPPORT': SUPPORT_SECTION_TEXT,
 }
 SCENE_SECTION_AUDIO = {mode: audio for audio, modes in SECTION_PCM_MODES.items() for mode in modes}
 CATALOGUE_CLARIFY = 'CATALOGUE_CLARIFY'
 CATALOGUE_CLARIFY_TEXT = 'Не нашёл это в списке. Назови пункт ещё раз или нажми кнопку.'
 STORY_TOPIC_PROMPT = 'Про что хочешь сказку?'
 STORY_TOPIC_CLARIFY_PROMPT = 'Назови героя или о чём придумать сказку.'
-DAY_CLARIFY_TEXT = 'Можно спросить про дату, погоду или что дальше по расписанию.'
+DAY_CLARIFY_TEXT = 'Здесь можно узнать расписание, дату или погоду. Стрелочка — назад.'
+DAY_PERSON_TEXT = 'Я не знаю, кто где сейчас. Попроси взрослого рядом помочь.'
+DAY_UNKNOWN_TEXT = 'Я не знаю. Можно спросить взрослого рядом.'
+DAY_CANCEL_TEXT = 'Хорошо.'
 MENU_CLARIFY_ROOT_TEXT = 'Выбери раздел кнопкой или скажи, что хочешь сделать.'
-MENU_CLARIFY_SUPPORT_TEXT = 'Нажми один, два или три, или скажи свой вопрос.'
+MENU_CLARIFY_SUPPORT_TEXT = 'Один — о клинике. Два — как сказать, что нужно. Три — как задать вопрос.'
 
 
-def section_prompt(mode):
+def section_text(content_id, *, listing=False):
+    return ROOT_LISTING_INTRO if content_id == 'SECTION_ROOT' and listing else SECTION_TEXTS[content_id]
+
+
+def section_prompt(mode, *, listing=False):
     content_id = SCENE_SECTION_AUDIO.get(mode)
-    return ({'type': 'dialogue_prompt', 'content_id': content_id, 'text': SECTION_TEXTS[content_id]}
+    return ({'type': 'dialogue_prompt', 'content_id': content_id, 'text': section_text(content_id, listing=listing)}
             if content_id else None)
 
 
@@ -90,7 +99,16 @@ class SceneMenuMixin:
             state.scene_menu_refresh_required = False
             state.scene_menu_active = None
             state.scene_menu_phase = 'idle'
-            state.scene_menu_descriptor = {}
+            if state.mode == 'fixed_story_choice_wave':
+                # Pin the exact page shown during the optional animation. A later
+                # catalogue change cannot silently remap an already visible slot.
+                if any(e.get('pattern') == 'story_choice_wave' for e in effects):
+                    page = self._menu_page(replace(state, mode='fixed_story_menu'))
+                    state.scene_menu_descriptor = page.as_dict()
+                    state.expected_inputs = [f'button_{item.slot}' for item in page.items] + [
+                        'button_7', 'handset_down', 'story_choice_wave_complete']
+            else:
+                state.scene_menu_descriptor = {}
             return effects
         entering = state.scene_menu_active != state.mode
         redraw = entering or reason in {'scene_menu_page', 'panel_handset_lifted',
@@ -390,7 +408,14 @@ class SceneMenuMixin:
             state.state_version += 1
             return None
         if state.mode == 'schedule_weather' and verified and not state.scene_menu_refresh_required:
-            from .canonical_services import day_information_intent
+            from .canonical_services import day_information_intent, day_person_location
+            if addressed and day_person_location(text or ''):
+                state.scene_menu_answers[state.mode] = 'skipped'
+                state.scene_menu_phase = 'ready'
+                state.state_version += 1
+                return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_open'},
+                    self._dialogue_prompt('DAY_CLARIFY', DAY_PERSON_TEXT)],
+                    'day_person_location_unknown', clear_audio=True)
             if day_information_intent(text or '') is not None:
                 state.scene_menu_answers[state.mode] = 'skipped'
                 state.scene_menu_phase = 'ready'

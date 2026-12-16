@@ -170,7 +170,8 @@ def _equations(text: str) -> str:
 
 
 # Before unit matching: «12Г» and «12С» could otherwise become grams or seconds.
-# Require both the room label and the number marker (already expanded by TTS).
+# The schedule renderer emits a room label without a number marker. Only a
+# directly attached uppercase Cyrillic suffix under this label is a room letter.
 _ROOM_LETTERS = {
     'А': 'а', 'Б': 'бэ', 'В': 'вэ', 'Г': 'гэ', 'Д': 'дэ', 'Е': 'е', 'Ё': 'ё',
     'Ж': 'жэ', 'З': 'зэ', 'И': 'и', 'Й': 'и краткое', 'К': 'ка', 'Л': 'эль',
@@ -179,7 +180,7 @@ _ROOM_LETTERS = {
     'Ъ': 'твёрдый знак', 'Ы': 'ы', 'Ь': 'мягкий знак', 'Э': 'э', 'Ю': 'ю', 'Я': 'я',
 }
 _ROOM_ID = re.compile(
-    r'\b(?P<label>(?i:кабинет(?:е)?\s+(?:№\s*|номер\s+)))'
+    r'\b(?P<label>(?i:кабинет(?:[аеу]|ом)?\s+(?:№\s*|номер\s+)?))'
     rf'(?P<num>[0-9]{{1,4}})(?P<letter>[{"".join(_ROOM_LETTERS)}])(?=$|\s|[.,!?…;:»)])'
 )
 
@@ -190,6 +191,9 @@ def normalize_spoken_numbers(text: str) -> str:
         label = re.sub(r'№\s*', 'номер ', match['label'])
         return f'{label}{_words(match["num"])} {_ROOM_LETTERS[match["letter"]]}'
 
+    # The typed location ends with e.g. "кабинет 12Г, 2 этаж".
+    text = re.sub(r'(\b(?i:кабинете?\s+(?:(?:номер|№)\s*)?)\d{1,4}[А-ЯЁ]?,\s+)([1-9]\d?)\s+(?i:этаж)\b',
+                  r'\1\2-й этаж', text)
     text = _equations(_ROOM_ID.sub(room, text))
 
     def replace(match):
@@ -240,7 +244,8 @@ def normalize_spoken_numbers(text: str) -> str:
     return _TOKEN.sub(replace,text)
 
 
-_SENTENCE = re.compile(r'.+?[.!?…]+(?=\s|$)', re.S)
+# Keep "каб. 12Г" together even when the current token ends at "каб.".
+_SENTENCE = re.compile(r'.+?(?!(?<=\bкаб)\.\s*(?:№|\d|$))[.!?…]+(?=\s|$)', re.S | re.I)
 
 def sentence_matches(text: str, *, final: bool=False) -> list[re.Match[str]]:
     """Existing sentence matcher with a fence for unfinished numeric dots.
@@ -251,6 +256,10 @@ def sentence_matches(text: str, *, final: bool=False) -> list[re.Match[str]]:
     result=[]
     for match in _SENTENCE.finditer(text):
         value=match[0]
+        # A token may end at the question mark just before ». Match the
+        # unsplit input instead of sending a dangling quote to the next block.
+        if not final and match.end() == len(text) and text.rfind('«') > text.rfind('»'):
+            continue
         if value.endswith('.') and len(value)>1 and value[-2].isdigit():
             tail=text[match.end():].lstrip()
             if tail and tail[0].isdigit():

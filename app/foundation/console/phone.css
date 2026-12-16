@@ -16,6 +16,7 @@ body[data-phone] button:focus-visible, body[data-phone] summary:focus-visible, b
 .phone-availability li[data-tone="warn"] { border-color: var(--warn); color: var(--warn); background: #fff8e8; }
 .phone-availability li[data-tone="bad"] { border-color: var(--bad); color: var(--bad); background: #fff4f1; }
 
+body[data-phone] .workbench { grid-template-columns: minmax(0,1fr); }
 .phone-control-panel { padding: 14px; }
 .phone-experience { position: relative; min-width: 0; display: grid; grid-template-columns: minmax(280px, 1.05fr) minmax(0, 1fr); gap: 18px; align-items: center; }
 .phone-experience button, .phone-tools button { min-height: 44px; touch-action: manipulation; }
@@ -112,6 +113,58 @@ body[data-phone] .phone-primary:hover:not(:disabled) { background: #343a3a; }
   .phone-tool-section dl { grid-template-columns: 110px minmax(0, 1fr); }
   .operator-footer { padding: 0 12px 16px; }
 }
+.phone-options { font-size: 13px; color: var(--muted); }
+.phone-options summary { cursor: pointer; padding: 10px 0; }
+.phone-choices:not([hidden]) {
+  display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,205px),1fr));
+  gap: 3px 10px; margin: 10px 0 16px; padding: 0; list-style: none;
+}
+.phone-choices li {
+  display: flex; align-items: center; gap: 9px; line-height: 1.3; font-size: 15px;
+  overflow-wrap: anywhere; padding: 5px 6px; border-radius: 6px;
+  transition: background-color .16s ease-out;
+}
+.phone-choices b {
+  display: grid; place-items: center; min-width: 1.7em; height: 1.7em;
+  color: #09535b; background: #e4f4f1; border-radius: 50%;
+  transition: background-color .16s ease-out,color .16s ease-out;
+}
+.phone-choices li[data-lit] { background: #fff3cd; box-shadow: inset 3px 0 #aa670b; }
+.phone-choices li[data-lit] b { color: white; background: #00616b; }
+.phone-conversation h1 { color: #12484c; }
+body[data-phone] .phone-main-actions button { border-radius: 8px; border-color: #778f90; }
+body[data-phone] .phone-main-actions .phone-primary { background: #00616b; }
+body[data-phone] .phone-main-actions button:focus-visible { outline-offset: 2px; }
+.phone-stage { background: radial-gradient(ellipse at 50% 33%,#fffefa,#eef7f3); border-radius: 12px; }
+@media (max-width: 680px) {
+  body[data-phone] .toolbar { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 4px 8px; padding: 6px 10px; }
+  body[data-phone] .brand-link,body[data-phone] .brand-banner { width: 100%; max-width: 232px; }
+  body[data-phone] .nav-tab { font-size: 12px; padding: 0 5px; }
+  body[data-phone] .toolbar-actions {
+    display: grid; grid-column: 1 / -1; grid-template-columns: auto minmax(0,1fr) auto auto; gap: 4px;
+  }
+  body[data-phone] .phone-mic-indicator { font-size: 12px; line-height: 1.17; padding: 0 3px; }
+  body[data-phone] .phone-mic-indicator::before { flex: none; }
+  body[data-phone] .toolbar-actions button { font-size: 13px; padding: 6px 9px; }
+  body[data-phone] .status-chip { font-size: 12px; padding: 3px 6px; }
+  body[data-phone] .phone-status-strip { padding: 5px 9px; gap: 0 8px; }
+  body[data-phone] .status-strip-main { gap: 4px 9px; }
+  .phone-options summary { padding: 7px 0; }
+  .phone-control-panel { padding: 9px; }
+  .phone-experience { gap: 8px; }
+  .phone-stage { height: clamp(240px,31svh,300px); }
+  .phone-choices:not([hidden]) { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 2px 4px; }
+  .phone-choices li { font-size: 14px; padding: 4px; gap: 6px; }
+  .phone-choices li:nth-child(odd):last-child { grid-column: 1 / -1; }
+}
+@media (max-width: 369px) {
+  body[data-phone] .toolbar-actions { grid-template-columns: auto 1fr; }
+  body[data-phone] .toolbar-actions .logout-form { justify-self: end; }
+}
+@media (max-width: 359px) {
+  .phone-choices:not([hidden]) { grid-template-columns: 1fr; }
+}
+
 @keyframes keyWake {
   0% { filter: brightness(1.0); box-shadow: inset 3px 4px 6px #ffffff30, inset -3px -4px 4px #16323e3d, 0 3px 1px #334b55; }
   45% { filter: brightness(1.42); box-shadow: 0 0 18px color-mix(in srgb, var(--key-color) 75%, white), inset 0 0 8px #ffffff88; }

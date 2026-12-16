@@ -11,12 +11,13 @@ from pathlib import Path
 
 from .menu_content import MenuPage, build_menu_page
 from .private_welcome import valid_pcm
-from .scene_menus import MENU_PCM_MODES, SECTION_PCM_MODES, SECTION_TEXTS
+from .scene_menus import MENU_PCM_MODES, SECTION_PCM_MODES, SECTION_TEXTS, ROOT_LISTING_INTRO, section_text
 from .clinic_content import STORY_PAUSE_GUIDE
 
 
 # Warm this exact public guide without changing its canonical completion routing.
-PUBLIC_CUE_TEXTS = {**SECTION_TEXTS, 'PHRASE_062': STORY_PAUSE_GUIDE}
+# ROOT_LISTING_INTRO is a cache variant only. SECTION_ROOT still owns playback.
+PUBLIC_CUE_TEXTS = {**SECTION_TEXTS, 'PHRASE_062': STORY_PAUSE_GUIDE, 'ROOT_LISTING_INTRO': ROOT_LISTING_INTRO}
 
 
 def providers(application):
@@ -153,7 +154,8 @@ def current_section_cue(application, session_id, content_id, text, playback_leas
         and state.mode in SECTION_PCM_MODES.get(content_id, ())
         and state.active_audio_id == content_id and state.playback_lease
         and playback_lease == state.playback_lease
-        and text == application.bounded_s2s.normalizer.normalize(SECTION_TEXTS[content_id]))
+        and text == application.bounded_s2s.normalizer.normalize(
+            section_text(content_id, listing=getattr(state, "root_listing_pending", False))))
 
 
 def _public_weather(application):
@@ -272,6 +274,8 @@ class PublicMenuAudioCache:
         return self._key(application, [text, page.as_dict()])
 
     def section_key(self, application, content_id, text):
+        if content_id == 'SECTION_ROOT' and text == application.bounded_s2s.normalizer.normalize(ROOT_LISTING_INTRO):
+            content_id = 'ROOT_LISTING_INTRO'
         if (content_id not in PUBLIC_CUE_TEXTS
                 or text != application.bounded_s2s.normalizer.normalize(PUBLIC_CUE_TEXTS[content_id])):
             return None

@@ -67,6 +67,11 @@ def policy_for_band(band: str, *, source: str = "unknown") -> AgePolicy:
                      base.first_hint_after_seconds, base.repeat_count,
                      base.dialogue_turn_limit, base.game_response_window_ms)
 
+def dialogue_age(years: int | None) -> int | None:
+    """Only an in-range age is a persona fact. Do not change the content policy."""
+    return years if type(years) is int and 1 <= years <= 7 else None
+
+
 def profile_context(profile: Mapping[str, Any] | None, *, now: datetime | None = None) -> dict[str, Any]:
     value = profile or {}; details = age_details(profile, now=now); policy = policy_for(profile, now=now)
     return {"profile_ref": str(value.get("profile_ref") or value.get("child_id")) if value.get("profile_ref") or value.get("child_id") else None, "display_name": str(value["display_name"])[:80] if isinstance(value.get("display_name"), str) and value["display_name"].strip() else None, "language": str(value.get("language") or "ru-RU"), "timezone": details["timezone"], "age_years": details["age_years"], "age_band": details["age_band"], "age_band_source": details["age_band_source"], "profile_data_incomplete": details["profile_data_incomplete"], "current_date": details["current_date"], "accessibility": {"motor": list(value.get("motor_flags") or [])[:8], "sensory": list(value.get("sensory_flags") or [])[:8], "communication": list(value.get("communication_flags") or [])[:8]}, "age_policy": policy.as_dict()}

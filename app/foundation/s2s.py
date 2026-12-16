@@ -27,6 +27,7 @@ from .activity_requests import (ActivityRequestGate, ActivityRequestReceipt,
                                 unavailable_game_request, unsupported_game_offer, unbound_game_offer, riddles_unavailable,
                                 DialogueInitiative, InitiativeConsentReceipt, consume_initiative, initiative_target,
                                 inline_request, initiative_declined, initiative_continuation_requested, initiative_agreed)
+from .age_policy import dialogue_age
 from .spoken_numbers import sentence_matches
 from collections import defaultdict, deque
 from collections.abc import AsyncIterator, Callable
@@ -563,13 +564,13 @@ class ProfileContext:
         return {
             key: value for key, value in (
                 ("display_name", self.display_name),
-                ("age", self.age),
+                ("age", dialogue_age(self.age)),
                 ("age_band", self.age_band),
                 ("age_source", self.age_source),
                 ("language", self.language),
                 ("grammatical_gender", self.grammatical_gender),
                 ("interests", self.interests or None),
-                ("accessibility", self.accessibility),
+                ("accessibility", bool(self.accessibility)),
             ) if value is not None
         }
 
@@ -4658,12 +4659,17 @@ class BoundedConversationEngine:
                 and not (execution_required and execution_kind in {"riddle", "joke", "wordplay"})
                 and not return_allowed):
             response_contract = replace(response_contract, catalogue=False, speech_only=True, allow_return=False)
-        from .system_prompt import conversation_style, unclear_reference, empty_agreement
+        from .system_prompt import (conversation_style, unclear_reference, empty_agreement, ungrounded_address,
+                                    simpler_reply_requested, unhelpful_rephrase)
+        history = self._bound_history(context.history)
+        rephrase = (initiative_semantics and not current_inline and not inline_kind
+                    and not game_offer_repair and simpler_reply_requested(text, history))
         clarify_reference = (initiative_semantics and not current_inline and not inline_kind
                              and unclear_reference(text, context.history))
-        if clarify_reference:
+        if clarify_reference or rephrase:
             response_contract = replace(response_contract, catalogue=False, initiatives=False,
-                                        speech_only=True, allow_return=False)
+                                        speech_only=clarify_reference or response_contract.speech_only,
+                                        allow_return=False)
         if game_offer_repair and structured and activities_allowed and response_contract.initiatives:
             response_contract = replace(response_contract, game_offer_only=True)
         elif execution_required and execution_kind in {"riddle", "joke", "wordplay"} and not game_offer_repair and structured and response_contract.initiatives:
@@ -4742,16 +4748,18 @@ class BoundedConversationEngine:
             "A bare agreement without a current consumed proposal never authorizes executing an initiative. ")
         if attention_turn:
             output_format += ATTENTION_CONTINUATION
-        ceiling_only = context.profile.age_source == "exhibition_voice" and context.profile.age is None
+        ceiling_only = dialogue_age(context.profile.age) is None
         if initiative_semantics:
             output_format += conversation_style(context.profile.age_band, ceiling_only=ceiling_only)
+            if rephrase:
+                output_format += (" Собеседник не понял ответ. Сейчас объясни свою последнюю мысль проще, "
+                                  "на одном знакомом примере. Не проси повторить уже услышанное. ")
             if clarify_reference:
                 output_format += (" Неясно, о ком речь. Задай один короткий вопрос без догадок, "
                                   "например «Ты про нас с тобой?» Только речь. ")
         output_format += greeting_instruction
         native_streaming = _native_audio_stream_method(turn_tts) is not None
         profile_context=context.profile.prompt_fields()
-        history=self._bound_history(context.history)
         messages=[{"role":"system","content":policy+f" Scenario={context.scenario_id}/{context.node_id}. Profile={profile_context}.\nNON_NEGOTIABLE_RUNTIME_OUTPUT: "+output_format}]
         for previous_input, previous_reply in history:
             messages.extend([{"role": "user", "content": previous_input},
@@ -5125,8 +5133,11 @@ class BoundedConversationEngine:
             if (initiative_semantics and raw_spoken and not initiative_output
                     and all(action.value == "led" for action in actions)):
                 if (empty_agreement(raw_spoken, context.profile.display_name)
+                        or ungrounded_address(raw_spoken, text, history)
+                        or (rephrase and unhelpful_rephrase(raw_spoken, history[-1][1]))
                         or (ceiling_only and re.search(
-                            r"\b(?:тебе (?:уже )?[а-яё -]{1,32} (?:год|года|лет)|(?:ты |^)(?:малыш(?:ка)?|дошкольни[кц]а?))\b",
+                            r"\b(?:тебе (?:уже )?[а-яё0-9 -]{1,32} (?:год|года|лет)|"
+                            r"(?:ты (?:уже |ещ[её] )?|^)(?:малыш(?:ка)?|дошкольни[кц]а?))\b",
                             raw_spoken, re.I))
                         or (clarify_reference and (not re.fullmatch(r'[^.!?]+\?', raw_spoken.strip())
                             or re.search(r'\b(?:они|им|их|ними|них)\b', raw_spoken, re.I)))):
