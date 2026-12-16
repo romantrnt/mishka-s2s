@@ -2717,10 +2717,10 @@ class CanonicalRuntime(SceneMenuMixin):
 
     @staticmethod
     def handset_button_available(state, button):
-        if state.handset == "up":
-            return True
         if state.mode == "awaiting_handset" and state.handset_invitation:
             return button == 7
+        if state.handset == "up":
+            return True
         if state.mode == "wellbeing_check":
             return button != 5
         return True
@@ -2730,6 +2730,11 @@ class CanonicalRuntime(SceneMenuMixin):
         target = (state.pending_mode if state.mode == "awaiting_handset" else
                   "information" if state.mode == "schedule_weather" and state.pending_tool else None)
         eligible = target in {"fixed_story_playing", "personal_story_generating", "personal_story_topic", "bear_dialogue", "support_intake", "support_menu", "information"}
+        # The pickup sound is part of the same selection, not a fresh Home.
+        # Keep its source for Back and the same key scope as the first ring.
+        if (invitation and state.mode == "awaiting_handset" and eligible
+                and state.audio_open and state.pickup_ring_pending):
+            return effects
         if invitation and (state.audio_open or not eligible or state.mode != invitation["wait_mode"]):
             if not state.audio_open and state.mode != invitation['wait_mode']:
                 state.pending_mode = state.pending_game_id = state.pending_story_theme = state.pending_tool = None
@@ -4359,6 +4364,10 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.pickup_ring_pending = False
                 state.audio_status = "finished" if event.event_type == "AudioCompleted" else "failed"
                 state.state_version += 1
+                if state.mode == "awaiting_handset":
+                    # Only this validated terminal event consumes the invitation;
+                    # the deferred action still owns the original item and page.
+                    state.handset_invitation = None
                 deferred = self._complete_deferred_handset_action(state, monotonic_now)
                 if deferred is not None:
                     return deferred
