@@ -1141,6 +1141,7 @@ class HardwareIntegrationStand:
         self.application.audio_update_hook=self._publish_audio_completion
         self.application.state_update_hook=self._publish_canonical_state_update
         self.application.technical_state_observer=self.operator.observe
+        self.application.technical_reset_observer=self.operator.session_reset
         self.application._mic_unavailable_probe = lambda: (
             self.hardware_mode == "physical"
             and getattr(self, "_headless_audio_status", {}).get("state") == "unavailable"
@@ -4602,7 +4603,9 @@ class HardwareIntegrationStand:
             self.lighting_output.clear_all()
         self.application.publisher.clear()
         self._event_cursor = 0
-        self.operator.reset()
+        # Each successful reset already retired its own episode. A new
+        # request may have arrived while another session drained audio.
+        self.operator.reset(clear_alerts=False)
         metrics=getattr(getattr(self.application, "runtime_manager", None), "engine", None)
         if metrics is not None and hasattr(metrics, "metrics"):
             metrics.metrics.clear()

@@ -312,12 +312,13 @@
 
   function describe(item) {
     const d=item.data || {};
+    const episode=Number.isSafeInteger(item.episode) ? ' №'+item.episode : '';
     if(item.kind==='event') return [label(events,d.event,'Событие устройства')+(Number.isInteger(d.button)&&d.button>=1&&d.button<=7?` ${d.button}`:''),''];
     if(item.kind==='state') return ['Смена режима',`${label(modes,d.from,'Другой режим')} → ${label(modes,d.to,'Другой режим')}`];
     if(item.kind==='error') return ['Техническая ошибка',label(components,d.component,'Компонент не определён; проверьте диагностику телефона.')];
-    if(item.kind==='alert_opened') return [d.kind==='urgent_safety'?'Сигнал безопасности':'Запрошена помощь взрослого','Локальный сигнал. Доставка и помощь не подтверждены.'];
+    if(item.kind==='alert_opened') return [(d.kind==='urgent_safety'?'Сигнал безопасности':'Запрошена помощь взрослого')+episode,'Локальный сигнал. Доставка и помощь не подтверждены.'];
     if(item.kind==='support_notice') return [d.kind==='child_complaint'?'Обращение: жалоба ребёнка':'Обращение: возможный дискомфорт','Ребёнок сообщил о дискомфорте. Блокировка телефона не включалась.'];
-    if(item.kind==='alert_ended') return ['Сигнал больше не активен','Режим или сеанс завершён. Подтверждения помощи взрослого нет.'];
+    if(item.kind==='alert_ended') return ['Сигнал'+episode+' больше не активен','Режим или сеанс завершён. Подтверждения помощи взрослого нет.'];
     if(item.kind==='reset') return ['Сброс сеанса','История технических событий сохранена до перезапуска процесса.'];
     if(item.kind==='started') return ['Технический буфер запущен','Здесь сохраняются только технические события.'];
     if(item.kind==='health') return ['Состояние компонентов изменилось',`Контур: ${label(statuses,d.runtime)}. Трубка: ${label(statuses,d.handset)}. Звук: ${label(statuses,d.audio)}. Ввод: ${label(statuses,d.hid)}. Подсветка: ${label(statuses,d.lighting)}.`];
@@ -367,8 +368,12 @@
     $('operator-alert-title').textContent=active
       ?(alert.kind==='urgent_safety'?'Подойдите к ребёнку — сигнал безопасности':'Подойдите к ребёнку — запрос помощи')
       :(ncActive?(nc.kind==='child_complaint'?'Обращение: жалоба ребёнка':'Обращение: возможный дискомфорт'):'Сигналов внимания нет');
+    const episodes=(Array.isArray(data.alerts)?data.alerts:[])
+      .filter(a=>Number.isSafeInteger(a?.episode)&&['help_requested','urgent_safety'].includes(a.kind))
+      .map(a=>'№'+a.episode+(a.kind==='urgent_safety'?' — безопасность':' — помощь'));
     $('operator-alert-text').textContent=active
-      ?'Телефон переведён в безопасную остановку. Проверьте, что происходит у телефона.'
+      ?((episodes.length ? episodes.join(', ')+'. ' : '')+
+        'Проверьте, кому нужна помощь. Текущий экран телефона может относиться к другому сеансу.')
       :(ncActive?'Ребёнок сообщил о дискомфорте. Телефон продолжает работу без блокировки; проверьте фразу в ленте.'
       :'Обычные обращения и срочные сигналы появятся здесь.');
     // Startup and physical holder hints never override a live visit or an alert.

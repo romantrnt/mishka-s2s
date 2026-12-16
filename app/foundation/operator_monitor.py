@@ -1,6 +1,7 @@
 """Bounded technical observations only: no conversation journal or disk writes."""
 from collections import deque
 from copy import deepcopy
+from hashlib import blake2b
 import secrets
 import threading
 import time
@@ -34,7 +35,10 @@ class OperatorMonitor:
         self._cursor = 0
         self._stream = secrets.token_hex(8)  # Process identity, never a visitor identifier.
         self._mode = "idle"
-        self._alert = None
+        # Process-private lookup only. Never store a visitor ID in a timeline
+        # or send it to either UI. Closed episodes live only in the bounded log.
+        self._scope_key = secrets.token_bytes(32)
+        self._alerts = {}
         self._non_critical_alert = None
         self._non_critical_seq = 0
         self._health = None
@@ -61,13 +65,29 @@ class OperatorMonitor:
         with self._lock:
             self._append("event", data)
 
+    def _scope(self, sid):
+        if not isinstance(sid, str):
+            return None
+        return blake2b(sid.encode("utf-8", "surrogatepass"), key=self._scope_key, digest_size=16).digest()
+
+    def _end_locked(self, owner):
+        previous = self._alerts.pop(owner, None)
+        if previous:
+            item = self._append("alert_ended", {"kind": previous["kind"], "adult_acknowledged": False})
+            item["episode"] = previous["episode"]
+
+    def session_reset(self, session_id):
+        with self._lock:
+            self._end_locked(self._scope(session_id))
+
     def observe(self, state, event):
-        self.state(state)
+        self.state(state, session_id=event.session_id)
         self.event({"type": event.event_type, "payload": event.payload})
 
-    def state(self, state):
+    def state(self, state, *, session_id=None):
         if not isinstance(state, dict):
             state = {}
+        owner = self._scope(session_id if session_id is not None else state.get("session_id"))
         mode = enum(state.get("mode"), STATE_NAMES | {"idle"})
         kind = enum(state.get("support_alert_kind"), {"help_requested", "urgent_safety"}, None)
         kind = kind if mode == "safety_stop" else None
@@ -77,14 +97,16 @@ class OperatorMonitor:
             if mode != self._mode:
                 self._append("state", {"from": self._mode or "unknown", "to": mode})
                 self._mode = mode
-            if self._alert and self._alert["kind"] != kind:
-                if kind is None:
-                    self._append("alert_ended", {"kind": self._alert["kind"], "adult_acknowledged": False})
-                self._alert = None
-            if kind and self._alert is None:
+            previous = self._alerts.get(owner)
+            if kind is None:
+                self._end_locked(owner)
+            elif not previous or previous["kind"] != kind:
                 item = self._append("alert_opened", {"kind": kind}, "error")
-                self._alert = {"kind": kind, "opened_at": item["at"], "cursor": item["cursor"],
-                               "adult_acknowledged": False, "delivery_confirmed": False}
+                # Upgrades retain the original episode without a false resolution.
+                item["episode"] = previous["episode"] if previous else item["cursor"]
+                self._alerts[owner] = {"kind": kind, "opened_at": item["at"], "cursor": item["cursor"],
+                                       "episode": item["episode"], "adult_acknowledged": False,
+                                       "delivery_confirmed": False}
             if nc_kind is None:
                 self._non_critical_alert = None
                 self._non_critical_seq = 0
@@ -106,9 +128,12 @@ class OperatorMonitor:
         with self._lock:
             self._append("error", {"component": enum(stage, COMPONENTS)}, "error")
 
-    def reset(self):
+    def reset(self, *, clear_alerts=True):
         self.state({"mode": "idle"})
         with self._lock:
+            if clear_alerts:
+                for owner in tuple(self._alerts):
+                    self._end_locked(owner)
             self._append("reset", {})
 
     def snapshot(self, *, after=0, stream="", health=None, runtime=None, lighting=None):
@@ -133,10 +158,13 @@ class OperatorMonitor:
             oldest = self._items[0]["cursor"]
             gap = restart or (after > 0 and after < oldest - 1)
             since = 0 if gap else after
+            # The singular field remains usable by existing polling clients.
+            active = sorted(self._alerts.values(), key=lambda a: (a["kind"] != "urgent_safety", a["episode"]))
             return {"stream": self._stream, "cursor": self._cursor, "gap": gap, "sampled_at": time.time(),
                     "oldest_cursor": oldest, "capacity": self._items.maxlen,
                     "items": deepcopy([item for item in self._items if item["cursor"] > since]),
-                    "alert": deepcopy(self._alert), "non_critical_alert": deepcopy(self._non_critical_alert), "health": dict(safe_health), "mode": self._mode,
+                    "alert": dict(active[0]) if active else None, "alerts": deepcopy(active),
+                    "non_critical_alert": deepcopy(self._non_critical_alert), "health": dict(safe_health), "mode": self._mode,
                     "storage": "bounded_process_memory", "transcripts_enabled": False}
 
 

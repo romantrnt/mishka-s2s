@@ -230,6 +230,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         self.audio_runtime_diagnostics: deque[dict[str, Any]] = deque(maxlen=100)
         self.state_update_hook: Any = None
         self.technical_state_observer: Any = None
+        self.technical_reset_observer: Any = None
         self.runtime_manager: Any = None
         self.metrics: Any = None
         self.watchdog_interval_seconds = float(getattr(settings, "watchdog_interval_s", 5.0))
@@ -5983,6 +5984,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                       if callable(cancel_effects) else self.led.clear_all())
         if self.canonical_runtime is not None:
             self.canonical_runtime.reset(session_id)
+            # Direct resets bypass the canonical event observer. Retire only
+            # this owner, before asynchronous cleanup can admit a new visit.
+            if callable(self.technical_reset_observer):
+                try:
+                    self.technical_reset_observer(session_id)
+                except Exception:
+                    self.canonical_diagnostics.append({"kind": "operator_observation_failed"})
         self.last_canonical_state = {
             "session_id": session_id, "mode": "idle", "handset": "down",
             "expected_inputs": ["handset_up"],
