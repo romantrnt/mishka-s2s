@@ -1966,13 +1966,24 @@ class HardwareIntegrationStand:
         try:
             if old_output is not None and hasattr(old_output, "close"):
                 await asyncio.to_thread(old_output.close)
+        except ConnectionError:
+            # PhysicalLightingOutput.flush reports a failed generation
+            # after draining. A failed write alone must not prevent recovery.
+            if usb:
+                status = old_output.diagnostics()
+                if not status.get("closed") or status.get("in_flight") or status.get("pending_batches"):
+                    return False
         except Exception:
-            pass
+            # A timed-out writer still owns the serial adapter. Its close
+            # can be retried on the next hotplug pass, after it drains.
+            if usb:
+                return False
         try:
             if old_serial is not None and hasattr(old_serial, "close"):
                 await asyncio.to_thread(old_serial.close)
         except Exception:
-            pass
+            if usb:
+                return False
         self.lighting_serial = None
         self._lighting_fault = None
         try:
