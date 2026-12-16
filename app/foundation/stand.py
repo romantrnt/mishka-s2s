@@ -3782,7 +3782,14 @@ class HardwareIntegrationStand:
                     else:
                         def down_committed(reason):
                             if not down_disposition.done():
-                                down_disposition.set_result(reason in {
+                                # A genuine return from local safety publishes a
+                                # different reason after the same privacy reset.
+                                # Never grant a pickup while that visit is live.
+                                closed_local_stop = (
+                                    reason == "local_safety_closed"
+                                    and event.session_id not in self.application.canonical_runtime.sessions
+                                )
+                                down_disposition.set_result(closed_local_stop or reason in {
                                     "exhibition_reset", "handset_already_placed", "handset_down", "handset_already_down"})
                         result = await self.application.receive_async(event, _settled_handset_down=down_committed)
                         down_committed(result.get("reason"))
