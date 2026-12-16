@@ -3977,6 +3977,17 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                             **kwargs,
                         )
                         effect["resolution"] = "game_success_wave_started"
+                        # A configurable four-stage success wave can outlast the
+                        # canonical 350 ms allowance. Give the next sequence its
+                        # full dark interval, even if this effect started late.
+                        engine = getattr(state_owner, "game_engine_state", None)
+                        if (engine and engine.phase == "demonstrate" and engine.demonstration_index == -1
+                                and engine.demonstration_deadline is not None):
+                            from .game_engine import DEMONSTRATION_LEAD_IN_S
+                            ready = kwargs["now"] + 4 * kwargs.get("stage_duration_ms", 80) / 1000 + DEMONSTRATION_LEAD_IN_S
+                            if ready > engine.demonstration_deadline:
+                                state_owner.game_engine_state = replace(engine, demonstration_deadline=ready)
+                                self._sync_game_timer(event.session_id)
                 elif effect.get("animation") == "retry":
                     effects_engine = getattr(self.led, "exhibition_effects", None)
                     start_retry = getattr(effects_engine, "start_game_retry_blink", None)

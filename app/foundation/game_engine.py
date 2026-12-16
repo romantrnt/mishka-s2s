@@ -12,6 +12,8 @@ from .game_content import GameChallenge, build_deck, normalize_band
 BUTTONS = (1, 2, 3, 4)
 EXIT_RECOGNITION_S = .50
 EXIT_READY_S = 1.50
+# Separate the previous frame from the first cue once per demonstration.
+DEMONSTRATION_LEAD_IN_S = 0.45
 
 
 def _exit_recognition_s(state: 'GameState') -> float:
@@ -514,6 +516,6 @@ def begin_demonstration(state: GameState, now: float) -> GameState:
     else:
         pattern = BUTTONS[:min(4, state.round + 2)]
     return replace(state, phase='demonstrate', pattern=pattern,
-        demonstration_index=0, demonstration_on=True, demonstration_deadline=now + .7,
+        demonstration_index=-1, demonstration_on=False, demonstration_deadline=now + DEMONSTRATION_LEAD_IN_S,
         answer_index=0, response_deadline=None, hint_deadline=None,
         timer_generation=state.timer_generation + 1, down_times=(), hold_ready=False)
