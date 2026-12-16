@@ -4283,18 +4283,19 @@ class CanonicalRuntime(SceneMenuMixin):
                         'preset': 'BEAR_DIALOGUE' if state.mode == 'bear_dialogue' else 'SUPPORT'}],
                     'dialogue_recovery_failed' if failed else 'dialogue_recovery_finished',
                     clear_audio=True)
-            if response_id == "GAME_PRAISE":
+            if response_id in {"GAME_PRAISE", "GAME_HINT"}:
+                feedback = "game_praise" if response_id == "GAME_PRAISE" else "game_hint"
                 if (state.mode != "game_active" or state.active_audio_id != response_id
                         or not state.playback_lease
                         or event.payload.get("playback_lease") != state.playback_lease):
-                    return self._session_action_noop(state, "game_praise_stale")
+                    return self._session_action_noop(state, feedback + "_stale")
                 failed = event.event_type == "AudioFailed"
                 state.audio_status = "failed" if failed else "finished"
                 state.state_version += 1
                 effects = [{"type": "capture_open"}] if state.interaction_open else []
                 return self._decision(
                     state, effects,
-                    "game_praise_failed" if failed else "game_praise_finished",
+                    feedback + ("_failed" if failed else "_finished"),
                     clear_audio=True,
                 )
             if response_id in {"DIALOGUE_INTRO", "DIALOGUE_OFFER", "DIALOGUE_RETURN", "DIALOGUE_FINISH", "CLINIC_INTRO", "PROCEDURE_PAIN_QUESTION", "PROCEDURE_PAIN_CLARIFY", "PAIN_CLARIFY", "FEAR_CLARIFY"}:
