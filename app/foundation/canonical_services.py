@@ -181,6 +181,12 @@ _ADULT_NON_REQUEST = re.compile(rf"\b(?:{_ADULT_REPORTED}|скажи(?:те)?|г
 
 
 def _direct_adult_request(text: str) -> bool:
+    # ASR may omit the separator. Match the entire imperative on the original
+    # text so removing quoted material cannot create a new request.
+    if re.fullmatch(r"\s*(?:мишка[,\s]+)?(?:пожалуйста[,\s]+)?позови(?:те)?"
+                    r"(?:[,\s]+пожалуйста,?)?\s+взросл(?:ого|ую|ых)"
+                    r"\s+мне\s+нужна\s+помощь[.!?…]*\s*", text, re.I):
+        return True
     # Keep a separate current request after a quote; quoted instructions own no intent.
     value = _ADULT_QUOTED.sub(lambda match: " " * len(match[0]), text)
     if any(mark in value for mark in ('"', "'", '«', '»', '“', '”', '„', '‘', '’', '`')):
