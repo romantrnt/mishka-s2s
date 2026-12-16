@@ -2282,6 +2282,9 @@ class HardwareIntegrationStand:
 
     async def _stop_hardware_locked(self):
         failures = []
+        if getattr(self, "_usb", None):
+            self._audio_bound = self.playback.usb_confirmed = False
+            self._startup_state = "degraded"
         pending_loss = getattr(self, "_hid_loss_future", None)
         if pending_loss is not None:
             try:
@@ -4944,8 +4947,12 @@ class HardwareIntegrationStand:
                 audio_state = "unavailable"
             if not usb.live("hid"):
                 hid_state = "device_unavailable"
-            if not usb.live("lighting"):
+            if hid_state != "active" or not live_hid.get("physical_ready", False):
+                hid_status["semantic_input_accepted"] = False
+            if not usb.live("lighting") or self.lighting_serial is None:
                 lighting_state = "unavailable"
+            worker = self._headless_audio_task
+            capture_running = worker is not None and not worker.done()
             degraded = degraded or not hardware_ready
         if managed_max or usb:
             degraded = degraded or not runtime_admitted
@@ -4964,7 +4971,7 @@ class HardwareIntegrationStand:
             "mode": self.settings.runtime_mode,
             "canonical_state": mode,
             "handset": handset,
-            **({"usb_roles": dict(usb.status), "audio_input_ready": bool(self._audio_bound and self.audio_input.is_ready() and usb.live("audio")),
+            **({"usb_roles": dict(usb.status), "audio_input_ready": bool(self._audio_bound and capture_running and self.audio_input.is_ready() and usb.live("audio")),
                 "audio_output_ready": bool(self._audio_bound and audio.get("ready") and usb.live("audio")),
                 "audio_fault": self._headless_audio_status.get("error_code")} if usb else {}),
             "audio": {"status": audio_state, "provider": audio.get("provider")},
