@@ -34,3 +34,34 @@ async def test_guide_cannot_substitute_a_backend_receipt(where,kind):
   assert ('Я придумаю' in expected)==(kind=='verified' and where=='story')
   if c:assert c._observed==before
   assert s._pcm_owner_current(h.played[-1],None)
+
+@pytest.mark.asyncio
+async def test_receipt_gain_then_loss_keeps_story_slots_and_six_owner():
+ from clinical_menu_guide_helpers import complete,key
+ async with scene('story') as (h,s):
+  c=await contract()
+  llm=OllamaLLMProvider(URL,MODEL,1,story_backend_contract=c)
+  mini=OllamaMiniLLMValidator(URL,MODEL,story_backend_contract=c)
+  llm._request=lambda *a,**k:pytest.fail('no story generation requested')
+  mini._request=lambda *a,**k:pytest.fail('no remote validation for public guide')
+  h.app.bounded_s2s.llm=llm
+  h.app.bounded_s2s.response_validator=AsyncResponseValidator(mini=mini)
+  original=list(h.state.scene_menu_descriptor['items'])
+  await say(h,s,S)
+  assert h.render.texts[-1]==STORY_GUIDE_CREATE
+  assert 6 in h.state.scene_menu_descriptor['buttons']
+  assert h.state.scene_menu_descriptor['items']==original
+  old=h.played[-1]
+  await complete(h,s)
+  c._observed=None
+  await say(h,s,S)
+  assert h.state.active_audio_id=='STORY_GUIDE' and h.render.texts[-1]==STORY_GUIDE_PICK
+  assert 6 not in h.state.scene_menu_descriptor['buttons']
+  assert h.state.scene_menu_descriptor['items']==original
+  assert not s._pcm_owner_current(old,None)
+  await complete(h,s)
+  await key(h,s,6)
+  assert h.state.active_audio_id=='DIALOGUE_FINISH'
+  current=dict(h.app._active_audio[h.sid])
+  await key(h,s,6)
+  assert h.app._active_audio[h.sid]==current
