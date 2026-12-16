@@ -37,6 +37,7 @@ GAME_MEMORY_EXIT_REASONS = frozenset({"game_completed", "word_game_finished",
 GAME_MEMORY_MAX_ROUNDS = 1_000_000
 GAME_MEMORY_RUN_ID = re.compile(r"[0-9a-f]{32}")
 EXHIBITION_WELCOME_DELAY_SECONDS = 5.0
+CLINICAL_INTRO_SECONDS = 4.0
 AGE_BANDS = ("1-3", "3-5", "5-7")
 PRAISE_PHRASES = ("Верно!", "Получилось!", "Точно!", "Отлично!", "Здорово получилось!", "Правильно!", "Молодец!")
 BUTTON_MODES = {
@@ -1674,6 +1675,8 @@ class CanonicalRuntime(SceneMenuMixin):
     def _start_exhibition_welcome(self, state, monotonic_now, *, reason, preserve_lighting=False):
         state.mode = "voice_welcome"
         state.expected_inputs = ["handset_down"]
+        # _decision will replace the pre-lift scan substate with the lift reason.
+        state._welcome_scan_pending = state.substate == "rfid_scan_started"
         state.welcome_t0_monotonic = monotonic_now
         state.welcome_deadline_monotonic = monotonic_now + EXHIBITION_WELCOME_DELAY_SECONDS
         state.welcome_status = "pending"
@@ -2857,7 +2860,7 @@ class CanonicalRuntime(SceneMenuMixin):
                     if getattr(self, "menu_voice_capable", False):
                         from .scene_menus import section_prompt
                         state.root_listing_pending = True
-                        effects[index] = section_prompt("root_menu", listing=True)
+                        effects[index] = section_prompt("root_menu")
         if not state.audio_open:
             effects = [effect for effect in effects if effect.get("type") != "capture_open"]
             state.expected_inputs = [item for item in state.expected_inputs if item != "speech"]
@@ -2977,6 +2980,7 @@ class CanonicalRuntime(SceneMenuMixin):
                game_timer_authorized: bool = False,
                interaction_idle_authorized: bool = False,
                private_welcome_ready: bool = False,
+               clinical_intro_finished: bool = False,
                personal_welcome_answer_verified: bool = False,
                menu_tour_answer_authorized: bool = False,
                game_confirmation_authorized: bool = False,
@@ -3669,11 +3673,18 @@ class CanonicalRuntime(SceneMenuMixin):
                      "phase": "full", "buttons": list(state.menu_lit_buttons)},
                 ], "menu_tutorial_button_lit")
             return self._decision(state, [], "exhibition_menu_tutorial_phase_invalid")
-        if event.event_type == "WelcomeTimerFired":
+        # Keep the five-second fallback for failed/late output and pending personalization.
+        early_welcome = (clinical_intro_finished and event.event_type == "AudioCompleted"
+                         and state.mode == "voice_welcome" and state.welcome_status == "pending"
+                         and state.active_audio_id == "WELCOME_RING" and state.playback_lease
+                         and event.payload.get("playback_lease") == state.playback_lease
+                         and (private_welcome_ready or (state.profile_status == "anonymous"
+                              and not state.identity_request_id and not getattr(state, "_welcome_scan_pending", True))))
+        if event.event_type == "WelcomeTimerFired" or early_welcome:
             deadline = state.welcome_deadline_monotonic
             if state.mode != "voice_welcome" or state.welcome_status != "pending" or deadline is None:
                 return self._decision(state, [], "welcome_timer_not_pending")
-            if monotonic_now < deadline:
+            if monotonic_now < deadline and not early_welcome:
                 return self._decision(state, [], "welcome_not_due")
             state.welcome_status = "started"
             state.state_version += 1

@@ -14,8 +14,6 @@ SECTION_PCM_MODES = {
     'SECTION_DAY': frozenset({'schedule_weather'}),
     'SECTION_SUPPORT': frozenset({'support_menu'}),
 }
-# Reuse both recorded labels. Only PHRASE_008 speaks the digits and owns their light cues.
-ROOT_LISTING_INTRO = 'Ты в главном меню. Чтобы узнать о клинике, выбери «Рассказать или спросить». Чтобы поболтать, выбери «Поговорить».'
 SECTION_TEXTS = {
     'SECTION_ROOT': 'Ты в главном меню.',
     'SECTION_GAME': 'Ты в меню игр.',
@@ -37,13 +35,9 @@ MENU_CLARIFY_ROOT_TEXT = 'Выбери раздел кнопкой или ска
 MENU_CLARIFY_SUPPORT_TEXT = 'Один — о клинике. Два — как сказать, что нужно. Три — как задать вопрос.'
 
 
-def section_text(content_id, *, listing=False):
-    return ROOT_LISTING_INTRO if content_id == 'SECTION_ROOT' and listing else SECTION_TEXTS[content_id]
-
-
-def section_prompt(mode, *, listing=False):
+def section_prompt(mode):
     content_id = SCENE_SECTION_AUDIO.get(mode)
-    return ({'type': 'dialogue_prompt', 'content_id': content_id, 'text': section_text(content_id, listing=listing)}
+    return ({'type': 'dialogue_prompt', 'content_id': content_id, 'text': SECTION_TEXTS[content_id]}
             if content_id else None)
 
 

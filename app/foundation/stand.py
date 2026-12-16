@@ -33,7 +33,7 @@ from .events import EventValidationError, parse_event
 from .domain import EVENT_TYPES, Event, Lifecycle, PlaybackHandle
 from .hardware import (HardwareFrame, PTYUARTSimulator, PosixSerialTransport,
                        SerialHardwareAdapter, decode_frame, encode_frame)
-from .canonical_contract import FixedStoryManifest, canonical_state_nodes, is_information_dialogue
+from .canonical_contract import CLINICAL_INTRO_SECONDS, FixedStoryManifest, canonical_state_nodes, is_information_dialogue
 from .s2s import (AudioChunk, SoundDeviceCaptureController, SoundDevicePlaybackController,
                   AUDIO_FAILURE_STAGES, AUDIO_FAILURE_EXCEPTION_CLASSES, AUDIO_FAILURE_CODES,
                   _AUDIO_OWNER_CANCELLED)
@@ -3140,6 +3140,16 @@ class HardwareIntegrationStand:
                 raw_pcm = source.readframes(source.getnframes())
             if channels != 1 or width != 2 or not raw_pcm:
                 raise ValueError("canonical WAV must be mono PCM16")
+            if (physical and response_id == "WELCOME_RING" and not offset_ms
+                    and getattr(self.application.audio, "recorded_start_callback", False)
+                    and self.settings.venue_context == "clinical"
+                    and self.application.canonical_runtime.sessions[session_id].mode == "voice_welcome"):
+                # Drop only the measured low-level tail of this exact opening WAV.
+                # Selected stories, help and other mid-visit pickups share the full file.
+                import hashlib
+                if hashlib.sha256(rendered).hexdigest() == "6e17b7210579ca5f0f557a2cea3f7f8c4a2a02e1cffbc843ea943654f51bddea":
+                    raw_pcm = raw_pcm[:round(CLINICAL_INTRO_SECONDS * rate) * width]
+                    self.application._active_audio[session_id]["_clinical_intro"] = True
             samples = tuple(value / 32768.0 for value in struct.unpack(
                 "<%dh" % (len(raw_pcm) // 2), raw_pcm
             ))

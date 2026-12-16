@@ -27,7 +27,7 @@ from .config import settings_from_compat_env
 from .identity import IdentityDecision, IdentityValidationError, validate_identity_decision, can_adopt_profile_in_visit
 from .input_safety import InputSafetyGate
 from .lifecycle import RuntimeBusyError
-from .canonical_contract import CanonicalEvent, CanonicalRuntime, FixedStoryManifest, is_information_dialogue
+from .canonical_contract import CLINICAL_INTRO_SECONDS, CanonicalEvent, CanonicalRuntime, FixedStoryManifest, is_information_dialogue
 from .clinic_content import STORY_PAUSE_GUIDE
 from .system_prompt import build_system_prompt
 from .private_welcome import PrivateWelcomeMixin
@@ -2668,8 +2668,23 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 and current.welcome_deadline_monotonic is not None
                 and self.monotonic_now() < current.welcome_deadline_monotonic):
             return self._identity_result(event.session_id, "welcome_not_due")
+        # Only the native output marks an owned ring finished after draining PCM.
+        # Neither the transport timestamp nor a browser completion grants early speech.
+        clinical_intro_finished = bool(
+            event.event_type == "AudioCompleted" and current is not None
+            and current.active_audio_id == "WELCOME_RING" and current.audio_status == "finished"
+            and current.mode == "voice_welcome" and current.welcome_t0_monotonic is not None
+            and self._active_audio.get(event.session_id, {}).get("_clinical_intro")
+            and self.monotonic_now() >= current.welcome_t0_monotonic + CLINICAL_INTRO_SECONDS
+            and self._audio_callback_is_current(event))
         private_welcome_ready = False
-        if (event.event_type == "WelcomeTimerFired" and current is not None
+        if clinical_intro_finished:
+            # A raw TTS fallback can be available while the configured voice is still working.
+            preparation = self._private_welcomes.get(event.session_id)
+            if preparation is not None and preparation.status != "personal_welcome_ready":
+                clinical_intro_finished = False
+        if clinical_intro_finished or (
+                event.event_type == "WelcomeTimerFired" and current is not None
                 and current.welcome_status == "pending" and current.mode == "voice_welcome"
                 and current.welcome_deadline_monotonic is not None
                 and self.monotonic_now() >= current.welcome_deadline_monotonic
@@ -2720,6 +2735,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
            initiative_offer=_initiative_offer, initiative_execution=_initiative_execution,
            _voice_admission=voice_admission,
            private_welcome_ready=private_welcome_ready,
+           clinical_intro_finished=clinical_intro_finished,
            personal_welcome_answer_verified=personal_welcome_answer_verified,
            game_confirmation_authorized=game_confirmation_authorized,
            catalogue_descriptor=catalogue_descriptor,
@@ -2735,6 +2751,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
            public_story_checkpoint_authorized=public_story_checkpoint_authorized,
            game_timer_authorized=game_timer_authorized, interaction_idle_authorized=interaction_idle_authorized,
            **({"information_followup": information_followup} if information_followup is not None else {}))
+        if clinical_intro_finished and decision["reason"] in {
+                "welcome_started", "personal_welcome_started", "exhibition_name_question_started"}:
+            self._cancel_welcome_timer(event.session_id)
         if decision["reason"] in {"welcome_started", "personal_welcome_started"}:
             self._choose_private_welcome(event.session_id)
         snapshot, effects = decision["state"], decision["effects"]
@@ -3280,6 +3299,18 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         if snapshot.get("mode") != "voice_welcome":
             self._discard_private_welcome(event.session_id)
 
+        def preset_frame(preset, desired, transition_ms):
+            # A logical zero can still follow a lit fill on fill_color firmware.
+            # Quiet Home needs a dark starting point for the next chooser's fade.
+            fill_only = preset == "GAME_EXIT_HOLD" or (
+                preset == "ROOT_MENU" and state_owner.handset == "down" and not voice_open
+                and getattr(self.settings, "venue_context", "clinical") == "clinical"
+            )
+            return tuple(LightingCommand(
+                element, value, transition_ms,
+                follow_fill=not (fill_only and element in INDICATOR_ELEMENTS and value == 0),
+            ) for element, value in desired.items())
+
         def story_frame(frame, effect):
             # Decoration must not prevent the question, a new story or back.
             try:
@@ -3685,7 +3716,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         self.led.set_element(element_id, target_state)
             elif kind == "lighting_handset_invitation":
                 button = int(effect["button"])
-                elements = (BUTTON_DIGIT_ELEMENTS[button][1],) + ((4,) if button == 6 else ())
+                elements = (BUTTON_DIGIT_ELEMENTS[button][1],)
+                if button == 6 and state_owner.pending_mode == "bear_dialogue":
+                    elements += (PICTOGRAM_ELEMENTS[6],)
                 effect["lighting_effect"] = self.led.start_breathing(
                     now=self.monotonic_now(), elements=elements, base_elements=(),
                     phase="handset_required", preserve_current=False, **self._runtime_breathing_options())
@@ -3708,12 +3741,15 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 if (not state_owner.audio_open and snapshot.get("mode") in
                         {"fixed_story_menu", "personal_story_theme", "schedule_weather"}):
                     digits = tuple(BUTTON_DIGIT_ELEMENTS[int(item["slot"])][1] for item in descriptor["items"])
+                    # Six requests a spoken topic in this scene, but pages elsewhere.
+                    # Seven is the printed Back arrow in all three choosers.
+                    controls = ()
+                    if 6 in buttons and getattr(self.settings, "venue_context", "clinical") == "clinical":
+                        if snapshot["mode"] == "personal_story_theme":
+                            digits += (BUTTON_DIGIT_ELEMENTS[6][1],)
+                        else:
+                            controls = (BUTTON_DIGIT_ELEMENTS[6][1],)
                     if digits:
-                        # Paging and custom stories use a real sixth control outside the
-                        # content slots. Only the choices breathe. Back is a printed arrow.
-                        controls = (BUTTON_DIGIT_ELEMENTS[6][1],) if (
-                            6 in buttons and getattr(self.settings, "venue_context", "clinical") == "clinical"
-                        ) else ()
                         effect["lighting_effect"] = self.led.start_breathing(
                             now=self.monotonic_now(), elements=digits,
                             base_elements=controls, phase="handset_required", **self._runtime_breathing_options())
@@ -3912,7 +3948,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                             desired = {element_id: 0 for element_id in LIGHTING_ELEMENT_IDS}
                             for element_id, st_val in preset_cmds:
                                 desired[int(element_id)] = int(st_val)
-                            next_cmds = tuple(LightingCommand(eid, st_val, 140) for eid, st_val in desired.items())
+                            next_cmds = preset_frame(next_preset, desired, 140)
                         elif effect.get("next_buttons") is not None:
                             next_cmds = game_light_frame(effect.get("next_buttons", ()), effect.get("display", "digits"))
                         else:
@@ -4074,13 +4110,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     blocked = {element for button in range(1, 8)
                         if not self.canonical_runtime.handset_button_available(state_owner, button)
                         for element in BUTTON_WAVE_ELEMENTS[button]}
-                    if state_owner.handset == "down" and not voice_open:
-                        if getattr(self.settings, "venue_context", "clinical") == "clinical":
-                            # A silent visit offers all admissible numbers in one static frame.
-                            commands = tuple((pair[1], 1) for pair in BUTTON_DIGIT_ELEMENTS.values())
-                        else:
-                            for voice_btn in (2, 3, 4, 5, 6):
-                                blocked.update(BUTTON_WAVE_ELEMENTS[voice_btn])
+                    if (state_owner.handset == "down" and not voice_open
+                            and getattr(self.settings, "venue_context", "clinical") != "clinical"):
+                        for voice_btn in (2, 3, 4, 5, 6):
+                            blocked.update(BUTTON_WAVE_ELEMENTS[voice_btn])
                     commands = tuple((element, value) for element, value in commands if element not in blocked)
                 if (_seven_is_exit_only(state_owner)
                         and preset not in {'GAME_OUTPUT','GAME_EXIT_HOLD','TARGET','ROOT_MENU','HELP'}):
@@ -4090,15 +4123,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 for element_id, state in commands:
                     desired[int(element_id)] = int(state)
                 frame = (game_light_frame(effect.get("buttons", ()), effect.get("display", "digits"))
-                    if preset == "GAME_OUTPUT" else tuple(
-                    LightingCommand(
-                        element_id,
-                        state,
-                        140 if preset in {"GAME_OUTPUT",'GAME_EXIT_HOLD'} else 0,
-                        follow_fill=(False if (preset == "GAME_EXIT_HOLD" and element_id in INDICATOR_ELEMENTS and state == 0) else True),
-                    )
-                    for element_id, state in desired.items()
-                ))
+                    if preset == "GAME_OUTPUT" else preset_frame(
+                        preset, desired, 140 if preset == "GAME_EXIT_HOLD" else 0))
                 if choice_frame or back_frame:
                     story_frame(frame, effect)
                 else:
