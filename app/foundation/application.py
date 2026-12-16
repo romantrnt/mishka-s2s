@@ -3087,7 +3087,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             elif engagement is not None:
                 engagement['scope'] = self._engagement_scope(event.session_id)
         else:
-            self._engagement_event(event, decision, accepted=takes_ownership, voice_activity=verified_voice_activity)
+            self._engagement_event(event, decision, accepted=takes_ownership, voice_activity=verified_voice_activity,
+                                   voice_text=transient_text if verified_voice_activity else None)
 
         # A local safety signal must be visible before old audio cleanup awaits.
         if callable(self.technical_state_observer):
@@ -5072,6 +5073,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 and not self._identity_scope_live(session_id, "personalize")):
             self._drop_dialogue_context(session_id)
         fresh = self._canonical_audio_context(session_id)
+        fresh.guided_conversation = bool(state and state.support_conversation_choice)
         fresh.greeting_exchanged = bool(state is not None and
             getattr(state.dialogue_memory, "greeting_exchanged", False))
         fresh.authored_story_available = bool(getattr(self.canonical_runtime, "personal_story_capable", False))
@@ -5125,6 +5127,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             current.verified_story_ids = fresh.verified_story_ids
             current.authored_story_available = fresh.authored_story_available
             current.greeting_exchanged = fresh.greeting_exchanged
+            current.guided_conversation = fresh.guided_conversation
             current.allowed_topics = fresh.allowed_topics
             current.forbidden_topics = fresh.forbidden_topics
             if game_id == "word_game":

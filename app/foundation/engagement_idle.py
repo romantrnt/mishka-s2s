@@ -4,9 +4,15 @@ The 120-second engineering idle window starts only after real engagement.
 Provider/playback occupancy suspends waiting; completion is not user activity.
 """
 import asyncio
+import re
 import uuid
 from .domain import Event
 from .age_policy import POLICIES
+from .clinic_content import FREE_CHAT_INTROS
+
+# Seconds of quiet after completed playback in free chat only.
+_CHAT_PAUSE = {'1-3': 9, '3-5': 8, '4-5': 8, '5-7': 7, '6-7': 7}
+
 
 class EngagementIdleMixin:
     def _init_engagement_idle(self):
@@ -50,7 +56,7 @@ class EngagementIdleMixin:
         self._engagement_owners.pop(sid,None)
         if keys: self._engagement_pressed.pop(sid,None)
 
-    def _engagement_event(self, event, decision, *, accepted, voice_activity=False):
+    def _engagement_event(self, event, decision, *, accepted, voice_activity=False, voice_text=None):
         sid=event.session_id
         state=self.canonical_runtime.sessions.get(sid)
         reason=decision.get('reason','')
@@ -85,29 +91,58 @@ class EngagementIdleMixin:
         scope=self._engagement_scope(sid)
         if owner is not None and owner['scope']!=scope:
             self._drop_engagement(sid);owner=None
-        if fresh:
+        awaiting_first = owner is not None and owner.get('dialogue_hint', (None,))[0] == 0
+        # A verified voice command can itself open chat. Only a new, owned
+        # free-chat prompt qualifies (4 also uses DIALOGUE_INTRO).
+        opening = (accepted and state.mode == 'bear_dialogue'
+                   and state.active_audio_id == 'DIALOGUE_INTRO'
+                   and any(e.get('type') == 'dialogue_prompt'
+                           and e.get('content_id') == 'DIALOGUE_INTRO'
+                           and e.get('text') in FREE_CHAT_INTROS
+                           and e.get('playback_lease') == state.playback_lease
+                           for e in decision.get('effects', ())))
+        if fresh or opening:
             owner={'scope':scope,'nonce':uuid.uuid4().hex,'deadline':now+self.engagement_wait_seconds,'busy':False,'busy_resets_wait':True,'completed_work':False}
             self._engagement_owners[sid]=owner
+            if (awaiting_first and reason == 'dialogue_turn'
+                    and re.match(r'^(?:мишка[,! ]+)?(?:расскажи|объясни|почему|зачем|как|что|где|когда)\b',
+                                 (voice_text or '').strip(), re.I)
+                    and not re.search(r'\b(?:не|нет|стоп|хватит|потом|помолчим|пока)\b', voice_text, re.I)):
+                # A verified turn cancels the invitation. Only an explicitly
+                # empty response may leave one closing cue after its fallback.
+                owner['awaiting_answer'] = True
         if owner is not None:
             if (event.event_type=='GameTimer' or (event.event_type in {'SpeechReceived','VoiceIntentReady'} and not voice_activity)) and not owner['busy']:
                 owner['busy_resets_wait']=False
             if event.source == 'dialogue_asr':
                 owner['busy_resets_wait'] = False
             if (state.mode != 'bear_dialogue' or state.safety_severity != 'none'
-                    or not state.audio_open or reason in {'dialogue_recovery_prompt', 'input_safety_retry'}
-                    or (accepted and event.event_type in {'SpeechStarted', 'VoiceIntentReady', 'AudioFailed'})):
+                    or not state.audio_open or reason == 'input_safety_retry'
+                    or (accepted and not opening and event.event_type in {'SpeechStarted', 'VoiceIntentReady', 'AudioFailed'})):
                 owner.pop('dialogue_hint', None)
-            elif reason in {'bear_dialogue_started', 'voice_open_pending_activity', 'panel_audio_pending_started'}:
+                owner.pop('awaiting_answer', None)
+            elif reason == 'dialogue_recovery_prompt' or reason == 'dialogue_fallback':
+                empty = (event.source == 'bounded_dialogue'
+                         and event.payload.get('reason') == 'accepted_turn_without_audio'
+                         and owner.get('awaiting_answer'))
+                owner.pop('awaiting_answer', None)
+                if (event.source == 'dialogue_asr' and awaiting_first) or empty:
+                    owner['dialogue_hint'] = (2, None)
+                else:
+                    owner.pop('dialogue_hint', None)
+            elif opening:
                 owner['dialogue_hint'] = (0, None)
             elif reason == 'dialogue_hint':
                 owner['busy_resets_wait'] = False
             elif event.event_type == 'AudioCompleted' and 'dialogue_hint' in owner:
                 step, due = owner['dialogue_hint']
-                expected = 'DIALOGUE_INTRO' if step == 0 else 'DIALOGUE_RECOVERY'
-                if (due is None and event.payload.get('response_id') == expected
+                expected = {0: ('DIALOGUE_INTRO',), 1: ('DIALOGUE_RECOVERY',),
+                            2: ('DIALOGUE_RECOVERY', 'PHRASE_104')}
+                if (due is None and event.payload.get('response_id') in expected[step]
                         and reason in {'dialogue_prompt_finished', 'dialogue_recovery_finished'}):
                     delay = POLICIES.get(state.age_band, POLICIES['3-5']).first_hint_after_seconds
-                    owner['dialogue_hint'] = (step, now + delay * (step + 1))
+                    pause = delay if step == 1 else _CHAT_PAUSE.get(state.age_band, 8)
+                    owner['dialogue_hint'] = (step, now + pause)
             self._observe_engagement_busy(sid,owner,now)
             self._start_engagement_monitor()
 
@@ -156,9 +191,18 @@ class EngagementIdleMixin:
         # a button or a PCM frame, and must never race that input with a hint.
         for sid, owner in tuple(self._engagement_owners.items()):
             step, due = owner.get('dialogue_hint', (0, None))
-            if due is None or self.monotonic_now() < due:
+            if due is None:
                 continue
             state = self.canonical_runtime.sessions.get(sid)
+            ingress = getattr(self.s2s_audio, 'ingress', {}).get(sid)
+            if getattr(ingress, 'active', False) or getattr(ingress, '_dialogue_cut', False):
+                # A possible onset or a pause inside an utterance buys a full
+                # quiet window. Do not extend the session's idle deadline.
+                owner['dialogue_hint'] = (step, max(due, self.monotonic_now() +
+                    _CHAT_PAUSE.get(getattr(state, 'age_band', None), 8)))
+                continue
+            if self.monotonic_now() < due:
+                continue
 
             def current():
                 return (self._engagement_owners.get(sid) is owner

@@ -372,12 +372,21 @@ class VisitNameTTSProvider:
         if self._recorded is None or not valid_name(self.name):
             return None
         boundary = r"[\w'’+\u0301‐‑-]"
-        matches = list(re.finditer(rf"(?<!{boundary}){re.escape(self.name)}(?!{boundary})", text, re.IGNORECASE))
+        # Use the same е/ё equivalence as the registry. Keep original offsets.
+        spelling = ''.join('[её]' if c.lower() in 'её' else re.escape(c) for c in self.name)
+        matches = list(re.finditer(rf"(?<!{boundary}){spelling}(?!{boundary})", text, re.IGNORECASE))
         # Only one exact nominative occurrence is safe to splice. Declined or
         # repeated forms remain a whole phrase in the configured primary voice.
         if len(matches) != 1:
             return None
         match = matches[0]
+        # Within a clause, "много света" and "зелёные поля" are not name
+        # slots. Keep informal lowercase addresses separated by punctuation.
+        before, after = text[:match.start()].rstrip(), text[match.end():].lstrip()
+        if match[0][0].islower() and before and before[-1] not in ",!?.…":
+            return None
+        if match[0][0].islower() and after and after[0] not in ",!?.…":
+            return None
         return text[:match.start()] + '{name}' + text[match.end():]
 
     async def synthesize(self, text, token, cancelled):
@@ -388,7 +397,7 @@ class VisitNameTTSProvider:
         audio, realization = await render_phrase_with_name(
             template, self.name, registry=self.registry,
             synthesize_fn=lambda part: synthesize_private_text(
-                self.delegate, self._prepare(part.lstrip(' ,:;')), token, cancelled))
+                self.delegate, self._prepare(part.lstrip(' ,:;.!?…')), token, cancelled))
         if cancelled() or not valid_pcm(audio):
             return None
         if realization == "recorded_name_spliced" and self.observe:

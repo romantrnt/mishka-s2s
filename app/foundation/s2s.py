@@ -603,6 +603,7 @@ class ConversationContext:
     authored_story_available: bool = False
     # A committed greeting exchange, never proof that a browser/child heard it.
     greeting_exchanged: bool = field(default=False, repr=False)
+    guided_conversation: bool = False
 
 
 def dialogue_exit_requested(text):
@@ -4660,7 +4661,7 @@ class BoundedConversationEngine:
                 and not return_allowed):
             response_contract = replace(response_contract, catalogue=False, speech_only=True, allow_return=False)
         from .system_prompt import (conversation_style, unclear_reference, empty_agreement, ungrounded_address,
-                                    simpler_reply_requested, unhelpful_rephrase)
+                                    simpler_reply_requested, unhelpful_rephrase, opening_reply)
         history = self._bound_history(context.history)
         rephrase = (initiative_semantics and not current_inline and not inline_kind
                     and not game_offer_repair and simpler_reply_requested(text, history))
@@ -5210,6 +5211,15 @@ class BoundedConversationEngine:
             if activity_rejected:
                 await close_chunks(("О чём поговорим?",))
             elif defer_legacy_speech or not activities_allowed:
+                # At this boundary even a split greeting has not entered private
+                # pre-stream. The replacement still goes through close_chunks.
+                if (initiative_semantics and not history and not context.guided_conversation
+                        and not previous_initiative and not initiative_output and not inline_kind
+                        and not game_offer_repair and all(a.value == "led" for a in actions)):
+                    opening = opening_reply(text, raw_spoken, context.profile.display_name,
+                                            greeted=context.greeting_exchanged)
+                    if opening:
+                        deferred_chunks = [self.output_safety.validate(opening, self.config.max_response_chars)]
                 await close_chunks(tuple(deferred_chunks))
             if not chunks and not actions:
                 raise ValueError("empty_model_speech")

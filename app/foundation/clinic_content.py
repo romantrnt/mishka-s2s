@@ -14,6 +14,40 @@ ASK_INTRO = 'Можно спросить «Что будет дальше?» Я 
 DIRECT_TELL_INTRO = 'Я слушаю. Что хочешь мне рассказать?'
 DIRECT_ASK_INTRO = 'Что хочешь у меня спросить?'
 STORY_PAUSE_GUIDE = 'Шесть — продолжить. Чтобы закончить, нажми стрелочку.'
+# Only fixed public speech can enter the native intro stream.
+_CHAT_YOUNG = 'Поговорим про котёнка?'
+_CHAT_MIDDLE = 'Поговорим про зверей или про машины?'
+_CHAT_OLDER = 'Поболтаем про космос или про океан?'
+_CHAT_GENERAL = 'Поговорим о животных или о путешествиях?'
+_CHAT_RESUME = 'Я слушаю. Можем продолжить.'
+_CHAT_TOPIC = 'Давай! Я слушаю.'
+FREE_CHAT_INTROS = frozenset({_CHAT_YOUNG, _CHAT_MIDDLE, _CHAT_OLDER, _CHAT_GENERAL, _CHAT_RESUME, _CHAT_TOPIC})
+
+
+def free_chat_intro(state, request=None):
+    if re.search(r'\b(?:о|об|про)\s+\w', request or '', re.I):
+        return _CHAT_TOPIC
+    memory = state.dialogue_memory
+    if (memory.named_interest or memory.story_context_notes
+            or any(isinstance(t, dict) and 'intent' in t for t in memory.bounded_turns)):
+        return _CHAT_RESUME
+    age = state.age_years
+    if age is None or age > 7:
+        return _CHAT_GENERAL
+    if age <= 3:
+        return _CHAT_YOUNG
+    return _CHAT_MIDDLE if age <= 5 else _CHAT_OLDER
+
+
+def free_chat_hint(state):
+    intro = free_chat_intro(state)
+    if intro == _CHAT_RESUME:
+        return 'Можно не спешить.'
+    if intro == _CHAT_YOUNG:
+        return 'Можно сказать одно слово.'
+    return 'Можно и про другое. Я слушаю.'
+
+
 DEFAULT_DIALOGUE_INTRO = 'Я с радостью поговорю с тобой! Чтобы вернуться в меню, нажми стрелочку.'
 DEFAULT_DIALOGUE_RETURN = 'Вернулись к разговору. Чтобы вернуться в меню, нажми стрелочку.'
 CONCERN_GUIDE = ('Я слушаю. Если нужна помощь, позови взрослого рядом. '

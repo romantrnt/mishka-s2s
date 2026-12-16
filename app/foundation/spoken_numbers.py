@@ -191,6 +191,13 @@ def normalize_spoken_numbers(text: str) -> str:
         label = re.sub(r'№\s*', 'номер ', match['label'])
         return f'{label}{_words(match["num"])} {_ROOM_LETTERS[match["letter"]]}'
 
+    # Normalize only the end of the typed schedule. A separated room letter
+    # must not become a unit ("12 Г", "12 С", "12 М") or a preposition.
+    if text.startswith("Твоё расписание: "):
+        text = re.sub(r'(, кабинет [0-9]{1,4})(?:[ \u00a0\u202f]+|[-‑])?([А-ЯЁа-яё])'
+                      r'(?=(?:, [1-9][0-9]? этаж)?[.!?…]?$)',
+                      lambda m: m[1] + m[2].upper(), text)
+        text = re.sub(r', ([1-9][0-9]?) этаж(?=[.!?…]?$)', r', \1-й этаж', text)
     # The typed location ends with e.g. "кабинет 12Г, 2 этаж".
     text = re.sub(r'(\b(?i:кабинете?\s+(?:(?:номер|№)\s*)?)\d{1,4}[А-ЯЁ]?,\s+)([1-9]\d?)\s+(?i:этаж)\b',
                   r'\1\2-й этаж', text)
