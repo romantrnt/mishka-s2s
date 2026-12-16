@@ -10,7 +10,7 @@ from test_dialogue_entry_feedback import hardware_lighting
 from test_owned_menu_native_stream import setup, close
 
 
-INTRO = 'Давай поговорим. Чтобы вернуться в меню, нажми семь.'
+INTRO = 'Поговорим о животных или о путешествиях?'
 
 
 def validation_calls(h):
