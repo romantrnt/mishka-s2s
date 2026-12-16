@@ -3754,7 +3754,13 @@ class HardwareIntegrationStand:
                 if event.event_type == 'ButtonPressed':
                     cur_state = self.application.canonical_runtime.sessions.get(event.session_id)
                     btn_id = event.payload.get('button_id') if isinstance(event.payload, dict) else None
-                    if (cur_state is not None and cur_state.mode != 'safety_stop'
+                    # The sequence owns both the cues and the dark gaps (including
+                    # its lead-in). An optimistic fill here can reach the UART
+                    # before the game rejects the tap. Still dispatch both edges.
+                    engine = getattr(cur_state, "game_engine_state", None)
+                    showing_pattern = (engine is not None and engine.game_id == "repeat_pattern"
+                                       and engine.phase == "demonstrate")
+                    if (cur_state is not None and cur_state.mode != 'safety_stop' and not showing_pattern
                             and cur_state.safety_severity != 'urgent' and cur_state.handset == 'up'
                             and isinstance(btn_id, int) and 1 <= btn_id <= 7
                             and (f'button_{btn_id}' in cur_state.expected_inputs or 'button' in cur_state.expected_inputs)):
