@@ -248,6 +248,13 @@ async def test_home_five_and_seven_remain_local(tmp_path, card, button):
 @pytest.mark.parametrize("button", [1, 5, 7])
 async def test_default_catalogues_keep_original_owner(tmp_path, route, button):
     async with phone(tmp_path) as (h, tap, edge, advance, events):
+        if route == "36":
+            # This route selects individual generation, now advertised only when capable.
+            # Keep the ring ownership assertions on a genuinely available fixture action.
+            from test_personal_story_service import engine
+            fixture = engine('4-5')
+            h.app.bounded_s2s.llm = fixture.llm
+            h.app.bounded_s2s.response_validator = fixture.response_validator
         for ch in route:
             source = h.state.mode
             await tap(int(ch))

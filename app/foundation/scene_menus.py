@@ -77,6 +77,7 @@ class SceneMenuMixin:
             if (state.substate == 'individual_story_topic' or state.scene_menu_refresh_required
                     or state.scene_menu_active != state.mode or not state.scene_menu_descriptor.get('items')):
                 return None
+            page = self._menu_page(state)
         elif state.mode not in {'root_menu', 'menu_ready', 'exhibition_menu_tutorial_buttons',
                                 'exhibition_menu_replay_buttons'}:
             return None
@@ -104,7 +105,6 @@ class SceneMenuMixin:
             reply = (STORY_GUIDE_NEW if getattr(self, 'personal_story_individual_capable', False)
                      else STORY_GUIDE_ROOT)
             if story:
-                page = self._menu_page(state)
                 if (page.as_dict() != state.scene_menu_descriptor
                         and not _story_six_availability_changed(state.scene_menu_descriptor, page.as_dict())):
                     return self._session_action_noop(state, 'menu_guide_stale')

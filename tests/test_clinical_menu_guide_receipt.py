@@ -60,6 +60,9 @@ async def test_receipt_gain_then_loss_keeps_story_slots_and_six_owner():
   assert h.state.scene_menu_descriptor['items']==original
   assert not s._pcm_owner_current(old,None)
   await complete(h,s)
+  # The ordinary unavailable response still uses its normal validator; fake its reply.
+  from test_story_backend_context import response
+  mini._request=lambda *a,**k:response()
   await key(h,s,6)
   assert h.state.active_audio_id=='DIALOGUE_FINISH'
   current=dict(h.app._active_audio[h.sid])
