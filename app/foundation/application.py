@@ -802,6 +802,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             self.runtime_status["dialogue_lighting_phase"] = phase
             self.runtime_status["dialogue_lighting"] = dict(lighting)
             return dict(lighting)
+        defer = getattr(self, '_defer_dialogue_listening', None)
+        if defer is not None and defer(session_id, state, phase):
+            # Preserve the current frame until the physical input accepts audio.
+            return dict(self.runtime_status.get("dialogue_lighting") or {})
         fills = DIALOGUE_FILL_ELEMENTS
         anchors = tuple(element for element in DIALOGUE_ANCHOR_ELEMENTS
             if element != BUTTON_DIGIT_ELEMENTS[7][1] or not _seven_is_exit_only(state))

@@ -1136,6 +1136,8 @@ class HardwareIntegrationStand:
             weather_service.weather_audio_refresh = lambda: warm_public_weather_audio(self.application,
                 current=lambda: (self.application.schedule_weather is weather_service
                     and bool(manager.last_warmup and manager.last_warmup.get('ok'))))
+        self._pending_listening = None
+        self.application._defer_dialogue_listening = self._defer_dialogue_listening
         self.application.audio_update_hook=self._publish_audio_completion
         self.application.state_update_hook=self._publish_canonical_state_update
         self.application.technical_state_observer=self.operator.observe
@@ -1187,12 +1189,45 @@ class HardwareIntegrationStand:
                     and (node in STORY_MODES
                          or (getattr(self.settings, "headless_turn_taking", False) and optional_scope)))
 
+    def _listening_owner(self, sid, state):
+        return (sid, self.application._session_epochs.get(sid, 0), state.state_version,
+                self.application._profile_context_generations.get(sid, 0))
+
+    def _defer_dialogue_listening(self, sid, state, phase):
+        self._pending_listening = None
+        if (phase != "listening" or self.hardware_mode != "physical" or sid != self.active_session_id
+                or state.mode != "bear_dialogue" or state.support_conversation_choice
+                or state.safety_severity != "none" or state.pending_initiative or state.pending_game_offer):
+            return False
+        # A previous ring may finish after it has already queued the intro.
+        if state.active_audio_id == "DIALOGUE_INTRO":
+            return True
+        if (self._headless_audio_accepting() and not (self._headless_capture_state or {}).get("hold")
+                and sid not in self._audio_collection_leases and self._headless_audio_status.get("state") == "active"):
+            return False
+        self._pending_listening = self._listening_owner(sid, state)
+        return True
+
+    async def _resume_listening_light(self, sid, guard):
+        owner, self._pending_listening = self._pending_listening, None
+        state = self.application.canonical_runtime.sessions.get(sid)
+        if (not state or state.mode != "bear_dialogue" or state.active_audio_id or state.support_conversation_choice
+                or state.safety_severity != "none" or state.pending_initiative or state.pending_game_offer
+                or self._listening_owner(sid, state) != owner or not guard()):
+            return
+        try:
+            await self.application._set_dialogue_lighting_phase(sid, "listening", current=guard)
+        except Exception:
+            # A failed LED write must never invalidate a microphone frame.
+            logger.warning("dialogue_listening_light_failed")
+
     def _headless_output_started(self, sid: str | None):
         sid = sid or self.active_session_id
         # Runs on the event loop, never on the sounddevice capture thread.
         # A fresh owner also fences frames already waiting in the ingress queue.
         owner = object()
         self._headless_output_epoch += 1
+        self._pending_listening = None
         self._headless_output_owners.add(owner)
         engine = self.application.bounded_s2s
         queue = getattr(engine, "active_queues", {}).get(sid)
@@ -1781,6 +1816,9 @@ class HardwareIntegrationStand:
                 if self._headless_frame_failed(result):
                     self._headless_capture_gap((sid, guard))
                     self._headless_quiet_gap()
+                elif (self._pending_listening is not None and isinstance(result, dict)
+                      and result.get("reason") == "collecting"):
+                    await self._resume_listening_light(sid, guard)
                 if isinstance(result, dict) and isinstance(result.get("error"), dict):
                     self.errors.append({
                         "at": time.time(),
