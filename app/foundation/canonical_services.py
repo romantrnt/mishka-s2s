@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Any, Mapping
 
 from .canonical_contract import (PERSONA_FORBIDDEN, VoiceManifest, normalize_exhibition_age,
-                                 normalize_exhibition_name)
+                                 has_onboarding_name_clause)
 from .schedule_weather import (ScheduleWeatherProviderError, ScheduleWeatherSchemaError,
                                stand_timezone, validate_report, validate_schedule,
                                weather_city_matches, weather_city_candidate)
@@ -256,8 +256,9 @@ _NAME_SKIP_COMPANION = (
     r"имя не скажу|пропусти имя)(?:[,\s]+пожалуйста)?"
 )
 _NAME_HELP_BREAK = r"(?:\s+|\s*[.,!?;…—–-]+\s*)(?:и\s+)?"
+_NEED_HELP_CLAUSE = r"(?:(?:очень|сейчас|срочно) ){0,2}(?:нужна помощь|помощь нужна)"
 _NAME_DIRECT_HELP = re.compile(
-    r"\b(?:(?:мне )?(?:(?:очень|сейчас|срочно) ){0,2}(?:нужна помощь|помощь нужна)|"
+    rf"\b(?:(?:мне )?{_NEED_HELP_CLAUSE}|"
     r"помоги(?:те)?(?: мне)?|(?:я )?хочу помощи)\b"
 )
 _NAME_SLOT_HELP_PAIR = re.compile(
@@ -288,7 +289,7 @@ def _help_beside_self_intro(command: str):
     if not match:
         return
     head, tail = match["head"], match["tail"]
-    if not (head or tail) or normalize_exhibition_name(match["declaration"]) is None:
+    if not (head or tail) or not has_onboarding_name_clause(match["declaration"]):
         return
     if head and tail:
         if _first_person_age_companion(head):
@@ -306,6 +307,89 @@ def _help_beside_self_intro(command: str):
                 yield left
 
 
+# The original safety service still gets the entire utterance. During a name
+# question a child can give an existing personal detail next to an independent
+# literal call, without that detail identifying them or authorizing any action.
+_SELF_PLEA = rf"мне {_NEED_HELP_CLAUSE}"
+# Only complete direct requests at the edge of an utterance. A repeated
+# plea is not an arbitrary personal detail, a quotation or a button hint.
+_LITERAL_NAME_PLEA = (rf"(?:пожалуйста[, ]+)?(?:{_SELF_PLEA}|помоги(?:те)?(?: мне)?)"
+                      rf"(?:[, ]+пожалуйста)?")
+_REPEATED_NAME_PLEA = re.compile(
+    rf"(?:{_LITERAL_NAME_PLEA}|{_NEED_HELP_CLAUSE})"
+    rf"(?:{_NAME_HELP_BREAK}(?:{_LITERAL_NAME_PLEA}|{_NEED_HELP_CLAUSE})){{1,2}}"
+)
+_BOUNDED_NAME_PLEA = re.compile(
+    rf"(?:(?P<before>.{{1,180}}?){_NAME_HELP_BREAK}{_LITERAL_NAME_PLEA}|"
+    rf"{_LITERAL_NAME_PLEA}{_NAME_HELP_BREAK}(?P<after>.{{1,180}}))"
+)
+_NAME_INVERSION = re.compile(
+    rf"(?:(?P<front>{_SELF_INTRO_NAME}) меня зовут|меня (?P<middle>{_SELF_INTRO_NAME}) зовут)"
+)
+
+
+def _spoken_years_detail(value: str) -> bool:
+    """One whole numeral with an explicit unit. Never assign an age here."""
+    unit = re.fullmatch(r"(?:я )?(.{1,32}?) (?:год|года|лет|годик|годика|годиков)", value)
+    if not unit:
+        return False
+    years = normalize_exhibition_age(unit[1], allow_extended=True)
+    if not isinstance(years, int):
+        return False
+    from .canonical_contract import _expo_age_cardinal
+    return unit[1] in {str(years), _expo_age_cardinal(years)}
+
+
+def _name_plea_context(value: str) -> bool:
+    """One to three complete details. No arbitrary prefix or discarded quote."""
+    if re.fullmatch(rf"меня зовут не {_SELF_INTRO_NAME}[ ,]+а {_SELF_INTRO_NAME}", value):
+        return True
+    clauses = re.split(r"\s*[,;.!?…]+\s*|\s+(?:а|и)\s+", value)
+    if len(clauses) > 3:
+        return False
+    own = named = relative = False
+    for raw in clauses:
+        part = re.sub(r"^(?:а|и)\s+", "", raw)
+        if not part:
+            return False
+        if _first_person_age_companion(part) or _spoken_years_detail(part):
+            own = True
+        elif re.fullmatch(r"я (?:здесь (?:в )?первый раз|первый раз здесь|маленьк(?:ий|ая))", part):
+            own = True
+        elif re.fullmatch(rf"(?:меня зовут|зови меня|мое имя|зовут меня) {_SELF_INTRO_NAME}", part):
+            normalized = re.sub(r"^зовут меня ", "меня зовут ", part)
+            if named or not has_onboarding_name_clause(normalized):
+                return False
+            named = True
+        elif inverted := _NAME_INVERSION.fullmatch(part):
+            # Do not upgrade a third person, a time expression or an address
+            # to a self-introduction when the subject is ambiguous.
+            subject = inverted["front"] or inverted["middle"]
+            if (named or not has_onboarding_name_clause(part)
+                    or re.fullmatch(r"бабушка|дедушка|т[её]тя|дядя|брат|сестра|подруга|друг|"
+                                    r"доктор|врач|медсестра|сегодня|вчера|завтра|потом|обычно|сначала", subject)):
+                return False
+            named = True
+        elif re.fullmatch(r"меня зовут как (?:маму|папу|бабушку|дедушку|брата|сестру)", part):
+            own = True
+        elif re.fullmatch(r"у меня есть (?:брат|сестра)", part):
+            own = True
+        elif re.fullmatch(rf"(?:брата|сестру) зовут {_SELF_INTRO_NAME}", part):
+            relative = True
+        elif hobby := re.fullmatch(r"я (?:очень )?(?:люблю|обожаю) ([а-я]{2,24})", part):
+            from .voice_controls import _public_subject
+            if hobby[1] not in {"рисовать", "лепить", "строить", "играть", "бегать", "плавать"}:
+                # A title or a mention of a story can introduce a quote
+                # whose surrounding punctuation was omitted by recognition.
+                subject = _public_subject(hobby[1])
+                if not subject or subject in {"сказки", "истории", "книга", "песня", "игры"}:
+                    return False
+            own = True
+        else:
+            return False
+    return named or (own and not relative)
+
+
 def classify_intent(text: str, *, mode=None, descriptor=None) -> str:
     value = text.casefold().strip()
     if _CAREGIVER_REQUEST.fullmatch(value): return "help_request"
@@ -319,6 +403,11 @@ def classify_intent(text: str, *, mode=None, descriptor=None) -> str:
         return "help_request"
     from .help_commands import help_intent
     if mode in _NAME_SLOT_MODES and command:
+        if _REPEATED_NAME_PLEA.fullmatch(command):
+            return "help_request"
+        if (pair := _BOUNDED_NAME_PLEA.fullmatch(command)) and _name_plea_context(
+                pair["before"] or pair["after"]):
+            return "help_request"
         companions = list(_help_beside_self_intro(command))
         if pair := _NAME_SLOT_HELP_PAIR.fullmatch(command):
             companions.append(pair["head"] or pair["tail"])

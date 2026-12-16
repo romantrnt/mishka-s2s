@@ -59,3 +59,254 @@ def reversed_name_declaration(value: str) -> tuple[str, bool] | None:
         uncertain = bool(front and front[2]) or not any(is_name for part, is_name in candidates if part is not None)
         return name[:1].upper() + name[1:], uncertain
     return literal[:1].upper() + literal[1:], True
+
+
+# Project just the visitor's own bounded declaration.  This is not a free
+# search for a name-like token; an unknown lead-in gives no new authority.
+_NAME_TOKEN = r"[А-Яа-яЁёӀӏA-Za-z]+(?:[‐‑-][А-Яа-яЁёӀӏA-Za-z]+){0,2}"
+_OWN_CUE = re.compile(r"\b(?:меня\s+зовут|мо[её]\s+имя|зови\s+меня)\b", re.I)
+_REPORTED = re.compile(
+    r"\b(?:скаж(?:и|ите)|повтори(?:те)?|прочитай(?:те)?|запиши(?:те)?|попроси(?:те)?|"
+    r"скаж[еу]\w*|говор(?:ит|ил|ят|ить|ишь|и|ю)\w*|сказа\w*|спрос\w*|попрос\w*|"
+    r"прочита\w*|написа\w*|представ\w*|притвор\w*|будто|если|пусть|цитат\w*|"
+    r"как\s+меня\s+зовут|назови|помнишь|знаешь|или|кто-то)\b", re.I)
+_AGE_WORD = r"(?:\d{1,3}|один|одна|два|две|три|четыре|пять|шесть|семь|восемь|девять|десять|одиннадцать|двенадцать)"
+_FILL = r"(?:ну|э+|э-э(?:-э)?|эм+|мм+|м-м(?:-м)?|это|вот)"
+_DETAIL = re.compile(
+    rf"(?:мне(?:\s+уже)?\s+{_AGE_WORD}(?:\s+с половиной)?(?:\s+(?:год|года|лет))?|"
+    rf"я\s+(?:учусь\s+)?в\s+(?:первом|втором|третьем|четв[её]ртом)\s+классе|"
+    rf"(?:я\s+)?(?:люблю|обожаю|играю|рисую|собираю|умею)\s+(?:{_NAME_TOKEN}\s+){{0,4}}{_NAME_TOKEN}|"
+    rf"у\s+меня\s+(?:есть\s+)?(?:брат|сестра|кот|щенок|собака|кошка|друг|подруга|братишка|сестр[её]нка)|"
+    rf"(?:(?:моего|мою)\s+)?(?:брата|сестру|друга|подругу|маму|папу|его|е[её])\s+зовут\s+{_NAME_TOKEN}|"
+    rf"(?:мой|моя)\s+(?:брат|сестра|друг|подруга|мама|папа)\s+{_NAME_TOKEN}|"
+    rf"зовут\s+(?:его|е[её])\s+{_NAME_TOKEN}|"
+    rf"(?:сегодня\s+)?я\s+(?:приехал[аи]?|приш[её]л|пришла)\s+с\s+(?:мамой|папой|бабушкой|дедушкой))", re.I)
+
+
+def _personal_lead(text: str) -> bool:
+    parts = re.split(r"[,;.!?…:—–]+|\s+(?:а|и)\s+", text.casefold())
+    for clause in parts:
+        clause = re.sub(rf"^(?:(?:{_FILL}|алло|привет(?:ик)?|{_ADDRESS}|"
+                        r"здравствуй(?:те)?|нет|да|спасибо|на самом деле|а|и|но)(?:\s+|$))+", "", clause.strip())
+        if not clause or clause in {"я","меня"}:
+            continue
+        if not _DETAIL.fullmatch(clause):
+            return False
+    return True
+
+
+def _indirect_declaration(text: str) -> bool:
+    """Joining an interest to a name requires two independent statements.
+
+    ASR can drop the quotes from a title, lyric or example. Do not make
+    'я люблю песню [меня зовут ...]' a direct reply to the name prompt.
+    A separate age, family detail or ordinary hobby is still allowed.
+    """
+    cue = _OWN_CUE.search(text)
+    if not cue:
+        return False
+    prefix = text[:cue.start()].casefold()
+    activity = re.search(r"\b(?:люблю|обожаю|играю|рисую|собираю|умею)\b", prefix)
+    if not activity:
+        return False
+    body = prefix[activity.end():]
+    if re.search(r"\b(?:где|допустим|"
+                 r"песня|песню|песенку|книгу|книжку|мультфильм|мультик|фильм|историю|сказку|"
+                 r"рассказ|фразу|пример|название|шутку|слова|цитату|"
+                 r"придумывать|повторять|цитировать|произносить|врать)\b[\s,;.!?…]*$", body):
+        return True
+    return bool(re.search(r"\b(?:что|чтобы|когда|будто|делать вид|например|шутить|"
+                          r"(?<!моя )мама|(?<!мой )папа|(?<!моя )бабушка|(?<!мой )дедушка)\b", body)
+                or re.search(r"\b(?:про|об|о)\s*$", body))
+
+
+def _not_naming(token: str, rest: str) -> bool:
+    """'Меня зовут' also means someone is calling me. Reject a conflicting
+    clause *before* projecting long replies down to a synthetic short one.
+    Unknown, rare and hyphenated names need no vocabulary entry.
+    """
+    if token.casefold() in {"как", "ко"} and rest:
+        return True  # Comparison, not the supported standalone name homonym.
+    if re.fullmatch(
+            r"когда|где|куда|откуда|почему(?:-то)?|зачем|кто|какое|какой|"
+            r"сегодня|завтра|вчера|очень|никак|простое|сложное|оба|обе|"
+            r"повсюду|каждый|обычно|иногда|всегда|тоже|иначе|по-другому|опять|назад|так|"
+            r"буд(?:у|ет|ут)|стал[аи]?|забыл[аи]?|помнишь|знаешь|помнил[аи]?|помню|знаю|назов[уи]|"
+            r"мальчики|девочки|подруги|учителя|врачи|малыши|доктора|соседи|"
+            r"бабушка|дедушка|медсестра|медбрат|т[её]тя|дядя|воспитатель(?:ница)?|"
+            r"перв(?:ый|ая)|втор(?:ой|ая)|трет(?:ий|ья)|четв[её]рт(?:ый|ая)|"
+            r"(?:пят|девят|десят)(?:ый|ая)|(?:шест|седьм|восьм)(?:ой|ая)|"
+            r"(?:двух|тр[её]х|четыр[её]х|пяти|шести|семи|восьми|девяти|десяти)летн(?:ий|яя)|"
+            r"[а-яё]{2,}ться|[а-яё]{2,}(?:овать|евать|ировать)|ждать|стой|погоди|подожди", token, re.I):
+        return True
+    if rest and re.fullmatch(r"([а-яё])[а-яё]?[‐‑-]\1[‐‑-]\1[а-яё]?", token, re.I):
+        return True  # Do not turn a stranded repeated syllable into a hyphenated name.
+    words = " ".join(re.sub(r"[ ,;:.!?…—–]+", " ", rest).casefold().split())
+    if token.casefold() == "ты" and re.match(r"(?:забыл|помнишь|знаешь|назов[иу])\b", words):
+        return True
+    if re.match(r"^(?:(?:а|и|но|хотя|ой|вообще|на самом деле|просто)\s+){0,4}"
+                r"(?:нет|это (?:неправда|не так|шутка|не я)|"
+                r"(?:это )?я (?:просто )?(?:пошутил[а]?|шучу|соврал[а]?|обманул[а]?|ошиб(?:ся|лась))|"
+                r"(?:я )?не знаю(?: своего имени)?$)\b", words):
+        return True
+    other = re.fullmatch(rf"(?:а|но|хотя)\s+(?:на самом деле\s+|вообще(?:-то)?\s+)?я\s+"
+                         rf"(?:на самом деле\s+|вообще(?:-то)?\s+|ведь\s+)?({_NAME_TOKEN})", words, re.I)
+    return bool(other and other[1].casefold() != token.casefold()
+                and not re.fullmatch(r"(?:люблю|[а-яё]+(?:аю|яю|ую|юсь)|умею|пою|учу(?:сь)?|хочу|здесь|тут)", other[1], re.I))
+
+
+def focused_name_reply(value: str, *, for_identity: bool = True) -> str | None:
+    """None keeps the short-slot parser; '' rejects, otherwise one naming cue.
+
+    No transcript or age is returned.  The caller still runs its ordinary
+    literal/fragment, confidence and identity policy, after safety.
+    """
+    if not value or len(value) > 320:
+        return None
+    text = " ".join(value.split())
+    if not re.search(r"\b(?:зовут|имя|зови)\b", text, re.I):
+        return None
+    if any(c in text for c in '"«»“”‘’\x27⟪⟫' + chr(96)):
+        return ""
+    # No punctuation is required for a declaration. It may delimit an
+    # ordinary personal detail, but cannot turn a quote into a declaration.
+    # A complete, already-supported inversion belongs to the old parser.
+    if re.search(r"\bменя\s+зовут[\s.!?…]*$", text, re.I):
+        return None
+    if for_identity and _indirect_declaration(text):
+        return ""
+    original = text
+    short_tail = re.fullmatch(rf"((?:{_ADDRESS}\s*[, ]+\s*)?(?:{_NAME_TOKEN}\s+меня|меня\s+{_NAME_TOKEN})"
+                            r"\s+зовут)[,;.\s]+(.+)", text, re.I)
+    if short_tail and _personal_lead(short_tail[2].strip(" .!?…")) and not _REPORTED.search(text):
+        # Keep previous certainty and inflection policy for the whole inversion.
+        initial = re.sub(rf"^{_ADDRESS}\s*[, ]+\s*", "",short_tail[1], flags=re.I)
+        return initial if reversed_name_declaration(initial) else ""
+    text = re.sub(r"^(?:(?:на самом деле|кстати|ой|вообще)\s*[,; ]+\s*)"
+                r"(?=меня\s+зовут\b)", "", text, flags=re.I)
+    text = re.sub(r"^зовут\s+меня\s+(?=\w)","Меня зовут ", text, flags=re.I)
+    contrast = re.fullmatch(rf"(?:(?:моего|мою)\s+)?(?:брата|сестру|друга|подругу|маму|папу)\s+"
+                       rf"зовут\s+{_NAME_TOKEN}[ ,]+а\s+меня\s+({_NAME_TOKEN})[.!?…]*", text, re.I)
+    if contrast:
+        text = "Меня зовут " + contrast[1]
+    elif not _OWN_CUE.search(text):
+        relative = re.fullmatch(rf"(.+?)\s*[, ]+\s*(?:зовут\s+(?:его|е[её])|(?:его|е[её])\s+зовут)\s+{_NAME_TOKEN}"
+                              rf"[\s,]+а\s+меня\s+({_NAME_TOKEN})[.!?…]*", text, re.I)
+        if relative and _personal_lead(relative[1]):
+            text = "Меня зовут " + relative[2]
+    text = re.sub(r"\b(?:м[-‐]){1,2}меня\b","меня", text, flags=re.I)
+    text = re.sub(rf"\bменя[\s,]+(?:(?:{_FILL}|меня)[\s,]+){{1,3}}зовут\b",
+                  "меня зовут", text, flags=re.I)
+    text = re.sub(r"\bменя\s+зовут(?:[\s,]+зовут){1,2}\b","меня зовут", text, flags=re.I)
+    cues = list(_OWN_CUE.finditer(text))
+    if not cues:
+        return None  # Inversion, or no explicit declaration.
+    # Do not project away a different request. The upstream safety layer
+    # sees the full input first; this is only an identity (not intent) guard.
+    if re.search(r"\b(?:помощь|помоги(?:те)?|позови(?:те)?|спаси(?:те)?)\b", text, re.I):
+        return ""
+    if _REPORTED.search(text) or len(cues) > 2:
+        return ""
+    cue = cues[0]
+    prefix = text[:cue.start()].strip()
+    if prefix and not _personal_lead(prefix):
+        # Preserve the old uncertainty route, never upgrade it to a fact.
+        if re.fullmatch(r"(?:(?:мне )?кажется|наверное|возможно|вроде(?: бы)?|"
+                        r"(?:я )?не уверен(?:а)?|поправлю|точнее)[ ,;:-]*", prefix, re.I):
+            return None
+        return ""
+    repaired = text != original
+    if len(cues) == 2:
+        # A second cue must explain why it supersedes the first.
+        between = text[cue.end():cues[1].start()].strip(" ,;.!?:—–")
+        words = " ".join(re.sub(r"[,;.!?:…—–]+"," ",between).split())
+        if not (re.fullmatch(rf"{_NAME_TOKEN} (?:нет(?: точнее)?|точнее|вернее|поправлю)", words, re.I)
+                or (cues[1][0].casefold() == "зови меня" and re.fullmatch(
+                    rf"{_NAME_TOKEN} (?:но|но лучше|а лучше|лучше|можно просто)", words, re.I))):
+            return ""
+        cue = cues[1]
+        repaired = True
+    tail = text[cue.end():].strip(" ,;:—–")
+    oppose = re.fullmatch(rf"не\s+{_NAME_TOKEN}[\s,]+а\s+(.+)", tail, re.I)
+    if oppose:
+        tail = oppose[1]
+        repaired = True
+    elif re.match(r"не\b", tail, re.I):
+        return ""
+    repair = re.fullmatch(rf"{_NAME_TOKEN}[ ,;]+(?:нет[ ,]+точнее|точнее|вернее|то есть|"
+                          rf"но (?:можно |лучше )?просто)\s+({_NAME_TOKEN})[.!?]*", tail, re.I)
+    if repair:
+        tail = repair[1]
+        repaired = True
+    # A two-letter literal can be a real name (Эм, Ли, На). Skip a filler
+    # only if it is followed by a separate answer, never infer a name from it.
+    if re.fullmatch(r"(?:э{2,}|эм{2,}|э-э(?:-э)?|мм+|ну|м-м(?:-м)?)[.!?…]*", tail, re.I):
+        return ""
+    personal = r"(?:(?:а|и|но)\s+)?(?:мне|я|у\s+меня|сестр[уа]|брат[а]?|мам[ау]|пап[ау]|его|е[её]|мою|моего|тебя)\b"
+    clean = re.sub(rf"^(?:{_FILL}[.,;…\s]+){{1,3}}(?!{personal})", "", tail, flags=re.I)
+    if re.match(rf"^эм[.,;…\s]+{personal}", tail, re.I):
+        clean = tail
+    if clean != tail:
+        repaired = True
+        tail = clean
+    syllable = re.match(r"^([а-яё])-\1-(\1[а-яё]+)(?=$|[\s,.;!?])", tail, re.I)
+    if syllable:
+        tail = tail[syllable.start(2):]
+        repaired = True
+    broken = re.match(r"^([а-яё]{1,6})(?:\.{2,}|…|[-–—]\s+)\s*("+_NAME_TOKEN+r")(?=$|[\s,.;!?])", tail, re.I)
+    if broken:
+        if not broken[2].casefold().startswith(broken[1].casefold()):
+            return ""
+        tail = tail[broken.start(2):]
+        repaired = True
+    hesitation = re.fullmatch(rf"(наверное|кажется|возможно)[\s,]+({_NAME_TOKEN})[.!?]*", tail, re.I)
+    if hesitation and (prefix or repaired):
+        return "Меня зовут наверное "+hesitation[2]
+    choice = re.match(rf"^({_NAME_TOKEN})(?=$|[\s,.;!?…])", tail)
+    if not choice:
+        return "" if tail and not tail.startswith((".", "!", "?")) else None
+    token = choice[1]
+    rest = tail[choice.end():].strip(" .!,?:;…—–")
+    if for_identity and _not_naming(token, rest):
+        return ""
+    if (re.fullmatch(r"обедать|ужинать|гулять|кушать|завтракать|домой|родители|ребята|"
+                     r"туда|сюда|теперь|мама|папа|друзья|учитель|врач|сестра|брат|доктор|"
+                     r"играть|читать|есть|смотреть|идти|пить|кататься|спать|бежать|уходить|"
+                     r"мягко|тихо|громко|ласково|неверно|неправильно|дома|мальчик|девочка|"
+                     rf"{_AGE_WORD}|"
+                     r"там|здесь|снова|уже|наверное|возможно|кажется|тысяча", token, re.I)
+            or (rest and re.fullmatch(r"на|за|в|под|от|из|для|к", token, re.I)
+                and not re.match(personal, rest, re.I))
+            or re.match(r"(?:нет|точнее|вернее|не|или)\b", rest, re.I)):
+        if token.casefold() in {"наверное", "возможно", "кажется"}:
+            return None
+        return ""
+    if (re.search(r"\b(?:не\s+(?:меня|мо[её]\s+имя)|не\s+называй|называй\s+меня|"
+                  r"не\s+хочу\s+(?:говорить|называть)|меня\s+не\s+зовут)\b", text, re.I)
+            or not 2 <= len(token) <= 32):
+        return ""
+    # The ordinary short route already understands a valid prefix, surnames
+    # and direct declarations. Do not reinterpret it as a long-form guess.
+    longer = bool(prefix and not re.fullmatch(
+        rf"(?:(?:привет(?:ик)?|здравствуй(?:те)?|алло|нет|да|спасибо|{_ADDRESS}|ну)[\s,:;—–!]*)+",
+        prefix, re.I))
+    if rest and not re.match(personal, rest, re.I):
+        if repaired or longer:
+            return ""
+        return None
+    if re.match(r"^(?:(?:а|и|но)\s+)?(?:его|е[её]|я|мне|у меня|брата|сестру)\b", rest, re.I):
+        if (re.search(r"\b(?:его|е[её])\s+зовут\b", rest, re.I)
+                or re.match(r"^и\s+(?:я|мне|у\s+меня)\b", rest, re.I)):
+            repaired = True
+    if token.casefold().endswith(("ей","ой","ом","ем","ём","ью")):
+        parsed = reversed_name_declaration(token+" меня зовут")
+        if parsed and not parsed[1] and parsed[0].casefold() != token.casefold():
+            token = parsed[0]
+            repaired = True
+    if not (longer or repaired or len(text) > 160):
+        return None
+    if (not re.fullmatch(r"[а-яёӀӏ]+(?:[‐‑-][а-яёӀӏ]+){0,2}|[A-Za-z]+(?:-[A-Za-z]+){0,2}", token, re.I)
+            or re.fullmatch(r"меня|мне|это|мы|я|да|ну|не|он|она|они|его|е[её]|хочу|"
+                            r"зовут|сейчас|потом|без|здравствуйте|пожалуйста|давай|помоги|врач|мальчик|девочка|шесть|семь|пять|два|три|один|четыре", token, re.I)):
+        return ""
+    return "Меня зовут " + token

@@ -5635,6 +5635,20 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 _ingress_guard.guest_name_origin = (sequence, epoch, self.s2s_audio.generations.get(session_id, 0))
             buffered = pipeline.active or bool(pipeline._vad_pending) or bool(pipeline._pre_roll)
             state = self.canonical_runtime.sessions.get(session_id)
+            if (buffered and not pipeline.active
+                    and getattr(prior_owner, "admitted_mode", None) == "exhibition_age_prompt"
+                    and getattr(_ingress_guard, "admitted_mode", None) == "exhibition_age_selection"
+                    and getattr(prior_owner, "live_menu_input", True) is False
+                    and getattr(_ingress_guard, "live_menu_input", True) is False
+                    and state is not None and state.mode == "exhibition_age_selection"
+                    and state.active_audio_id is None and state.age_years is None
+                    and state.playback_lease is None and state.safety_severity == "none"
+                    and prior_owner.lifecycle_current() and prior_owner.capture_current()
+                    and not any(pipeline._pre_roll) and not any(pipeline._vad_pending)):
+                # Direct PCM has no physical prompt-completion receipt. Digital zero
+                # alone is not a pending answer: retain the padding, not its obsolete
+                # age-prompt lease. A single nonzero sample keeps the original owner.
+                buffered = False
             if buffered and prior_owner is not None:
                 utterance_guard = prior_owner
                 if (hasattr(prior_owner, 'game_capture_admitted') and not prior_owner()

@@ -29,7 +29,9 @@ from .age_policy import age_details, policy_for, policy_for_band
 from .lighting import BUTTON_FILL_ELEMENTS, BUTTON_WAVE_ELEMENTS
 from .visit_profile import VisitProfile, infer_grammatical_gender, normalize_interests
 from .voice_catalog import load_phrase_catalog
-from .name_understanding import NAME_ANSWER_MODES, name_question, reversed_name_declaration
+from .name_understanding import (
+    NAME_ANSWER_MODES, focused_name_reply, name_question, reversed_name_declaration,
+)
 from .identity import can_adopt_profile_in_visit
 
 RAM_TTL_SECONDS = 300
@@ -1062,7 +1064,7 @@ _NAME_CUE_FRAGMENT = r"з(?:о(?:в(?:у(?:т)?)?)?)?"
 _NAME_ADDRESSES = frozenset({"мишка", "здоровяк", "медведь", "медвежонок"})
 
 
-def _name_reply_role(word: str) -> str | None:
+def _name_reply_role(word: str, *, descriptive: bool = False) -> str | None:
     """Negative grammatical evidence only; unknown names need no dictionary entry."""
     word = word.casefold()
     fallback = "function" if word in _NAME_FUNCTION_FALLBACK or re.fullmatch(r"э+(?:м+)?", word) else "imperative" if word in _NAME_IMPERATIVE_FALLBACK else None
@@ -1080,7 +1082,28 @@ def _name_reply_role(word: str) -> str | None:
         return "imperative"
     if parses and all(part.tag.POS in {"VERB", "INFN", "ADJS", "PRTS", "PRED"} for part in parses):
         return "predicate"
+    if (descriptive and not fallback and parses
+            and all(part.tag.POS in {"ADVB", "NUMR", "NPRO", "ADJF", "COMP"} for part in parses)):
+        return "description"
     return fallback
+
+
+def _incidental_guest_detail(head: str) -> bool:
+    """Weak 'я ...' and bare replies may describe age, activity or role.
+
+    A numerical or descriptive first word is not permission to bind a name.
+    No age is assigned here. Keep explicit declarations, safety classification
+    and unknown names independent of dictionary coverage.
+    """
+    return bool(re.fullmatch(
+        r"год(?:а|ик(?:а|и|ов)?)?|лет|здесь|тут|очень|просто|сам[ао]?|вообще|вс[её]|"
+        r"перв(?:ый|ая)|младш(?:ий|ая)|старш(?:ий|ая)|маленьк(?:ий|ая)|"
+        r"обычн(?:ый|ая)|сильн(?:ый|ая)|дома|рядом|опять|всего|уже|впервые|"
+        r"врач|доктор|медсестра|художни(?:к|ца)|реб[её]нок|мальчишка|маму|папу|"
+        # High-signal activities also when optional morphology is unavailable.
+        r"люблю|обожаю|иду|пойду|учусь|могу|знаю|умею|жду|говорю|"
+        r"приехал[а]?|приш[её]л|пришла|собираю|рисую|играю|слушаю|"
+        r"хотел[а]?|заболел[а]?|рисовал[а]?|можешь", head))
 
 
 def _exhibition_name_body(value: str) -> tuple[str, str, bool]:
@@ -1105,6 +1128,9 @@ def _exhibition_name_body(value: str) -> tuple[str, str, bool]:
 def exhibition_name_uncertain(value: str) -> bool:
     """Only observable name-reply content; ASR score is not identity confidence."""
     text = " ".join(str(value or "").strip().split())
+    focused = focused_name_reply(text)
+    if focused:
+        text = focused
     if not text or len(text) > 160:
         return False
     body, cue, uncertain = _exhibition_name_body(text)
@@ -1195,6 +1221,20 @@ def _bare_name_is_address_or_other_speech(text: str, candidate: str, cue: str) -
 
 
 def normalize_exhibition_name(value: str) -> str | None:
+    """The only return path that may propose a name for a guest."""
+    return _exhibition_name_candidate(value, for_identity=True)
+
+
+def has_onboarding_name_clause(value: str) -> bool:
+    """Keep the pre-existing introduction boundary for a separate help request.
+
+    A failed identity parse must not silently revoke safety routing. This
+    boolean never grants a name or changes the classifier's other conditions.
+    """
+    return _exhibition_name_candidate(value, for_identity=False) is not None
+
+
+def _exhibition_name_candidate(value: str, *, for_identity: bool) -> str | None:
     """Extract a spoken name from a short answer.
 
     STT returns the whole utterance, not just the semantic slot.  In
@@ -1203,6 +1243,11 @@ def normalize_exhibition_name(value: str) -> str | None:
     retain the transcript itself in session state.
     """
     text = " ".join(str(value or "").strip().split())
+    if not text or len(text) > 320 or onboarding_declined(text[:160]):
+        return None
+    focused = focused_name_reply(text, for_identity=for_identity)
+    if focused is not None:
+        text = focused
     if not text or len(text) > 160 or onboarding_declined(text) or name_question(text):
         return None
     # Quotation/reporting is not this child's declaration. Check before
@@ -1253,10 +1298,19 @@ def normalize_exhibition_name(value: str) -> str | None:
     if not parts:
         return None
     first = parts[0].casefold()
-    if cue in {"", "я", "это я"} and (first in _NAME_FUNCTION_FALLBACK
-            or re.fullmatch(r"э+(?:м+)?", first) or _name_reply_role(first) in {"function", "predicate"}):
+    implicit = cue in {"", "я", "это я"}
+    role = _name_reply_role(first, descriptive=for_identity and implicit and len(parts) > 1)
+    if for_identity and implicit and (
+            _EXPO_AGE_NUMBER_TOKEN.fullmatch(first) or role == "description"
+            or _incidental_guest_detail(first)):
+        return None
+    if implicit and (first in _NAME_FUNCTION_FALLBACK
+            or re.fullmatch(r"э+(?:м+)?", first) or role in {"function", "predicate"}):
         return None  # A bare grammatical fragment needs a name, not confirmation.
-    if len(parts) > 1 and _name_reply_role(parts[0]) == "imperative":
+    if (for_identity and cue and cue not in {"я", "это я"} and len(parts[0]) > 3
+            and role == "predicate"):
+        return None  # Also reject 'Меня зовут ...' + an activity, not a name.
+    if len(parts) > 1 and role == "imperative":
         return None
     selected: list[str] = []
     for part in parts[:3]:
@@ -6153,7 +6207,9 @@ class CanonicalRuntime(SceneMenuMixin):
                     corrected_name = normalize_exhibition_name(correction)
                     if corrected_name:
                         self._clear_onboarding_name(state)
-                        if exhibition_name_uncertain(correction):
+                        if (exhibition_name_uncertain(correction)
+                                or (event.source == "uart_audio" and event.payload.get("_name_confident") is not True
+                                    and focused_name_reply(correction))):
                             state.mode = "exhibition_name_capture"
                             state.name_confirmation_return_to_age = True
                             return self._confirm_exhibition_name(state, corrected_name, now)
@@ -6279,7 +6335,9 @@ class CanonicalRuntime(SceneMenuMixin):
                         ], "exhibition_name_unrecognized")
                     state.voice_retry_count = 0
                     return self._start_exhibition_age(state, "exhibition_name_skipped_to_age")
-                if exhibition_name_uncertain(transient_text or ""):
+                if (exhibition_name_uncertain(transient_text or "")
+                        or (event.source == "uart_audio" and event.payload.get("_name_confident") is not True
+                            and focused_name_reply(transient_text or ""))):
                     if state.name_confirmation_attempts >= 1:
                         return self._start_exhibition_age(state, "exhibition_name_skipped_to_age")
                     return self._confirm_exhibition_name(state, name, now)
