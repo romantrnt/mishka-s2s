@@ -17,7 +17,7 @@ PRIVATE_TYPED_AUDIO_IDS = frozenset({'TYPED_SCHEDULE','TYPED_WHAT_NEXT','TYPED_W
 MENU_AUDIO_IDS = frozenset(MENU_PCM_MODES)
 _PUBLIC_DIALOGUE_INTRO = DEFAULT_DIALOGUE_INTRO
 _PUBLIC_DIALOGUE_INTROS = frozenset({_PUBLIC_DIALOGUE_INTRO, *FREE_CHAT_INTROS, TELL_INTRO, ASK_INTRO, DIRECT_TELL_INTRO, DIRECT_ASK_INTRO})
-TYPED_AUDIO_IDS |= {'PERSONAL_STORY_TOPIC', 'PERSONAL_STORY_STARTING', 'DAY_CLARIFY', 'MENU_CLARIFY'}
+TYPED_AUDIO_IDS |= {'PERSONAL_STORY_TOPIC', 'PERSONAL_STORY_STARTING', 'DAY_CLARIFY', 'MENU_CLARIFY', 'STORY_GUIDE'}
 OWNED_PCM_IDS = TYPED_AUDIO_IDS | MENU_AUDIO_IDS | {'PERSONAL_WELCOME', 'PERSONAL_STORY', 'GAME_PROMPT', 'GAME_HINT'}
 
 
@@ -617,6 +617,11 @@ class OwnedSpeechMixin:
                         cache = candidate
                         key = cache.section_key(self, 'PHRASE_062', text)
                         section_current = literal_current
+            elif effect.get('content_id') == 'STORY_GUIDE':
+                from .scene_menus import STORY_GUIDES
+                if text not in {engine.normalizer.normalize(value) for value in STORY_GUIDES}:
+                    return None
+                validation = await engine.response_validator.validate_trusted(text)
             elif effect.get('content_id') in {'DAY_CLARIFY', 'MENU_CLARIFY'}:
                 allowed_clarify = {
                     engine.normalizer.normalize(DAY_CLARIFY_TEXT),

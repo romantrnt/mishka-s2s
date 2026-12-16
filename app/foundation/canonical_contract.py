@@ -1494,9 +1494,9 @@ class CanonicalRuntime(SceneMenuMixin):
             {"type": "audio_stop"}, {"type": "capture_close"},
             {"type": "lighting", "elements": list(BUTTON_FILL_ELEMENTS.values()), "state": 1, "transition_ms": 240}
                 if extended else {"type": "lighting_dark"},
+            *([] if extended else [{"type": "lighting_select_button", "button": policy_years, "state": 1}]),
             {"type": "dialogue_prompt", "content_id": "AGE_ACCEPTED"}
                 if not extended and reported_age != policy_years else {"type": "speak", "phrase_id": "PHRASE_107"},
-            *([] if extended else [{"type": "lighting_select_button", "button": policy_years, "state": 1}]),
             {"type": "exhibition_onboarding_step", "step": "age_selected", "age_band": band, "source": source,
              **({} if extended else {"age": policy_years})},
         ], "exhibition_age_selected", clear_audio=True)
@@ -4326,7 +4326,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 return self._decision(state, [{"type": "capture_open"}] if (state.mode == "bear_dialogue"
                     or (response_id == "DIALOGUE_INTRO" and is_information_dialogue(state.mode, state.safety_severity))) else [],
                                       "dialogue_prompt_finished", clear_audio=True)
-            if response_id in {'DAY_CLARIFY', 'MENU_CLARIFY'}:
+            if response_id in {'DAY_CLARIFY', 'MENU_CLARIFY', 'STORY_GUIDE'}:
                 if state.active_audio_id != response_id or event.payload.get('playback_lease') != state.playback_lease:
                     return self._decision(state, [], 'stale_audio_completed')
                 state.audio_status = 'failed' if event.event_type == 'AudioFailed' else 'finished'
@@ -5582,6 +5582,12 @@ class CanonicalRuntime(SceneMenuMixin):
                     self._dialogue_prompt('CONCERN_GUIDE', CONCERN_GUIDE)], 'concern_guidance', clear_audio=True)
             if state.mode == "wellbeing_check" and intent == "no":
                 return self._support_no(state)
+            if (self.exhibition_mode and personal_welcome_answer_verified and state.audio_open
+                    and state.handset == 'up' and state.interaction_open and not state.interaction_idle
+                    and state.safety_severity == severity == 'none' and intent == 'story_menu_guide'):
+                guide = self._story_menu_guide(state, transient_text, monotonic_now)
+                if guide is not None:
+                    return guide
             if (state.mode in {'root_menu', 'menu_ready', 'game_menu', 'fixed_story_menu',
                                'personal_story_theme', 'schedule_weather', 'support_menu'}
                     and state.interaction_open and state.safety_severity == 'none'

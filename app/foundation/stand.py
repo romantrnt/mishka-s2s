@@ -2369,6 +2369,9 @@ class HardwareIntegrationStand:
                     and (state.profile_ref, state.identity_request_id) == binding
                     and (not any(binding) or not self.application.optional_identity
                          or self.application._identity_scope_live(handle.session_id, "personalize")))
+        if handle.response_id == 'STORY_GUIDE':
+            return (state.mode in {'root_menu', 'menu_ready', 'personal_story_theme'}
+                    and state.safety_severity == 'none' and state.handset == 'up')
         if handle.response_id == "AGE_ACCEPTED":
             return (state.mode == "exhibition_age_complete" and state.reported_age is not None
                     and state.safety_severity == "none")

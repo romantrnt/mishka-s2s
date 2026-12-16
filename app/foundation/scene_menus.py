@@ -41,7 +41,81 @@ def section_prompt(mode):
             if content_id else None)
 
 
+STORY_GUIDE_ROOT = 'Нажми три. Там можно выбрать историю.'
+STORY_GUIDE_NEW = 'Можно выбрать сказку или придумать свою. Для этого нажми три.'
+STORY_GUIDE_CREATE = 'Нажми шесть и назови героя. Я придумаю сказку.'
+STORY_GUIDE_PICK = 'Здесь можно выбрать готовую историю кнопкой.'
+STORY_GUIDE_ASK = 'Я слушаю. Про какой пункт рассказать?'
+STORY_GUIDES = (STORY_GUIDE_ROOT, STORY_GUIDE_NEW, STORY_GUIDE_CREATE, STORY_GUIDE_PICK, STORY_GUIDE_ASK)
+
+
+def story_guide_request(text):
+    """Closed public FAQ. Punctuation never supplies a question or an addressee."""
+    value = ' '.join(re.sub(r'[,.!?:…]+', ' ', str(text or '').casefold().replace('ё', 'е')).split())
+    match = re.fullmatch(
+        r'(?P<wake>мишка |здоровяк )?(?:а )?(?:что (?:такое|значит|за) |как работает )'
+        r'(?:новая|своя) (?:история|сказка)', value)
+    if match:
+        return 'addressed' if match['wake'] else 'question'
+    if value in {'мишка', 'здоровяк'}:
+        return 'wake'
+    return None
+
+
 class SceneMenuMixin:
+    def _story_menu_guide(self, state, text, now):
+        story = state.mode == 'personal_story_theme'
+        if story:
+            if (state.substate == 'individual_story_topic' or state.scene_menu_refresh_required
+                    or state.scene_menu_active != state.mode or not state.scene_menu_descriptor.get('items')):
+                return None
+        elif state.mode not in {'root_menu', 'menu_ready', 'exhibition_menu_tutorial_buttons',
+                                'exhibition_menu_replay_buttons'}:
+            return None
+        request = story_guide_request(text)
+        if not request:
+            return None
+        # No transcript or identity stored. One addressed follow-up in the same menu.
+        scope = (getattr(state, '_navigation_epoch', 0), state.mode, state.scene_menu_generation,
+                 state.scene_menu_descriptor.get('page'), getattr(state, '_guide_owner', 0))
+        previous, until, answered = getattr(state, '_guide_wake', (None, 0, False))
+        awake = previous == scope and now < until
+        if request == 'wake':
+            if awake and (answered or state.active_audio_id):
+                return self._session_action_noop(state, 'menu_guide_waiting')
+            state._guide_wake = scope, now + 8., not state.active_audio_id
+            if state.active_audio_id:
+                return self._session_action_noop(state, 'menu_guide_waiting')
+            reply = STORY_GUIDE_ASK
+        else:
+            if request == 'question' and not awake:
+                return self._session_action_noop(state, 'menu_guide_unaddressed')
+            state._guide_wake = None, 0, False
+            if state.active_audio_id == 'STORY_GUIDE' and not (awake and answered):
+                return self._session_action_noop(state, 'menu_guide_playing')
+            reply = (STORY_GUIDE_NEW if getattr(self, 'personal_story_individual_capable', False)
+                     else STORY_GUIDE_ROOT)
+            if story:
+                page = self._menu_page(state)
+                if page.as_dict() != state.scene_menu_descriptor:
+                    return self._session_action_noop(state, 'menu_guide_stale')
+                reply = (STORY_GUIDE_CREATE if getattr(self, 'personal_story_individual_capable', False)
+                         and page.action_for(6) == ('individual_story', None) else STORY_GUIDE_PICK)
+        effects = [{'type': 'audio_stop'}, {'type': 'capture_close'}] if state.active_audio_id else []
+        if story:
+            state.scene_menu_phase = 'ready'
+            effects.append({'type': 'scene_menu_page', 'descriptor': state.scene_menu_descriptor})
+        else:
+            if state.mode.startswith('exhibition_menu_'):
+                state.mode = 'menu_ready'
+            state.root_listing_pending = False
+            state.menu_lit_buttons = list(range(1, 8))
+            state.expected_inputs = [f'button_{b}' for b in range(1, 8)] + ['speech', 'handset_down']
+            effects.append({'type': 'lighting_preset', 'preset': 'ROOT_MENU'})
+        state.state_version += 1
+        effects.append(self._dialogue_prompt('STORY_GUIDE', reply))
+        return self._decision(state, effects, 'story_menu_guide', clear_audio=True)
+
     @staticmethod
     def _refresh_story_variant(state):
         # Keep the child's visible choices; age changes only the next retelling.

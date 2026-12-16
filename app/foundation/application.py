@@ -2705,9 +2705,25 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             return self._identity_result(event.session_id, "stale_session_generation")
         if event.event_type == "SpeechStarted" and (_speech_interrupt_owner is None or not _speech_interrupt_owner.admitted()):
             return self._identity_result(event.session_id, "stale_session_generation")
+        if (self.canonical_runtime.exhibition_mode and event.event_type == 'SpeechReceived'
+                and event.source == 'uart_audio' and current is not None and personal_welcome_answer_verified
+                and getattr(_speech_ingress_guard, 'live_menu_input', False)
+                and current.mode in {'root_menu', 'menu_ready', 'exhibition_menu_tutorial_buttons',
+                                     'exhibition_menu_replay_buttons', 'personal_story_theme'}
+                and current.substate != 'individual_story_topic'
+                and payload.get('safety_severity') == 'none' and payload.get('intent') != 'help_request'):
+            from .scene_menus import story_guide_request
+            if story_guide_request(transient_text):
+                # Never retire a newer utterance for an optional explanation.
+                ingress = getattr(self.s2s_audio, 'ingress', {}).get(event.session_id)
+                if (getattr(ingress, 'active', False)
+                        or event.session_id in getattr(self.s2s_audio, '_background_queued', {})):
+                    return self._identity_result(event.session_id, 'menu_guide_yields_to_speech')
+                payload['intent'] = 'story_menu_guide'
+                current._guide_owner = self._profile_context_generations.get(event.session_id, 0)
         if (event.event_type == "SpeechReceived" and current is not None and transient_text
                 and payload.get("safety_severity") == "none" and personal_welcome_answer_verified
-                and payload.get("intent") != "help_request"
+                and payload.get("intent") not in {"help_request", "story_menu_guide"}
                 and not current.mode.startswith("exhibition_")
                 and current.mode not in {"voice_welcome", "personal_welcome_listen"}):
             record_story_context_hint(current, transient_text)
@@ -5704,6 +5720,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         phase_guard.admitted_mode = getattr(transport_guard, "admitted_mode", getattr(state, "mode", None))
         phase_guard.initiative_scope = initiative_scope
         phase_guard.capture_current = capture_current
+        # A finished upload can contain a wake prefix and a later help request.
+        # Never terminate that transport at the prefix.
+        phase_guard.live_menu_input = (hasattr(transport_guard, 'capture_token')
+                                       and getattr(transport_guard, 'collection_owner', None) is None)
         if game_phase:
             capture_scope = self._game_capture_scope(session_id)
             game_capture_current = getattr(transport_guard, 'game_capture_current',
