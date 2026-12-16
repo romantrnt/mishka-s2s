@@ -179,6 +179,11 @@ async def test_dialogue_exit_stops_processing_wave_and_sets_root_menu_lighting()
             Event('SpeechReceived', h.sid, h.sequence, h.clock, 'audit', {}, str(h.sequence), h.clock),
             'Пока.',
         )
+        assert result['reason'] == 'dialogue_goodbye'
+        assert h.state.mode == 'bear_dialogue' and h.state.active_audio_id == 'DIALOGUE_GOODBYE'
+        assert h.led.exhibition_effects.effect != 'wave'
+        result = await h.complete()
+        assert result['reason'] == 'dialogue_goodbye_finished'
         assert h.state.mode == 'root_menu'
         assert h.led.exhibition_effects.effect != 'wave'
         assert any(x.get('type') == 'lighting_preset' and x.get('preset') == 'ROOT_MENU'

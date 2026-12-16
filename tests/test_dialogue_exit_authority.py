@@ -90,9 +90,19 @@ async def test_explicit_current_exit_works_without_model_authority(text):
     h = Harness('<say>Модель не должна решать выход.</say>')
     try:
         result = await h.send('SpeechReceived', text=text)
+        if text == 'Пока.':
+            # Farewell is itself the reply; it must finish before the Home cue.
+            assert result['reason'] == 'dialogue_goodbye'
+            assert h.state.mode == 'bear_dialogue' and not h.model.calls
+            assert h.state.active_audio_id == 'DIALOGUE_GOODBYE'
+            assert not any(x.get('content_id') == 'SECTION_ROOT' for x in result['outputs'])
+            result = await h.done()
         assert h.state.mode == 'root_menu' and not h.model.calls
         from app.foundation.voice_controls import explicit_root_requested
-        if explicit_root_requested(text):
+        if text == 'Пока.':
+            assert result['reason'] == 'dialogue_goodbye_finished'
+            assert sum(x.get('content_id') == 'SECTION_ROOT' for x in result['outputs']) == 1
+        elif explicit_root_requested(text):
             assert result['reason'] == 'voice_main_menu'
             assert sum(x.get('content_id') == 'SECTION_ROOT' for x in result['outputs']) == 1
         else:

@@ -199,6 +199,13 @@ async def test_unavailable_topic_native_guard_rejects_other_phases_and_replaced_
         elif changed == 'replacement':
             await send('ButtonReleased', {'button_id': 6})
             await send('ButtonPressed', {'button_id': 6})
+            # Even if admission just recovered, finish the owned explanation first.
+            assert state.active_audio_id == 'DIALOGUE_FINISH'
+            assert stand._pcm_owner_current(handle, (state.profile_ref, state.identity_request_id))
+            await send('ButtonReleased', {'button_id': 6})
+            await send('AudioCompleted', {**app._active_audio['story-ctx'], 'response_id': 'DIALOGUE_FINISH'})
+            assert not state.playback_lease
+            await send('ButtonPressed', {'button_id': 6})
             assert state.active_audio_id == 'PERSONAL_STORY_TOPIC'
         assert not stand._pcm_owner_current(handle, (state.profile_ref, state.identity_request_id))
         await stand._play_pcm_audio(handle, audio,
