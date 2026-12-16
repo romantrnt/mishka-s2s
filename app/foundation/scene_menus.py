@@ -49,6 +49,14 @@ STORY_GUIDE_ASK = 'Я слушаю. Про какой пункт рассказ�
 STORY_GUIDES = (STORY_GUIDE_ROOT, STORY_GUIDE_NEW, STORY_GUIDE_CREATE, STORY_GUIDE_PICK, STORY_GUIDE_ASK)
 
 
+def _story_six_availability_changed(previous, current):
+    """Only the optional generation control changed; every story slot stays owned."""
+    return (current.get('scene') == 'personal_story_theme'
+            and all(previous.get(key) == current.get(key)
+                    for key in ('scene', 'page', 'page_count', 'items'))
+            and set(previous.get('buttons', ())) ^ set(current.get('buttons', ())) == {6})
+
+
 def story_guide_request(text):
     """Closed public FAQ. Punctuation never supplies a question or an addressee."""
     value = ' '.join(re.sub(r'[,.!?:…]+', ' ', str(text or '').casefold().replace('ё', 'е')).split())
@@ -97,14 +105,15 @@ class SceneMenuMixin:
                      else STORY_GUIDE_ROOT)
             if story:
                 page = self._menu_page(state)
-                if page.as_dict() != state.scene_menu_descriptor:
+                if (page.as_dict() != state.scene_menu_descriptor
+                        and not _story_six_availability_changed(state.scene_menu_descriptor, page.as_dict())):
                     return self._session_action_noop(state, 'menu_guide_stale')
                 reply = (STORY_GUIDE_CREATE if getattr(self, 'personal_story_individual_capable', False)
                          and page.action_for(6) == ('individual_story', None) else STORY_GUIDE_PICK)
         effects = [{'type': 'audio_stop'}, {'type': 'capture_close'}] if state.active_audio_id else []
         if story:
             state.scene_menu_phase = 'ready'
-            effects.append({'type': 'scene_menu_page', 'descriptor': state.scene_menu_descriptor})
+            effects.append({'type': 'scene_menu_page', 'descriptor': page.as_dict()})
         else:
             if state.mode.startswith('exhibition_menu_'):
                 state.mode = 'menu_ready'
@@ -200,10 +209,10 @@ class SceneMenuMixin:
         redraw = redraw or state.scene_menu_descriptor != page.as_dict()
         already_seen = state.mode in state.scene_menu_seen
         if (changed and state.mode == 'personal_story_theme'
-                and (reason in {'personal_story_individual_unavailable', 'personal_story_topic_requested'}
+                and (reason in {'personal_story_individual_unavailable', 'personal_story_topic_requested',
+                               'story_menu_guide'}
                      or (state.playback_lease and state.active_audio_id in {'DIALOGUE_FINISH', 'PERSONAL_STORY_TOPIC'}))
-                and state.scene_menu_descriptor.get('items') == page.as_dict()['items']
-                and set(state.scene_menu_descriptor.get('buttons', ())) ^ set(page.buttons) == {6}):
+                and _story_six_availability_changed(state.scene_menu_descriptor, page.as_dict())):
             # Slot 6 changed availability, not the mapping of prepared stories.
             # Redraw without replacing this answer with another listing.
             changed = False
