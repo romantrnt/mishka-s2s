@@ -1146,10 +1146,80 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         except (asyncio.CancelledError, Exception):
             return
 
+    @staticmethod
+    def _active_guest_prefix(owner, session_id, sequence, epoch):
+        pipeline = owner.ingress.get(session_id)
+        original = getattr(pipeline, "_canonical_private_owner", None)
+        origin = getattr(original, "guest_name_origin", None)
+        if not (origin and pipeline.active and origin[0] > sequence and origin[1] == epoch
+                and owner.generations.get(session_id, 0) == origin[2]
+                and original.lifecycle_current() and original.capture_current()):
+            return None
+        return pipeline, original, origin
+
+    def _guest_confirmation_continuation(self, session_id, state):
+        """Only a native utterance that was already active before the question."""
+        from .s2s import LocalS2SPipeline
+        owner = self.s2s_audio
+        if not (isinstance(owner, LocalS2SPipeline) and state.pending_name
+                and not state.name_confirmation_ready and state.profile_status == "anonymous"
+                and state.safety_severity == "none" and state.substate == "exhibition_name_confirmation_started"
+                and session_id not in owner._background_queued):
+            return False
+        pipeline = owner.ingress.get(session_id)
+        current = getattr(pipeline, "_canonical_private_owner", None)
+        question = getattr(current, "confirmation_origin", None)
+        if question:
+            return (pipeline.active and question[0] is state and question[1:] == (state.state_version, state.playback_lease)
+                    and current.lifecycle_current())
+        # The lease is reserved before the cleanup coroutine runs. Allow
+        # the same VAD to finish while that coroutine is still being queued.
+        sequence = state.last_sequence_by_source.get("uart_audio")
+        if sequence is None:
+            return False
+        active = self._active_guest_prefix(owner, session_id, sequence, self._session_epochs.get(session_id, 0))
+        return bool(active and getattr(active[1], "live_menu_input", False))
+
+    def _guest_name_handoff(self, owner, session_id, boundary):
+        """Keep exactly one already-admitted successor for safety, not for the next answer."""
+        from .s2s import LocalS2SPipeline
+        sequence, epoch = boundary
+        if (owner is not self.s2s_audio or not isinstance(owner, LocalS2SPipeline)
+                or self._session_epochs.get(session_id, 0) != epoch):
+            return None, False
+        queued = owner._background_queued.get(session_id)
+        if queued is not None:
+            review = getattr(queued, "_guest_name_review_owner", None)
+            if review and review[0] > sequence and review[1] == epoch and review[2]():
+                return queued, False
+            return None, False
+
+        active = self._active_guest_prefix(owner, session_id, sequence, epoch)
+        if active is None:
+            return None, False
+        pipeline, original, origin = active
+
+        # cancel_output preserves this active VAD and increments its generation.
+        # Keep the older episode's physical identity, never its ordinary authority.
+        generation = origin[2] + 1
+        def safety_only():
+            return False
+        safety_only.guest_prefix = True
+        state = self.canonical_runtime.sessions.get(session_id)
+        if (state and state.pending_name and getattr(original, "live_menu_input", False)):
+            safety_only.confirmation_origin = (state, state.state_version, state.playback_lease)
+        safety_only.admitted_mode = original.admitted_mode
+        safety_only.lifecycle_current = lambda: (
+            owner is self.s2s_audio and owner.generations.get(session_id, 0) == generation
+            and original.lifecycle_current() and original.capture_current())
+        pipeline._canonical_private_owner = safety_only
+        return None, True
+
     async def _cancel_audio_owner(self, owner: Any, session_id: str, *, operation: str,
                                   ownership_guard: Callable[[], bool] | None = None,
                                   cleanup_tasks: set[asyncio.Task[Any]] | None = None,
-                                  preserve_capture: bool = False) -> dict[str, Any]:
+                                  preserve_capture: bool = False,
+                                  name_boundary=None) -> dict[str, Any]:
         """Bound provider cleanup so HID/reset cannot be held by native audio I/O."""
         cancel_session = getattr(owner, "cancel_output" if preserve_capture else "cancel_session", None)
         if not callable(cancel_session):
@@ -1166,7 +1236,15 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             # The cancellation task can start after a newer event has run.
             # Check authority in that task before touching the shared owner.
             if cleanup_current():
-                if "ownership_guard" in inspect.signature(cancel_session).parameters:
+                review_name_turn = None
+                if name_boundary is not None:
+                    review_name_turn, keep_prefix = self._guest_name_handoff(owner, session_id, name_boundary)
+                    if keep_prefix:
+                        await owner.cancel_output(session_id, ownership_guard=cleanup_current)
+                        return
+                if review_name_turn is not None and "review_name_turn" in inspect.signature(cancel_session).parameters:
+                    await cancel_session(session_id, ownership_guard=cleanup_current, review_name_turn=review_name_turn)
+                elif "ownership_guard" in inspect.signature(cancel_session).parameters:
                     await cancel_session(session_id, ownership_guard=cleanup_current)
                 else:
                     await cancel_session(session_id)
@@ -2552,16 +2630,21 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 intent = ("help_request" if explicit_help_request
                           else "stale_concern" if stale_speech_phase and safety.severity == "concern"
                           else "input_retry" if safety.severity == "none" else "free_speech")
+            # Never relabel a verified, explicit plea as an answer to the
+            # name question just because the full turn also contains a name.
             personal_welcome_answer_verified = (safety.verified and safety.severity == "none"
-                and not uncertain_stt and bool((transient_text or "").strip()))
+                and not uncertain_stt and bool((transient_text or "").strip())
+                and not (explicit_help_request and current.mode == "exhibition_name_question"))
             if (self.canonical_runtime.exhibition_mode and personal_welcome_answer_verified
                     and current.mode == "exhibition_menu_repeat_prompt"):
                 from .canonical_contract import normalize_exhibition_repeat_answer
                 intent = normalize_exhibition_repeat_answer(transient_text or "") or intent
             if (self.canonical_runtime.exhibition_mode and personal_welcome_answer_verified
                     and current.mode == "exhibition_name_question"):
-                from .canonical_contract import normalize_exhibition_name
-                if normalize_exhibition_name(transient_text or "") is not None:
+                from .canonical_contract import guest_name_choice, normalize_exhibition_name
+                if guest_name_choice(transient_text or "") == "skip":
+                    intent = "exhibition_name_skip"
+                elif normalize_exhibition_name(transient_text or "") is not None:
                     intent = "exhibition_name_verified"
             weather_scope = weather_request_scope(transient_text) if personal_welcome_answer_verified else None
             if (personal_welcome_answer_verified and admitted_information_followup is not None
@@ -2776,7 +2859,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
            clinical_intro_finished=clinical_intro_finished,
            personal_welcome_answer_verified=personal_welcome_answer_verified,
            newer_name_input=bool(event.event_type == 'SpeechReceived' and event.source == 'uart_audio'
-               and current is not None and current.mode == 'exhibition_name_capture'
+               and current is not None and current.mode in {'exhibition_name_question', 'exhibition_name_capture'}
                and (getattr(getattr(self.s2s_audio, 'ingress', {}).get(event.session_id), 'active', False)
                     or event.session_id in getattr(self.s2s_audio, '_background_queued', {}))),
            game_confirmation_authorized=game_confirmation_authorized,
@@ -3768,8 +3851,20 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 if not still_current():
                     return stale_result()
                 if not speech_interrupted and self.s2s_audio is not None and self.s2s_audio is not self.bounded_s2s:
+                    # Resolve the current successor *inside* the cancellation
+                    # task. A second utterance can finish during its scheduling.
+                    handoff = (event.event_type == "SpeechReceived" and event.source == "uart_audio"
+                               and previous_state is not None and previous_state.mode in {
+                                   "exhibition_name_capture", "exhibition_name_question"}
+                               and state_owner.profile_status == "anonymous" and state_owner.audio_open
+                               and ((decision["reason"] == "exhibition_age_question_started"
+                                     and state_owner.onboarding_name_collected and state_owner.mode == "exhibition_age_prompt")
+                                    or (decision["reason"] == "exhibition_name_confirmation_started"
+                                        and state_owner.pending_name and not state_owner.name_confirmation_ready
+                                        and state_owner.mode == "exhibition_name_capture")))
                     effect["s2s_cleanup"] = await self._cancel_audio_owner(
                         self.s2s_audio, event.session_id, operation="audio_stop",
+                        name_boundary=(event.sequence, epoch) if handoff else None,
                         ownership_guard=still_current,
                         cleanup_tasks=local_safety_cleanup_tasks if local_safety_batch else None,
                     )
@@ -5419,6 +5514,25 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             session = self.sessions.get(session_id)
             if session is None or session.state == Lifecycle.ENDED or self._session_epochs.get(session_id, 0) != epoch or session.correlation_id != correlation_id:
                 return
+            if (getattr(_ingress_guard, "guest_prefix", False)
+                    and (not _ingress_guard.lifecycle_current()
+                         or audio_result.stt is None or not audio_result.stt.text.strip())):
+                return
+            review_generation = getattr(pending, "_guest_name_review_generation", None)
+            if review_generation is not None:
+                # The ordinary phase is irreversibly stale. Reuse normal safety
+                # classification and lifecycle checks; no retry or age mutation.
+                captured = _ingress_guard
+                source = self.s2s_audio
+                def review_current():
+                    return (source is self.s2s_audio and source is not None
+                            and source.generations.get(session_id, 0) == review_generation
+                            and captured.lifecycle_current())
+                if audio_result.stt is None or not audio_result.stt.text.strip() or not review_current():
+                    return
+                _ingress_guard = lambda: False
+                _ingress_guard.admitted_mode = captured.admitted_mode
+                _ingress_guard.lifecycle_current = review_current
             if audio_result.ingress_status == "stt_busy":
                 payload = await self._canonical_stt_busy(session_id, sequence,
                     ingress_guard=_ingress_guard, barge_in=audio_result.barge_in)
@@ -5511,8 +5625,15 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             age_origin = getattr(_ingress_guard, 'age_capture_origin', None)
             if age_origin is not None and age_origin[0] is None:
                 _ingress_guard.age_capture_origin = (pipeline, pipeline.speech_confirmations, age_origin[2])
-            buffered = pipeline.active or bool(pipeline._vad_pending) or bool(pipeline._pre_roll)
             prior_owner = getattr(pipeline, "_canonical_private_owner", None)
+            if ((getattr(prior_owner, "guest_prefix", False) or hasattr(prior_owner, "guest_name_origin"))
+                    and not prior_owner.lifecycle_current()):
+                pipeline.reset()
+                prior_owner = None
+            if getattr(_ingress_guard, "admitted_mode", None) in {
+                    "exhibition_name_capture", "exhibition_name_question"}:
+                _ingress_guard.guest_name_origin = (sequence, epoch, self.s2s_audio.generations.get(session_id, 0))
+            buffered = pipeline.active or bool(pipeline._vad_pending) or bool(pipeline._pre_roll)
             state = self.canonical_runtime.sessions.get(session_id)
             if buffered and prior_owner is not None:
                 utterance_guard = prior_owner
@@ -5635,6 +5756,12 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if audio_result.pending is not None:
                 epoch = self._session_epochs.get(session_id, 0)
                 disposition = asyncio.get_running_loop().create_future()
+                if (isinstance(self.s2s_audio, LocalS2SPipeline)
+                        and self.s2s_audio._background_queued.get(session_id) is audio_result.pending
+                        and getattr(_ingress_guard, "admitted_mode", None) in {
+                            "exhibition_name_question", "exhibition_name_capture"}
+                        and callable(getattr(_ingress_guard, "lifecycle_current", None))):
+                    audio_result.pending._guest_name_review_owner = sequence, epoch, _ingress_guard.lifecycle_current
                 completion = asyncio.create_task(self._complete_canonical_audio_turn(session_id, sequence,
                     audio_result.pending, epoch, session.correlation_id, _ingress_guard=_ingress_guard,
                     _game_audio_wait=audio_wait, _disposition=disposition), name=f"canonical-audio-{session_id}")

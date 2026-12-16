@@ -204,6 +204,17 @@ class EngagementIdleMixin:
             owner.pop('name_ack', None)
             owner.pop('name_skip_offered', None)
             return
+        if reason == 'guest_name_wait_requested':
+            # Retain this exact interview and its microphone. One explicit
+            # pause buys a fresh quiet window; repeated noise cannot extend it.
+            wait = owner.get('name_wait')
+            if (wait and not wait.get('asked_wait') and wait['stage'] in {-1, 0}
+                    and wait['version'] == state.state_version and not state.active_audio_id
+                    and wait['generation'] == self._profile_context_generations.get(sid, 0)):
+                wait['asked_wait'] = True
+                wait.pop('quiet_pcm', None)
+                wait['due'] = now + (5.0 if wait['stage'] == -1 else 8.0)
+            return
         if not accepted:
             return
         generation = self._profile_context_generations.get(sid, 0)

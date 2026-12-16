@@ -1290,8 +1290,13 @@ class HardwareIntegrationStand:
             return False
         record = self.application.sessions.get(self.active_session_id)
         state = self.application.canonical_runtime.sessions.get(self.active_session_id)
-        return bool(record and record.handset_up and state and state.handset == "up"
-                    and self._interaction_audio_accepting())
+        if not (record and record.handset_up and state and state.handset == "up"):
+            return False
+        if state.mode == "exhibition_name_capture" and state.active_audio_id == "NAME_CONFIRMATION" and state.playback_lease:
+            # Not a general upload/remote gate. Never admit a fresh answer
+            # over the private confirmation, only finish its native predecessor.
+            return self._duplex_audio_accepting(guest_prefix=True)
+        return self._interaction_audio_accepting()
 
     def _native_duplex_ready(self) -> bool:
         frontend = getattr(self, "native_echo", None)
@@ -1306,7 +1311,7 @@ class HardwareIntegrationStand:
                     and successor[2][0] is token[0] and successor[2][1:] == token[1:]
                     and successor[1].current())
 
-    def _duplex_audio_accepting(self) -> bool:
+    def _duplex_audio_accepting(self, *, guest_prefix=False) -> bool:
         """Logical voice admission; each capture transport also protects echo."""
         session = self.application.sessions.get(self.active_session_id)
         state = self.application.canonical_runtime.sessions.get(self.active_session_id)
@@ -1323,6 +1328,9 @@ class HardwareIntegrationStand:
         if (state.mode in {"exhibition_name_capture", "exhibition_age_selection"}
                 and state.active_audio_id in {"NAME_BUTTON_HINT", "NAME_CONFIRMATION", "AGE_CLARIFY", "STT_BUSY", "PHRASE_074", "PHRASE_075"}
                 and state.playback_lease):
+            if guest_prefix and state.mode == 'exhibition_name_capture' and state.active_audio_id == 'NAME_CONFIRMATION':
+                return bool(self.hardware_mode == "physical" and self._native_duplex_ready()
+                            and self.application._guest_confirmation_continuation(self.active_session_id, state))
             if state.mode == 'exhibition_age_selection' and state.active_audio_id == 'PHRASE_075':
                 return bool(self.hardware_mode == 'physical' and self._native_duplex_ready()
                             and self._age_retry_capture_owner())
@@ -5784,7 +5792,7 @@ def resample(samples: tuple[float, ...], source_rate: int, target_rate: int) -> 
 
 def create_stand_app(settings: Settings | None = None, *, phone_client=None, simulator_scan=None):
     from fastapi import HTTPException, Request, WebSocket, WebSocketDisconnect
-    from fastapi.responses import FileResponse, JSONResponse, Response
+    from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
     globals()["WebSocket"] = WebSocket
     globals()["Request"] = Request
     # Keep a blank explicitly constructed token compatible with the legacy
@@ -5873,7 +5881,13 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
                 or request.query_params.get("stand_token")
                 or ""
             )
-        if protected and access_token and not secrets.compare_digest(supplied,access_token):
+        viewer = getattr(request.state, "operator_auth_mode", None) == "operator_view"
+        if viewer:
+            from .operator_view_auth import READ_PATHS
+            if not access_token or request.method not in {"GET", "HEAD"} or request.url.path not in READ_PATHS:
+                return JSONResponse({"error": {"code": "auth_failure", "message": "stand authentication required"}},
+                                    status_code=401, headers={"Cache-Control": "no-store"})
+        if protected and access_token and not viewer and not secrets.compare_digest(supplied,access_token):
             return JSONResponse({"error":{"code":"auth_failure","message":"stand authentication required"}},status_code=401,
                 headers={"Cache-Control": "no-store"} if request.url.path == "/stand/operator/public-menu-audio" else None)
         mutation_error = _mutation_policy_error(request)
@@ -5901,8 +5915,15 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
                             "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
                             "Content-Security-Policy": "default-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"}
         @api.get("/console/operator", include_in_schema=False)
-        def operator_console():
-            return FileResponse(console_root/"operator.html", headers=operator_headers)
+        def operator_console(request: Request):
+            template = console_root / "operator.html"
+            if getattr(request.state, "operator_auth_mode", None) == "operator_view":
+                view = template.read_text(encoding="utf-8").replace(
+                    '<body class="operator-console">', '<body class="operator-console" data-operator-view="status">')
+                view = view.replace('action="/stand/logout"', 'action="/stand/operator-logout"').replace(
+                    '<a class="nav-tab" href="/console">Телефон</a>', '<span class="nav-tab">Только просмотр</span>')
+                return HTMLResponse(view, headers=operator_headers)
+            return FileResponse(template, headers=operator_headers)
         @api.get("/console/operator.js", include_in_schema=False)
         def operator_js():
             return FileResponse(console_root/"operator.js", media_type="application/javascript", headers=operator_headers)
@@ -5941,7 +5962,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
     @api.get("/stand/state")
     def state(): return stand.panel_snapshot()
     @api.get("/stand/operator")
-    def operator_state(after: int = 0, stream: str = ""):
+    def operator_state(request: Request, after: int = 0, stream: str = ""):
         if after < 0 or after > 2**63 - 1 or len(stream) > 64:
             raise HTTPException(status_code=422, detail="invalid operator cursor")
         value = stand.operator.snapshot(
@@ -5949,6 +5970,9 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
             runtime=api.state.lifecycle.snapshot().get("state"),
             lighting=stand.lighting_output.snapshot())
         value["health"]["pickup_hint"] = _operator_pickup_hint(value, stand._input_diagnostics, time.monotonic())
+        if getattr(request.state, "operator_auth_mode", None) == "operator_view":
+            from .operator_view_auth import public_view_snapshot
+            value = public_view_snapshot(value)
         return JSONResponse(value, headers={"Cache-Control": "no-store"})
     @api.post("/stand/operator/venue-context", include_in_schema=False)
     async def operator_set_venue_context(request: Request):

@@ -4222,13 +4222,17 @@ class LocalS2SPipeline:
                 # Cancel of this waiter never propagates into the older owned turn.
                 await asyncio.wait(predecessors)
                 task = asyncio.current_task()
+                review = getattr(task, "_guest_name_review_generation", None)
+                decode_generation = generation if review is None else review
                 if (self._background_queued.get(session_id) is not task
-                        or self.generations.get(session_id, 0) != generation
-                        or self.ingress.get(session_id) is not pipeline):
+                        or self.generations.get(session_id, 0) != decode_generation
+                        or (review is None and self.ingress.get(session_id) is not pipeline)
+                        or (review is not None and (review != generation + 1
+                            or turn_handler is None or not task._guest_name_review_owner[2]()))):
                     raise asyncio.CancelledError
                 self._background_queued.pop(session_id)
                 self._remember_pending(session_id, task)
-                return await self._recognize_turn(session_id, audio, context, generation,
+                return await self._recognize_turn(session_id, audio, context, decode_generation,
                                                   status, barge_in, turn_handler)
 
             task = asyncio.create_task(decode_after_previous(), name=f"s2s-q-{session_id}")
@@ -4293,22 +4297,35 @@ class LocalS2SPipeline:
                 await asyncio.shield(pending)
         await self._cancel_conversation_owner(session_id, conversation, scope, current)
 
-    def close_capture(self, session_id: str, *, expected_ingress=None) -> None:
+    def close_capture(self, session_id: str, *, expected_ingress=None, review_name_turn=None) -> None:
         """Revoke captured PCM synchronously before provider cleanup can yield."""
         if expected_ingress is not None and self.ingress.get(session_id) is not expected_ingress:
             return
         self.generations[session_id] = self.generations.get(session_id, 0) + 1
-        self._cancel_background_queue(session_id)
+        review = (review_name_turn is not None and self._background_queued.get(session_id) is review_name_turn
+                  and hasattr(review_name_turn, "_guest_name_review_owner")
+                  and not hasattr(review_name_turn, "_guest_name_review_generation"))
+        if not review:
+            self._cancel_background_queue(session_id)
         pipeline = self.ingress.pop(session_id, None)
         if pipeline is not None:
-            pipeline.close_capture()
+            try:
+                pipeline.close_capture()
+            except Exception:
+                self._cancel_background_queue(session_id)
+                raise
+        if review:
+            review_name_turn._guest_name_review_generation = self.generations[session_id]
 
-    async def cancel_session(self, session_id: str, *, ownership_guard=None) -> None:
+    async def cancel_session(self, session_id: str, *, ownership_guard=None, review_name_turn=None) -> None:
         if ownership_guard is not None and not ownership_guard():
             return
         failure = None
         try:
-            self.close_capture(session_id)
+            if review_name_turn is None:
+                self.close_capture(session_id)
+            else:
+                self.close_capture(session_id, review_name_turn=review_name_turn)
         except Exception as exc:
             failure = exc
         generation = self.generations[session_id]
@@ -4335,7 +4352,7 @@ class LocalS2SPipeline:
         # A terminal session must not retain a generation tombstone.  New
         # input starts a fresh generation; stale completions are already
         # cancelled/awaited above.
-        if (self.generations.get(session_id) == generation
+        if (self.generations.get(session_id) == generation and session_id not in self._background_queued
                 and session_id not in self.ingress and session_id not in self.pending_tasks):
             self.generations.pop(session_id, None)
         if failure is not None:

@@ -988,6 +988,33 @@ def validate_generated_story(candidate: Mapping[str, Any], brief: Mapping[str, A
     return True, None
 
 
+def guest_name_choice(value: str) -> str | None:
+    """Whole reply to the optional name slot only; never a general command.
+
+    Other people's names, quotations, reported speech and additional requests
+    must not turn a single word into an instruction. In particular leave the
+    old broad interview refusal, a direct self-introduction and help intact.
+    """
+    raw = str(value or "").strip()
+    if not raw or len(raw) > 160 or onboarding_declined(raw):
+        return None
+    text = " ".join(re.sub(r"[,;:!?….—–]+", " ", raw.casefold().replace("ё", "е")).split())
+    text = re.sub(r"^(?:(?:мишка|ну|пожалуйста) ){1,2}", "", text)
+    text = re.sub(r" (?:мишка|пожалуйста)$", "", text)
+    if re.fullmatch(
+            r"(?:(?:давай(?:те)?|можно(?: мне)?)(?: лучше)? )?"
+            r"(?:(?:пусть будет |останемся )?без (?:моего )?имени|(?:пойдем |идем )?(?:дальше|далее|вперед)"
+            r"|продолж(?:ить|им|ай(?:те)?)|пропусти(?:ть|м|те)?(?: (?:мое )?имя)?"
+            r"|(?:я )?(?:потом|(?:по)?позже)(?: скажу)?|(?:я )?тебе (?:потом|(?:по)?позже) скажу"
+            r"|(?:я )?(?:тебе )?скажу (?:потом|(?:по)?позже)|не сейчас)", text):
+        return "skip"
+    if re.fullmatch(
+            r"(?:(?:я )?(?:щас|сейчас)(?: скажу)?|(?:подожди|погоди|постой)(?:те)?(?: сейчас скажу)?"
+            r"|(?:одну )?(?:секунду|секундочку|минуту|минутку))", text):
+        return "wait"
+    return None
+
+
 def _strip_explicit_name_reply_prefix(text: str) -> str:
     # A correction such as “Нет, меня зовут Вася” is not a refusal. Only
     # discard a discourse prefix before an explicit naming cue, never infer
@@ -1184,9 +1211,15 @@ def normalize_exhibition_name(value: str) -> str | None:
             or re.search(r"\b(?:сказал[аи]?|говорил[аи]?|говорит|говорят|прочитал[аи]?|"
                          r"написал[аи]?|спросил[аи]?|попросил[аи]?|(?:его|е[её]|их)\s+зовут)\b", text, re.I)):
         return None
-    if exhibition_name_cue_only(text):
+    if exhibition_name_cue_only(text) or guest_name_choice(text):
         return None
     candidate, cue, _ = _exhibition_name_body(text)
+    # A clipped pause or a longer command is not an implicit introduction.
+    # An explicit “Меня зовут …” may still use the same unusual literal.
+    if cue in {"", "я", "это я"} and re.match(
+            r"^(?:сейчас|щас|потом|(?:по)?позже|дальше|далее|впер[её]д|подожди|погоди|постой|"
+            r"продолжай|секунд(у|очку)|минут(у|ку)|вчера|завтра|сегодня)\b", candidate, re.I):
+        return None
     if cue in {"", "я", "это я"} and _bare_name_is_address_or_other_speech(text, candidate, cue):
         return None
     # A volume comment can arrive as one fragment with an ASR comma.
@@ -5816,6 +5849,21 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.expected_inputs = ["audio_completed", "button_5", "button_7", "handset_down"]
                 return self._decision(state, [{"type": "audio_stop"}, {"type": "capture_close"},
                     {"type": "dialogue_prompt", "content_id": "NAME_ANSWER"}], "name_answer_requested", clear_audio=True)
+            if (self.exhibition_mode and state.mode in {"exhibition_name_question", "exhibition_name_capture"}
+                    and personal_welcome_answer_verified and severity == "none"
+                    and state.safety_severity == "none" and state.audio_open and state.handset == "up"
+                    and state.profile_status == "anonymous" and not state.profile_ref and not state.identity_request_id
+                    and not state.display_name and not state.onboarding_name_collected):
+                choice = guest_name_choice(transient_text or "")
+                if choice and newer_name_input:
+                    return self._session_action_noop(state, "exhibition_name_retry_yields_to_speech")
+                if choice == "wait":
+                    return self._session_action_noop(state, "guest_name_wait_requested")
+                if choice == "skip":
+                    state.pending_name = None
+                    state.name_confirmation_ready = False
+                    state.name_confirmation_attempts = 0
+                    return self._start_exhibition_age(state, "exhibition_name_skipped_to_age")
             if (self.exhibition_mode and state.mode in {"exhibition_name_capture", "exhibition_age_selection"}
                     and onboarding_declined(transient_text or "")
                     and not (state.pending_name and re.fullmatch(r"(?:нет|неа)[ .!?…]*", (transient_text or "").strip(), re.I))):

@@ -138,6 +138,9 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
             return True
         if current == 'game_active' and intent == 'game_to_stories' and target == 'fixed_story_menu':
             return True
+        if (intent == 'exhibition_name_skip' and current == 'exhibition_name_question'
+                and target == 'exhibition_age_prompt'):
+            return True
         if (intent == 'exhibition_name_verified' and current == 'exhibition_name_question'
                 and target in {'exhibition_name_capture', 'exhibition_age_prompt'}):
             return True

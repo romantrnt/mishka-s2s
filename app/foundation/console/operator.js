@@ -303,6 +303,10 @@
     feed.scrollTop=follow?feed.scrollHeight:priorScroll;journalLatest();
   }
   async function refreshJournal(signal) {
+    if(document.body?.dataset?.operatorView==='status') {
+      $('operator-journal-status').textContent='Журнал недоступен в режиме просмотра состояния.';
+      return;
+    }
     try {
       const response=await fetch('/stand/operator/session-journal',{cache:'no-store',credentials:'same-origin',signal});
       if(!response.ok) throw new Error(response.status===401?'auth':response.status===503?'access_unconfigured':'connection');

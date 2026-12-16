@@ -9,7 +9,8 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Any, Mapping
 
-from .canonical_contract import PERSONA_FORBIDDEN, VoiceManifest
+from .canonical_contract import (PERSONA_FORBIDDEN, VoiceManifest, normalize_exhibition_age,
+                                 normalize_exhibition_name)
 from .schedule_weather import (ScheduleWeatherProviderError, ScheduleWeatherSchemaError,
                                stand_timezone, validate_report, validate_schedule,
                                weather_city_matches, weather_city_candidate)
@@ -244,18 +245,93 @@ _FAREWELL_HELP_PAIR = re.compile(
 )
 
 
+# A name is optional. Two complete clauses can contain an ordinary refusal
+# of that slot alongside a plea for help or an ordinary control question.
+# The original utterance still goes to the separate safety gate.
+_NAME_SLOT_MODES = frozenset({"exhibition_name_question", "exhibition_name_capture"})
+_NAME_SKIP_COMPANION = (
+    r"(?:(?:нет|неа)[,\s]+)?(?:(?:(?:давай|можно) )?дальше|"
+    r"(?:(?:можно|давай) )?без имени|"
+    r"(?:я )?не хочу (?:называть|назвать|говорить|сказать) (?:свое )?имя|"
+    r"имя не скажу|пропусти имя)(?:[,\s]+пожалуйста)?"
+)
+_NAME_HELP_BREAK = r"(?:\s+|\s*[.,!?;…—–-]+\s*)(?:и\s+)?"
+_NAME_DIRECT_HELP = re.compile(
+    r"\b(?:(?:мне )?(?:(?:очень|сейчас|срочно) ){0,2}(?:нужна помощь|помощь нужна)|"
+    r"помоги(?:те)?(?: мне)?|(?:я )?хочу помощи)\b"
+)
+_NAME_SLOT_HELP_PAIR = re.compile(
+    rf"(?:{_NAME_SKIP_COMPANION}{_NAME_HELP_BREAK}(?P<tail>.{{1,140}})|"
+    rf"(?P<head>.{{1,140}}?){_NAME_HELP_BREAK}{_NAME_SKIP_COMPANION})"
+)
+
+
+# The name-looking token below is only a boundary, never evidence of a
+# person's identity. Require an explicit own-name cue and a single literal.
+# No bare name/address, report, title, or arbitrary discarded lead-in.
+_SELF_INTRO_NAME = r"[a-zа-яӏ]{2,32}(?:[‐‑-][a-zа-яӏ]{1,32}){0,2}"
+_SELF_INTRO_HELP_PAIR = re.compile(
+    rf"(?:(?P<head>.{{1,140}}?){_NAME_HELP_BREAK})?"
+    rf"(?P<declaration>(?:меня зовут|мое имя|зови меня) {_SELF_INTRO_NAME})"
+    rf"(?:{_NAME_HELP_BREAK}(?P<tail>.{{1,140}}))?"
+)
+
+
+def _first_person_age_companion(value: str) -> bool:
+    return bool(value.startswith("мне ") and
+                normalize_exhibition_age(value, allow_extended=True) is not None)
+
+
+def _help_beside_self_intro(command: str):
+    """Yield complete remaining clauses, with at most one separate age detail."""
+    match = _SELF_INTRO_HELP_PAIR.fullmatch(command)
+    if not match:
+        return
+    head, tail = match["head"], match["tail"]
+    if not (head or tail) or normalize_exhibition_name(match["declaration"]) is None:
+        return
+    if head and tail:
+        if _first_person_age_companion(head):
+            yield tail
+        if _first_person_age_companion(tail):
+            yield head
+        return
+    if remaining := head or tail:
+        yield remaining
+        for seam in re.finditer(_NAME_HELP_BREAK, remaining):
+            left, right = remaining[:seam.start()], remaining[seam.end():]
+            if _first_person_age_companion(left):
+                yield right
+            if _first_person_age_companion(right):
+                yield left
+
+
 def classify_intent(text: str, *, mode=None, descriptor=None) -> str:
     value = text.casefold().strip()
     if _CAREGIVER_REQUEST.fullmatch(value): return "help_request"
     # An explicit request for an adult outranks ordinary navigation/mood.
     if _direct_adult_request(text): return "help_request"
     from .voice_controls import command_text, navigation_intent
-    if _FAREWELL_HELP_PAIR.fullmatch(command_text(text) or ""):
+    command = command_text(text)
+    if _FAREWELL_HELP_PAIR.fullmatch(command or ""):
         return "help_request"
-    if mode in {"root_menu", "menu_ready"} and _HOME_HELP_PAIR.fullmatch(command_text(text) or ""):
+    if mode in {"root_menu", "menu_ready"} and _HOME_HELP_PAIR.fullmatch(command or ""):
         return "help_request"
     from .help_commands import help_intent
-    command = command_text(text)
+    if mode in _NAME_SLOT_MODES and command:
+        companions = list(_help_beside_self_intro(command))
+        if pair := _NAME_SLOT_HELP_PAIR.fullmatch(command):
+            companions.append(pair["head"] or pair["tail"])
+        guidance = False
+        for clause in companions:
+            other = command_text(clause) or ""
+            other_help = help_intent(other, mode)
+            if (_NAME_DIRECT_HELP.fullmatch(other) or
+                    (other_help == "help_request" and _NAME_DIRECT_HELP.search(other))):
+                return "help_request"
+            guidance |= other_help == "free_speech"
+        if guidance:
+            return "free_speech"  # A closed request about the controls, not an operator call.
     help_route = help_intent(command, mode)
     if help_route == "help_request" or (help_route or "").startswith("wellbeing_"):
         return help_route

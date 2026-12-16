@@ -116,8 +116,9 @@ class PrivateStandGateway:
 
     def __init__(self, app, *, token: str, allowed_origins, secure_cookie: bool = True,
                  allow_api_token: bool = False, session_ttl_s: float = 3600,
-                 max_sessions: int = 64):
+                 max_sessions: int = 64, operator_view=None):
         self.app = app
+        self.operator_view = operator_view
         # The physical launcher preserves its existing canonical credential
         # format; the synthetic remote launcher retains its stronger contract.
         if allow_api_token:
@@ -300,7 +301,7 @@ class PrivateStandGateway:
             return await self.app(scope, receive, send)
         headers = scope.get("headers", [])
         # Never allow credentials in URLs, including the login/logout endpoints.
-        query_auth = any(key.lower() in {"token", "access_token", "stand_token", "stand_session"}
+        query_auth = any(key.lower() in {"token", "access_token", "stand_token", "stand_session", "stand_operator_view"}
                          for key, _ in parse_qsl(scope.get("query_string", b"").decode("latin-1")))
         if query_auth:
             return await self._deny(scope, send)
@@ -318,6 +319,11 @@ class PrivateStandGateway:
             self._revoke(self._cookie_sid(headers))
             return await self._redirect(scope, send, "/console")
         auth = self._authenticate(headers)
+        if self.operator_view is not None:
+            if await self.operator_view.route(scope, receive, send, app=self.app,
+                    origins=self.allowed_origins, normalizer=normalize_origin,
+                    template=_LOGIN_HTML, no_full_auth=auth is None):
+                return
         if auth is None:
             has_auth = any(key.lower() in {b"authorization", b"x-stand-token"} for key, _ in headers)
             accepts_html = any(key.lower() == b"accept" and b"text/html" in value.lower() for key, value in headers)
@@ -385,6 +391,17 @@ def build_browser_gateway(app, settings, *, port: int, environ=None):
         ttl = float(environ.get("MISHKA_BROWSER_SESSION_TTL_S", "3600"))
     except (TypeError, ValueError):
         raise ValueError("browser_session_ttl_invalid") from None
+    viewer = None
+    path = environ.get("MISHKA_OPERATOR_VIEW_VERIFIER_FILE")
+    if path is not None:
+        from .operator_view_auth import OperatorView, load_verifier
+        try:
+            viewer = OperatorView(load_verifier(path))
+        except (OSError, RuntimeError, ValueError):
+            # Operator view is optional; bad provisioning must not break the
+            # canonical login or physical service. Never log paths or values.
+            import logging
+            logging.getLogger("mishka").warning("operator_view_unavailable")
     return PrivateStandGateway(app, token=settings.stand_access_token, allowed_origins=origins,
         secure_cookie=any(origin.startswith("https://") for origin in origins),
-        allow_api_token=True, session_ttl_s=ttl)
+        allow_api_token=True, session_ttl_s=ttl, operator_view=viewer)
