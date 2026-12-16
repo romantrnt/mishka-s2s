@@ -266,6 +266,10 @@ class S2SConfig:
         return cls.from_settings(Settings.from_env())
 
 
+class PCMSourceError(RuntimeError):
+    """The PCM producer failed independently of the output device."""
+
+
 @dataclass(frozen=True)
 class PCMPlaybackResult:
     """Request-local native writes, not a claim about sound heard by a user."""
@@ -2874,6 +2878,8 @@ class SoundDevicePlaybackController:
                     except StopAsyncIteration:
                         eof = True
                         break
+                    except Exception as exc:
+                        raise PCMSourceError("local playback unavailable") from exc
                     finally:
                         # Waiting may consume buffered PCM; it is not proof of an audible gap.
                         # First audio and the final EOF wait do not separate played chunks.
@@ -2971,7 +2977,7 @@ class SoundDevicePlaybackController:
                             completed = False
                 self.last_playback_completed = completed
                 return PCMPlaybackResult(0, written, bool(completed), stream_started)
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, PCMSourceError):
                 raise
             except Exception as exc:
                 raise RuntimeError("local playback unavailable") from exc

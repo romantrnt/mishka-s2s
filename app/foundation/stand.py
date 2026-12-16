@@ -34,7 +34,7 @@ from .domain import EVENT_TYPES, Event, Lifecycle, PlaybackHandle
 from .hardware import (HardwareFrame, PTYUARTSimulator, PosixSerialTransport,
                        SerialHardwareAdapter, decode_frame, encode_frame)
 from .canonical_contract import CLINICAL_INTRO_SECONDS, FixedStoryManifest, canonical_state_nodes, is_information_dialogue
-from .s2s import (AudioChunk, SoundDeviceCaptureController, SoundDevicePlaybackController,
+from .s2s import (AudioChunk, PCMSourceError, SoundDeviceCaptureController, SoundDevicePlaybackController,
                   AUDIO_FAILURE_STAGES, AUDIO_FAILURE_EXCEPTION_CLASSES, AUDIO_FAILURE_CODES,
                   _AUDIO_OWNER_CANCELLED)
 from .input_adapters import KeyboardHIDInputAdapter, NormalizedInputEvent
@@ -891,6 +891,10 @@ class _HeadlessTurnTakingPlaybackController(SoundDevicePlaybackController):
         owner = self._output_started(None)
         try:
             return await super().play_stream(chunk_aiter, on_chunk=on_chunk, owner_current=owner_current)
+        except PCMSourceError:
+            # AudioFailed still reaches the owner. A source error alone is
+            # not evidence that the physical USB device disconnected.
+            raise
         except Exception:
             if self.defer_usb:
                 self.output_failed = True
