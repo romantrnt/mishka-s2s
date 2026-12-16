@@ -3336,6 +3336,12 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 effect["resolution"] = "story_lighting_unavailable"
                 logger.warning("Story lighting unavailable: %s", type(exc).__name__)
 
+        # A dark standby is the clear already attempted by the protected
+        # stop. Bright exhibition standby still owns a separate cue.
+        dark_standby_attempted = (
+            sync_stop and not local_safety_batch
+            and getattr(getattr(self.led, "exhibition_effects", None), "_dark_standby", False)
+        )
         for effect_index, effect in enumerate(effects):
             if not still_current():
                 return stale_result()
@@ -3351,7 +3357,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 effect.setdefault("generation", int(self._session_epochs.get(event.session_id, 0)))
             # Clinical idle already cleared the lights in the protected synchronous stop.
             if sync_stop and (kind in {"lighting_dark", "standby_dark_started", "exhibition_effects_cancelled"}
-                              or (interaction_stopped and kind == "standby_started")):
+                              or (kind == "standby_started" and (interaction_stopped or dark_standby_attempted))):
                 effect["cleanup"] = dict(reset_sync_results["lighting"])
                 effect["resolution"] = ("canonical_lighting_dark"
                     if reset_sync_results["lighting"]["status"] == "completed" else "lighting_cleanup_failed")
