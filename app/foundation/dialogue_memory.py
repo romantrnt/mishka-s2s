@@ -50,6 +50,38 @@ def visit_interest(text: str) -> str | None:
 
 
 class DialogueMemoryMixin:
+    def _opening_subject(self, sid, state, reason, verified_text, *, reset):
+        """One checked public topic, one elliptical reply, one voice owner."""
+        memory = state.dialogue_memory
+        if not memory.opening_subject and reason != 'voice_open_activity':
+            return None
+        owner = (self._session_epochs.get(sid, 0), self._profile_context_generations.get(sid, 0))
+        if (reset or state.mode != 'bear_dialogue' or not state.interaction_open
+                or state.safety_severity != 'none' or memory.status == 'expired'
+                or (memory.expires_at is not None and self.now() >= memory.expires_at)
+                or (self.optional_identity and state.identity_request_id
+                    and not self._identity_scope_live(sid, 'personalize'))):
+            memory.opening_subject = None
+            return None
+        if not verified_text:
+            return None
+        from .voice_controls import opening_subject, command_text
+        previous, memory.opening_subject = memory.opening_subject, None
+        if reason == 'voice_open_activity' and state.active_audio_id == 'DIALOGUE_INTRO':
+            subject = opening_subject(verified_text)
+            if subject:
+                memory.opening_subject = (owner, subject)
+        elif previous and previous[0] == owner and reason == 'dialogue_turn':
+            value = command_text(verified_text) or ''
+            if re.fullmatch(
+                    r'(?:(?:а|ну|и|вот) )?(?:(?:да|ага|хочу|давай|расскажи)(?: еще| подробнее)?|'
+                    r'(?:(?:кто|что|как|где|почему|зачем|когда|сколько|какие|чем|расскажи|про|о|об|у|в|мне) ){0,4}'
+                    r'(?:он|она|оно|они|его|ее|их|них|нем|ней|него|нее|ему|ей|им|ними|это)(?: [а-я]+){0,6}|'
+                    r'(?:что едят|где живут|какие бывают))', value) and not re.search(
+                    r'\b(?:не|нет|теперь|другом|другое|забудь|лучше|потом|стоп|хватит|вместо|насчет)\b', value):
+                return previous[1]
+        return None
+
     def _information_context(self, session_id):
         current = self.conversation_contexts.get(session_id)
         if current is not None and getattr(current, "_game_id", None) is None:

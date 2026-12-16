@@ -48,6 +48,64 @@ def _normalize_colloquial(value: str) -> str:
     return re.sub(r'\s+', ' ', value)
 
 
+# Fixed labels, including a small offline vocabulary when pymorphy is absent.
+_CHAT_LABELS = {
+    form: label for label, forms in {
+        'игры': 'игру игре игры играх', 'игрушки': 'игрушку игрушке игрушки игрушках',
+        'сказки': 'сказку сказке сказки сказках', 'истории': 'историю истории историях',
+        'капибара': 'капибару капибаре капибар капибарах',
+        'пингвин': 'пингвина пингвинов пингвине пингвинах',
+        'енот': 'енота енотов еноте енотах', 'кот': 'кота котов коте котах',
+        'космос': 'космос космосе', 'океан': 'океан океане', 'машины': 'машины машинах',
+        'машинки': 'машинки машинках', 'звери': 'зверей зверях', 'животные': 'животных',
+    }.items() for form in forms.split()
+}
+
+
+def _public_subject(noun):
+    if noun in _CHAT_LABELS:
+        return _CHAT_LABELS[noun]
+    if not re.fullmatch(r'[а-я]{2,24}', noun):
+        return None
+    from .word_game import ANIMALS, OBJECTS, FOOD, _morphology
+    morph = _morphology()
+    if morph is None:
+        return None
+    parses = [p for p in morph.parse(noun) if p.is_known]
+    if any({'Name', 'Surn', 'Patr', 'Geox', 'Orgn', 'Abbr'} & set(p.tag.grammemes) for p in parses):
+        return None
+    words = {p.normal_form for p in parses if p.tag.POS == 'NOUN'}
+    known = words.intersection((*ANIMALS, *OBJECTS, *FOOD)) - {'рак', 'телефон', 'игла'}
+    return next(iter(known)) if len(known) == 1 else None
+
+
+def opening_subject(text):
+    """Match the whole request. Return only closed public labels, never an ASR substring."""
+    value = command_text(text)
+    if not value or len(value) > 120:
+        return None
+    match = re.fullmatch(
+        r'(?:(?:а|ну) )?(?:(?:давай(?:те)? )?(?:поговорим|поболтаем|пообщаемся)|'
+        r'(?:(?:я )?хочу|можно) (?:поговорить|поболтать|пообщаться))'
+        r'(?: с тобой| с мишкой)? (?:о|об|про) (.+)', _normalize_colloquial(value))
+    if not match:
+        return None
+    topic = re.sub(r'^(?:любим(?:ую|ой|ые|ых)|игрушечн(?:ые|ых)) ', '', match[1])
+    if topic in {'игру в слова', 'игры в слова', 'игре в слова', 'играх в слова'}:
+        return 'игра в слова'
+    if topic in {'том, как играть', 'том как играть'}:
+        return 'игры'
+    if topic in {'новую сказку', 'новой сказке', 'новые сказки', 'новых сказках'}:
+        return 'новая сказка'
+    if topic in {'игры и сказки', 'сказки и игры', 'играх и сказках', 'сказках и играх'}:
+        return 'игры и сказки'
+    story = re.fullmatch(r'(?:сказку|сказке|историю|истории) про ([а-я]+)', topic)
+    if story:
+        noun = _public_subject(story[1])
+        return 'сказка: ' + noun if noun else None
+    return _public_subject(topic)
+
+
 def _general_activity_intent(value: str) -> str | None:
     """General desire+target extractor resilient to filler, noise, and colloquialisms."""
     if not value or _PAST_OR_NEG_RE.search(value) or not _DESIRE_CUE_RE.search(value):
@@ -277,6 +335,9 @@ def navigation_intent(text, *, mode=None, descriptor=None):
                 return intent
         if mode in ROOT_MODES and re.fullmatch(r'(?:меню|(?:вернись |верни меня |открой |покажи )?(?:главное )?меню|в (?:главное )?меню)', value):
             return 'return_to_menu'
+        # Talking about an activity does not request its catalogue. Exact controls above still win.
+        if mode in ROOT_MODES and opening_subject(text):
+            return 'open_bear_dialogue'
         from .activity_requests import _StoryCatalogueView, current_request_evidence
         from .game_engine import IMMERSIVE_GAME_SPECS
         from .menu_content import catalogue_choice
