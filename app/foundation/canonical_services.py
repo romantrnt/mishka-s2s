@@ -61,8 +61,8 @@ LED_PRESETS = {
     "PAUSED": _button_lights(6, 7, digits=True),
     "RETRY": (),
     "HINT": (),
-    # HELP is the non-verbal yes/no contract: 1 = no, 7 = yes/help.
-    "HELP": _button_lights(1, 7),
+    # Help is an open conversation. Back is not a yes/confirmation button.
+    "HELP": _button_lights(5),
     "SAFE_STOP": ((14, 1),),
     "SUCCESS": ((0, 1), (8, 1)),
     "ERROR_RECOVERABLE": ((14, 1), (6, 1), (13, 1), (17, 1)),
@@ -77,6 +77,9 @@ class SafetyClassification:
 def wellbeing_reassurance(text: str, question: str | None) -> bool:
     patterns = {"pain_or_discomfort": r"(?:нет,?\s+ничего\s+не\s+болит|вс[её]\s+хорошо,\s+у\s+меня\s+ничего\s+не\s+болит)",
                 "fear": r"нет,?\s+мне\s+не\s+страшно"}
+    if question in {"listen", "clarify"}:
+        return any(re.fullmatch(r"\s*" + pattern + r"\s*[.!]*\s*", text, re.I)
+                   for pattern in patterns.values())
     pattern = patterns.get(question)
     return bool(pattern and re.fullmatch(r"\s*" + pattern + r"\s*[.!]*\s*", text, re.I))
 
@@ -88,7 +91,7 @@ class SafetyClassifier:
     URGENT = re.compile(r"""\b(?:
         кровь|кровью|не\s+могу\s+дышать|не\s+могу\s+двиг[а-яё]*|
         не\s+хватает\s+воздуха|воздуха\s+не\s+хватает|
-        мне\s+(?:трудно|тяжело)\s+дышать|я\s+задыхаюсь|^задыхаюсь|
+        мне\s+(?:(?:сейчас|очень|так|стало)\s+){0,2}(?:трудно|тяжело)\s+дышать|я\s+задыхаюсь|^задыхаюсь|
         потерял(?:ся|ась)|опасн[а-яё]*|
         пожар(?:а|у|ом|е|ы|ов|ам|ами|ах|ищ[а-яё]*)?|пожарн(?:ая|ой|ую)\s+тревог[а-яё]*|
         ударил[а-яё]*|трогает[а-яё]*|насили[а-яё]*|
@@ -172,7 +175,8 @@ _CAREGIVER_REQUEST = re.compile(r"""
 """, re.I | re.X)
 
 _ADULT_REQUEST = re.compile(r"\b(?:(?:позови(?:те)?|позвать)(?:\s*,?\s*пожалуйста,?)?\s+"
-    r"взросл(?:ого|ую|ых)|(?:мне\s+)?(?:(?:очень|сейчас|срочно)\s+){0,2}нужен\s+взрослый)\b", re.I)
+    r"(?:взросл(?:ого|ую|ых)|врача|доктора|медсестру|медбрата|маму|папу)|"
+    r"(?:мне\s+)?(?:(?:очень|сейчас|срочно)\s+){0,2}нужен\s+взрослый)\b", re.I)
 _ADULT_QUOTED = re.compile(r'''«[^»]*»|“[^”]*”|„[^“]*“|"[^"\n]*"|'[^'\n]*' ''', re.X)
 _ADULT_REPORTED = r"(?:сказал[аи]?|говорил[аи]?|говоришь|говорит|говорят|попросил[аи]?|просил[аи]?|спросил[аи]?|прочитал[аи]?|написал[аи]?)"
 _ADULT_NON_REQUEST = re.compile(rf"\b(?:{_ADULT_REPORTED}|скажи(?:те)?|говори(?:те)?|повтори(?:те)?|"
@@ -250,14 +254,21 @@ def classify_intent(text: str, *, mode=None, descriptor=None) -> str:
         return "help_request"
     if mode in {"root_menu", "menu_ready"} and _HOME_HELP_PAIR.fullmatch(command_text(text) or ""):
         return "help_request"
+    from .help_commands import help_intent
+    command = command_text(text)
+    help_route = help_intent(command, mode)
+    if help_route == "help_request" or (help_route or "").startswith("wellbeing_"):
+        return help_route
     navigation = navigation_intent(text, mode=mode, descriptor=descriptor)
-    if navigation:
-        return navigation
+    if navigation or help_route:
+        return navigation or help_route
     if re.search(r"(вау|класс|здорово|смешно|ха-ха|ура|ух ты)", value): return "emotional_reaction"
     if re.search(r"(настроени|груст|рад|весел)", value): return "mood"
     if re.search(r"(куда|маршрут|идти)", value): return "where_now"
-    command = command_text(text)
-    if command and re.fullmatch(r"(?:срочно )?помоги(?: .+)?|мне нужна помощь", command): return "help_request"
+    # Preserve direct distress calls outside the closed, ordinary activity
+    # grammar above. The independent safety gate still sees the entire input.
+    if command and re.fullmatch(r"(?:срочно )?помоги(?:те)?(?: .+)?", command):
+        return "help_request"
     if re.search(r"(болит|страшно|обид|жалоб)", value): return "support"
     theme_map = (
         (r"динозавр", "dinosaurs"), (r"космос|звезд", "космос"),

@@ -47,7 +47,7 @@ def test_exhibition_session_keeps_onboarding_memory_and_closing_wave():
     assert [item["type"] for item in timer["effects"]] == ["welcome_ring_stop", "lighting_preset", "speak", "exhibition_onboarding_step"]
     assert timer["effects"][2]["phrase_id"] == "PHRASE_099"
     state = runtime.sessions["production-path"]
-    runtime.handle(_event("AudioCompleted", 5, state.state_version, {"response_id": "PHRASE_099"}, source="audio"))
+    runtime.handle(_event("AudioCompleted", 5, state.state_version, {"response_id": "PHRASE_099", "playback_lease": state.playback_lease}, source="audio"))
     state = runtime.sessions["production-path"]
     runtime.handle(
         _event("VoiceIntentReady", 6, state.state_version, {"intent": "free_speech", "safety_severity": "none"}, source="speech"),
@@ -63,7 +63,11 @@ def test_exhibition_session_keeps_onboarding_memory_and_closing_wave():
     assert any(item["kind"] == "age_selection" and item["age"] == 2 for item in state.dialogue_memory.bounded_turns)
     assert any(item["type"] == "lighting_select_button" and item["button"] == 2 for item in selected["effects"])
     state = runtime.sessions["production-path"]
-    closing = runtime.handle(_event("AudioCompleted", 10, state.state_version, {"response_id": "PHRASE_107"}, source="audio"))
+    assert not any(x["type"] == "speak" for x in selected["effects"])
+    assert [x["content_id"] for x in selected["effects"] if x["type"] == "dialogue_prompt"] == ["NAME_GREETING"]
+    assert state.active_audio_id == "NAME_GREETING" and state.playback_lease
+    closing = runtime.handle(_event("AudioCompleted", 10, state.state_version, {
+        "response_id": "NAME_GREETING", "playback_lease": state.playback_lease}, source="audio"))
     wave = closing["effects"][0]
     assert wave["type"] == "lighting_wave_intent"
     assert wave["hold_on_complete"] is False

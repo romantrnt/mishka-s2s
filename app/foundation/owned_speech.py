@@ -7,6 +7,7 @@ from .private_welcome import valid_pcm
 from .scene_menus import (MENU_PCM_MODES, SECTION_PCM_MODES, CATALOGUE_CLARIFY, CATALOGUE_CLARIFY_TEXT,
     STORY_TOPIC_PROMPT, STORY_TOPIC_CLARIFY_PROMPT, DAY_CLARIFY_TEXT, DAY_PERSON_TEXT,
     DAY_UNKNOWN_TEXT, DAY_CANCEL_TEXT, MENU_CLARIFY_ROOT_TEXT, MENU_CLARIFY_SUPPORT_TEXT)
+from .help_commands import HELP_AUDIO, owns_prompt
 from .clinic_content import (ASK_INTRO, CONCERN_GUIDE, DEFAULT_DIALOGUE_INTRO, FREE_CHAT_INTROS,
                              FEAR_CLARIFY, PAIN_CLARIFY, PROCEDURE_PAIN_CLARIFY, PROCEDURE_PAIN_QUESTION,
                              DIRECT_ASK_INTRO, DIRECT_TELL_INTRO, STORY_PAUSE_GUIDE, TELL_INTRO, clinic_intro)
@@ -17,7 +18,7 @@ PRIVATE_TYPED_AUDIO_IDS = frozenset({'TYPED_SCHEDULE','TYPED_WHAT_NEXT','TYPED_W
 MENU_AUDIO_IDS = frozenset(MENU_PCM_MODES)
 _PUBLIC_DIALOGUE_INTRO = DEFAULT_DIALOGUE_INTRO
 _PUBLIC_DIALOGUE_INTROS = frozenset({_PUBLIC_DIALOGUE_INTRO, *FREE_CHAT_INTROS, TELL_INTRO, ASK_INTRO, DIRECT_TELL_INTRO, DIRECT_ASK_INTRO})
-TYPED_AUDIO_IDS |= {'DIALOGUE_GOODBYE', 'PERSONAL_STORY_TOPIC', 'PERSONAL_STORY_STARTING', 'DAY_CLARIFY', 'MENU_CLARIFY', 'STORY_GUIDE'}
+TYPED_AUDIO_IDS |= {*HELP_AUDIO, 'DIALOGUE_GOODBYE', 'NAME_GREETING', 'PERSONAL_STORY_TOPIC', 'PERSONAL_STORY_STARTING', 'DAY_CLARIFY', 'MENU_CLARIFY', 'STORY_GUIDE'}
 OWNED_PCM_IDS = TYPED_AUDIO_IDS | MENU_AUDIO_IDS | {'PERSONAL_WELCOME', 'PERSONAL_STORY', 'GAME_PROMPT', 'GAME_HINT'}
 
 
@@ -426,6 +427,14 @@ class OwnedSpeechMixin:
             self._invalidate_audio_lease(session_id, 'failed')
             return False
 
+    def _guest_greeting(self, session_id):
+        """Keep the name out of effects, journal plans and cross-visit caches."""
+        state = self.canonical_runtime.sessions.get(session_id)
+        if not (state and state.active_audio_id == 'NAME_GREETING' and state.playback_lease):
+            return None, ''
+        name = self.canonical_runtime.guest_greeting_name(state)
+        return (name, f'Рад знакомству, {name}!') if name else (None, '')
+
     def _dialogue_goodbye(self, session_id):
         """Derive private text only at render time; never put the name on an effect."""
         from .private_welcome import valid_name
@@ -458,15 +467,18 @@ class OwnedSpeechMixin:
         text = engine.normalizer.normalize(str(text or ''))
         render_limit = getattr(self, '_authored_speech_max_chars', engine.config.max_response_chars)
         literal_current = None
-        if effect.get('content_id') == 'DIALOGUE_GOODBYE':
+        if effect.get('content_id') in {'DIALOGUE_GOODBYE', 'NAME_GREETING'}:
             state = self.canonical_runtime.sessions.get(session_id)
-            name, expected = self._dialogue_goodbye(session_id)
+            utterance = self._guest_greeting if effect['content_id'] == 'NAME_GREETING' else self._dialogue_goodbye
+            generation = self._profile_context_generations.get(session_id, 0)
+            name, expected = utterance(session_id)
             owner_current = current
             def literal_current():
                 return bool(owner_current() and state is not None
                     and self.canonical_runtime.sessions.get(session_id) is state
                     and state.playback_lease == effect.get('playback_lease')
-                    and (name, expected) == self._dialogue_goodbye(session_id))
+                    and generation == self._profile_context_generations.get(session_id, 0)
+                    and (name, expected) == utterance(session_id))
             if not expected or text != engine.normalizer.normalize(expected) or not literal_current():
                 return None
             current = literal_current
@@ -486,11 +498,12 @@ class OwnedSpeechMixin:
             if text not in allowed_story_prompts or not literal_current():
                 return None
             current = literal_current
-        elif effect.get('content_id') in {'CLINIC_INTRO', 'PHRASE_062', 'CONCERN_GUIDE', 'PROCEDURE_PAIN_QUESTION',
+        elif effect.get('content_id') in {*HELP_AUDIO, 'CLINIC_INTRO', 'PHRASE_062', 'CONCERN_GUIDE', 'PROCEDURE_PAIN_QUESTION',
                                          'PROCEDURE_PAIN_CLARIFY', 'PAIN_CLARIFY', 'FEAR_CLARIFY'}:
             content_id = effect['content_id']
             state = self.canonical_runtime.sessions.get(session_id)
-            expected = {'CLINIC_INTRO': clinic_intro(state.accessibility_policy.get('content_constraints', ()) if state else ()),
+            expected = {**HELP_AUDIO,
+                        'CLINIC_INTRO': clinic_intro(state.accessibility_policy.get('content_constraints', ()) if state else ()),
                         'PHRASE_062': STORY_PAUSE_GUIDE, 'CONCERN_GUIDE': CONCERN_GUIDE,
                         'PROCEDURE_PAIN_QUESTION': PROCEDURE_PAIN_QUESTION,
                         'PROCEDURE_PAIN_CLARIFY': PROCEDURE_PAIN_CLARIFY, 'PAIN_CLARIFY': PAIN_CLARIFY, 'FEAR_CLARIFY': FEAR_CLARIFY}[content_id]
@@ -503,7 +516,10 @@ class OwnedSpeechMixin:
                     and effect.get('playback_lease') == state.playback_lease
                     and (content_id != 'CLINIC_INTRO' or text == engine.normalizer.normalize(
                         clinic_intro(state.accessibility_policy.get('content_constraints', ()))))
-                    and (state.mode == 'support_intake' if content_id == 'CONCERN_GUIDE' else
+                    and ((state.mode == 'wellbeing_check' and
+                          owns_prompt(state.support_question_kind, content_id))
+                         if content_id in HELP_AUDIO else
+                         state.mode == 'support_intake' if content_id == 'CONCERN_GUIDE' else
                          state.mode == 'bear_dialogue' if content_id in {'CLINIC_INTRO', 'PROCEDURE_PAIN_QUESTION',
                              'PROCEDURE_PAIN_CLARIFY', 'PAIN_CLARIFY', 'FEAR_CLARIFY'} else
                          state.mode == 'story_pause_announcement' or
@@ -633,7 +649,7 @@ class OwnedSpeechMixin:
                     key = cache.section_key(self, effect['content_id'], text)
             elif literal_current is not None:
                 validation = await engine.response_validator.validate_trusted(text)
-                if effect.get('content_id') == 'DIALOGUE_GOODBYE' and name and self.name_audio_registry is not None:
+                if effect.get('content_id') in {'DIALOGUE_GOODBYE', 'NAME_GREETING'} and name and self.name_audio_registry is not None:
                     from .name_audio import VisitNameTTSProvider
                     render_tts = VisitNameTTSProvider(tts, name, self.name_audio_registry)
                 if effect.get('content_id') == 'PHRASE_062':
@@ -682,6 +698,7 @@ class OwnedSpeechMixin:
                     engine.normalizer.normalize(item) for item in (
                         "Имя можно не говорить. Чтобы пропустить, нажми любую кнопку.",
                         "Назови только имя. Можно пропустить — семь.",
+                        "Давай без имени.",
                     )
                 }
                 if text not in allowed_hints:
@@ -787,6 +804,11 @@ class OwnedSpeechMixin:
 
     def _play_typed_audio(self, session_id, audio, effect, token, *, journal_text=None):
         response_id = effect['content_id']
+        if response_id == 'NAME_GREETING':
+            _, expected = self._guest_greeting(session_id)
+            if not expected or journal_text != expected:
+                raise ValueError('guest_greeting_owner_stale')
+            journal_text = None
         if response_id == 'DIALOGUE_GOODBYE':
             # Recheck after lighting I/O, just before acquiring a playback lease.
             goodbye_name, expected = self._dialogue_goodbye(session_id)
@@ -812,9 +834,11 @@ class OwnedSpeechMixin:
             handle.playback_lease,duration_ms=int(1000*len(audio.samples)/audio.sample_rate))
         journal = getattr(self, '_journal_audio_plan', None)
         if callable(journal):
-            private = (response_id in {'TYPED_CARD_DOCTORS', 'DIALOGUE_GOODBYE'}
+            private = (response_id in {'TYPED_CARD_DOCTORS', 'DIALOGUE_GOODBYE', 'NAME_GREETING'}
                        or (response_id == 'TYPED_SCHEDULE' and not effect.get('_schedule_public')))
             journal(session_id, response_id, journal_text, 'generated', private=private)
+        if response_id == 'NAME_GREETING':
+            self._active_audio[session_id]['_guest_generation'] = self._profile_context_generations.get(session_id, 0)
         if response_id == 'DIALOGUE_GOODBYE':
             self._active_audio[session_id]['_goodbye_without_name'] = goodbye_name is None
         if response_id == 'TYPED_SCHEDULE':

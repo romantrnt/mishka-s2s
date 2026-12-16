@@ -16,23 +16,23 @@ class WellbeingSpeech(FinishedMenuSpeech):
         await self.button(5)
         await self.send('ButtonReleased', {'button_id': 5})
         assert self.state.mode == 'wellbeing_check'
-        assert self.state.support_question_kind == 'pain_or_discomfort'
+        assert self.state.support_question_kind == 'listen'
         await self.complete()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('text', ['Нет', 'Да'])
-async def test_finished_old_answer_cannot_answer_replacement_fear_question(text):
+async def test_finished_old_answer_cannot_answer_replacement_help_prompt(text):
     h = WellbeingSpeech(text)
     try:
         await h.question()
         await h.start_completion()
-        await h.button(1)
-        assert h.state.support_question_kind == 'fear'
+        await h.button(5)
+        assert h.state.support_question_kind == 'listen'
         owner, version = dict(h.app._active_audio[h.sid]), h.state.state_version
         await h.finish_completion()
         assert h.classifications == [text], 'mandatory safety still classifies old same-visit speech'
-        assert h.state.mode == 'wellbeing_check' and h.state.support_question_kind == 'fear'
+        assert h.state.mode == 'wellbeing_check' and h.state.support_question_kind == 'listen'
         assert h.state.state_version == version and h.app._active_audio[h.sid] == owner
         assert not h.updates and not h.model.calls
     finally:
@@ -48,11 +48,11 @@ async def test_same_kind_repeated_question_revokes_old_answer_version():
         old_state, old_version = h.state, h.state.state_version
         await h.button(5)
         assert h.state is old_state and h.state.state_version > old_version
-        assert h.state.support_question_kind == 'pain_or_discomfort'
+        assert h.state.support_question_kind == 'listen'
         owner, version = dict(h.app._active_audio[h.sid]), h.state.state_version
         await h.finish_completion()
         assert h.classifications == ['Нет']
-        assert h.state.mode == 'wellbeing_check' and h.state.support_question_kind == 'pain_or_discomfort'
+        assert h.state.mode == 'wellbeing_check' and h.state.support_question_kind == 'listen'
         assert h.state.state_version == version and h.app._active_audio[h.sid] == owner
         assert not h.updates and not h.model.calls
     finally:
@@ -70,11 +70,11 @@ async def test_buffered_answer_cannot_answer_replacement_question_after_audio_cl
         pipeline = h.app.s2s_audio.ingress[h.sid]
         origin = pipeline._canonical_private_owner
         assert origin is not None and origin() and origin.lifecycle_current()
-        assert origin.wellbeing_question == 'pain_or_discomfort'
-        await h.button(1)
-        await h.send('ButtonReleased', {'button_id': 1})
+        assert origin.wellbeing_question == 'listen'
+        await h.button(5)
+        await h.send('ButtonReleased', {'button_id': 5})
         await h.complete()
-        assert h.state.support_question_kind == 'fear'
+        assert h.state.support_question_kind == 'listen'
         assert not origin() and origin.lifecycle_current()
         # The actual question transition cancels capture and replaces its VAD
         # buffer. Trailing silence cannot revive the old answer in the new one.
@@ -84,7 +84,7 @@ async def test_buffered_answer_cannot_answer_replacement_question_after_audio_cl
         result = await h.app.receive_audio_async(h.sid, SILENCE, h.seq, wait_for_turn=False)
         assert result['reason'] == 'collecting' and not result['pending']
         assert not h.classifications
-        assert h.state.mode == 'wellbeing_check' and h.state.support_question_kind == 'fear'
+        assert h.state.mode == 'wellbeing_check' and h.state.support_question_kind == 'listen'
         assert h.state.state_version == version and not h.updates and not h.model.calls
         await h.start_completion()
         await h.finish_completion()
@@ -98,16 +98,11 @@ async def test_fresh_no_answers_each_unchanged_question():
     h = WellbeingSpeech()
     try:
         await h.question()
-        for expected in ['fear', None]:
-            await h.start_completion()
-            await h.finish_completion()
-            assert h.state.support_question_kind == expected
-            await h.complete()
-            h.entered.clear()
-            h.release.clear()
-        assert h.state.mode == 'root_menu'
-        assert h.classifications == ['Нет', 'Нет'] and not h.model.calls
-        assert [value['reason'] for value in h.updates] == ['support_continue', 'support_declined']
+        await h.start_completion()
+        await h.finish_completion()
+        assert h.state.mode == 'root_menu' and h.state.support_question_kind is None
+        assert h.classifications == ['Нет'] and not h.model.calls
+        assert [value['reason'] for value in h.updates] == ['help_back']
     finally:
         await h.close()
 
@@ -116,17 +111,21 @@ async def test_fresh_no_answers_each_unchanged_question():
 @pytest.mark.parametrize('text,severity,expected', [
     ('Мне угрожают', 'urgent', 'safety_stop'),
     ('Позови взрослого', 'none', 'safety_stop'),
-    ('Мне грустно', 'concern', 'support_intake'),
+    ('Мне грустно', 'concern', 'wellbeing_check'),
 ])
 async def test_replaced_question_still_prioritizes_same_visit_safety(text, severity, expected):
     h = WellbeingSpeech(text, severity)
     try:
         await h.question()
         await h.start_completion()
-        await h.button(1)
+        await h.button(5)
         await h.finish_completion()
         assert h.classifications == [text] and h.state.mode == expected
-        assert h.state.active_audio_id == ('PHRASE_071' if expected == 'support_intake' else 'PHRASE_091')
+        if severity == 'concern':
+            assert h.state.non_critical_alert_kind == 'child_complaint'
+            assert h.state.active_audio_id == 'HELP_INTRO'
+        else:
+            assert h.state.active_audio_id == 'PHRASE_091'
         assert not h.model.calls
     finally:
         await h.close()
@@ -161,23 +160,23 @@ async def test_current_question_audio_completion_does_not_revoke_its_answer():
     try:
         await h.button(5)
         await h.send('ButtonReleased', {'button_id': 5})
-        assert h.state.active_audio_id == 'PHRASE_084'
+        assert h.state.active_audio_id == 'HELP_INTRO'
         await h.start_completion()
         await h.complete()
-        assert h.state.mode == 'wellbeing_check' and h.state.support_question_kind == 'pain_or_discomfort'
+        assert h.state.mode == 'wellbeing_check' and h.state.support_question_kind == 'listen'
         await h.finish_completion()
-        assert h.state.mode == 'wellbeing_check' and h.state.support_question_kind == 'fear'
+        assert h.state.mode == 'root_menu' and h.state.support_question_kind is None
         assert h.classifications == ['Нет'] and not h.model.calls
-        assert [value['reason'] for value in h.updates] == ['support_continue']
+        assert [value['reason'] for value in h.updates] == ['help_back']
     finally:
         await h.close()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('text,semantic_severity,replaced,expected', [
-    ('Нет, ничего не болит', 'none', False, 'wellbeing_check'),
+    ('Нет, ничего не болит', 'none', False, 'root_menu'),
     ('Нет, ничего не болит', 'none', True, 'wellbeing_check'),
-    ('Нет, ничего не болит', 'concern', True, 'support_intake'),
+    ('Нет, ничего не болит', 'concern', True, 'wellbeing_check'),
     ('Нет, ничего не болит. Не могу дышать.', 'none', True, 'safety_stop'),
 ])
 async def test_actual_safety_gate_uses_original_question_without_erasing_danger(
@@ -195,19 +194,21 @@ async def test_actual_safety_gate_uses_original_question_without_erasing_danger(
         await h.question()
         await h.start_completion()
         if replaced:
-            await h.button(1)
+            await h.button(5)
             owner = dict(h.app._active_audio[h.sid])
         await h.finish_completion()
         assert h.state.mode == expected
         if expected == 'wellbeing_check':
-            assert h.state.support_question_kind == 'fear'
+            assert h.state.support_question_kind == 'listen'
             assert calls == [text], 'semantic safety remains mandatory for the full reassurance'
-            if replaced:
-                assert h.app._active_audio[h.sid] == owner and not h.updates
+            assert h.app._active_audio[h.sid] == owner
+            if semantic_severity == 'concern':
+                assert h.state.non_critical_alert_kind == 'child_complaint'
             else:
-                assert [value['reason'] for value in h.updates] == ['support_continue']
-        elif expected == 'support_intake':
-            assert h.state.safety_severity == 'concern' and calls == [text]
+                assert not h.updates
+        elif expected == 'root_menu':
+            assert [value['reason'] for value in h.updates] == ['help_back']
+            assert calls == [text]
         else:
             assert h.state.safety_severity == 'urgent'
         assert not h.model.calls

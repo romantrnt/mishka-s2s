@@ -47,8 +47,8 @@ async function main(){
   const priority=[speech,decision(2,'SpeechReceived','dialogue_turn','bear_dialogue'),
     event(3,{source:'button',action:'ButtonPressed',button:5}),decision(4,'ButtonPressed','help_priority')];
   const defaults={
-    1:sample([...priority,event(5,{source:'button',action:'ButtonPressed',button:1}),decision(6,'ButtonPressed','support_continue')]),
-    7:sample([...priority,event(5,{source:'button',action:'ButtonPressed',button:7}),decision(6,'ButtonPressed','help_requested','safety_stop')]),
+    1:sample([...priority,event(5,{source:'button',action:'ButtonPressed',button:1}),decision(6,'ButtonPressed','help_button_ignored')]),
+    7:sample([...priority,event(5,{source:'button',action:'ButtonPressed',button:7}),decision(6,'ButtonPressed','help_back','root_menu')]),
     0:sample([speech,decision(2,'SpeechReceived','urgent_safety','safety_stop')]),
     2:sample([speech,decision(2,'VoiceIntentReady','help_requested','safety_stop')])
   };
@@ -66,7 +66,7 @@ async function main(){
     const count=Number(get('operator-significant-count').textContent);
     console.log(name,count,text(get('operator-significant-list')).slice(0,160));
     counts.push(count);
-    if(name==='button')assert.match(feedText(get('operator-journal-feed')),/help_requested/);
+    if(name==='button')assert.match(feedText(get('operator-journal-feed')),/help_back/);
     if(name==='pending')assert.match(feedText(get('operator-journal-feed')),/help_priority/);
   }
   assert.deepEqual(counts,cases.map(c=>c[2]));

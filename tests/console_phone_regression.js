@@ -684,7 +684,9 @@ async function onboardingGuidance(){
  vm.runInContext(phone.slice(phone.indexOf('function mountPhone')),context);
  let cursor=0;
  const show=(node,up=true)=>{
-  const state=snapshot(13,++cursor,up);state.session.node=node;state.simulator.session.node=node;context.render(state);return state;
+  const state=snapshot(13,++cursor,up);state.session.node=node;state.simulator.session.node=node;
+  if(node==='wellbeing_check')state.canonical_state={...state.canonical_state,mode:node,support_question:'listen'};
+  context.render(state);return state;
  };
  const assertHint=expected=>{
   assert.strictEqual(fields['phone-instruction'].textContent,expected);
@@ -749,7 +751,7 @@ async function onboardingGuidance(){
  menu.canonical_state={mode:'game_menu',scene_menu_descriptor:{scene:'game_menu',items:[{slot:1,title:'Огоньки'},{slot:5,title:'Игра в слова'}],buttons:[1,5,7]}};
  context.render(menu);assertHint('1 — Огоньки; 5 — Игра в слова; Чтобы вернуться, нажми стрелочку.');
  assert.doesNotMatch(fields['guide-text'].textContent,/5 — помощь/);
- show('wellbeing_check');assertHint('Что-то болит или неприятно? 1 — нет; 7 — нужна помощь взрослого; 5 — повторить вопрос.');
+ show('wellbeing_check');assertHint('Расскажи, чем тебе помочь. Чтобы вернуться в меню, нажми стрелочку.');
  show('personal_story_generating');assertHint('Мишка готовит сказку. Подожди немного. Если ждать не хочется, нажми стрелочку для выхода.');
  show('personal_story_playing');assertHint('Слушай сказку. 6 — пауза; чтобы выйти из сказки, нажми стрелочку.');
  const pendingStory=show('story_paused');pendingStory.canonical_state={personal_story_checkpoint_pending:true};context.render(pendingStory);

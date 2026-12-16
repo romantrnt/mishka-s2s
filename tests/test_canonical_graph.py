@@ -155,7 +155,7 @@ def test_current_exhibition_onboarding_contract_reaches_age_completion():
     assert started["reason"] == "exhibition_name_question_started"
     assert [x["phrase_id"] for x in started["effects"] if x["type"] == "speak"] == ["PHRASE_099"]
     state = runtime.sessions["current-onboarding"]
-    assert runtime.handle(event("AudioCompleted", 5, state.state_version, "audio", {"response_id": "PHRASE_099"}))["state"]["mode"] == "exhibition_name_capture"
+    assert runtime.handle(event("AudioCompleted", 5, state.state_version, "audio", {"response_id": "PHRASE_099", "playback_lease": state.playback_lease}))["state"]["mode"] == "exhibition_name_capture"
     state = runtime.sessions["current-onboarding"]
     retry = runtime.handle(event("VoiceIntentReady", 6, state.state_version, "speech"), transient_text="")
     assert retry["reason"] == "exhibition_name_unrecognized"
@@ -171,7 +171,10 @@ def test_current_exhibition_onboarding_contract_reaches_age_completion():
     state = runtime.sessions["current-onboarding"]
     selected = runtime.handle(event("ButtonPressed", 10, state.state_version, "hid", {"button_id": 2}))
     assert selected["state"]["mode"] == "exhibition_age_complete"
-    assert [x["phrase_id"] for x in selected["effects"] if x["type"] == "speak"] == ["PHRASE_107"]
+    assert not any(x["type"] == "speak" for x in selected["effects"])
+    assert [x["content_id"] for x in selected["effects"] if x["type"] == "dialogue_prompt"] == ["NAME_GREETING"]
+    assert state.active_audio_id == "NAME_GREETING" and state.playback_lease
     state = runtime.sessions["current-onboarding"]
-    ready = runtime.handle(event("AudioCompleted", 11, state.state_version, "audio", {"response_id": "PHRASE_107"}))
+    ready = runtime.handle(event("AudioCompleted", 11, state.state_version, "audio", {
+        "response_id": "NAME_GREETING", "playback_lease": state.playback_lease}))
     assert ready["reason"] == "exhibition_onboarding_ready"

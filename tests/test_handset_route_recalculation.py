@@ -203,7 +203,7 @@ def test_silent_panel_help_and_day_remain_visible_while_dialogue_is_disabled(but
     else:
         assert state.mode == expected_mode and state.pending_mode is None
         if button == 5:
-            assert any(e["type"] == "support_question" and e["phrase_id"] == "PHRASE_084"
+            assert any(e["type"] == "visual" and e["view"] == "lift_handset"
                        for e in pressed["effects"])
         else:
             page = state.scene_menu_descriptor
@@ -233,6 +233,6 @@ def test_silent_panel_help_and_day_remain_visible_while_dialogue_is_disabled(but
         ring_done = send("AudioCompleted", 5, {"response_id": "WELCOME_RING", "playback_lease": state.playback_lease})
         assert ring_done["reason"] == "pickup_ring_finished"
         if button == 5:
-            assert any(e["type"] == "support_question" for e in ring_done["effects"])
+            assert any(e["type"] == "dialogue_prompt" and e["content_id"] == "HELP_INTRO" for e in ring_done["effects"])
         else:
             assert any(e["type"] == "dialogue_prompt" and e["content_id"] == "SECTION_DAY" for e in ring_done["effects"])

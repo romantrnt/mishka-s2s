@@ -182,7 +182,7 @@ function buttonGuide(state) {
   const page = scene.scene_menu_descriptor;
   const menus = {game_menu:'Выбери игру',fixed_story_menu:'Выбери сказку',fixed_story_choice_wave:'Ещё одну сказку?',
     personal_story_theme:'Новая сказка',support_menu:'Клиника и полезные фразы',schedule_weather:'Мой день'};
-  if ((node === 'wellbeing_check' && !['pain_or_discomfort','fear'].includes(scene.support_question))
+  if ((node === 'wellbeing_check' && !['listen','clarify'].includes(scene.support_question))
       || (node === 'game_active' && scene.substate !== 'game_exit_confirmation'
         && (!['play','hold','confirm','back'].includes(scene.game_seven_action) || !scene.active_game_id
           || (scene.game_seven_action === 'play' && scene.active_game_id !== 'free_lights'
@@ -212,11 +212,10 @@ function buttonGuide(state) {
     if (page.buttons.includes(6) && node !== 'fixed_story_choice_wave')
       add(6,node === 'personal_story_theme' ? 'Своя сказка' : 'Следующие варианты');
     if (page.buttons.includes(7)) add(7,'Назад');
-  } else if (node === 'wellbeing_check' && ['pain_or_discomfort','fear'].includes(scene.support_question)) {
-    heading = scene.support_question === 'fear' ? 'Тебе страшно?' : 'Тебе больно или очень неудобно?';
-    add(1,'Нет');
-    if (state.session.handset_up) add(5,'Повторить вопрос');
-    add(7,'Да, нужна помощь взрослого');
+  } else if (node === 'wellbeing_check' && ['listen','clarify'].includes(scene.support_question)) {
+    heading = state.session.handset_up ? 'Чем тебе помочь?' : 'Подними трубку, чтобы поговорить';
+    if (state.session.handset_up) add(5,'Повторить подсказку');
+    add(7,'Назад');
   } else if (node === 'exhibition_name_capture') {
     for (let i=1;i<=7;i++) add(i,'Пропустить имя');
   } else if (['exhibition_age_prompt','exhibition_age_hint','exhibition_age_selection'].includes(node)) {
@@ -1899,6 +1898,12 @@ function interactionGuide(state, media) {
     }[game.active_game_id] || 'Следуй текущей подсветке и подсказке Мишки.'];
   }
   if (node === 'support_intake') {
+    if (state.canonical_state?.support_question === 'sharing') {
+      const step = media.pending ? 'Разреши микрофон в окне браузера.' :
+        !media.microphone ? 'Можно написать Мишке в «Инструментах».' :
+        media.microphoneAccepting ? 'Мишка слушает.' : 'Дослушай Мишку.';
+      return ['Разговор с Мишкой', step + ' Чтобы вернуться в меню, нажми стрелочку.'];
+    }
     const text = media.pending
       ? 'Разреши микрофон в окне браузера. Или напиши, что случилось, в «Инструментах».'
       : !media.microphone
@@ -1958,7 +1963,9 @@ function interactionGuide(state, media) {
     safety_stop: ['Позови взрослого', 'Позови взрослого рядом. ' + (state?.simulator?.session?.session_actions?.includes('end')
       ? 'Взрослый может нажать «Завершить», чтобы закончить сеанс.'
       : 'Положи трубку, чтобы завершить разговор.')],
-    wellbeing_check: ['Нужна помощь?', (state.canonical_state?.support_question === 'fear' ? 'Тебе страшно?' : 'Что-то болит или неприятно?') + ' 1 — нет; 7 — нужна помощь взрослого; 5 — повторить вопрос.'],
+    wellbeing_check: ['Помощь', state.session.handset_up
+      ? 'Расскажи, чем тебе помочь. Чтобы вернуться в меню, нажми стрелочку.'
+      : 'Подними трубку, чтобы поговорить. Чтобы вернуться в меню, нажми стрелочку.'],
   }[node] || null;
 }
 
@@ -1968,11 +1975,15 @@ function updateGuide(state, contract = validateButtonContract(state.button_contr
   if (helpAlert) {
     const urgent = state.canonical_state?.mode === 'safety_stop'
       && ['help_requested', 'urgent_safety'].includes(support?.kind);
+    const provisional = state.canonical_state?.mode === 'wellbeing_check' && support?.level === 'provisional'
+      && ['help_button','help_voice'].includes(support.kind);
     const nonCritical = !urgent && support?.level === 'non_critical'
-      && ['child_complaint', 'ambiguous_distress'].includes(support?.kind);
-    helpAlert.hidden = !(urgent || nonCritical);
-    helpAlert.dataset.level = urgent ? 'urgent' : (nonCritical ? 'non_critical' : '');
-    const notice = urgent
+      && ['child_complaint', 'ambiguous_distress', 'help_shared'].includes(support?.kind);
+    helpAlert.hidden = !(urgent || provisional || nonCritical);
+    helpAlert.dataset.level = provisional ? 'provisional' : urgent ? 'urgent' : (nonCritical ? 'non_critical' : '');
+    const notice = provisional ? (support.kind === 'help_button' ? 'Ребёнок нажал помощь' : 'Открыт раздел помощи')
+      : nonCritical && support.kind === 'help_shared' ? 'Ребёнок заговорил в разделе помощи. Телефон не заблокирован.'
+      : urgent
       ? 'Нужна помощь взрослого рядом. Подтверждение взрослого не получено.'
       : (nonCritical
           ? 'Тихий сигнал оператору: ребёнок поделился переживанием в разговоре (подтверждение просмотра не получено).'
@@ -1992,9 +2003,11 @@ function updateGuide(state, contract = validateButtonContract(state.button_contr
     fixed_story_menu: ['Сказки', 'Варианты загружаются из текущего меню.'],
     fixed_story_playing: ['2 · Сказка', 'Идёт утверждённая запись. 6 — пауза; чтобы остановить сказку, нажми стрелочку.'],
     support_menu: ['4 · Клиника и полезные фразы', 'Варианты загружаются из текущего меню.'],
-    support_intake: ['4 · Расскажи Мишке', 'Расскажите, спросите или сообщите, что случилось.'],
+    support_intake: state.canonical_state?.support_question === 'sharing'
+      ? ['5 · Помощь', 'Мишка слушает. Чтобы вернуться в меню, нажми стрелочку.']
+      : ['4 · Расскажи Мишке', 'Расскажите, спросите или сообщите, что случилось.'],
     personal_story_theme: ['3 · Истории', '1–5 — готовые истории; 6 — своя сказка.'],
-    wellbeing_check: ['5 · Помощь', '1 — нет, 7 — да.'],
+    wellbeing_check: ['5 · Помощь', 'Расскажи, чем тебе помочь. Чтобы вернуться в меню, нажми стрелочку.'],
     bear_dialogue: ['6 · Ограниченный разговор', 'Короткий разговор по безопасным темам.'],
     schedule_weather: ['7 · Мой день и погода', 'Варианты загружаются из текущего меню.'],
     safety_stop: ['Разговор остановлен', 'Позови взрослого рядом. Положи трубку, чтобы завершить разговор.'],
@@ -2031,7 +2044,7 @@ function updateGuide(state, contract = validateButtonContract(state.button_contr
     content[0] = 'Закончить игру?';
     content[1] = '6 — продолжить игру. 7 — закончить игру.';
   } else if (normalizedState !== 'ENDED' && node === 'wellbeing_check' && !state.session.handset_up) {
-    content[1] = (state.canonical_state?.support_question === 'fear' ? 'Тебе страшно?' : 'Что-то болит или неприятно?') + ' 1 — нет; 7 — нужна помощь взрослого.';
+    content[1] = 'Подними трубку, чтобы поговорить. Чтобы вернуться в меню, нажми стрелочку.';
   }
   const unavailable = state.simulator && (!state.simulator.admission?.input_ready || !state.simulator.admission?.connected);
   $('guide-title').textContent = unavailable ? 'Телефон пока недоступен' : content[0];

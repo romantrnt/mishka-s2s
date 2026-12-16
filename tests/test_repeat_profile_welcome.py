@@ -151,6 +151,11 @@ async def test_hangup_fences_old_welcome_before_next_guest(stage):
         h.clock[0] = h.state.welcome_deadline_monotonic
         assert (await h.app.flush_welcome_timers())[0]["reason"] == "exhibition_name_question_started"
         assert (await h.complete())["reason"] == "exhibition_name_capture_started"
+        assert h.state.mode == 'exhibition_name_capture' and h.state.active_audio_id is None
+        assert [owner.response_id for owner in h.pcm] == (['PERSONAL_WELCOME'] if stage == 'playing' else [])
+        h.clock[0] += 5.2
+        await h.app.expire_engagement_sessions()
+        await h.app.flush_dialogue_hints()
         assert [owner.response_id for owner in h.pcm] == (['PERSONAL_WELCOME'] if stage == 'playing' else []) + ['NAME_BUTTON_HINT']
     finally:
         await h.close()

@@ -12,7 +12,7 @@ def complete_current_onboarding(runtime):
     runtime.handle(ce("HandsetLifted", 1, 0, "hid"))
     assert runtime.handle(ce("WelcomeTimerFired", 2, 1, "timer", monotonic=15.0))["reason"] == "exhibition_name_question_started"
     state = runtime.sessions["gr04"]
-    runtime.handle(ce("AudioCompleted", 5, state.state_version, "audio", {"response_id": "PHRASE_099"}))
+    runtime.handle(ce("AudioCompleted", 5, state.state_version, "audio", {"response_id": "PHRASE_099", "playback_lease": state.playback_lease}))
     state = runtime.sessions["gr04"]
     result = runtime.handle(
         ce("VoiceIntentReady", 6, state.state_version, "speech", {"intent": "free_speech", "safety_severity": "none"}),
@@ -27,7 +27,11 @@ def complete_current_onboarding(runtime):
     selected = runtime.handle(ce("ButtonPressed", 9, state.state_version, "hid", {"button_id": 2}))
     assert selected["reason"] == "exhibition_age_selected"
     state = runtime.sessions["gr04"]
-    return runtime.handle(ce("AudioCompleted", 10, state.state_version, "audio", {"response_id": "PHRASE_107"}))
+    assert not any(x["type"] == "speak" for x in selected["effects"])
+    assert [x["content_id"] for x in selected["effects"] if x["type"] == "dialogue_prompt"] == ["NAME_GREETING"]
+    assert state.active_audio_id == "NAME_GREETING" and state.playback_lease
+    return runtime.handle(ce("AudioCompleted", 10, state.state_version, "audio", {
+        "response_id": "NAME_GREETING", "playback_lease": state.playback_lease}))
 
 
 def test_current_onboarding_closes_cleanly_and_does_not_implicitly_enter_menu():

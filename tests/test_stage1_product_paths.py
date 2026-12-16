@@ -104,18 +104,16 @@ def test_scoped_reassurance_has_no_clause_wrong_question_or_questionmark_bypass(
 
 
 @pytest.mark.asyncio
-async def test_actual_wellbeing_full_negative_answers_advance_questions_without_false_disclosure():
+@pytest.mark.parametrize('text', ['Нет, ничего не болит', 'Нет, мне не страшно'])
+async def test_actual_wellbeing_full_negative_returns_home_without_false_disclosure(text):
     h = Menu()
     try:
         await h.button(5)
-        assert h.state.support_question_kind == 'pain_or_discomfort'
+        assert h.state.support_question_kind == 'listen'
         await h.complete()
-        await h.send('SpeechReceived', text='Нет, ничего не болит')
-        assert h.state.mode == 'wellbeing_check' and h.state.support_question_kind == 'fear'
-        assert h.state.active_audio_id == 'PHRASE_085' and h.state.safety_severity == 'none'
-        await h.complete()
-        await h.send('SpeechReceived', text='Нет, мне не страшно')
+        await h.send('SpeechReceived', text=text)
         assert h.state.mode == 'root_menu' and h.state.safety_severity == 'none'
+        assert h.state.support_alert_kind is None
     finally:
         await h.close()
 
@@ -130,11 +128,12 @@ async def test_actual_wellbeing_semantic_uncertainty_or_disclosure_never_advance
         await h.button(5)
         await h.complete()
         await h.send('SpeechReceived', text='Нет, ничего не болит')
-        assert h.state.support_question_kind != 'fear'
         if severity == 'none':
-            assert h.state.mode == 'wellbeing_check' and h.state.support_question_kind == 'pain_or_discomfort'
+            assert h.state.mode == 'wellbeing_check' and h.state.support_question_kind == 'listen'
+        elif severity == 'urgent':
+            assert h.state.safety_severity == 'urgent' and h.state.mode == 'safety_stop'
         else:
-            assert h.state.safety_severity == severity
+            assert h.state.mode == 'bear_dialogue' and h.state.non_critical_alert_kind == 'child_complaint'
     finally:
         await h.close()
 
@@ -152,13 +151,14 @@ async def test_current_question_change_during_semantic_wait_cannot_authorize_old
     task = None
     try:
         await h.button(5)
+        await h.release(5)
         await h.complete()
         task = asyncio.create_task(h.send('SpeechReceived', text='Нет, ничего не болит'))
         await entered.wait()
-        await h.button(7)  # New urgent/local guidance owner replaces question.
+        await h.button(7)  # Back revokes the unanswered question.
         release.set()
         await task
-        assert h.state.mode == 'safety_stop' and h.state.active_audio_id == 'PHRASE_091'
+        assert h.state.mode == 'root_menu' and not h.state.support_alert_kind
     finally:
         release.set()
         if task:
@@ -183,7 +183,7 @@ async def test_scoped_full_negative_requires_valid_semantics_and_trusted_stt(fai
         await h.send('SpeechReceived', {'_stt_untrusted': True} if failure == 'untrusted_stt' else {},
                      text='Нет, ничего не болит')
         assert h.state.mode == 'wellbeing_check'
-        assert h.state.support_question_kind == 'pain_or_discomfort'
+        assert h.state.support_question_kind == 'listen'
         assert h.state.safety_severity == 'none'
     finally:
         await h.close()
@@ -202,16 +202,21 @@ async def test_scoped_reassurance_cannot_answer_new_same_mode_question_after_awa
     task = None
     try:
         await h.button(5)
+        await h.release(5)
         await h.complete()
         task = asyncio.create_task(h.send('SpeechReceived', text='Нет, ничего не болит'))
         await entered.wait()
-        # A different physical source answers the old question while semantics waits.
-        await h.app.receive_async(Event('ButtonPressed', h.sid, 1, 1., 'hid', {'button_id': 1}, 'fresh-hid-no'))
-        assert h.state.mode == 'wellbeing_check' and h.state.support_question_kind == 'fear'
+        # Replay after the physical debounce guard, without a wall-clock sleep.
+        clock = h.app.canonical_runtime.monotonic_now()
+        h.app.monotonic_now = h.app.canonical_runtime.monotonic_now = lambda: clock + 1
+        # A different physical source replays the prompt while classification waits.
+        replay = await h.app.receive_async(Event('ButtonPressed', h.sid, 1, 1., 'hid', {'button_id': 5}, 'fresh-hid-repeat'))
+        assert replay['reason'] == 'wellbeing_repeat'
+        assert h.state.mode == 'wellbeing_check' and h.state.support_question_kind == 'listen'
         lease = h.state.playback_lease
         release.set()
         await task
-        assert h.state.support_question_kind == 'fear' and h.state.active_audio_id == 'PHRASE_085'
+        assert h.state.support_question_kind == 'listen' and h.state.active_audio_id == 'HELP_INTRO'
         assert h.state.playback_lease == lease
     finally:
         release.set()

@@ -1,4 +1,4 @@
-"""Quiet Home 5 only asks; 5 then 7 opens the existing local alert."""
+"""Quiet Home 5 opens a provisional notice; only speech can upgrade it."""
 import asyncio
 
 import pytest
@@ -6,7 +6,7 @@ import pytest
 from app.foundation.input_adapters import KeyboardHIDInputAdapter, NormalizedInputEvent
 from test_hid_dispatch_races import settle_physical_inputs
 from test_panel_session_actions import PanelStand
-from test_settled_local_relift import alarm, changes
+from test_settled_local_relift import alarm, changes, ask
 
 
 @pytest.mark.asyncio
@@ -43,17 +43,16 @@ async def test_quiet_help_choice_survives_duplicate_down_until_real_handset_retu
         await tap(5)
         first = h.state
         assert first.mode == 'wellbeing_check' and first.handset == 'down'
-        assert alarm(owner) is None and not changes(owner)
-        if confirm:
+        provisional = alarm(owner)
+        assert provisional['kind'] == 'help_button'
+        opened = ('alert_opened', 'help_button', provisional['episode'])
+        events = [opened]
+        if not confirm:
             await tap(7)
+            assert first.mode == 'root_menu'
+            events.append(('alert_ended', 'help_button', provisional['episode']))
         active = alarm(owner)
-        if confirm:
-            assert first.mode == 'safety_stop' and active['kind'] == 'help_requested'
-            assert active['adult_acknowledged'] is active['delivery_confirmed'] is False
-            appeared = ('alert_opened', 'help_requested', active['episode'])
-            ended = ('alert_ended', 'help_requested', active['episode'])
-        else:
-            assert active is None
+        assert active == (provisional if confirm else None)
         await edge(0, True)  # Handset already down.
         owner._on_physical_input(NormalizedInputEvent('SpacePressed', {}), 2)
         await settle_physical_inputs(owner)
@@ -61,16 +60,23 @@ async def test_quiet_help_choice_survives_duplicate_down_until_real_handset_retu
         assert alarm(owner) == active
         await edge(0, False)
         assert h.state is first and first.handset == 'up'
-        assert first.mode == ('safety_stop' if confirm else 'wellbeing_check')
-        assert alarm(owner) == active
-        assert changes(owner) == ([appeared] if confirm else [])
+        assert first.mode == ('wellbeing_check' if confirm else 'root_menu')
+        assert alarm(owner) == active and changes(owner) == events
+        if confirm:
+            active = await ask(owner)
+            assert active['episode'] == provisional['episode']
+            events.append(('alert_opened', 'help_requested', active['episode']))
+            assert changes(owner) == events
+            await tap(7)
+            assert first.mode == 'safety_stop' and alarm(owner) == active
+            events.append(('alert_ended', 'help_requested', active['episode']))
         await edge(0, True)
         assert h.state is None and alarm(owner) is None
-        assert changes(owner) == ([appeared, ended] if confirm else [])
+        assert changes(owner) == events
         await edge(0, False)
         assert h.state is not None and h.state is not first
         assert h.state.mode == 'voice_welcome' and h.state.handset == 'up'
         assert h.state.safety_severity == 'none' and not h.state.support_alert_kind
-        assert changes(owner) == ([appeared, ended] if confirm else [])
+        assert changes(owner) == events
     finally:
         await h.close()

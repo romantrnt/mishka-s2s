@@ -148,6 +148,18 @@ def command_text(text):
     return value
 
 
+def addressed_question_repeat(text):
+    """Closed present-time request; a replay during speech needs Mishka's name."""
+    if len(str(text or "")) > 120 or command_text(text) is None:
+        return False
+    value = " ".join(re.sub(r"[,.!?:…]+", " ", str(text or "").casefold().replace("ё", "е")).split())
+    return bool(re.fullmatch(
+        r"(?:мишка|здоровяк) (?:а )?(?:пожалуйста )?(?:"
+        r"(?:повтори|можешь повторить|можно повторить)(?: пожалуйста)? (?:вопрос|задание)(?: еще раз)?"
+        r"|(?:задай|скажи) (?:вопрос|задание) еще раз"
+        r"|я не расслышал[а]? (?:вопрос|задание))(?: пожалуйста)?", value))
+
+
 def bare_attention_requested(text):
     return bool(re.fullmatch(r'\s*(?:мишка|здоровяк)[\s,.!?:…]*', str(text or ''), re.I))
 
@@ -197,6 +209,45 @@ def mishka_addressed(text):
     value = ' '.join(str(text or '').casefold().replace('ё', 'е').split())
     return bool(re.match(r'^(?:мишка|здоровяк)(?:\s|[,!:.?…]|$)', value)
                 and not _REPORTED_SPEECH_RE.match(value))
+
+
+# A whole greeting to a third party, not a general name or word blacklist.
+# Nothing here infers a speaker from a patient's identity, voice or location.
+_NAMED_GREETING = re.compile(
+    r"(?:здравствуй(?:те)?|привет(?:ик)?|добрый (?:день|вечер)|доброе утро) "
+    r"(?P<first>[а-я]{2,32})(?: (?P<patronymic>[а-я]{3,40}))? "
+    r"(?:как (?:ты|вы)(?: поживае(?:шь|те))?|как (?:у (?:тебя|вас) )?дела|"
+    r"как (?:твои|ваши) дела|как поживае(?:шь|те))"
+)
+_NAMED_CALL = re.compile(r"(?P<first>[а-я]{2,32}) (?:иди(?:те)? сюда|подойди(?:те)? сюда)")
+
+
+def named_other_address(text):
+    """Closed, explicit addressee + greeting or physical approach request.
+
+    A name, a greeting, an unmatched longer utterance or an uncertain parse
+    cannot take the child's turn away. No new dependency without morphology.
+    """
+    raw = str(text or '')
+    if not raw or len(raw) > 160:
+        return False
+    value = re.sub(r"[\s,.:;!?…—–]+", " ", raw.casefold().replace("ё", "е")).strip()
+    match = _NAMED_GREETING.fullmatch(value) or _NAMED_CALL.fullmatch(value)
+    if not match or match["first"] in {"мишка", "миша", "мишенька", "здоровяк", "медведь", "медвежонок"}:
+        return False
+    patronymic = match.groupdict().get("patronymic")
+    from .word_game import _morphology
+    try:
+        morph = _morphology()
+        if morph is None:
+            return False
+        def recognized(token, category):
+            return any(p.is_known and category in p.tag and p.tag.case == "nomn"
+                       for p in morph.parse(token))
+        return recognized(match["first"], "Name") and (
+            not patronymic or recognized(patronymic, "Patr"))
+    except (ImportError, OSError, ValueError, AttributeError):
+        return False
 
 
 def addressed_elsewhere(text):

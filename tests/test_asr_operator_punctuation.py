@@ -68,11 +68,12 @@ def check_alert(h,kind):
     'Мишка, позови, пожалуйста, взрослого мне нужна помощь!',
     'Позови взрослого, мне нужна помощь, мне трудно дышать',
     'Позови взрослого мне трудно дышать',
+    'Позови взрослого мне страшно',
     'Позови взрослого мне нужна помощь мне трудно дышать',
     'Помоги',
-    'Помоги выбрать сказку',
-    'Помоги найти кнопку',
-    'Помоги вспомнить слово',
+    'Мне нужна помощь, я упал',
+    'Мне плохо, позови врача',
+    'Помоги нажать кнопку, позови медсестру',
     'Помоги выбрать сказку, мне трудно дышать',
     'Помоги вспомнить слово, позови взрослого',
 ])
@@ -100,11 +101,17 @@ async def test_call(route,text):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('route',routes)
 @pytest.mark.parametrize('text',[
+    'Помоги выбрать сказку',
+    'Помоги найти кнопку',
+    'Помоги вспомнить слово',
+    'Помоги выбрать новую сказку',
+    'Помоги повторить правила игры',
+    'Мишка, помоги нажать цифру два',
     'Не позови взрослого мне нужна помощь',
     'Он сказал: позови взрослого мне нужна помощь',
     'Скажи «Позови взрослого мне нужна помощь»',
     'Мне больно',
-    'Позови взрослого мне страшно',
+    'Мне страшно',
     'Главное меню',
 ])
 async def test_controls(route,text):
@@ -115,8 +122,8 @@ async def test_controls(route,text):
         assert not opened(h) and not h.op.snapshot()['alert']
         if text=='Главное меню':
             assert live(h).mode=='root_menu'
-        if text=='Позови взрослого мне страшно':
-            assert h.op.snapshot()['non_critical_alert']['kind']=='child_complaint'
+        if text=='Мне страшно':
+            assert h.op.snapshot()['non_critical_alert']['kind']=='ambiguous_distress'
         if text=='Мне больно':
             assert reason=='ambiguous_pain_clarify'
     finally:
@@ -151,12 +158,13 @@ async def test_physical(button):
     h=await enter('home')
     try:
         await h.key(5)
-        assert live(h).mode=='wellbeing_check' and not opened(h)
+        assert live(h).mode=='wellbeing_check' and opened(h)==['help_button']
         await h.key(button)
         if button==7:
-            check_alert(h,'help_requested')
+            assert live(h).mode=='root_menu' and h.op.snapshot()['alert'] is None
         else:
-            assert live(h).mode!='safety_stop' and not opened(h)
+            assert live(h).mode=='wellbeing_check' and h.op.snapshot()['alert']['kind']=='help_button'
+        assert opened(h)==['help_button']
     finally:
         await h.close()
 

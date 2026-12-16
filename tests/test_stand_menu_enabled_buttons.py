@@ -118,7 +118,7 @@ async def test_actual_day_controls_keep_three_stable_topics_without_age_paging(t
         assert h.state.mode == "root_menu"
         await h.key(5)
         assert h.state.mode == "wellbeing_check"
-        assert h.stand.panel_snapshot()["session"]["enabled_buttons"] == [1, 5, 7]
+        assert h.stand.panel_snapshot()["session"]["enabled_buttons"] == [7]
     finally:
         await h.close()
 

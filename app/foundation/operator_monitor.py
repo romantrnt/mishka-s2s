@@ -39,8 +39,9 @@ class OperatorMonitor:
         # or send it to either UI. Closed episodes live only in the bounded log.
         self._scope_key = secrets.token_bytes(32)
         self._alerts = {}
-        self._non_critical_alert = None
-        self._non_critical_seq = 0
+        # A second session opening/closing Help must not dismiss the first
+        # session's disclosure. Like alerts, notices are scoped to a live visit.
+        self._notices = {}
         self._health = None
         self._append("started", {})
 
@@ -78,7 +79,9 @@ class OperatorMonitor:
 
     def session_reset(self, session_id):
         with self._lock:
-            self._end_locked(self._scope(session_id))
+            owner = self._scope(session_id)
+            self._end_locked(owner)
+            self._notices.pop(owner, None)
 
     def observe(self, state, event):
         self.state(state, session_id=event.session_id)
@@ -89,9 +92,10 @@ class OperatorMonitor:
             state = {}
         owner = self._scope(session_id if session_id is not None else state.get("session_id"))
         mode = enum(state.get("mode"), STATE_NAMES | {"idle"})
-        kind = enum(state.get("support_alert_kind"), {"help_requested", "urgent_safety"}, None)
-        kind = kind if mode == "safety_stop" else None
-        nc_kind = enum(state.get("non_critical_alert_kind"), {"child_complaint", "ambiguous_distress"}, None)
+        eligible = ({"help_requested", "urgent_safety"} if mode == "safety_stop"
+                    else {"help_button", "help_voice"} if mode == "wellbeing_check" else set())
+        kind = enum(state.get("support_alert_kind"), eligible, None)
+        nc_kind = enum(state.get("non_critical_alert_kind"), {"child_complaint", "ambiguous_distress", "help_shared"}, None)
         nc_seq = int(state.get("non_critical_alert_seq") or 0) if nc_kind else 0
         with self._lock:
             if mode != self._mode:
@@ -101,22 +105,21 @@ class OperatorMonitor:
             if kind is None:
                 self._end_locked(owner)
             elif not previous or previous["kind"] != kind:
-                item = self._append("alert_opened", {"kind": kind}, "error")
+                item = self._append("alert_opened", {"kind": kind},
+                                    "info" if kind in {"help_button", "help_voice"} else "error")
                 # Upgrades retain the original episode without a false resolution.
                 item["episode"] = previous["episode"] if previous else item["cursor"]
                 self._alerts[owner] = {"kind": kind, "opened_at": item["at"], "cursor": item["cursor"],
                                        "episode": item["episode"], "adult_acknowledged": False,
                                        "delivery_confirmed": False}
-            if nc_kind is None:
-                self._non_critical_alert = None
-                self._non_critical_seq = 0
-            elif nc_seq > self._non_critical_seq:
-                self._non_critical_seq = nc_seq
+            if nc_kind is None or mode in {"idle", "session_closed", "soft_end"}:
+                self._notices.pop(owner, None)
+            elif nc_seq > self._notices.get(owner, {}).get("seq", 0):
                 item = self._append("support_notice", {
                     "kind": nc_kind, "seq": nc_seq, "level": "non_critical",
                     "adult_acknowledged": False, "delivery_confirmed": False,
                 }, "info")
-                self._non_critical_alert = {
+                self._notices[owner] = {
                     "kind": nc_kind, "seq": nc_seq, "level": "non_critical",
                     "opened_at": item["at"], "cursor": item["cursor"],
                     "adult_acknowledged": False, "delivery_confirmed": False,
@@ -132,6 +135,7 @@ class OperatorMonitor:
         self.state({"mode": "idle"})
         with self._lock:
             if clear_alerts:
+                self._notices.clear()
                 for owner in tuple(self._alerts):
                     self._end_locked(owner)
             self._append("reset", {})
@@ -159,12 +163,15 @@ class OperatorMonitor:
             gap = restart or (after > 0 and after < oldest - 1)
             since = 0 if gap else after
             # The singular field remains usable by existing polling clients.
-            active = sorted(self._alerts.values(), key=lambda a: (a["kind"] != "urgent_safety", a["episode"]))
+            priority = {"urgent_safety": 0, "help_requested": 1}
+            active = sorted(self._alerts.values(), key=lambda a: (priority.get(a["kind"], 2), a["episode"]))
+            notice = max(self._notices.values(), default=None,
+                         key=lambda n: (n["kind"] != "help_shared", n["cursor"]))
             return {"stream": self._stream, "cursor": self._cursor, "gap": gap, "sampled_at": time.time(),
                     "oldest_cursor": oldest, "capacity": self._items.maxlen,
                     "items": deepcopy([item for item in self._items if item["cursor"] > since]),
                     "alert": dict(active[0]) if active else None, "alerts": deepcopy(active),
-                    "non_critical_alert": deepcopy(self._non_critical_alert), "health": dict(safe_health), "mode": self._mode,
+                    "non_critical_alert": deepcopy(notice), "health": dict(safe_health), "mode": self._mode,
                     "storage": "bounded_process_memory", "transcripts_enabled": False}
 
 

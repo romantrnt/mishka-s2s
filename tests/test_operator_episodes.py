@@ -51,7 +51,9 @@ async def start(ctrl,up=False,sid="stand"):
     assert res.status_code==200,(res.status_code,res.json().get('error'))
     if up: assert (await hook(ctrl,sid,'up')).status_code==200
     await button(ctrl,5,sid)
-    assert await button(ctrl,7,sid)=='help_requested'
+    if not up: assert (await hook(ctrl,sid,'up')).status_code==200
+    r=await ctrl.post('/stand/text',json={'session_id':sid,'text':'Позови взрослого'})
+    assert r.status_code==200 and r.json()['reason']=='help_requested'
     return dict(body,action='end')
 
 import pytest

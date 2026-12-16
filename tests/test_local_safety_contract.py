@@ -68,11 +68,10 @@ def test_urgent_local_stop_cancels_scene_and_guides_once(exhibition, optional_id
         assert ignored["state"] == result["state"]
 
 
-def test_help_request_and_wellbeing_yes_use_same_local_contract():
+def test_only_explicit_help_uses_local_stop_contract():
     for kind, payload in [
         ("VoiceIntentReady", {"intent": "help_request", "safety_severity": "none"}),
-        ("VoiceIntentReady", {"intent": "yes", "safety_severity": "none"}),
-        ("ButtonPressed", {"button_id": 7}),
+        ("VoiceIntentReady", {"intent": "help_request", "safety_severity": "concern"}),
     ]:
         runtime = active_runtime()
         runtime.sessions["local-safety"].mode = "wellbeing_check"

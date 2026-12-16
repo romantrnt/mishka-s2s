@@ -70,12 +70,14 @@ _ABBREVIATION_REPLACEMENTS = (
     (re.compile(r"\b(\d{1,2})\s+дек\.(?!\w)", re.IGNORECASE), r"\1 декабря"),
     (re.compile(r"\b(на|по|в)\s+ул\.\s*", re.IGNORECASE), r"\1 улице "),
     (re.compile(r"\bкаб\.\s*", re.IGNORECASE), "кабинет "),
-    (re.compile(r"\bул\.\s*", re.IGNORECASE), "улица "),
+    # A previous Shtorm pass may put '+' immediately before a vowel.
+    # It is part of the word, not the boundary of «ул.» / «эт.» / «просп.».
+    (re.compile(r"(?<![\w+\u0301])ул\.\s*", re.IGNORECASE), "улица "),
     (re.compile(r"\bкв\.\s*", re.IGNORECASE), "квартира "),
     (re.compile(r"\bд\.\s*(?=\d)", re.IGNORECASE), "дом "),
-    (re.compile(r"\b(?:просп\.?|пр-т\.?)(?!\w)\s*", re.IGNORECASE), "проспект "),
+    (re.compile(r"\b(?:просп\.?|пр-т\.?)(?![\w+\u0301])\s*", re.IGNORECASE), "проспект "),
     (re.compile(r"\bкорп\.\s*", re.IGNORECASE), "корпус "),
-    (re.compile(r"\bэт\.\s*", re.IGNORECASE), "этаж "),
+    (re.compile(r"(?<![\w+\u0301])эт\.\s*", re.IGNORECASE), "этаж "),
 )
 
 # Silero's automatic accentor is good, but these high-frequency product

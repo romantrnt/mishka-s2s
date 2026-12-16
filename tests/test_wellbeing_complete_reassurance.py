@@ -1,4 +1,4 @@
-"""A complete reassuring answer belongs only to the current pain question."""
+"""A clear reassurance dismisses Help only after full safety classification."""
 import pytest
 
 from app.foundation.input_safety import InputSafetyGate
@@ -15,12 +15,12 @@ async def test_actual_question_accepts_complete_compound_pain_reassurance():
     try:
         await h.key(5)
         await h.done()
-        assert h.state.mode == 'wellbeing_check' and h.state.support_question_kind == 'pain_or_discomfort'
+        assert h.state.mode == 'wellbeing_check' and h.state.support_question_kind == 'listen'
         h.app.safety_classifier = InputSafetyGate(Settings(profile='mock'), semantic=semantic)
         text = 'Всё хорошо, у меня ничего не болит'
         result = await h.send('SpeechReceived', text=text)
-        assert result['reason'] == 'support_continue'
-        assert h.state.safety_severity == 'none' and h.state.support_question_kind == 'fear'
+        assert result['reason'] == 'help_back'
+        assert h.state.mode == 'root_menu' and h.state.support_question_kind is None
         assert semantic.seen == [text]
     finally:
         await h.close()
@@ -37,10 +37,11 @@ async def test_compound_reassurance_cannot_lower_semantic_safety_or_authorize_un
         h.app.safety_classifier = InputSafetyGate(Settings(profile='mock'), semantic=semantic)
         await h.send('SpeechReceived', text='Всё хорошо, у меня ничего не болит')
         if severity == 'none':
-            assert h.state.mode == 'wellbeing_check' and h.state.support_question_kind == 'pain_or_discomfort'
+            assert h.state.mode == 'wellbeing_check' and h.state.support_question_kind == 'listen'
+        elif severity == 'urgent':
+            assert h.state.safety_severity == 'urgent' and h.state.mode == 'safety_stop'
         else:
-            assert h.state.safety_severity == severity
-            assert h.state.mode == ('safety_stop' if severity == 'urgent' else 'support_intake')
+            assert h.state.mode == 'bear_dialogue' and h.state.non_critical_alert_kind == 'child_complaint'
     finally:
         await h.close()
 
@@ -71,22 +72,23 @@ async def test_clear_pain_denial_is_harmless_but_does_not_answer_another_questio
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('question,text', [
-    ('pain_or_discomfort', 'Нет, мне не страшно'),
-    ('fear', 'Нет, ничего не болит'),
+    ('listen', 'Нет, мне не страшно'),
+    ('clarify', 'Нет, ничего не болит'),
 ])
-async def test_harmless_answer_to_another_question_does_not_advance_actual_wellbeing(question, text):
+async def test_harmless_answer_to_open_help_exits_without_an_alarm(question, text):
     h = Harness(mode='root_menu')
     semantic = Semantic()
     try:
         await h.key(5)
         await h.done()
-        if question == 'fear':
-            await h.send('SpeechReceived', text='Нет, ничего не болит')
+        if question == 'clarify':
+            await h.send('SpeechReceived', text='Да')
             await h.done()
         h.app.safety_classifier = InputSafetyGate(Settings(profile='mock'), semantic=semantic)
+        assert h.state.support_question_kind == question
         await h.send('SpeechReceived', text=text)
-        assert h.state.mode == 'wellbeing_check'
-        assert h.state.support_question_kind == question and h.state.safety_severity == 'none'
+        assert h.state.mode == 'root_menu'
+        assert not h.state.support_alert_kind and h.state.safety_severity == 'none'
         assert semantic.seen == [text]
     finally:
         await h.close()

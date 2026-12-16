@@ -160,7 +160,7 @@ async def test_pickup_in_root_or_local_help_keeps_its_controls_and_hangup_clears
         assert h.state.mode == mode and h.state.audio_open
         assert (h.state.profile_ref, h.state.identity_request_id) == identity_before
         assert h.stand.panel_snapshot()["session"]["enabled_buttons"] == (
-            enabled if root_button is None else [1, 5, 7])
+            enabled if root_button is None else [7])
         assert h.app.led.exhibition_effects.breathing_phase != "handset_required"
         if root_button is None:
             assert all(h.app.led.output.snapshot()[str(element)] for element in BUTTON_FILL_ELEMENTS.values())

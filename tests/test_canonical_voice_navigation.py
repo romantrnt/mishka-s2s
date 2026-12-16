@@ -245,20 +245,21 @@ def test_root_return_does_not_queue_a_second_private_or_dynamic_audio_owner():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('question', ['pain_or_discomfort', 'fear'])
+@pytest.mark.parametrize('question', ['listen', 'clarify'])
 async def test_wellbeing_repeat_is_not_yes_or_a_request_for_emergency_help(question):
     h = Harness(mode='root_menu')
     quick_public_audio(h)
     try:
         await h.key(5)
         assert h.state.mode == 'wellbeing_check'
-        if question == 'fear':
-            await h.send('SpeechReceived', text='Нет')
+        if question == 'clarify':
+            await h.send('SpeechReceived', text='Да')
         assert h.state.support_question_kind == question
         result = await h.send('SpeechReceived', text='Повтори вопрос')
         assert result['reason'] == 'wellbeing_repeat' and h.state.mode == 'wellbeing_check'
         assert h.state.safety_severity == 'none'
-        assert any(e.get('type') == 'support_question' and e.get('question') == question for e in result['outputs'])
+        prompt = 'HELP_INTRO' if question == 'listen' else 'HELP_CLARIFY'
+        assert any(e.get('type') == 'dialogue_prompt' and e.get('content_id') == prompt for e in result['outputs'])
     finally:
         await h.close()
 
@@ -303,8 +304,8 @@ async def test_named_wellbeing_check_uses_the_existing_question_without_signalli
     try:
         await h.send('SpeechReceived', text='Проверь моё самочувствие')
         assert h.state.mode == 'wellbeing_check' and h.state.safety_severity == 'none'
-        assert h.state.support_question_kind == 'pain_or_discomfort'
-        assert 'button_1' in h.state.expected_inputs and not h.model.calls
+        assert h.state.support_question_kind == 'listen' and h.state.support_alert_kind == 'help_voice'
+        assert 'button_1' not in h.state.expected_inputs and 'button_7' in h.state.expected_inputs and not h.model.calls
     finally:
         await h.close()
 

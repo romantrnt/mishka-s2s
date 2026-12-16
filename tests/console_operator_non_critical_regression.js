@@ -4,7 +4,7 @@ const fs = require('fs');
 const vm = require('vm');
 
 const source = fs.readFileSync('app/foundation/console/operator.js', 'utf8');
-const describeStart = source.indexOf('function describe(item)');
+const describeStart = source.indexOf('const helpOpen =');
 const renderEnd = source.indexOf('async function refresh()');
 assert(describeStart >= 0 && renderEnd > describeStart);
 
@@ -60,4 +60,19 @@ assert.strictEqual(els['operator-alert'].dataset.level, 'urgent');
 assert.strictEqual(els['operator-timeline'].children.length, 2);
 assert(context.describe(notice)[0].includes('жалоба ребёнка'));
 assert(context.describe(urgent)[0].includes('Сигнал безопасности'));
+for (const kind of ['help_button','help_voice']) {
+  context.render({stream:'s1',cursor:3,gap:false,alert:{kind},mode:'wellbeing_check',health:{},items:[]});
+  assert.strictEqual(els['operator-alert'].dataset.active,'true');
+  assert.strictEqual(els['operator-alert'].dataset.level,'provisional');
+  assert.strictEqual(els['operator-alert-title'].textContent,kind==='help_button'?'Ребёнок нажал помощь':'Открыт раздел помощи');
+  assert(!els['operator-alert-badge'].textContent.includes('СРОЧНЫЙ'));
+}
+context.render({stream:'s1',cursor:4,gap:false,alert:null,mode:'root_menu',health:{},items:[]});
+assert.strictEqual(els['operator-alert'].dataset.active,'false');
+assert.strictEqual(els['operator-alert'].dataset.level,'');
+context.render({stream:'s1',cursor:5,gap:false,alert:null,non_critical_alert:{kind:'help_shared'},
+  mode:'support_intake',health:{},items:[]});
+assert.strictEqual(els['operator-alert'].dataset.level,'non_critical');
+assert.match(els['operator-alert-title'].textContent,/заговорил/);
+assert(!els['operator-alert-title'].textContent.includes('дискомфорт'));
 console.log('console_operator_non_critical_regression: PASS');

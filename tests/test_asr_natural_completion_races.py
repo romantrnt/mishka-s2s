@@ -29,7 +29,13 @@ async def key(h, stand, button):
 @asynccontextmanager
 async def prompt_capture(kind):
     async with name_capture(hint=False) as (h, stand, _):
-        await complete(h, stand)  # The real name question starts its optional hint.
+        await complete(h, stand)  # The question ends before the optional hint can be due.
+        if kind == 'name':
+            # Exercise the actual hint after a quiet interval, not the preceding open input.
+            assert h.state.active_audio_id is None and stand._headless_audio_accepting()
+            h.clock[0] += 5.2
+            await h.app.expire_engagement_sessions()
+            await h.app.flush_dialogue_hints()
         if kind != 'name':
             await key(h, stand, 7)
             await complete(h, stand)

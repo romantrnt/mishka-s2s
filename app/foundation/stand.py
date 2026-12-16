@@ -40,6 +40,7 @@ from .s2s import (AudioChunk, PCMSourceError, SoundDeviceCaptureController, Soun
 from .input_adapters import KeyboardHIDInputAdapter, NormalizedInputEvent
 from .operator_monitor import OperatorMonitor, OperatorErrorBuffer
 from .voice_controls import STORY_MODES
+from .help_commands import HELP_AUDIO, HELP_PROMPTS, owns_prompt
 from .led_contract import BUTTON_LED_COLORS, button_contract, canonical_led_state, canonical_led_state_from_lighting, fixed_button_colors
 from .lighting import (
     LightingFaultLatchedError,
@@ -887,10 +888,11 @@ class _HeadlessTurnTakingPlaybackController(SoundDevicePlaybackController):
         finally:
             self._output_finished(owner)
 
-    async def play_stream(self, chunk_aiter, *, on_chunk=None, owner_current=None):
+    async def play_stream(self, chunk_aiter, *, on_chunk=None, owner_current=None, on_first_pcm_written=None):
         owner = self._output_started(None)
         try:
-            return await super().play_stream(chunk_aiter, on_chunk=on_chunk, owner_current=owner_current)
+            options = {} if on_first_pcm_written is None else {"on_first_pcm_written": on_first_pcm_written}
+            return await super().play_stream(chunk_aiter, on_chunk=on_chunk, owner_current=owner_current, **options)
         except PCMSourceError:
             # AudioFailed still reaches the owner. A source error alone is
             # not evidence that the physical USB device disconnected.
@@ -1146,6 +1148,7 @@ class HardwareIntegrationStand:
         self.application.state_update_hook=self._publish_canonical_state_update
         self.application.technical_state_observer=self.operator.observe
         self.application.technical_reset_observer=self.operator.session_reset
+        self.application._optional_name_ready = self._optional_name_ready
         self.application._mic_unavailable_probe = lambda: (
             self.hardware_mode == "physical"
             and getattr(self, "_headless_audio_status", {}).get("state") == "unavailable"
@@ -1258,6 +1261,29 @@ class HardwareIntegrationStand:
         self._headless_output_epoch += 1
         self._headless_output_resume_at = time.monotonic() + HEADLESS_OUTPUT_TAIL_S
 
+    def _optional_name_ready(self, sid: str) -> bool:
+        """A scheduled skip must yield to physical speech waiting for admission."""
+        if self.hardware_mode != "physical":
+            return True
+        wait = self.application._engagement_owners.get(sid, {}).get("name_wait")
+        if wait and wait['stage'] == -1:
+            # Missing capture is not silence. Require a whole recent physical
+            # quiet window in this interview, not just an old sound-card flag.
+            when, samples, token, collection = wait.get('quiet_pcm', (0., 0, None, None))
+            capture = self._headless_capture_token()
+            pipeline = getattr(self.application.s2s_audio, 'ingress', {}).get(sid)
+            if (self._headless_audio_status.get('state') != 'active'
+                    or any(getattr(pipeline, '_vad_pending', ()))
+                    or not token or token[0] is not capture[0] or token[1:] != capture[1:]
+                    or collection != self._audio_collection_epochs.get(sid, 0)
+                    or self.application.monotonic_now() - when > .5
+                    or samples < 5 * self.settings.audio_sample_rate):
+                return False
+        return (sid == self.active_session_id and self._headless_audio_accepting()
+                and not (self._headless_capture_state or {}).get("hold")
+                and sid not in self._audio_collection_leases
+                and (self._headless_audio_queue is None or self._headless_audio_queue.empty()))
+
     def _headless_audio_accepting(self) -> bool:
         if getattr(self, "_usb", None) and (not self._audio_bound or not self.audio_input.is_ready()
                                               or self.playback.output_failed):
@@ -1301,7 +1327,10 @@ class HardwareIntegrationStand:
                 return bool(self.hardware_mode == 'physical' and self._native_duplex_ready()
                             and self._age_retry_capture_owner())
             return bool(state.mode == "exhibition_name_capture"
-                        and state.active_audio_id == "NAME_BUTTON_HINT"
+                        and (state.active_audio_id == "NAME_BUTTON_HINT"
+                             or (state.active_audio_id == "PHRASE_074"
+                                 and state.substate == "exhibition_name_unrecognized"
+                                 and state.safety_severity == "none" and not state.pending_name))
                         and self.hardware_mode == "physical" and self._native_duplex_ready())
         return True
 
@@ -1496,7 +1525,7 @@ class HardwareIntegrationStand:
         name_content = (getattr(state, 'active_audio_id', None)
             if state is not None and self.hardware_mode == 'physical' and self._native_duplex_ready()
             and ((name_mode == 'exhibition_name_question' and state.active_audio_id == 'PHRASE_099')
-                 or (name_mode == 'exhibition_name_capture' and state.active_audio_id == 'NAME_BUTTON_HINT'))
+                 or (name_mode == 'exhibition_name_capture' and state.active_audio_id in {'NAME_BUTTON_HINT','PHRASE_074'}))
             and state.playback_lease and not state.pending_name else None)
         name_lease = getattr(state, 'playback_lease', None)
         profile_generation = self.application._profile_context_generations.get(sid, 0)
@@ -1543,9 +1572,6 @@ class HardwareIntegrationStand:
         frame_scope = (output_epoch, node, version, id(lease), game_scope, story_owner, catalogue_scope)
         if name_content is not None:
             name_scope = (version, name_lease)
-            handoff = getattr(state, '_name_question_completed', None)
-            if name_content == 'NAME_BUTTON_HINT' and handoff is not None and handoff[2:] == name_scope:
-                name_scope = handoff[:2]
             frame_scope = ('name_capture', id(state), profile_generation, *name_scope)
         elif age_origin is not None:
             frame_scope = ('age_capture', id(state), profile_generation,
@@ -1569,12 +1595,19 @@ class HardwareIntegrationStand:
             if (state.state_version == version and state.mode == name_mode
                     and state.active_audio_id == name_content and state.playback_lease == name_lease):
                 return True
+            if name_content == 'PHRASE_074':
+                return (state.mode == 'exhibition_name_capture'
+                        and getattr(state, '_name_retry_completed', None) == (version, name_lease, version + 1)
+                        and state.state_version == version + 1 and state.substate == 'exhibition_name_retry_ready'
+                        and state.active_audio_id is None and state.playback_lease is None
+                        and self.application._active_audio.get(sid) is None)
             hint_version, hint_lease = version, name_lease
             if name_content == 'PHRASE_099':
-                handoff = getattr(state, '_name_question_completed', None)
-                if handoff is None or handoff[:2] != (version, name_lease):
-                    return False
-                hint_version, hint_lease = handoff[2:]
+                return (state.mode == 'exhibition_name_capture'
+                        and getattr(state, '_name_question_completed', None) == (version, name_lease, version + 1, None)
+                        and state.state_version == version + 1
+                        and state.active_audio_id is None and state.playback_lease is None
+                        and self.application._active_audio.get(sid) is None)
             if state.mode != 'exhibition_name_capture':
                 return False
             if state.state_version == hint_version:
@@ -1709,6 +1742,11 @@ class HardwareIntegrationStand:
             self._headless_audio_dropped += 1
 
     def _headless_capture_gap(self, frame_owner):
+        if frame_owner is not None and frame_owner[0] == self.active_session_id:
+            owner = getattr(self.application, '_engagement_owners', {}).get(frame_owner[0], {})
+            wait = owner.get('name_wait')
+            if wait and wait['stage'] == -1:
+                wait.pop('quiet_pcm', None)
         if (frame_owner is None or frame_owner[0] != self.active_session_id
                 or frame_owner[0] in self._audio_collection_leases):
             return
@@ -1728,6 +1766,34 @@ class HardwareIntegrationStand:
                 'profile_replacing', 'stale_profile_context', 'interaction_idle_button_required',
                 'audio_session_required', 'audio_unavailable', 'late_or_duplicate_audio',
                 'audio_not_listening', 'runtime_unavailable'})
+
+    def _name_quiet_frame(self, sid, wait, result, values, guard, pending):
+        # Account for VAD-consumed frames only. Never copy or retain PCM/ASR.
+        app = self.application
+        if (self.hardware_mode != 'physical' or not wait or wait['stage'] != -1
+                or app._engagement_owners.get(sid, {}).get('name_wait') is not wait):
+            return
+        pipeline = getattr(app.s2s_audio, 'ingress', {}).get(sid)
+        if (not guard() or not isinstance(result, dict) or result.get('reason') != 'collecting'
+                or pipeline is None or pipeline.active or getattr(pipeline, '_dialogue_cut', False)
+                or sid in getattr(app.s2s_audio, '_background_queued', {})
+                or self._headless_audio_status.get('state') != 'active'):
+            wait.pop('quiet_pcm', None)
+            return
+        # Silero consumes blocks of 512, even if the driver delivers smaller
+        # packets. A partial buffer must never count as a whole quiet block.
+        consumed = pending + len(values) - len(getattr(pipeline, '_vad_pending', ()))
+        if consumed <= 0 or consumed % 512:
+            return
+        now = app.monotonic_now()
+        previous, samples, token, epoch = wait.get('quiet_pcm', (0., 0, None, None))
+        capture = self._headless_capture_token()
+        collection = self._audio_collection_epochs.get(sid, 0)
+        if (now - previous > .5 or not token or token[0] is not capture[0]
+                or token[1:] != capture[1:] or epoch != collection):
+            samples = 0
+        wait['quiet_pcm'] = (now, min(5 * self.settings.audio_sample_rate, samples + consumed),
+                             capture, collection)
 
     def _headless_quiet_gap(self):
         state = getattr(self, '_headless_capture_state', None)
@@ -1810,6 +1876,9 @@ class HardwareIntegrationStand:
                                 ingress.reset()
                                 state.update(hold=False, quiet=0, pending=[])
                         continue  # Discard the whole interrupted utterance and its quiet boundary.
+                name_wait = getattr(self.application, '_engagement_owners', {}).get(sid, {}).get('name_wait')
+                if name_wait and name_wait['stage'] == -1:
+                    pending = len(getattr(ingress, '_vad_pending', ()))
                 result = await self.inject_pcm(
                     tuple(float(value) for value in np.asarray(values, dtype=np.float32).reshape(-1)),
                     self.settings.audio_sample_rate,
@@ -1818,6 +1887,8 @@ class HardwareIntegrationStand:
                     wait_for_turn=False,
                     _ingress_guard=guard,
                 )
+                if name_wait and name_wait['stage'] == -1:
+                    self._name_quiet_frame(sid, name_wait, result, values, guard, pending)
                 if self._headless_frame_failed(result):
                     self._headless_capture_gap((sid, guard))
                     self._headless_quiet_gap()
@@ -2367,6 +2438,10 @@ class HardwareIntegrationStand:
                     and (state.profile_ref, state.identity_request_id) == identity_binding
                     and (lease.get('_goodbye_without_name') is True or state.profile_status != "identified"
                          or self.application._identity_scope_live(handle.session_id, "personalize")))
+        if handle.response_id == "NAME_GREETING":
+            return bool(lease.get("_guest_generation") == self.application._profile_context_generations.get(handle.session_id, 0)
+                    and (state.profile_ref, state.identity_request_id) == (identity_binding or (None, None))
+                    and self.application.canonical_runtime.guest_greeting_name(state))
         if handle.response_id == "NAME_ANSWER":
             from .name_understanding import NAME_ANSWER_MODES
             binding = identity_binding or (None, None)
@@ -2412,6 +2487,9 @@ class HardwareIntegrationStand:
                         and "button_1" not in state.expected_inputs)
         if handle.response_id == "DIALOGUE_RECOVERY":
             return state.mode in {"bear_dialogue", "support_intake"} and state.safety_severity == "none"
+        if handle.response_id in HELP_AUDIO:
+            return (state.mode == "wellbeing_check" and state.safety_severity == "none"
+                    and state.audio_open and owns_prompt(state.support_question_kind, handle.response_id))
         if handle.response_id == "CONCERN_GUIDE":
             return state.mode == "support_intake" and state.safety_severity == "concern"
         if handle.response_id == "ACTIVITY_UNAVAILABLE":
@@ -2873,16 +2951,27 @@ class HardwareIntegrationStand:
                     if await drain(pending, cancel=True):
                         raise asyncio.CancelledError
 
+            # Only personal-story playback on the native DAC switches its
+            # animation on write. Game and menu cues keep their dispatch clock.
+            wait_for_write = (story_owner is not None and callable(on_cue)
+                              and isinstance(self.playback, SoundDevicePlaybackController))
+
+            def first_story_write():
+                if (current() and self.application._personal_stories.get(handle.session_id) is story_owner
+                        and not story_owner.closed and not story_owner.failed):
+                    on_cue(())
+
             async def on_chunk(idx, _audio):
                 if idx == 0 and handle.response_id in {"GAME_PROMPT", "GAME_HINT"} and current():
                     self.application._game_audio_started(
                         handle.session_id, handle.playback_id, handle.playback_lease, handle.generation)
                 btns = cues_by_idx.pop(idx, ())
-                if callable(on_cue) and (idx == 0 or btns) and current():
+                if not wait_for_write and callable(on_cue) and (idx == 0 or btns) and current():
                     on_cue(btns)
 
             async with contextlib.aclosing(audio_chunks()) as chunks:
-                result = await play_stream(chunks, on_chunk=on_chunk, owner_current=current)
+                options = {"on_first_pcm_written": first_story_write} if wait_for_write else {}
+                result = await play_stream(chunks, on_chunk=on_chunk, owner_current=current, **options)
             if (story_owner is not None and isinstance(result, PCMPlaybackResult)
                     and getattr(self, '_story_pause_requested', False)
                     and self._personal_story_checkpoint_current(handle, story_owner, hid_generation)):
@@ -3768,7 +3857,11 @@ class HardwareIntegrationStand:
                     engine = getattr(cur_state, "game_engine_state", None)
                     showing_pattern = (engine is not None and engine.game_id == "repeat_pattern"
                                        and engine.phase == "demonstrate")
-                    if (cur_state is not None and cur_state.mode != 'safety_stop' and not showing_pattern
+                    # Spoken games own their exact cue frames. A pre-emptive
+                    # fill can stick on a rejected choice or a pending arrow.
+                    spoken_game = (engine is not None and engine.game_id in {"quiz", "odd_one_out", "word_game"})
+                    if (cur_state is not None and cur_state.mode != 'safety_stop'
+                            and not showing_pattern and not spoken_game
                             and cur_state.safety_severity != 'urgent' and cur_state.handset == 'up'
                             and isinstance(btn_id, int) and 1 <= btn_id <= 7
                             and (f'button_{btn_id}' in cur_state.expected_inputs or 'button' in cur_state.expected_inputs)):
@@ -4708,9 +4801,9 @@ class HardwareIntegrationStand:
                 return ([1, 7] if state.game_offer_ready and not state.active_audio_id else [7])
             return [7]
         if mode == "wellbeing_check":
-            # 1/7 are the explicit no/yes controls; 5 repeats the question.
+            # Back remains available even if speech is unavailable or interrupted.
             state = self.application.canonical_runtime.sessions.get(session.session_id)
-            return [1, 5, 7] if state and state.handset == "up" else [1, 7]
+            return [5, 7] if state and state.audio_open and not state.active_audio_id else [7]
         if mode in {"session_closed", "safety_stop"}:
             return []
         state = self.application.canonical_runtime.sessions.get(session.session_id)
@@ -5382,8 +5475,10 @@ class HardwareIntegrationStand:
         ) if key in canonical}
         if canonical.get("mode") == "schedule_weather" and canonical.get("pending_tool") in {"date", "weather", "schedule", "card_doctors", "what_next", "where_now"}:
             canonical_safe["pending_information_kind"] = canonical["pending_tool"]
-        if canonical.get("mode") == "wellbeing_check" and canonical.get("support_question_kind") in {"pain_or_discomfort", "fear"}:
-            canonical_safe["support_question"] = canonical["support_question_kind"]
+        if canonical.get("mode") == "wellbeing_check" and canonical.get("support_question_kind") in HELP_PROMPTS:
+            canonical_safe["support_question"] = ("listen" if canonical["support_question_kind"] == "listen" else "clarify")
+        if canonical.get("mode") == "support_intake" and canonical.get("support_question_kind") == "sharing":
+            canonical_safe["support_question"] = "sharing"
         alert_kind = canonical.get("support_alert_kind")
         if canonical.get("mode") == "safety_stop" and alert_kind in {"help_requested", "urgent_safety"}:
             canonical_safe["support_alert"] = {
@@ -5392,12 +5487,21 @@ class HardwareIntegrationStand:
                 "message": "Нужна помощь взрослого рядом.",
                 "adult_acknowledged": False,
             }
-        elif canonical.get("non_critical_alert_kind"):
+        elif canonical.get("mode") == "wellbeing_check" and alert_kind in {"help_button", "help_voice"}:
+            canonical_safe["support_alert"] = {
+                "level": "provisional",
+                "kind": alert_kind,
+                "message": "Ребёнок нажал помощь" if alert_kind == "help_button" else "Открыт раздел помощи",
+                "adult_acknowledged": False,
+            }
+        elif canonical.get("non_critical_alert_kind") in {"child_complaint", "ambiguous_distress", "help_shared"}:
             canonical_safe["support_alert"] = {
                 "level": "non_critical",
                 "kind": canonical["non_critical_alert_kind"],
                 "seq": int(canonical.get("non_critical_alert_seq") or 1),
-                "message": "Ребёнок поделился переживанием в разговоре.",
+                "message": ("Ребёнок рассказал о себе в разделе помощи."
+                            if canonical["non_critical_alert_kind"] == "help_shared"
+                            else "Ребёнок поделился переживанием в разговоре."),
                 "adult_acknowledged": False,
             }
         if (canonical.get("mode") == "personal_story_theme"

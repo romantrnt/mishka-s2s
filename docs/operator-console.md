@@ -8,7 +8,13 @@ The timeline contains accepted canonical events, state changes, component health
 
 At most 240 observations live in process memory. Cursors stay monotonic across session resets; a process restart creates a fresh stream. The UI identifies an evicted cursor or restarted stream and refreshes the bounded history. There is no disk persistence or cross-process history. Reloading the page can recover retained observations, including a signal raised before the page opened.
 
-Active alerts reflect only the current canonical `safety_stop` with `help_requested` or `urgent_safety`. A synchronous, in-memory observer runs after transition authorization and before audio cleanup awaits, so an urgent signal does not wait for old playback to drain. Leaving the safety state or resetting/ending the session ends the current signal; history explicitly states that adult assistance is unconfirmed. There is no delivery, acknowledgement or help-completed action. On a lost connection, the last signal is marked stale rather than resolved.
+Local Help has separate lanes:
+
+- Home 5 opens a neutral, reversible conversation. A red provisional notice says «Ребёнок нажал помощь» (or «Открыт раздел помощи» for a voice opening). It is not an emergency or proof of delivery. Back, a clear refusal or ending the visit clears that opening; silent entry allows Back or lifting the handset. Buttons, an isolated “yes” and unverified chatter cannot confirm an adult request.
+- A verified conversation produces a separate non-blocking notice. Specific complaints and possible distress retain their existing, more informative notices. Back does not erase these visit notices; ending the visit retires them.
+- An explicit spoken request for help or an urgent safety determination keeps the existing local stop and nearby-adult guidance until hangup or authorized reset. Escalation from a provisional opening keeps its episode number; older, unrelated alerts keep their priority.
+
+The operator endpoint reflects a committed transition immediately. The visible read-only console refreshes on the next poll; rapid open/close events still appear in the bounded timeline. A synchronous, in-memory observer runs after transition authorization and before audio cleanup awaits, so an urgent signal does not wait for old playback to drain. Leaving the safety state or resetting/ending the session ends the current signal; history explicitly states that adult assistance is unconfirmed. There is no delivery, acknowledgement or help-completed action. On a lost connection, the last signal is marked stale rather than resolved.
 
 Checks: `python -m pytest -q tests/test_operator_console.py` and `node tests/operator_console_regression.js`. Related safety, stand-auth and session lifecycle tests remain applicable. Browser rendering and real garage deployment are separate evidence from local synthetic tests.
 

@@ -182,30 +182,23 @@ async def test_question_prefix_survives_hint_synthesis_registration_and_terminal
         await frames(stand, .125, 4)
         origin = h.app.s2s_audio.ingress[h.sid]._canonical_private_owner
         h.render.entered.clear()
-        h.render.block = asyncio.Event()
-        pending = asyncio.create_task(h.complete())
-        try:
-            await asyncio.wait_for(h.render.entered.wait(), 2)
-            assert h.state.active_audio_id == 'NAME_BUTTON_HINT' and h.sid not in h.app._active_audio
-            assert owner() and origin() and stand._headless_audio_accepting()
+        if terminal == 'interrupt':
             await frames(stand, .1875, 4)
-            h.render.block.set()
-            await pending
-            await playback_started(h)
-            assert owner() and origin() and h.app._active_audio[h.sid]['content_id'] == 'NAME_BUTTON_HINT'
-            if terminal == 'complete':
-                await h.complete()
-                assert owner() and origin()
-            await frames(stand, .25, 4)
-            if terminal == 'interrupt':
-                assert h.state.active_audio_id is None and stand._capture_successors[h.sid][1].current()
-            await frames(stand, 0., 18)
-            assert len(recognized) == 1
-            expected = np.asarray([.125] * 2048 + [.1875] * 2048 + [.25] * 2048, dtype='<f4')
-            assert np.asarray(recognized[0][:len(expected)], dtype='<f4').tobytes() == expected.tobytes()
-        finally:
-            h.render.block.set()
-            await asyncio.gather(pending, return_exceptions=True)
+        await h.complete()
+        assert owner() and origin() and stand._headless_audio_accepting()
+        if terminal == 'complete':
+            await frames(stand, .1875, 4)
+        # The child's voice occupies the due instant. Do not start a hint
+        # while it is being captured, much less wait for its synthesis.
+        h.clock[0] += 5.01
+        await h.app.flush_dialogue_hints()
+        assert not h.render.entered.is_set() and h.sid not in h.app._active_audio
+        assert h.state.active_audio_id is None and owner() and origin()
+        await frames(stand, .25, 4)
+        await frames(stand, 0., 18)
+        assert len(recognized) == 1
+        expected = np.asarray([.125] * 2048 + [.1875] * 2048 + [.25] * 2048, dtype='<f4')
+        assert np.asarray(recognized[0][:len(expected)], dtype='<f4').tobytes() == expected.tobytes()
 
 
 @pytest.mark.asyncio
@@ -240,7 +233,7 @@ async def test_completed_name_attempt_cannot_adopt_a_delayed_asr_result(terminal
         await frames(stand, .125, 4)
         origin = h.app.s2s_audio.ingress[h.sid]._canonical_private_owner
         await h.complete()
-        await h.complete()
+        assert h.state.active_audio_id is None and h.state.mode == 'exhibition_name_capture'
         assert origin()
         try:
             await frames(stand, .25, 12)

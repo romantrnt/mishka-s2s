@@ -61,7 +61,9 @@ def story_guide_request(text):
     """Closed public FAQ. Punctuation never supplies a question or an addressee."""
     value = ' '.join(re.sub(r'[,.!?:…]+', ' ', str(text or '').casefold().replace('ё', 'е')).split())
     match = re.fullmatch(
-        r'(?P<wake>мишка |здоровяк )?(?:а )?(?:что (?:такое|значит|за) |как работает )'
+        r'(?P<wake>мишка |здоровяк )?(?:а )?(?:пожалуйста )?'
+        r'(?:(?:подскажи(?: мне)?|объясни(?: мне)?|можешь (?:подсказать|объяснить))(?: пожалуйста)? )?'
+        r'(?:что (?:такое|значит|за) |как работает )'
         r'(?:новая|своя) (?:история|сказка)', value)
     if match:
         return 'addressed' if match['wake'] else 'question'

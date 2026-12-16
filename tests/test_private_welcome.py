@@ -350,20 +350,35 @@ def test_unsupported_private_pcm_uses_recording_without_preparation():
     asyncio.run(run())
 
 
-def test_failed_menu_audio_does_not_repeat_greeting_and_help_remains_available():
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("identified", [False, True])
+def test_first_home_prompt_has_live_help_even_on_playback_failure(failed, identified):
     async def run():
-        h,r=setup()
+        h = setup()[0] if identified else Harness(None)
         try:
-            await start(h);await deadline(h);await h.complete()
-            await h.send('AudioFailed',{**h.callback(),'error_code':'device_error'})
-            assert h.state.audio_status=='failed'
-            # First edge skips the tutorial; the next fresh help edge is live.
+            if identified:
+                await start(h);await deadline(h);await h.complete()
+            else:
+                await h.lift();await h.complete()
+                assert h.state.mode == 'exhibition_name_capture'
+                await speech(h, 'Не хочу знакомиться')
+            assert h.state.mode == 'exhibition_menu_tutorial_prompt'
+            assert h.state.active_audio_id == 'PHRASE_007'
+            old = h.callback()
+            if failed:
+                await h.send('AudioFailed',{**old,'error_code':'device_error'})
+                assert h.state.audio_status=='failed'
             await h.send('ButtonPressed',{'button_id':5})
+            assert h.state.mode=='wellbeing_check' and h.state.support_alert_kind=='help_button'
+            assert h.state.active_audio_id == 'HELP_INTRO' and h.state.safety_severity == 'none'
             await h.send('ButtonReleased',{'button_id':5})
-            await h.send('ButtonPressed',{'button_id':5})
-            assert h.state.mode=='wellbeing_check'
-            assert len(h.pcm)==1
+            await h.send('AudioCompleted',old)
+            assert h.state.mode=='wellbeing_check' and h.state.active_audio_id == 'HELP_INTRO'
+            if identified:
+                assert len([p for p in h.pcm if p.response_id == 'PERSONAL_WELCOME']) == 1
             assert 'PHRASE_001' not in h.played
+            await h.send('ButtonPressed',{'button_id':7})
+            assert h.state.mode=='root_menu' and not h.state.support_alert_kind
         finally:await h.close()
     asyncio.run(run())
 

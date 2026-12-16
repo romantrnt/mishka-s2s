@@ -45,14 +45,14 @@ async def button(h, ws, key, edge, gesture=None, cancelled=False):
 async def test_same_epoch_disconnect_cancels_owned_down_and_first_fresh_tap_works():
     h=await setup()
     try:
-        s=h.app.canonical_runtime.sessions[h.sid];s.mode='wellbeing_check';s.support_question_kind='pain_or_discomfort'
+        s=h.app.canonical_runtime.sessions[h.sid];s.mode='wellbeing_check';s.support_question_kind='listen'
         old,task=await h.connect();epoch=h.stand.remote_devices.epoch
         await button(h,old,1,'press','old')
-        assert s.support_question_kind=='fear' and s.accepted_buttons_down==[1]
+        assert s.support_question_kind=='listen' and s.accepted_buttons_down==[1]
         old.messages.put_nowait(None);await asyncio.wait_for(task,3)
         assert s.accepted_buttons_down==[] and h.stand.remote_devices.epoch==epoch
         fresh,_=await h.connect()
-        ack=await button(h,fresh,1,'press','fresh');await button(h,fresh,1,'release','fresh')
+        ack=await button(h,fresh,7,'press','fresh');await button(h,fresh,7,'release','fresh')
         assert ack['stage']=='completed' and s.mode=='root_menu' and not s.accepted_buttons_down
     finally: await h.close()
 
@@ -60,10 +60,10 @@ async def test_same_epoch_disconnect_cancels_owned_down_and_first_fresh_tap_work
 async def test_browser_cancel_and_disconnect_never_clear_physical_input_owner():
     h=await setup()
     try:
-        s=h.app.canonical_runtime.sessions[h.sid];s.mode='wellbeing_check';s.support_question_kind='pain_or_discomfort'
+        s=h.app.canonical_runtime.sessions[h.sid];s.mode='wellbeing_check';s.support_question_kind='listen'
         ws,task=await h.connect()
         await h.stand.inject_physical({'type':'ButtonPressed','button_id':1,'_source':'physical_hid','_sequence':100})
-        assert s.support_question_kind=='fear' and s.accepted_buttons_down==[1]
+        assert s.support_question_kind=='listen' and s.accepted_buttons_down==[1]
         await button(h,ws,1,'press','not-physical')
         ack=await button(h,ws,1,'release','not-physical',True)
         assert ack['reason']=='button_gesture_not_owned' and s.accepted_buttons_down==[1]
@@ -78,14 +78,14 @@ async def test_browser_cancel_and_disconnect_never_clear_physical_input_owner():
 async def test_old_cancel_does_not_release_new_same_binding_gesture():
     h=await setup()
     try:
-        s=h.app.canonical_runtime.sessions[h.sid];s.mode='wellbeing_check';s.support_question_kind='pain_or_discomfort'
+        s=h.app.canonical_runtime.sessions[h.sid];s.mode='wellbeing_check';s.support_question_kind='listen'
         ws,_=await h.connect()
         await button(h,ws,1,'press','old');await button(h,ws,1,'release','old',True)
         await button(h,ws,1,'press','new')
         before=s.state_version
         ack=await button(h,ws,1,'release','old',True)
         assert ack['reason']=='button_gesture_not_owned' and s.accepted_buttons_down==[1]
-        assert s.state_version==before and s.mode=='root_menu'
+        assert s.state_version==before and s.mode=='wellbeing_check'
         await button(h,ws,1,'release','new');assert not s.accepted_buttons_down
     finally: await h.close()
 
@@ -94,7 +94,7 @@ async def test_old_cancel_does_not_release_new_same_binding_gesture():
 async def test_completed_or_cancelled_gesture_cannot_late_replay_a_press(cancel_first):
     h=await setup()
     try:
-        s=h.app.canonical_runtime.sessions[h.sid];s.mode='wellbeing_check';s.support_question_kind='pain_or_discomfort'
+        s=h.app.canonical_runtime.sessions[h.sid];s.mode='wellbeing_check';s.support_question_kind='listen'
         ws,_=await h.connect()
         if not cancel_first:
             await button(h,ws,1,'press','once')
@@ -109,10 +109,10 @@ async def test_completed_or_cancelled_gesture_cannot_late_replay_a_press(cancel_
 async def test_legacy_ws_without_gesture_keeps_real_press_release_and_disconnect_cleanup():
     h=await setup()
     try:
-        s=h.app.canonical_runtime.sessions[h.sid];s.mode='wellbeing_check';s.support_question_kind='pain_or_discomfort'
+        s=h.app.canonical_runtime.sessions[h.sid];s.mode='wellbeing_check';s.support_question_kind='listen'
         ws,task=await h.connect()
         await button(h,ws,1,'press');await button(h,ws,1,'release')
-        assert s.support_question_kind=='fear' and not s.accepted_buttons_down
+        assert s.support_question_kind=='listen' and not s.accepted_buttons_down
         await button(h,ws,5,'press');assert s.accepted_buttons_down==[5]
         ws.messages.put_nowait(None);await asyncio.wait_for(task,3)
         assert not s.accepted_buttons_down and s.mode=='wellbeing_check'
@@ -130,20 +130,20 @@ async def test_queued_ack_is_not_admission_and_revoked_queued_press_cannot_reapp
         return await original(payload,**kwargs)
     h.stand.remote_devices.action=blocked
     try:
-        s=h.app.canonical_runtime.sessions[h.sid];s.mode='wellbeing_check';s.support_question_kind='pain_or_discomfort'
+        s=h.app.canonical_runtime.sessions[h.sid];s.mode='wellbeing_check';s.support_question_kind='listen'
         old,task=await h.connect()
         old.messages.put_nowait({'type':'simulator_action','action':'button','button_id':1,'press':'press','gesture_id':'old','request_id':'old','epoch':0})
         await asyncio.wait_for(entered.wait(),2)
         assert any(x.get('stage')=='queued' for x in old.sent)
         assert not any(x.get('stage')=='completed' for x in old.sent)
-        assert not s.accepted_buttons_down and s.support_question_kind=='pain_or_discomfort'
+        assert not s.accepted_buttons_down and s.support_question_kind=='listen'
         old.messages.put_nowait({'type':'simulator_action','action':'button','button_id':1,'press':'press','gesture_id':'queued','epoch':0})
         old.messages.put_nowait(None)
         await until(lambda:not h.stand.hub.is_owner(old))
-        fresh,_=await h.connect();await button(h,fresh,1,'press','fresh');await button(h,fresh,1,'release','fresh')
-        assert s.support_question_kind=='fear'
+        fresh,_=await h.connect();await button(h,fresh,7,'press','fresh');await button(h,fresh,7,'release','fresh')
+        assert s.mode=='root_menu' and s.support_question_kind is None
         release.set();await asyncio.wait_for(task,3)
-        assert s.support_question_kind=='fear' and not s.accepted_buttons_down
+        assert s.mode=='root_menu' and not s.accepted_buttons_down
     finally: release.set();await h.close()
 
 @pytest.mark.asyncio
@@ -201,7 +201,7 @@ async def test_cancel_resistant_button_tts_cannot_publish_after_binding_revoked(
 async def test_http_gesture_validation_and_owner_forgery_do_not_touch_physical_hold():
     h=await setup()
     try:
-        s=h.app.canonical_runtime.sessions[h.sid];s.mode='wellbeing_check';s.support_question_kind='pain_or_discomfort'
+        s=h.app.canonical_runtime.sessions[h.sid];s.mode='wellbeing_check';s.support_question_kind='listen'
         await h.stand.inject_physical({'type':'ButtonPressed','button_id':1,'_source':'physical_hid','_sequence':100})
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=h.api),base_url='http://local',
             headers={'x-stand-token':'capture-lifecycle-test'}) as client:

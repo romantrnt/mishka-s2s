@@ -64,6 +64,14 @@ def game_light_frame(buttons, display="digits"):
                  for element in LIGHTING_ELEMENT_IDS)
 
 
+def _prompt_owns_lights(engine):
+    # Ordinary taps on seven do not steal the remaining narrated cues.
+    return engine is not None and (
+        engine.seven_exit_phase == "idle"
+        or (engine.seven_exit_phase == "pending" and engine.game_id in {"quiz", "odd_one_out", "word_game"})
+    )
+
+
 class GamePresentationMixin:
     def _game_capture_scope(self, session_id):
         """PCM ownership; ordinary answers still belong to an exact question."""
@@ -446,7 +454,7 @@ class GamePresentationMixin:
             return bool(self._game_prompt_cues.get(session_id) is owner
                 and self.canonical_runtime.sessions.get(session_id) is state
                 and state is not None and state.mode == "game_active" and state.interaction_open
-                and state.game_engine_state is not None and state.game_engine_state.seven_exit_phase == 'idle'
+                and _prompt_owns_lights(state.game_engine_state)
                 and state.playback_lease == playback_lease
                 and self._session_epochs.get(session_id, 0) == generation
                 and lease and lease.get("playback_id") == playback_id
@@ -809,7 +817,7 @@ class GamePresentationMixin:
         def on_cue(buttons):
             st = self.canonical_runtime.sessions.get(session_id)
             eng = getattr(st, "game_engine_state", None) if st is not None else None
-            if not current() or eng is None or eng.seven_exit_phase != "idle":
+            if not current() or not _prompt_owns_lights(eng):
                 return
             st.game_prompt_audible = True
             target = buttons if buttons else default_buttons

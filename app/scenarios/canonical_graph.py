@@ -358,7 +358,7 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
             (current == "personal_welcome_listen" and target == "exhibition_menu_tutorial_prompt")
             or
             target == "wellbeing_check"
-            or (current == "wellbeing_check" and target in {"support_intake", "safety_stop", "root_menu"})
+            or (current == "wellbeing_check" and target == "root_menu")
             or (current == "exhibition_age_selection" and target == "exhibition_age_complete")
             or (current in {"exhibition_age_prompt", "exhibition_age_hint"} and target == "exhibition_age_complete")
             or (current in {"exhibition_name_question", "exhibition_name_capture"} and target in {"exhibition_name_capture", "exhibition_age_prompt", "exhibition_age_selection"})
@@ -384,6 +384,9 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
             or (current == "schedule_weather" and target == "root_menu")
         )
     if event_type == "DialogueFallback":
+        if (intent == 'optional_name_skipped' and safety_level == 'none'
+                and current == 'exhibition_name_capture' and target == 'exhibition_age_prompt'):
+            return True
         return ((current == "game_active" and target in {"root_menu", "game_menu"})
                 or (current == "bear_dialogue" and target in {"bear_dialogue", "root_menu"})
                 or (current == "support_intake" and target in {"support_intake", "root_menu"})

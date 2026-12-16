@@ -7,7 +7,12 @@ async def name_step(h,phase):
     await h.simulator.action({'action':'handset','state':'up'})
     await h.harness.advance(5)
     assert h.state.mode=='exhibition_name_question' and h.state.active_audio_id=='PHRASE_099'
-    if phase!='asking': await h.done()
+    if phase!='asking':
+        await h.done()
+        assert not h.state.active_audio_id
+        await h.harness.advance(5.01)
+        await h.app.flush_dialogue_hints()
+        assert h.state.active_audio_id=='NAME_BUTTON_HINT'
     if phase=='listening': await h.done()
     assert h.state.mode==('exhibition_name_question' if phase=='asking' else 'exhibition_name_capture')
 
@@ -52,6 +57,10 @@ async def test_name_hint_keeps_the_same_ambient_breathing_cycle(tmp_path):
         began=lights.started_at_monotonic
         await h.harness.advance(.3)
         await h.done()
+        assert lights.started_at_monotonic==began and lights.effect=='breathing'
+        await h.harness.advance(5.01)
+        await h.app.flush_dialogue_hints()
+        assert h.state.active_audio_id=='NAME_BUTTON_HINT'
         assert lights.started_at_monotonic==began and lights.effect=='breathing'
         await h.done()
         assert lights.started_at_monotonic==began and h.state.active_audio_id is None

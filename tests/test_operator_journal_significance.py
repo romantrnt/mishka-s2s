@@ -20,11 +20,11 @@ async def journal(case):
             await button(ctrl,7)
             assert h.application.canonical_runtime.sessions['stand'].mode=='root_menu'
             await button(ctrl,5)
-            assert not (await getop(op))['alert']
+            assert (await getop(op))['alert']['kind']=='help_button'
             await button(ctrl,case)
         events=(await op.get('/stand/operator/session-journal')).json()
         signal=(await getop(op))['alert']
-        assert (signal or {}).get('kind')=={0:'urgent_safety',2:'help_requested',1:None,7:'help_requested'}[case]
+        assert (signal or {}).get('kind')=={0:'urgent_safety',2:'help_requested',1:'help_button',7:None}[case]
         return events
 async def generate():
     samples={}

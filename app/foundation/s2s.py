@@ -2824,7 +2824,7 @@ class SoundDevicePlaybackController:
                 if stream is not None:
                     await self._close_stream(stream, drain=completed and current())
 
-    async def play_stream(self, chunk_aiter, *, on_chunk=None, owner_current=None):
+    async def play_stream(self, chunk_aiter, *, on_chunk=None, owner_current=None, on_first_pcm_written=None):
         """Play an async stream of AudioChunks through a single continuous OutputStream."""
         task = asyncio.current_task()
         def current(token):
@@ -2854,10 +2854,24 @@ class SoundDevicePlaybackController:
             written = 0
             stream_started = False
             stream_started_at = None
+            loop = asyncio.get_running_loop()
+            write_failed = threading.Event() if on_first_pcm_written is not None else None
+
+            def first_pcm_written():
+                # The native worker posts this only after a successful content
+                # write. Recheck ownership again on the event loop before LEDs.
+                if (not task.done() and current(first_token) and self._stream is stream
+                        and not write_failed.is_set()):
+                    on_first_pcm_written()
+
             def write(values):
                 started_at = time.perf_counter()
                 try:
                     underflowed = self._write_pcm(stream, values, sample_rate)
+                except BaseException:
+                    if write_failed is not None:
+                        write_failed.set()
+                    raise
                 finally:
                     stats["io_write_max_ms"] = max(stats["io_write_max_ms"],
                         (time.perf_counter() - started_at) * 1000)
@@ -2955,6 +2969,9 @@ class SoundDevicePlaybackController:
                             write(part)
                             written += len(part)
                             stats["pcm_written_samples"] = written
+                            if written == len(part) and on_first_pcm_written is not None:
+                                # Do not stall DAC refill or count the leading silence.
+                                loop.call_soon_threadsafe(first_pcm_written)
                         return True
                     # io_operation covers a whole chunk; io_write retains per-write timing.
                     if not await self._run_io(guarded_chunk, stream_stats=stats):

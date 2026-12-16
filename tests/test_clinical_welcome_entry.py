@@ -108,6 +108,10 @@ async def test_exhibition_welcome_still_enters_guest_interview():
         owner = await h.welcome('physical_up')
         result = await h.send('AudioCompleted', {**owner, 'response_id':owner['content_id']})
         assert result['reason'] == 'exhibition_name_capture_started'
+        assert h.state.mode == 'exhibition_name_capture' and h.state.active_audio_id is None
+        h.clock += 5.2
+        await h.app.expire_engagement_sessions()
+        await h.app.flush_dialogue_hints()
         assert h.state.mode == 'exhibition_name_capture' and h.state.active_audio_id == 'NAME_BUTTON_HINT'
     finally:
         await h.close()

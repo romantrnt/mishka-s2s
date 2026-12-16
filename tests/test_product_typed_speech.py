@@ -128,7 +128,7 @@ async def test_typed_callbacks_require_exact_owner(field,value):
     finally:await h.close()
 
 @pytest.mark.asyncio
-async def test_stale_typed_callback_cannot_stop_new_recorded_help():
+async def test_stale_typed_callback_cannot_stop_new_owned_help():
     h=Harness()
     try:
         await h.start();await h.button(2);old=h.callback()
@@ -136,7 +136,7 @@ async def test_stale_typed_callback_cannot_stop_new_recorded_help():
         await h.button(5)
         await h.send('AudioCompleted',old)
         assert h.state.mode=='wellbeing_check'
-        assert h.app._active_audio['typed']['content_id']=='PHRASE_084'
+        assert h.app._active_audio['typed']['content_id']=='HELP_INTRO'
     finally:await h.close()
 
 @pytest.mark.asyncio

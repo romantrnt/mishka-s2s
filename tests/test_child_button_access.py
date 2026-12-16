@@ -41,7 +41,15 @@ class Flow:
         assert self.state.active_audio_id == 'PHRASE_099'
         if phase != 'question':
             self.complete()
-            assert self.state.mode == 'exhibition_name_capture'
+            assert self.state.mode == 'exhibition_name_capture' and not self.state.active_audio_id
+        if phase == 'hint':
+            # Pure reducer fixture: emulate the scheduler's trusted, due event.
+            self.seq += 1
+            self.runtime.handle(CanonicalEvent('DialogueFallback', 'child-buttons',
+                self.seq, self.state.state_version, 'name_wait',
+                {'reason': 'optional_name_wait', 'step': -1}, str(self.seq), 105., 20.),
+                dialogue_fallback_authorized=True)
+            assert self.state.active_audio_id == 'NAME_BUTTON_HINT'
         if phase == 'retry':
             self.seq += 1
             self.runtime.handle(CanonicalEvent('VoiceIntentReady', 'child-buttons',
@@ -173,6 +181,11 @@ class ChildHarness(MenuHarness):
         assert self.state.active_audio_id == 'PHRASE_099'
         if hint:
             await self.complete()
+            assert self.state.mode == 'exhibition_name_capture' and self.state.active_audio_id is None
+            self.clock[0] += 5.
+            await self.app.expire_engagement_sessions()
+            await self.app.flush_dialogue_hints()
+            assert self.state.active_audio_id == 'NAME_BUTTON_HINT'
         return self
 
 
@@ -242,6 +255,9 @@ async def test_hint_keeps_mandatory_validation_and_never_plays_blocked_text():
         await h.name(hint=False)
         h.app.bounded_s2s.response_validator = Blocked()
         await h.complete()
+        assert not checked
+        h.clock[0] += 5.
+        await h.app.flush_dialogue_hints()
         assert checked == ['Имя можно не говорить. Чтобы пропустить, нажми любую кнопку.']
         assert not h.render.texts and not h.played
         assert h.state.mode == 'exhibition_name_capture' and h.state.active_audio_id is None
@@ -307,8 +323,11 @@ async def test_actual_app_hangup_revokes_hint_and_new_visit_starts_without_ident
     pending = None
     try:
         await h.name(hint=False)
+        await h.complete()
+        assert not h.state.active_audio_id
+        h.clock[0] += 5.
         h.render.block = asyncio.Event()
-        pending = asyncio.create_task(h.complete())
+        pending = asyncio.create_task(h.app.flush_dialogue_hints())
         await asyncio.wait_for(h.render.entered.wait(), 2)
         await h.send('HandsetPlaced')
         h.render.block.set()

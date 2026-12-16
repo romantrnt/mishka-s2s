@@ -414,7 +414,9 @@ def load_stress_tables(dict_path: str | Path = _DEFAULT_DICT_PATH) -> dict[str, 
                 # Skip RHVoice/Balabolka phonetic vowel corruptions & fanfic name overrides.
                 continue
 
-            silero_dst = acute_to_silero_plus(dst_raw)
+            # After legitimate vowel+acute pairs have been converted, any
+            # leftover combining mark is an unattached legacy editor artefact.
+            silero_dst = acute_to_silero_plus(dst_raw).replace(_ACUTE, "").strip()
             if len(src_tokens) == 1:
                 word_src = src_tokens[0]
                 key_ci = word_src.lower()
@@ -567,6 +569,27 @@ def _disambiguate_homograph(
 # A bare word or a cut chunk is not enough to choose a reading. Retain the
 # original spelling in that case, even if the dictionary has a punctuated alias.
 _LOCAL_READINGS = {"дома", "плачу", "мою", "моем", "берет", "стоит"}
+# A local adjective is stronger than a remote «дверь» in a comparison:
+# «Чем дворцовый замок отличается от замка на двери?». Do not add a
+# sentence-wide дворц* cue or assume that a bare «замок» names a palace.
+_PALACE_CASTLE = {
+    "замок": "дворцовый", "замка": "дворцового", "замку": "дворцовому",
+    "замком": "дворцовым", "замке": "дворцовом", "замки": "дворцовые",
+    "замков": "дворцовых", "замкам": "дворцовым", "замками": "дворцовыми",
+    "замках": "дворцовых",
+}
+
+
+def _palace_reading(words: list[str], i: int, end: int) -> bool:
+    if i == 0 or _PALACE_CASTLE.get(words[i]) != words[i - 1]:
+        return False
+    # Keep explicit lock contexts local, including «на двери» and «ключом».
+    if i + 1 < end and words[i + 1] in {"ключом", "ключами"}:
+        return False
+    return not (i + 2 < end and words[i + 1] in {"на", "в", "от", "для"}
+                and words[i + 2].startswith(("двер", "чемодан", "велосипед")))
+
+
 _ROOM_PAIRS = {
     "сенсорная": {"комната"}, "сенсорную": {"комнату"},
     "сенсорной": {"комнаты", "комнате", "комнатой", "комнатою"},
@@ -711,6 +734,10 @@ def apply_stress(
                 reading = _disambiguate_homograph(tok, raw_tokens, idx, clause_bounds[idx])
             resolved[idx] = fmt(_match_case(tok, reading)) if reading else tok
             continue
+        if (_palace_reading(words, idx, clause_bounds[idx][1])
+                and text[matches[idx - 1].end():matches[idx].start()].isspace()):
+            resolved[idx] = fmt(tok[:1] + "+" + tok[1:])
+            continue
         # Clinic-specific preference, only for the full room name.
         if (key in _ROOM_PAIRS and idx + 1 < len(words) and words[idx + 1] in _ROOM_PAIRS[key]
                 and text[matches[idx].end():matches[idx + 1].start()].isspace()):
@@ -729,7 +756,7 @@ def apply_stress(
         if idx in occupied:
             idx += 1
             continue
-        head = raw_tokens[idx].lower().replace("ё", "е")
+        head = words[idx].replace("ё", "е")
         candidates = phrases_by_head.get(head)
         matched = False
         if candidates:
@@ -751,14 +778,44 @@ def apply_stress(
                     eq = all(raw_tokens[idx + k] == pat_tokens[k] for k in range(plen))
                 else:
                     eq = all(raw_tokens[idx + k].lower() == pat_tokens[k].lower() for k in range(plen))
-                if eq:
-                    sanitized_phrase = " ".join(_sanitize_word_stress(p) for p in dst_phrase.split(" "))
-                    phrase_spans[idx] = (matches[idx + plen - 1].end(), fmt(sanitized_phrase))
-                    for k in range(idx, idx + plen):
-                        occupied.add(k)
-                    idx += plen
+                end_pos = matches[idx + plen - 1].end()
+                span = text[matches[idx].start():end_pos]
+                if not eq:
+                    # A second (provider/worker) pass must not split an
+                    # already rendered phrase into shorter, different entries.
+                    # Never overwrite non-matching author-supplied accents.
+                    if "+" not in span and _ACUTE not in span:
+                        continue
+                    if not all(words[idx + k].replace("ё", "е") ==
+                               pat_tokens[k].lower().replace("ё", "е") for k in range(plen)):
+                        continue
+                # Eligibility is per word: «всё» must not erase «зав+исит».
+                # Legacy engine apostrophes are not speech punctuation.
+                rendered = " ".join(fmt(p) for p in dst_phrase.replace("'", "").split(" "))
+                if not eq:
+                    if span != rendered and (cs or span.lower() != rendered.lower()):
+                        continue
+                    rendered = span
+                elif ("ё" in rendered.lower() and "ё" not in span.lower()
+                      and rendered.lower().replace("ё", "е") == span.lower()
+                      and len(rendered.split()) == plen
+                      and all(_WORD_RE.fullmatch(w) for w in rendered.split())):
+                    # A spelling-only ё alias owns just those changed words.
+                    # Let unchanged neighbours (e.g. «дело» in «в чём дело»)
+                    # use the same local dictionary/optional pass as on replay.
+                    for k, word in enumerate(rendered.split(), idx):
+                        if "ё" in word.lower():
+                            resolved[k] = _match_case(raw_tokens[k], word)
+                            occupied.add(k)
+                    idx += 1
                     matched = True
                     break
+                phrase_spans[idx] = (end_pos, rendered)
+                for k in range(idx, idx + plen):
+                    occupied.add(k)
+                idx += plen
+                matched = True
+                break
         if not matched:
             idx += 1
 

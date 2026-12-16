@@ -650,12 +650,12 @@ def test_each_declared_audio_effect_has_lease_and_support_uses_actual_phrase_id(
     assert all(e.get("playback_lease") for e in spoken)
     assert spoken[0]["type"] == "speak_dynamic" and spoken[0]["personalized"]
     assert state.active_audio_id == "dynamic"
-    state.mode = "wellbeing_check"
+    state.mode = "root_menu"
     second = runtime.handle(CanonicalEvent(
         "ButtonPressed", sid, 3, state.state_version, "test",
         {"button_id": 5}, "help", 1.0,
     ))
-    support = next(e for e in second["effects"] if e["type"] == "support_question")
-    assert support["phrase_id"] == "PHRASE_084"
+    support = next(e for e in second["effects"] if e["type"] == "dialogue_prompt")
+    assert support["content_id"] == "HELP_INTRO"
     assert support["playback_lease"] != spoken[0]["playback_lease"]
-    assert state.active_audio_id == "PHRASE_084"
+    assert state.active_audio_id == "HELP_INTRO"

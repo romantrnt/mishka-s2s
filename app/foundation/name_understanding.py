@@ -29,7 +29,17 @@ def reversed_name_declaration(value: str) -> tuple[str, bool] | None:
     text = " ".join(str(value or "").strip().split())
     if not text or len(text) > 160 or name_question(text):
         return None
-    match = re.fullmatch(rf"меня\s+({_NAME_WORD})(?:\s+{_NAME_WORD}){{0,2}}\s+зовут[.!?…]*", text, re.I)
+    # A short answer can put the given name before the whole naming cue.
+    # Do not fish for this sequence inside another statement or question.
+    front = re.fullmatch(r"([A-Za-zА-Яа-яЁёӀӏ]+(?:[‐‑-][A-Za-zА-Яа-яЁёӀӏ]+){0,2})"
+                         r"(?:(,)\s*|\s+)меня\s+зовут[.!?…]*", text, re.I)
+    if front and front[1].casefold() in {
+        "как", "кто", "когда", "что", "зачем", "почему", "куда", "где", "откуда",
+        "мама", "папа", "родители", "они", "он", "она", "вы", "мы", "ты", "домой",
+        "там", "тут", "уже", "сейчас", "снова", "помоги", "помощь", "пока",
+    }:
+        return None
+    match = front or re.fullmatch(rf"меня\s+({_NAME_WORD})(?:\s+{_NAME_WORD}){{0,2}}\s+зовут[.!?…]*", text, re.I)
     if match is None or not 2 <= len(match[1]) <= 32:
         return None
     literal = match[1]
@@ -44,5 +54,8 @@ def reversed_name_declaration(value: str) -> tuple[str, bool] | None:
     forms = {part.word.casefold() for part, _ in candidates if part is not None}
     if len(forms) == 1:
         name = next(iter(forms))
-        return name[:1].upper() + name[1:], not any(is_name for part, is_name in candidates if part is not None)
+        # A comma may introduce a vocative. Keep it provisional rather than
+        # committing an addressee; punctuation never upgrades confidence.
+        uncertain = bool(front and front[2]) or not any(is_name for part, is_name in candidates if part is not None)
+        return name[:1].upper() + name[1:], uncertain
     return literal[:1].upper() + literal[1:], True

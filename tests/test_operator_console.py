@@ -106,7 +106,11 @@ async def test_actual_help_lifecycle_is_collected_without_an_open_operator(tmp_p
         if up:
             await h.simulator.action({'action':'handset','state':'up'})
         await h.key(5)
-        await h.key(7)
+        opened = h.stand.operator.snapshot()['alert']
+        assert opened['kind'] == 'help_button'
+        if not up:
+            await h.simulator.action({'action':'handset','state':'up'})
+        await h.stand.inject('text', {'text':'Мне нужна помощь'})
         assert h.state.mode == 'safety_stop'
         before = h.stand.operator.snapshot()
         assert before['alert']['kind'] == 'help_requested'
@@ -121,7 +125,9 @@ async def test_actual_help_lifecycle_is_collected_without_an_open_operator(tmp_p
             await h.control('start')
         fresh = h.stand.operator.snapshot()
         assert fresh['alert'] is None
-        assert len([i for i in fresh['items'] if i['kind']=='alert_opened']) == 1
+        assert [i['data']['kind'] for i in fresh['items'] if i['kind']=='alert_opened'] == [
+            'help_button', 'help_requested']
+        assert before['alert']['episode'] == opened['episode']
         assert all(i['data'].get('adult_acknowledged') is not True for i in fresh['items'])
     finally:
         await h.close()
@@ -231,7 +237,7 @@ async def test_late_old_audio_after_end_and_new_start_cannot_reopen_operator_ale
         await h.menu()
         await h.simulator.action({'action':'handset','state':'up'})
         await h.key(5)
-        await h.key(7)
+        await h.stand.inject('text', {'text':'Мне нужна помощь'})
         old = dict(h.app._active_audio['stand'])
         assert h.stand.operator.snapshot()['alert']['kind'] == 'help_requested'
         await h.control('end')

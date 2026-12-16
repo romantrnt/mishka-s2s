@@ -12,7 +12,7 @@ PHASES = (
     'exhibition_menu_replay_buttons',
 )
 TARGETS = {1: 'game_menu', 2: 'fixed_story_menu', 3: 'personal_story_theme',
-           4: 'support_intake', 5: 'wellbeing_check', 6: 'bear_dialogue', 7: 'schedule_weather'}
+           4: 'support_menu', 5: 'wellbeing_check', 6: 'bear_dialogue', 7: 'schedule_weather'}
 
 
 def setup(phase):
@@ -36,6 +36,9 @@ def test_unlit_tutorial_button_selects_its_root_action_once(phase, button):
     assert state.mode == TARGETS[button]
     selected = [e for e in result['effects'] if e['type'] == 'exhibition_menu_selected']
     assert len(selected) == 1 and selected[0]['button_number'] == button
+    if button == 5:
+        assert state.support_alert_kind == 'help_button' and state.active_audio_id == 'HELP_INTRO'
+        assert state.safety_severity == 'none'
     assert any(e['type'] == 'audio_stop' for e in result['effects'])
     assert any(e['type'] == 'exhibition_effects_cancelled' for e in result['effects'])
     assert any(e['type'] == 'exhibition_menu_tutorial_skip' for e in result['effects'])
@@ -52,6 +55,29 @@ def test_unlit_tutorial_button_selects_its_root_action_once(phase, button):
     assert not send('MenuTutorialStep', {'step': 1})['effects']
     assert send('HandsetPlaced')['state']['mode'] == 'idle'
     assert not send('MenuTutorialStep', {'step': 2})['effects']
+
+
+@pytest.mark.parametrize("phase", [
+    "idle", "profile_ready", "voice_welcome", "visual_welcome", "exhibition_onboarding_complete",
+    "exhibition_age_complete", "awaiting_handset", "fixed_story_choice_wave", "story_pause_announcement",
+])
+def test_unrelated_tours_and_wait_states_are_not_the_home_chooser(phase):
+    runtime, send = setup(phase)
+    state = runtime.sessions["early-choice"]
+    assert not state.five_available()
+    send("ButtonPressed", {"button_id": 5})
+    assert state.mode != "wellbeing_check" and not state.support_alert_kind
+
+
+@pytest.mark.parametrize("phase", PHASES)
+def test_a_closed_handset_or_parked_home_tour_cannot_offer_help(phase):
+    runtime, _ = setup(phase)
+    state = runtime.sessions["early-choice"]
+    state.handset = "down"
+    assert not state.five_available()
+    state.handset = "up"
+    state.interaction_idle = True
+    assert not state.five_available()
 
 
 def test_unchosen_tutorial_still_advances_its_owned_lighting_tour():

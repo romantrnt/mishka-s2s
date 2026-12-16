@@ -12,8 +12,8 @@ function guide(mode,substate='',up=true,page=null) {
 }
 const page=(scene,items,buttons=[1,2,5,6,7])=>({scene,items,buttons});
 assert(!guide('game_active')[0].includes('5'));
-assert(guide('game_active','game_exit_confirmation')[1].includes('6 — продолжить; чтобы закончить, удерживай стрелочку'));
-assert(guide('game_menu','',true,page('game_menu',[]))[1].includes('5 — помощь'));
+assert(guide('game_active','game_exit_confirmation')[1].includes('6 — продолжить игру. 7 — закончить игру.'));
+assert(!guide('game_menu','',true,page('game_menu',[]))[1].includes('5 — помощь'));
 assert(!guide('fixed_story_playing')[1].includes('Трубка вниз — пауза'));
 context.updateGuide({session:{node:'fixed_story_playing',state:'ACTIVE'},canonical_state:{interaction_active:false}},{});
 assert.match(fields['guide-text'].textContent,/чтобы остановить сказку, нажми стрелочку/,'fallback guidance keeps the same short-press action');
@@ -24,7 +24,7 @@ assert(guide('fixed_story_menu','',true,stories)[1].includes('1 — Про Бе�
 assert(guide('fixed_story_menu','',true,stories)[1].includes('2 — Как бельчонок страх преодолел'));
 const day=page('schedule_weather',[{slot:1,id:'where_now',title:'Текущее занятие'}],[1,5,7]);
 assert(guide('schedule_weather','',true,day)[1].includes('1 — Текущее занятие'));
-assert(guide('wellbeing_check','',false)[1].includes('7 — нужна помощь взрослого'));
+assert(guide('wellbeing_check','',false)[1].includes('нажми стрелочку'));
 context.updateGuide({canonical_state:{mode:'safety_stop',support_alert:{kind:'help_requested',message:'PRIVATE_INJECTED_MESSAGE',adult_acknowledged:true}},session:{node:'safety_stop',state:'ACTIVE'}},{});
 assert(fields['phone-support-alert'].hidden === false);
 assert(fields['phone-support-alert'].textContent.includes('Подтверждение взрослого не получено'));
@@ -48,9 +48,9 @@ for(const stage of ['prompt','playing']) {
 console.log('console guide regression: contextual offer, nonvoice exit and existing guidance passed');
 
 for (const active of [true,false]) {
- context.updateGuide({canonical_state:{mode:'wellbeing_check',support_question:'fear',interaction_active:active},session:{node:'wellbeing_check',state:'ACTIVE',handset_up:false}},{});
- assert(fields['guide-text'].textContent.includes('Тебе страшно?'));
- assert(fields['guide-text'].textContent.includes('7 — нужна помощь взрослого'));
+ context.updateGuide({canonical_state:{mode:'wellbeing_check',support_question:'listen',interaction_active:active},session:{node:'wellbeing_check',state:'ACTIVE',handset_up:false}},{});
+ assert(fields['guide-text'].textContent.includes('Подними трубку, чтобы поговорить'));
+ assert(fields['guide-text'].textContent.includes('нажми стрелочку'));
 }
 for (const node of ['exhibition_name_question', 'exhibition_name_capture']) {
  for (const pending of [false, true]) {

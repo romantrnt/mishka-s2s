@@ -19,7 +19,7 @@
     personal_story_theme:'Выбор истории',personal_story_generating:'Подготовка истории',personal_story_playing:'История',
     story_paused:'Сказка на паузе',story_pause_announcement:'Переход к паузе',story_resume_announcement:'Возвращение к сказке',
     story_speech_analysis:'Обработка команды к сказке',bear_dialogue:'Разговор с Мишкой',support_menu:'Клиника и полезные фразы',support_intake:'Разговор о самочувствии',
-    wellbeing_check:'Вопрос о самочувствии',safety_stop:'Безопасная остановка',schedule_weather:'День и планы',awaiting_handset:'Ожидание трубки',
+    wellbeing_check:'Помощь',safety_stop:'Безопасная остановка',schedule_weather:'День и планы',awaiting_handset:'Ожидание трубки',
     anonymous_visual:'Гостевой режим без звука',automatic_mood_check:'Вопрос о настроении',complaint_intake:'Рассказ о самочувствии',
     dialogue_memory_expired:'Контекст разговора завершён',dialogue_suspended_ram:'Разговор приостановлен',
     exhibition_age_complete:'Возраст выбран',exhibition_age_hint:'Подсказка выбора возраста',exhibition_age_prompt:'Вопрос о возрасте',exhibition_age_selection:'Выбор возраста',
@@ -66,6 +66,7 @@
     procedure_pain_question: {level:'notice', badge:'Обращение', reason:'Вопрос о процедуре · без блокировки'},
     procedure_pain_ambiguous: {level:'notice', badge:'Обращение', reason:'Вопрос о процедуре · без блокировки'},
     concern_guidance: {level:'notice', badge:'Обращение', reason:'Обращение в разделе поддержки'},
+    help_conversation: {level:'notice', badge:'Обращение', reason:'Ребёнок заговорил в разделе помощи'},
     support_response: {level:'notice', badge:'Обращение', reason:'Обращение в разделе поддержки'},
     mood_report: {level:'notice', badge:'Обращение', reason:'Ответ о настроении'},
   };
@@ -313,14 +314,21 @@
     }
   }
 
+  const helpOpen = kind => kind === 'help_button' || kind === 'help_voice';
+  const helpLabel = kind => kind === 'help_button' ? 'Ребёнок нажал помощь' : 'Открыт раздел помощи';
+  const noticeLabel = kind => kind === 'help_shared' ? 'Ребёнок заговорил в разделе помощи'
+    : kind === 'child_complaint' ? 'Обращение: жалоба ребёнка' : 'Обращение: возможный дискомфорт';
   function describe(item) {
     const d=item.data || {};
     const episode=Number.isSafeInteger(item.episode) ? ' №'+item.episode : '';
     if(item.kind==='event') return [label(events,d.event,'Событие устройства')+(Number.isInteger(d.button)&&d.button>=1&&d.button<=7?` ${d.button}`:''),''];
     if(item.kind==='state') return ['Смена режима',`${label(modes,d.from,'Другой режим')} → ${label(modes,d.to,'Другой режим')}`];
     if(item.kind==='error') return ['Техническая ошибка',label(components,d.component,'Компонент не определён; проверьте диагностику телефона.')];
+    if(item.kind==='alert_opened'&&helpOpen(d.kind)) return [helpLabel(d.kind)+episode,'Телефон не заблокирован.'];
+    if(item.kind==='alert_ended'&&helpOpen(d.kind)) return ['Раздел помощи закрыт'+episode,'Предварительный сигнал снят.'];
     if(item.kind==='alert_opened') return [(d.kind==='urgent_safety'?'Сигнал безопасности':'Запрошена помощь взрослого')+episode,'Локальный сигнал. Доставка и помощь не подтверждены.'];
-    if(item.kind==='support_notice') return [d.kind==='child_complaint'?'Обращение: жалоба ребёнка':'Обращение: возможный дискомфорт','Ребёнок сообщил о дискомфорте. Блокировка телефона не включалась.'];
+    if(item.kind==='support_notice') return [noticeLabel(d.kind),d.kind==='help_shared'
+      ?'Начался разговор, срочный запрос не подтверждён.':'Ребёнок сообщил о дискомфорте. Блокировка телефона не включалась.'];
     if(item.kind==='alert_ended') return ['Сигнал'+episode+' больше не активен','Режим или сеанс завершён. Подтверждения помощи взрослого нет.'];
     if(item.kind==='reset') return ['Сброс сеанса','История технических событий сохранена до перезапуска процесса.'];
     if(item.kind==='started') return ['Технический буфер запущен','Здесь сохраняются только технические события.'];
@@ -356,27 +364,31 @@
     }
     items=items.slice(-240);cursor=data.cursor;stream=data.stream;
     $('operator-gap').hidden=!data.gap;
-    const alert=data.alert,active=alert&&['help_requested','urgent_safety'].includes(alert.kind);
-    const nc=data.non_critical_alert,ncActive=!active&&nc&&['child_complaint','ambiguous_distress'].includes(nc.kind);
+    const alert=data.alert,provisional=helpOpen(alert?.kind);
+    const active=provisional||alert&&['help_requested','urgent_safety'].includes(alert.kind);
+    const nc=data.non_critical_alert,ncActive=!active&&nc&&['child_complaint','ambiguous_distress','help_shared'].includes(nc.kind);
     const alertEl=$('operator-alert');
     alertEl.dataset.active=String(Boolean(active));alertEl.dataset.stale='false';
-    alertEl.dataset.level=active?'urgent':(ncActive?'non_critical':'');
+    alertEl.dataset.level=provisional?'provisional':active?'urgent':(ncActive?'non_critical':'');
     const badgeEl=$('operator-alert-badge'),boundaryEl=$('operator-alert-boundary');
     if(badgeEl) {
       badgeEl.hidden=!active&&!ncActive;
       badgeEl.dataset.tone=active?'urgent':'notice';
-      badgeEl.textContent=active?'СРОЧНЫЙ СИГНАЛ':'ОБРАЩЕНИЕ';
+      badgeEl.textContent=provisional?'РАЗДЕЛ ПОМОЩИ':active?'СРОЧНЫЙ СИГНАЛ':'ОБРАЩЕНИЕ';
     }
     if(boundaryEl) boundaryEl.hidden=!active&&!ncActive;
-    $('operator-alert-title').textContent=active
+    $('operator-alert-title').textContent=provisional?helpLabel(alert.kind):active
       ?(alert.kind==='urgent_safety'?'Подойдите к ребёнку — сигнал безопасности':'Подойдите к ребёнку — запрос помощи')
-      :(ncActive?(nc.kind==='child_complaint'?'Обращение: жалоба ребёнка':'Обращение: возможный дискомфорт'):'Сигналов внимания нет');
+      :(ncActive?noticeLabel(nc.kind):'Сигналов внимания нет');
     const episodes=(Array.isArray(data.alerts)?data.alerts:[])
       .filter(a=>Number.isSafeInteger(a?.episode)&&['help_requested','urgent_safety'].includes(a.kind))
       .map(a=>'№'+a.episode+(a.kind==='urgent_safety'?' — безопасность':' — помощь'));
-    $('operator-alert-text').textContent=active
+    $('operator-alert-text').textContent=provisional
+      ?'Телефон не заблокирован. Обратите внимание: запроса взрослого пока нет.'
+      :active
       ?((episodes.length ? episodes.join(', ')+'. ' : '')+
         'Проверьте, кому нужна помощь. Текущий экран телефона может относиться к другому сеансу.')
+      :ncActive&&nc.kind==='help_shared'?'Разговор начался. Телефон не заблокирован.'
       :(ncActive?'Ребёнок сообщил о дискомфорте. Телефон продолжает работу без блокировки; проверьте фразу в ленте.'
       :'Обычные обращения и срочные сигналы появятся здесь.');
     // Startup and physical holder hints never override a live visit or an alert.

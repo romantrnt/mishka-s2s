@@ -21,7 +21,7 @@ def to_name_capture(runtime):
     assert started["reason"] == "exhibition_name_question_started"
     assert [x["phrase_id"] for x in started["effects"] if x["type"] == "speak"] == ["PHRASE_099"]
     state = runtime.sessions["gr03"]
-    result = runtime.handle(ce("AudioCompleted", 5, state.state_version, "audio", {"response_id": "PHRASE_099"}))
+    result = runtime.handle(ce("AudioCompleted", 5, state.state_version, "audio", {"response_id": "PHRASE_099", "playback_lease": state.playback_lease}))
     assert result["reason"] == "exhibition_name_capture_started"
     return runtime
 
@@ -52,9 +52,12 @@ def test_current_exhibition_onboarding_and_age_button_contract():
         assert selected["state"]["age_band"] == band
         assert selected["state"]["age_band_source"] == "exhibition_button"
         assert selected["state"]["age_policy"]["band"] == band
-        assert [x["phrase_id"] for x in selected["effects"] if x["type"] == "speak"] == ["PHRASE_107"]
+        assert not any(x["type"] == "speak" for x in selected["effects"])
+        assert [x["content_id"] for x in selected["effects"] if x["type"] == "dialogue_prompt"] == ["NAME_GREETING"]
+        assert state.active_audio_id == "NAME_GREETING" and state.playback_lease
         state = runtime.sessions["gr03"]
-        ready = runtime.handle(ce("AudioCompleted", 10, state.state_version, "audio", {"response_id": "PHRASE_107"}))
+        ready = runtime.handle(ce("AudioCompleted", 10, state.state_version, "audio", {
+            "response_id": "NAME_GREETING", "playback_lease": state.playback_lease}))
         assert ready["reason"] == "exhibition_onboarding_ready"
         assert ready["state"]["substate"] == "exhibition_onboarding_ready"
 
@@ -139,10 +142,17 @@ def test_webpanel_audio_completion_uses_current_canonical_path():
                 "playback_lease": lease["playback_lease"],
                 "generation": lease["generation"],
             })
-            # This route-only stand has no private PCM owner for NAME_BUTTON_HINT.
-            assert result["reason"] == "exhibition_name_hint_failed"
+            # The question now opens listening first, without a second utterance.
+            assert result["reason"] == "exhibition_name_capture_started"
             assert result["canonical_state"]["mode"] == "exhibition_name_capture"
             assert result["canonical_state"]["active_audio_id"] is None
+            # This route-only stand has no private PCM owner when the hint becomes due.
+            clock[0] += 5.2
+            await app.expire_engagement_sessions()
+            await app.flush_dialogue_hints()
+            state = app.canonical_runtime.sessions[sid]
+            assert state.mode == "exhibition_name_capture" and state.active_audio_id is None
+            assert state.substate == "exhibition_name_hint_failed"
         finally:
             stand.close()
 
@@ -242,7 +252,8 @@ def test_menu_tutorial_can_be_skipped_and_unclear_repeat_is_bounded():
     state = runtime.sessions["gr03"]
     runtime.handle(ce("ButtonPressed", 9, state.state_version, "hid", {"button_id": 4}))
     state = runtime.sessions["gr03"]
-    runtime.handle(ce("AudioCompleted", 10, state.state_version, "audio", {"response_id": "PHRASE_107"}))
+    runtime.handle(ce("AudioCompleted", 10, state.state_version, "audio", {
+        "response_id": "NAME_GREETING", "playback_lease": state.playback_lease}))
     state = runtime.sessions["gr03"]
     runtime.handle(ce("ExhibitionOnboardingComplete", 11, state.state_version, "wave"))
     state = runtime.sessions["gr03"]

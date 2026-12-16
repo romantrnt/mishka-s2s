@@ -102,7 +102,13 @@ class EngagementIdleMixin:
                            and e.get('playback_lease') == state.playback_lease
                            for e in decision.get('effects', ())))
         if fresh or opening:
+            # A new reply gets a fresh deadline and nonce, never an old timer
+            # or lease. Remember only that this same guest was offered a skip.
+            offered = (owner and voice_activity and state.mode == 'exhibition_name_capture'
+                       and owner.get('name_skip_offered') == self._profile_context_generations.get(sid, 0))
             owner={'scope':scope,'nonce':uuid.uuid4().hex,'deadline':now+self.engagement_wait_seconds,'busy':False,'busy_resets_wait':True,'completed_work':False}
+            if offered:
+                owner['name_skip_offered'] = self._profile_context_generations.get(sid, 0)
             self._engagement_owners[sid]=owner
             if (awaiting_first and reason == 'dialogue_turn'
                     and re.match(r'^(?:мишка[,! ]+)?(?:расскажи|объясни|почему|зачем|как|что|где|когда)\b',
@@ -143,6 +149,7 @@ class EngagementIdleMixin:
                     delay = POLICIES.get(state.age_band, POLICIES['3-5']).first_hint_after_seconds
                     pause = delay if step == 1 else _CHAT_PAUSE.get(state.age_band, 8)
                     owner['dialogue_hint'] = (step, now + pause)
+            self._name_wait_event(sid, state, event, reason, owner, accepted, now)
             self._observe_engagement_busy(sid,owner,now)
             self._start_engagement_monitor()
 
@@ -186,10 +193,118 @@ class EngagementIdleMixin:
                 interaction_idle_authorized=True,_interaction_nonce=nonce))
         return results
 
+    def _name_wait_event(self, sid, state, event, reason, owner, accepted, now):
+        # The clock belongs to the terminal playback callback, not scheduling,
+        # synthesis, first PCM, or an estimate of the length of the question.
+        if (state.mode != 'exhibition_name_capture' or state.profile_status != 'anonymous'
+                or state.safety_severity != 'none' or state.handset != 'up'
+                or not state.audio_open or state.interaction_idle or state.onboarding_name_collected
+                or state.display_name or state.name_confirmation_return_to_age):
+            owner.pop('name_wait', None)
+            owner.pop('name_ack', None)
+            owner.pop('name_skip_offered', None)
+            return
+        if not accepted:
+            return
+        generation = self._profile_context_generations.get(sid, 0)
+        if (reason == 'exhibition_name_capture_started' and event.event_type == 'AudioCompleted'
+                and event.payload.get('response_id') == 'PHRASE_099' and not state.active_audio_id):
+            owner['name_wait'] = dict(stage=-1, version=state.state_version,
+                generation=generation, due=now + 5.0)
+            return
+        if reason == 'optional_name_ack' and state.active_audio_id == 'NAME_BUTTON_HINT':
+            owner.pop('name_wait', None)
+            owner['name_ack'] = (state.playback_lease, generation)
+            owner['name_skip_offered'] = generation
+            return
+        if state.active_audio_id:
+            if owner.get('name_ack') != (state.playback_lease, generation):
+                owner.pop('name_ack', None)
+            owner.pop('name_wait', None)
+            return
+        terminal = event.event_type in {'AudioCompleted','AudioFailed'} and reason in {
+            'exhibition_name_hint_finished', 'exhibition_name_hint_failed', 'exhibition_name_question_failed',
+            'exhibition_name_retry_ready', 'exhibition_name_confirmation_ready', 'stt_busy_retry_ready',
+            'name_answer_finished'}
+        if not terminal and reason != 'exhibition_name_correction_requested':
+            return
+        was_ack = owner.pop('name_ack', None)
+        if was_ack and was_ack != (event.payload.get('playback_lease'), generation):
+            return
+        # A late reply can produce its own retry. Wait for the child again,
+        # but never play a second skip cue within this interview.
+        offered = owner.get('name_skip_offered') == generation
+        owner['name_wait'] = dict(stage=int(offered), version=state.state_version,
+            generation=generation, due=now + (.25 if was_ack else 8.0))
+
+    def _note_unusable_name_answer(self, sid, state, guard):
+        # A failed endpoint already occupied a turn. Allow a fresh answer before
+        # giving the skip cue, but do not reset the clock for every noise burst.
+        owner = self._engagement_owners.get(sid)
+        wait = owner.get('name_wait') if owner else None
+        if (wait and (wait['stage'] == -1 or (not wait['stage'] and not wait.get('had_retry')))
+                and guard is not None and guard()
+                and owner['scope'] == self._engagement_scope(sid)
+                and state is not None and state.mode == 'exhibition_name_capture'
+                and wait['generation'] == self._profile_context_generations.get(sid, 0)
+                and state.state_version == wait['version'] and not state.active_audio_id):
+            wait['had_retry'] = True
+            wait.pop('quiet_pcm', None)
+            wait['due'] = self.monotonic_now() + (5.0 if wait['stage'] == -1 else 3.0)
+
+    async def _flush_name_wait(self, sid, owner):
+        wait = owner.get('name_wait')
+        if not wait:
+            return
+        if wait['stage'] == -1:
+            pipeline = getattr(self.s2s_audio, 'ingress', {}).get(sid)
+            mic = getattr(self, '_mic_unavailable_probe', None)
+            if (self._engagement_busy(sid) or getattr(pipeline, '_dialogue_cut', False)
+                    or sid in getattr(self.s2s_audio, '_background_queued', {})
+                    or (mic and mic())):
+                # A child still speaking, a captured answer awaiting a verdict
+                # or an unavailable input does not count as a quiet listener.
+                wait['due'] = self.monotonic_now() + 5.0
+                wait.pop('quiet_pcm', None)
+                return
+        if self.monotonic_now() < wait['due']:
+            return
+        state = self.canonical_runtime.sessions.get(sid)
+        def current():
+            now = self.monotonic_now()
+            if not (self._engagement_owners.get(sid) is owner and owner.get('name_wait') is wait
+                    and self._engagement_scope(sid) == owner['scope'] and wait['due'] <= now < owner['deadline']
+                    and self.canonical_runtime.sessions.get(sid) is state and state is not None
+                    and state.mode == 'exhibition_name_capture' and state.state_version == wait['version']
+                    and state.profile_status == 'anonymous' and not self._profile_replacing(sid)
+                    and wait['generation'] == self._profile_context_generations.get(sid, 0)
+                    and state.safety_severity == 'none' and state.handset == 'up' and state.audio_open
+                    and not state.active_audio_id and not state.interaction_idle
+                    and not self._engagement_ingress.get((sid, owner['scope']))
+                    and sid not in self._session_reset_waiters and not self._engagement_busy(sid)
+                    and sid not in getattr(self.s2s_audio, '_background_queued', {})):
+                return False
+            pipeline = getattr(self.s2s_audio, 'ingress', {}).get(sid)
+            if (getattr(pipeline, '_dialogue_cut', False)
+                    or (any(getattr(pipeline, '_vad_pending', ())) and now < wait['due'] + .5)):
+                return False
+            mic = getattr(self, '_mic_unavailable_probe', None)
+            ready = getattr(self, '_optional_name_ready', None)
+            return not (mic and mic()) and (not ready or ready(sid))
+        if not current():
+            return
+        await self._receive_canonical_event(Event('DialogueFallback', sid,
+            state.last_sequence_by_source.get('name_wait', 0) + 1, self.now(),
+            'name_wait', {'reason': 'optional_name_wait', 'step': wait['stage']},
+            'name-wait:' + uuid.uuid4().hex, self.monotonic_now()),
+            dialogue_fallback_authorized=True, _action_guard=current)
+
     async def flush_dialogue_hints(self):
         # Only the monitor may speak. Ingress also polls expiry, before it admits
         # a button or a PCM frame, and must never race that input with a hint.
         for sid, owner in tuple(self._engagement_owners.items()):
+            if 'name_wait' in owner:
+                await self._flush_name_wait(sid, owner)
             step, due = owner.get('dialogue_hint', (0, None))
             if due is None:
                 continue

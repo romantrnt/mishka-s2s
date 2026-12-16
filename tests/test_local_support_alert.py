@@ -21,8 +21,10 @@ async def test_help_button_and_confirmation_work_for_four_entry_combinations(tmp
             await h.simulator.action({'action':'handset','state':'up'})
         await h.key(5)
         assert h.state.mode == 'wellbeing_check'
-        assert 'support_alert' not in h.stand.panel_snapshot()['canonical_state']
-        await h.key(7)
+        assert h.stand.panel_snapshot()['canonical_state']['support_alert']['kind'] == 'help_button'
+        if not up:
+            await h.simulator.action({'action':'handset','state':'up'})
+        await h.stand.inject('text', {'text':'Позови взрослого'})
         assert h.state.mode == 'safety_stop'
         alert = h.stand.panel_snapshot()['canonical_state']['support_alert']
         assert alert == {'level':'urgent','kind':'help_requested','message':'Нужна помощь взрослого рядом.',
@@ -30,7 +32,7 @@ async def test_help_button_and_confirmation_work_for_four_entry_combinations(tmp
         operator = h.stand.operator.snapshot()
         assert operator["alert"]["kind"] == "help_requested"
         assert not operator["alert"]["adult_acknowledged"] and not operator["alert"]["delivery_confirmed"]
-        assert h.state.handset == ('up' if up else 'down')
+        assert h.state.handset == 'up'
         # Even injected unrelated/private metadata must never enter the fixed alert.
         h.state.display_name = 'SYNTHETIC_PRIVATE_NAME'
         h.state.safety_severity = 'SYNTHETIC_PRIVATE_DETAIL'
@@ -102,16 +104,17 @@ async def test_silent_help_question_tracks_no_answer_and_next_choice(tmp_path, l
         await h.control('start')
         await h.menu()
         await h.key(5)
-        assert h.stand.panel_snapshot()['canonical_state']['support_question'] == 'pain_or_discomfort'
+        assert h.stand.panel_snapshot()['canonical_state']['support_question'] == 'listen'
         await h.key(1)
-        assert h.state.support_question_kind == 'fear'
-        assert h.stand.panel_snapshot()['canonical_state']['support_question'] == 'fear'
+        assert h.state.support_question_kind == 'listen'
+        assert h.stand.panel_snapshot()['canonical_state']['support_alert']['kind'] == 'help_button'
         await h.key(last_button)
         panel = h.stand.panel_snapshot()['canonical_state']
-        assert 'support_question' not in panel
         if last_button == 7:
-            assert panel['support_alert']['kind'] == 'help_requested'
-        else:
+            assert 'support_question' not in panel
             assert h.state.mode == 'root_menu' and 'support_alert' not in panel
+        else:
+            assert panel['mode'] == 'wellbeing_check'
+            assert panel['support_alert']['kind'] == 'help_button'
     finally:
         await h.close()

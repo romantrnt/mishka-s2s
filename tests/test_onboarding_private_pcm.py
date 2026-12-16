@@ -199,7 +199,11 @@ async def test_onboarding_capture_is_closed_during_synthesis_before_app_playback
         if kind=='name_confirmation':await h.complete()
         stand.application=h.app;stand.active_session_id=h.sid;stand.hardware_mode='physical'
         h.render.entered.clear();h.render.block=asyncio.Event()
-        pending=asyncio.create_task(h.complete() if kind=='name_hint' else speech(h,'recognized_pcm','Кажется, Ома'))
+        if kind=='name_hint':
+            await h.complete()
+            assert not h.state.active_audio_id
+            h.clock[0]+=5.
+        pending=asyncio.create_task(h.app.flush_dialogue_hints() if kind=='name_hint' else speech(h,'recognized_pcm','Кажется, Ома'))
         await asyncio.wait_for(h.render.entered.wait(),2)
         assert h.state.active_audio_id==('NAME_BUTTON_HINT' if kind=='name_hint' else 'NAME_CONFIRMATION')
         assert h.state.playback_lease and h.sid not in h.app._active_audio

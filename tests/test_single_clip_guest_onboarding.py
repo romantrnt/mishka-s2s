@@ -90,6 +90,9 @@ async def test_whole_intro_greeting_memory_requires_current_successful_completio
         await h.complete(failed=ending=='failed')
         assert h.state.dialogue_memory.greeting_exchanged is (ending=='completed')
         assert h.state.mode=='exhibition_name_capture'
+        assert not h.state.active_audio_id
+        h.clock[0]+=5.
+        await h.app.flush_dialogue_hints()
         assert h.state.active_audio_id==('NAME_BUTTON_HINT'if ending=='completed'else None)
     finally:await h.close()
 
@@ -131,6 +134,9 @@ async def test_old_intro_completions_and_duplicate_timer_cannot_replay_or_finish
         assert h.app._active_audio[h.sid]==owner
         assert not h.state.dialogue_memory.greeting_exchanged
         await h.complete()
+        assert not h.state.active_audio_id
+        h.clock[0]+=5.
+        await h.app.flush_dialogue_hints()
         assert h.state.active_audio_id=='NAME_BUTTON_HINT'
     finally:await h.close()
 

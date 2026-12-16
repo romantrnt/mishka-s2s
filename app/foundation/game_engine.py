@@ -17,7 +17,11 @@ DEMONSTRATION_LEAD_IN_S = 0.45
 
 
 def _exit_recognition_s(state: 'GameState') -> float:
-    return EXIT_RECOGNITION_S if state.short_back_to_menu or 7 in game_answer_buttons(state) else 0.0
+    # The exit gesture cannot become an instant audio interrupt just because
+    # the last hint narrowed the answer choices and no longer offers seven.
+    if state.short_back_to_menu or state.game_id == "word_game" or current_challenge(state) is not None:
+        return EXIT_RECOGNITION_S
+    return EXIT_RECOGNITION_S if 7 in game_answer_buttons(state) else 0.0
 
 @dataclass(frozen=True)
 class GameSpec:

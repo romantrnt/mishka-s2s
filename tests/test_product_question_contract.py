@@ -28,54 +28,61 @@ class Harness:
         result=await self.send('ButtonPressed',{'button_id':value})
         await self.send('ButtonReleased',{'button_id':value})
         return result
-    async def answer(self,answer,source):
-        return await self.button(7 if answer=='yes' else 1) if source=='button' else await self.send('SpeechReceived',text='Да' if answer=='yes' else 'Нет')
     @property
     def state(self):return self.app.canonical_runtime.sessions['questions']
     async def close(self):await self.app._cleanup_session_resources('questions')
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('source',['button','voice'])
-@pytest.mark.parametrize('answer',['yes','no'])
-async def test_fear_answer_has_same_semantics_for_voice_and_buttons(source,answer):
+@pytest.mark.parametrize('action,expected', [
+    (7, 'root_menu'), (1, 'wellbeing_check'), ('Да', 'wellbeing_check'),
+    ('Нет', 'root_menu'), ('Позови взрослого', 'safety_stop'),
+])
+async def test_only_an_explicit_adult_request_locks_help(action, expected):
     h=Harness()
     try:
-        await h.send('HandsetLifted');await h.button(5)
-        first=await h.answer('no',source)
-        assert first['reason']=='support_continue'
-        assert h.state.mode=='wellbeing_check' and h.state.support_question_kind=='fear'
-        assert h.app.audio.commands[-1]['response_id']=='PHRASE_085'
-        result=await h.answer(answer,source)
-        if answer=='yes':
-            assert h.state.mode=='safety_stop'
+        await h.send('HandsetLifted')
+        h.state.mode='root_menu'
+        await h.button(5)
+        assert h.state.mode=='wellbeing_check' and h.state.support_alert_kind=='help_button'
+        result = await h.button(action) if isinstance(action,int) else await h.send('SpeechReceived',text=action)
+        assert h.state.mode==expected
+        if expected=='safety_stop':
             assert h.state.safety_severity=='concern'
             assert result['reason']=='help_requested'
             assert h.app.audio.commands[-1]['response_id']=='PHRASE_091'
             assert 'incident_id' not in h.state.snapshot()
             assert not any(effect.get('type')=='adult_handoff_request' for effect in result['outputs'])
+        elif expected=='root_menu':
+            assert result['reason']=='help_back' and not h.state.support_alert_kind
         else:
-            assert result['reason']=='support_declined' and h.state.mode=='root_menu'
-            assert h.app.audio.commands[-1]['response_id']=='PHRASE_087'
+            assert h.state.support_question_kind==('listen' if action==1 else 'clarify')
     finally:await h.close()
 
 @pytest.mark.asyncio
-async def test_repeat_help_repeats_current_question_not_old_pain_question():
-    h=Harness()
+async def test_repeat_help_repeats_current_prompt_not_old_intro():
+    from test_scene_menu_runtime import Harness as Menu
+    h=Menu()
     try:
-        await h.send('HandsetLifted');await h.button(5);await h.button(1);await h.button(5)
-        assert h.state.support_question_kind=='fear'
-        assert h.app.audio.commands[-1]['response_id']=='PHRASE_085'
-    finally:await h.close()
-
-@pytest.mark.asyncio
-async def test_exhibition_help_entry_really_speaks_and_exposes_yes_no():
-    h=Harness('exhibition')
-    try:
-        await h.send('HandsetLifted');h.state.mode='menu_ready'
         await h.button(5)
-        assert h.state.support_question_kind=='pain_or_discomfort'
-        assert h.app.audio.commands[-1]['response_id']=='PHRASE_084'
-        assert 'button_1' in h.state.expected_inputs and 'button_7' in h.state.expected_inputs
+        await h.release(5)
+        await h.send('SpeechReceived', text='Да')
+        await h.complete()
+        await h.button(5)
+        assert h.state.support_question_kind=='clarify'
+        assert h.state.active_audio_id=='HELP_CLARIFY'
+    finally:await h.close()
+
+@pytest.mark.asyncio
+async def test_exhibition_help_entry_really_speaks_and_exposes_back():
+    from test_scene_menu_runtime import Harness as Menu
+    h=Menu()
+    h.app.canonical_runtime.exhibition_mode=True
+    try:
+        h.state.mode='menu_ready'
+        await h.button(5)
+        assert h.state.support_question_kind=='listen'
+        assert h.played[-1].response_id=='HELP_INTRO'
+        assert 'button_1' not in h.state.expected_inputs and 'button_7' in h.state.expected_inputs
     finally:await h.close()
 
 @pytest.mark.asyncio
@@ -103,25 +110,22 @@ async def test_onboarding_decline_does_not_hide_danger():
     finally:await h.close()
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("confirm_before_lift", [False, True])
-async def test_onhook_help_has_button_confirmation_and_question_after_optional_lift(confirm_before_lift):
-    app,*_=build_application(settings=Settings(profile='mock',runtime_mode='clinical'),background_scheduler=False)
-    seq=0
-    async def send(kind,payload=None):
-        nonlocal seq
-        seq+=1
-        return await app.receive_async(Event(kind,'onhook-help',seq,1.,'test',payload or {},f'h:{seq}',1.))
+@pytest.mark.parametrize('back_before_lift', [False, True])
+async def test_onhook_help_allows_back_or_voice_after_optional_lift(tmp_path, back_before_lift):
+    from test_panel_session_actions import PanelStand
+    h=PanelStand(tmp_path)
     try:
-        result=await send('ButtonPressed',{'button_id':5})
-        state=app.canonical_runtime.sessions['onhook-help']
-        assert result['reason']=='help_priority' and state.mode=='wellbeing_check'
-        assert not app.audio.commands and not state.active_audio_id
-        assert not state.audio_failure_code
-        assert state.support_question_kind=='pain_or_discomfort'
-        if confirm_before_lift:
-            assert (await send('ButtonPressed',{'button_id':7}))['reason']=='help_requested'
-            assert state.mode=='safety_stop' and state.support_alert_kind=='help_requested'
+        await h.control('start')
+        await h.menu()
+        await h.key(5)
+        assert h.state.mode=='wellbeing_check' and not h.state.active_audio_id
+        assert h.state.support_question_kind=='listen'
+        if back_before_lift:
+            await h.key(7)
+            assert h.state.mode=='root_menu' and h.state.support_alert_kind is None
         else:
-            assert (await send('HandsetLifted'))['reason']=='support_question_after_handset'
-            assert app.audio.commands[-1]['response_id']=='PHRASE_084'
-    finally: await app.reset_session('onhook-help')
+            await h.simulator.action({'action':'handset','state':'up'})
+            assert h.state.active_audio_id=='WELCOME_RING'
+            await h.done()
+            assert h.state.active_audio_id=='HELP_INTRO'
+    finally:await h.close()

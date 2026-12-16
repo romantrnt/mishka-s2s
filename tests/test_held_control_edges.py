@@ -45,14 +45,16 @@ class HeldStand(PanelStand):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('identity', [False, True])
 @pytest.mark.parametrize('up', [False, True])
-async def test_held_no_cannot_answer_replacement_wellbeing_question(tmp_path, identity, up):
+async def test_held_one_cannot_answer_or_lock_help(tmp_path, identity, up):
     h = HeldStand(tmp_path, identity=identity)
     try:
-        await h.enter(up)
+        await h.enter(False)
+        if up:
+            await h.simulator.action({'action': 'handset', 'state': 'up'})
         await h.key(5)
-        assert h.state.support_question_kind == 'pain_or_discomfort'
-        assert (await h.edge(1))['reason'] == 'support_continue'
-        assert h.state.mode == 'wellbeing_check' and h.state.support_question_kind == 'fear'
+        assert h.state.support_question_kind == 'listen'
+        assert (await h.edge(1))['reason'] == 'help_button_ignored'
+        assert h.state.mode == 'wellbeing_check' and h.state.support_question_kind == 'listen'
         assert h.state.accepted_buttons_down == [1]
         before = h.action_state()
         result = await h.edge(1)  # New UART sequence; same physical down interval.
@@ -60,9 +62,10 @@ async def test_held_no_cannot_answer_replacement_wellbeing_question(tmp_path, id
         assert result['outputs'] == []
         await h.edge(1, 'release')
         assert 1 not in h.state.accepted_buttons_down
-        assert (await h.edge(1))['reason'] == 'support_declined'
-        assert h.state.mode == 'root_menu' and h.state.support_question_kind is None
+        assert (await h.edge(1))['reason'] == 'help_button_ignored'
         await h.edge(1, 'release')
+        assert (await h.key(7))['reason'] == 'help_back'
+        assert h.state.mode == 'root_menu' and h.state.support_question_kind is None
     finally:
         await h.close()
 
@@ -108,11 +111,11 @@ def send(runtime, kind, sequence, payload=None, *, at=10., source='synthetic'):
 def test_same_sequence_is_still_idempotent_before_held_edge_guard():
     runtime = CanonicalRuntime()
     state = runtime._new_state('held-controls', None)
-    state.mode, state.handset, state.support_question_kind = 'wellbeing_check', 'up', 'pain_or_discomfort'
+    state.mode, state.handset, state.support_question_kind = 'wellbeing_check', 'up', 'listen'
     runtime.sessions[state.session_id] = state
     event = CanonicalEvent('ButtonPressed', state.session_id, 1, state.state_version,
         'synthetic', {'button_id': 1}, 'one-physical-edge', 100., 10.)
-    assert runtime.handle(event)['reason'] == 'support_continue'
+    assert runtime.handle(event)['reason'] == 'help_button_ignored'
     before = state.snapshot()
     duplicate = runtime.handle(event)
     assert duplicate['reason'] == 'idempotent_duplicate'
