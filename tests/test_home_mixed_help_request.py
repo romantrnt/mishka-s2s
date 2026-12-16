@@ -242,4 +242,3 @@ async def test_semantic_urgent_before_two_intents(tmp_path):
         assert events(h)==[('alert_opened','urgent_safety')]
     finally:
         await h.close()
-
