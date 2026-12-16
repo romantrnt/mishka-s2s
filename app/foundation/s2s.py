@@ -2607,6 +2607,10 @@ class SoundDevicePlaybackController:
                 self._io_future = None
 
     def _write_pcm(self, stream, values, rate):
+        # This runs on the playback I/O worker. An already-open device may
+        # still accept writes after its duplex endpoint has been revoked.
+        if self.endpoint_allowed is not None and not self.endpoint_allowed():
+            raise RuntimeError("USB output identity unconfirmed")
         # Reference the samples that reach the device, including gain and fades.
         frontend = self.native_echo
         if frontend is not None:
