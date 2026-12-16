@@ -232,12 +232,22 @@ _HOME_HELP_PAIR = re.compile(
 )
 
 
+# Preserve the existing literal help request beside a complete farewell.
+# This grants only help priority, never authority to end the conversation.
+_FAREWELL_HELP_PAIR = re.compile(
+    rf"(?:(?:мишка[,\s]+)?пока{_CLAUSE_BREAK}(?:мишка[,\s]+)?мне нужна помощь|"
+    rf"мне нужна помощь{_CLAUSE_BREAK}(?:мишка[,\s]+)?пока)"
+)
+
+
 def classify_intent(text: str, *, mode=None, descriptor=None) -> str:
     value = text.casefold().strip()
     if _CAREGIVER_REQUEST.fullmatch(value): return "help_request"
     # An explicit request for an adult outranks ordinary navigation/mood.
     if _direct_adult_request(text): return "help_request"
     from .voice_controls import command_text, navigation_intent
+    if _FAREWELL_HELP_PAIR.fullmatch(command_text(text) or ""):
+        return "help_request"
     if mode in {"root_menu", "menu_ready"} and _HOME_HELP_PAIR.fullmatch(command_text(text) or ""):
         return "help_request"
     navigation = navigation_intent(text, mode=mode, descriptor=descriptor)
