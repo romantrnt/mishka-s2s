@@ -144,8 +144,9 @@ async def test_sequence_demo_continues_during_safety_check_without_resetting_its
         await asyncio.gather(task, return_exceptions=True)
         assert h.app._game_timer_scopes[sid] == next_scope
         assert h.state.game_engine_state.pattern == engine.pattern
-        assert h.state.game_engine_state.demonstration_index == engine.demonstration_index
-        assert not h.state.game_engine_state.demonstration_on
+        assert engine.demonstration_index == -1 and not engine.demonstration_on
+        assert h.state.game_engine_state.demonstration_index == 0
+        assert h.state.game_engine_state.demonstration_on
         assert not h.app._game_speech_checks
     finally:
         if task:

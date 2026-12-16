@@ -60,6 +60,8 @@ async def test_actual_demo_frames_then_input_and_endless_progress(sequence_game)
         assert state.game_engine_state.phase=='demonstrate'
         pattern=state.game_engine_state.pattern
         assert len(pattern)==min(5,2+level//2)
+        if not level:frame([])
+        await tick()
         for button in pattern:
             frame([button])
             deadline=app._game_timer_scopes['sequence'][-1]
@@ -85,7 +87,7 @@ async def test_wrong_answer_replays_and_demo_held_key_cannot_score(sequence_game
     first=state.game_engine_state.pattern[0]
     held=next(button for button in state.game_engine_state.pattern if button!=7)
     await send('ButtonReleased',held);await send('ButtonPressed',held)
-    for _ in range(2*len(state.game_engine_state.pattern)):await tick()
+    for _ in range(1+2*len(state.game_engine_state.pattern)):await tick()
     assert state.game_engine_state.phase=='playing'
     assert (await send('ButtonPressed',held))['reason']=='button_held'
     assert state.game_engine_state.answer_index==0
@@ -98,7 +100,7 @@ async def test_wrong_answer_replays_and_demo_held_key_cannot_score(sequence_game
     await send('ButtonReleased',wrong)
     assert (await send('ButtonPressed',wrong))['reason']=='game_sequence_retry'
     assert state.game_engine_state.phase=='demonstrate' and state.game_engine_state.round==0
-    frame([state.game_engine_state.pattern[0]])
+    frame([]);await tick();frame([state.game_engine_state.pattern[0]])
 
 
 @pytest.mark.asyncio
@@ -114,7 +116,7 @@ async def test_owned_start_and_prompt_terminal_start_one_demo(sequence_game,term
     # A failed complete question exits; a failed optional start phrase still
     # proceeds to this valid owned prompt.
     await terminal('AudioCompleted',prompt)
-    frame([state.game_engine_state.pattern[0]])
+    frame([]);await tick();frame([state.game_engine_state.pattern[0]])
     scope=app._game_timer_scopes['sequence']
     await terminal(terminal_kind,start);await terminal('AudioCompleted',prompt)
     assert app._game_timer_scopes['sequence']==scope
@@ -129,7 +131,7 @@ async def test_clinical_hangup_during_prompt_starts_silent_demo(sequence_game):
     await choose(up=True);await terminal()
     old=dict(app._active_audio['sequence'])
     await send('HandsetPlaced');state=app.canonical_runtime.sessions['sequence']
-    frame([state.game_engine_state.pattern[0]])
+    frame([]);await tick();frame([state.game_engine_state.pattern[0]])
     assert 'sequence' not in app._active_audio
     for _ in range(2*len(state.game_engine_state.pattern)):await tick()
     frame(game_answer_buttons(state.game_engine_state));assert 'sequence' not in app._active_audio
@@ -170,12 +172,12 @@ async def test_late_demo_step_does_not_overwrite_new_owner(sequence_game,action)
 async def test_sequence_hint_replays_are_bounded_by_existing_age_policy(sequence_game):
     app,clock,send,choose,frame,tick,terminal=sequence_game
     await choose();state=app.canonical_runtime.sessions['sequence']
-    for _ in range(2*len(state.game_engine_state.pattern)):await tick()
+    for _ in range(1+2*len(state.game_engine_state.pattern)):await tick()
     for count in (1,2):
         await tick()
         assert state.game_engine_state.phase=='demonstrate'
         assert state.game_engine_state.hints_emitted==count
-        for _ in range(2*len(state.game_engine_state.pattern)):await tick()
+        for _ in range(1+2*len(state.game_engine_state.pattern)):await tick()
         assert state.game_engine_state.hints_emitted==count and state.game_engine_state.round==0
     await tick()
     assert 'sequence' not in app._game_timer_scopes
@@ -191,7 +193,7 @@ async def test_start_recording_dispatch_failure_still_owns_a_valid_pattern_promp
     assert state.game_engine_state.phase=='instruction'
     assert app._active_audio['sequence']['content_id']=='GAME_PROMPT'
     await terminal()
-    frame([state.game_engine_state.pattern[0]])
+    frame([]);await tick();frame([state.game_engine_state.pattern[0]])
     await tick();frame([])
 
 
@@ -224,14 +226,14 @@ async def test_spoken_repeat_hint_waits_for_owned_prompt_before_flashing(sequenc
     app,clock,send,choose,frame,tick,terminal=sequence_game
     await choose(up=True);await terminal();await terminal()
     state=app.canonical_runtime.sessions['sequence']
-    for _ in range(2*len(state.game_engine_state.pattern)):await tick()
+    for _ in range(1+2*len(state.game_engine_state.pattern)):await tick()
     await terminal();await tick()
     assert state.game_engine_state.phase=='instruction' and 'sequence' not in app._game_timer_scopes
     frame([])
     owner=dict(app._active_audio['sequence']);assert owner['content_id']=='PHRASE_041'
     await terminal('AudioCompleted',owner)
     assert state.game_engine_state.phase=='demonstrate'
-    frame([state.game_engine_state.pattern[0]])
+    frame([]);await tick();frame([state.game_engine_state.pattern[0]])
 
 
 @pytest.mark.asyncio
@@ -244,19 +246,22 @@ async def test_actual_uart_success_lands_on_next_pattern_before_demo_deadline(se
     await choose()
     state=app.canonical_runtime.sessions['sequence']
     pattern=state.game_engine_state.pattern
-    for _ in range(2*len(pattern)):await tick()
+    for _ in range(1+2*len(pattern)):await tick()
     for button in pattern:
         await send('ButtonReleased',button)
         result=await send('ButtonPressed',button)
         if button==7:result=await send('ButtonReleased',button)
     assert result['reason']=='game_progress'
     next_engine=state.game_engine_state
-    assert next_engine.phase=='demonstrate' and next_engine.demonstration_on
+    assert next_engine.phase=='demonstrate' and not next_engine.demonstration_on
     started=clock[0]
-    assert next_engine.demonstration_deadline==pytest.approx(started+.7)
+    assert next_engine.demonstration_deadline==pytest.approx(started+.35+.45)
     # Any 4x80ms feedback must finish before the first 700ms demo dwell.
     clock[0]=started+.321
     app.led.advance_effects(clock[0])
     assert app.led.exhibition_effects.effect=='idle'
     assert clock[0]<app._game_timer_scopes['sequence'][-1]
+    frame([])
+    await tick()
     frame([next_engine.pattern[0]])
+    assert app._game_timer_scopes['sequence'][-1]==pytest.approx(clock[0]+.7)

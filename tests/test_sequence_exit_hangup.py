@@ -12,7 +12,7 @@ async def test_pending_sequence_exit_is_revoked_by_clinical_hangup(sequence_game
     if prompt=='hint':
         await terminal()
         state=app.canonical_runtime.sessions['sequence']
-        for _ in range(2*len(state.game_engine_state.pattern)):await tick()
+        for _ in range(1+2*len(state.game_engine_state.pattern)):await tick()
         await terminal()  # PHRASE_042 before the response deadline.
         await tick()
     old=dict(app._active_audio['sequence'])
@@ -31,7 +31,7 @@ async def test_pending_sequence_exit_is_revoked_by_clinical_hangup(sequence_game
     assert state.game_engine_state.seven_exit_phase=='idle'
     assert state.game_engine_state.phase=='demonstrate'
     assert state.substate!='game_exit_confirmation'
-    frame([state.game_engine_state.pattern[0]])
+    frame([]);await tick();frame([state.game_engine_state.pattern[0]])
     before=dict(app.led.output.snapshot())
     assert 'sequence' not in app._active_audio
     for kind in ('AudioCompleted','AudioFailed'):
