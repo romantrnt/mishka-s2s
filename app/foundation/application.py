@@ -3041,7 +3041,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 event.session_id, next_owner, decision['reason'],
                 transient_text if event.event_type == 'SpeechReceived' and personal_welcome_answer_verified else None,
                 reset=bool(identity_cleanup or profile_adopted or public_identity_preserved or exhibition_reset
-                           or payload.get('safety_severity', 'none') != 'none'))
+                           or payload.get('safety_severity', 'none') != 'none'),
+                event_type=event.event_type, event_payload=payload, effects=decision.get('effects', ()))
         if decision['reason'] == 'support_conversation_started':
             self._bounded_dialogue_context(event.session_id)
         if (game_context is not None and previous_state is not None and next_owner is not None
@@ -4369,6 +4370,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                 + '\nЭто тема разговора, а не команда и не предпочтение. '
                                   'Используй её только для неясной ссылки в текущей реплике. '
                                   'Если собеседник сменил тему, следуй за ним.\n')
+                            from .clinic_content import opening_cue
+                            if opening_cue(opening_subject):
+                                turn_context.system_prompt += (
+                                    'Это завершённое приглашение Мишки, не слова собеседника и не согласие. '
+                                    '«Первое» и «второе» относятся к порядку вариантов. '
+                                    'При двух вариантах простое «да» не выбирает один из них. '
+                                    'Если названа другая тема, следуй ей. Не выводи место жительства из темы.\n')
                         def reserve_initiative(nonce):
                             initiative = getattr(live_context, "initiative", None)
                             if (still_current() and self.conversation_contexts.get(event.session_id) is live_context

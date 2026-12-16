@@ -24,6 +24,11 @@ _CHAT_TOPIC = 'Давай! Я слушаю.'
 FREE_CHAT_INTROS = frozenset({_CHAT_YOUNG, _CHAT_MIDDLE, _CHAT_OLDER, _CHAT_GENERAL, _CHAT_RESUME, _CHAT_TOPIC})
 
 
+def opening_cue(intro, request=None):
+    """Only the fixed public invitation; declared topics use voice_controls.opening_subject."""
+    return intro if intro in {_CHAT_YOUNG, _CHAT_MIDDLE, _CHAT_OLDER, _CHAT_GENERAL} else None
+
+
 def free_chat_intro(state, request=None):
     if re.search(r'\b(?:о|об|про)\s+\w', request or '', re.I):
         return _CHAT_TOPIC
@@ -44,7 +49,7 @@ def free_chat_hint(state):
     if intro == _CHAT_RESUME:
         return 'Можно не спешить.'
     if intro == _CHAT_YOUNG:
-        return 'Можно сказать одно слово.'
+        return 'Можно и помолчать.'
     return 'Можно и про другое. Я слушаю.'
 
 

@@ -50,34 +50,60 @@ def visit_interest(text: str) -> str | None:
 
 
 class DialogueMemoryMixin:
-    def _opening_subject(self, sid, state, reason, verified_text, *, reset):
-        """One checked public topic, one elliptical reply, one voice owner."""
+    def _opening_subject(self, sid, state, reason, verified_text, *, reset,
+                         event_type=None, event_payload=None, effects=()):
+        """One owner-scoped public context slot: declared topic OR completed invitation."""
+        from .clinic_content import opening_cue
+        from .voice_controls import opening_subject, command_text
         memory = state.dialogue_memory
-        if not memory.opening_subject and reason != 'voice_open_activity':
+        intro = next((e.get('text') for e in effects
+                      if e.get('type') == 'dialogue_prompt' and e.get('content_id') == 'DIALOGUE_INTRO'
+                      and e.get('playback_lease') == state.playback_lease
+                      and opening_cue(e.get('text'))), None)
+        if not memory.opening_subject and reason != 'voice_open_activity' and not intro:
             return None
         owner = (self._session_epochs.get(sid, 0), self._profile_context_generations.get(sid, 0))
         if (reset or state.mode != 'bear_dialogue' or not state.interaction_open
-                or state.safety_severity != 'none' or memory.status == 'expired'
+                or state.support_conversation_choice or state.safety_severity != 'none'
+                or memory.status == 'expired'
                 or (memory.expires_at is not None and self.now() >= memory.expires_at)
                 or (self.optional_identity and state.identity_request_id
                     and not self._identity_scope_live(sid, 'personalize'))):
             memory.opening_subject = None
             return None
-        if not verified_text:
-            return None
-        from .voice_controls import opening_subject, command_text
-        previous, memory.opening_subject = memory.opening_subject, None
-        if reason == 'voice_open_activity' and state.active_audio_id == 'DIALOGUE_INTRO':
+        previous = memory.opening_subject
+        if previous and previous[0] != owner:
+            previous = memory.opening_subject = None
+        if reason == 'voice_open_activity' and verified_text and state.active_audio_id == 'DIALOGUE_INTRO':
             subject = opening_subject(verified_text)
             if subject:
                 memory.opening_subject = (owner, subject)
-        elif previous and previous[0] == owner and reason == 'dialogue_turn':
+                return None
+        if intro and state.active_audio_id == 'DIALOGUE_INTRO':
+            memory.opening_subject = (owner, ('invitation', state.playback_lease, False, intro))
+            return None
+        pending = previous[1] if previous and isinstance(previous[1], tuple) else None
+        if pending and event_type == 'AudioCompleted':
+            payload = event_payload or {}
+            if (reason == 'dialogue_prompt_finished' and payload.get('response_id') == 'DIALOGUE_INTRO'
+                    and payload.get('playback_lease') == pending[1]):
+                memory.opening_subject = (owner, (pending[0], pending[1], True, pending[3]))
+            return None
+        if pending and (event_type == 'AudioFailed' or (event_type == 'SpeechStarted' and not pending[2])):
+            memory.opening_subject = None
+            return None
+        if not verified_text:
+            return None
+        memory.opening_subject = None
+        if previous and previous[0] == owner and reason == 'dialogue_turn':
+            if pending:
+                return pending[3] if pending[2] else None
             value = command_text(verified_text) or ''
             if re.fullmatch(
                     r'(?:(?:а|ну|и|вот) )?(?:(?:да|ага|хочу|давай|расскажи)(?: еще| подробнее)?|'
                     r'(?:(?:кто|что|как|где|почему|зачем|когда|сколько|какие|чем|расскажи|про|о|об|у|в|мне) ){0,4}'
                     r'(?:он|она|оно|они|его|ее|их|них|нем|ней|него|нее|ему|ей|им|ними|это)(?: [а-я]+){0,6}|'
-                    r'(?:что едят|где живут|какие бывают))', value) and not re.search(
+                    r'(?:что едят|где живут|какие бывают|почему|зачем|как))', value) and not re.search(
                     r'\b(?:не|нет|теперь|другом|другое|забудь|лучше|потом|стоп|хватит|вместо|насчет)\b', value):
                 return previous[1]
         return None

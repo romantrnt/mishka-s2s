@@ -238,7 +238,7 @@ class DialogueMemory:
     story_context_notes: list[str] = field(default_factory=list, repr=False)
     # Same RAM owner (session epoch, opaque profile reference) as the conversation.
     named_interest: tuple[tuple[int, str | None], str] | None = field(default=None, repr=False)
-    opening_subject: tuple[tuple[int, int], str] | None = field(default=None, repr=False)
+    opening_subject: tuple[tuple[int, int], str | tuple[str, str, bool, str]] | None = field(default=None, repr=False)
 
     def suspend(self, now: float) -> None:
         self.status, self.last_valid_interaction_at = "suspended", now
