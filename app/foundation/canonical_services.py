@@ -216,12 +216,30 @@ def _direct_adult_request(text: str) -> bool:
     return False
 
 
+# At Home only, accept two complete commands in either order. Keep the
+# companion clause closed: a noun match alone can also be reported speech.
+_HOME_ACTIVITY = (
+    r"(?:давай (?:поиграем|играть|сыграем|послушаем сказку)|"
+    r"(?:я )?хочу (?:играть|поиграть|послушать сказку)|"
+    r"(?:открой|покажи) (?:игры|сказки|меню игр|меню сказок)|"
+    r"(?:давай )?(?:поговорим|поболтаем) "
+    r"(?:про (?:игры|игрушки|сказки)|об (?:играх|игрушках)|о сказках))"
+)
+_CLAUSE_BREAK = r"(?:\s+|\s*[.,!;…—–-]+\s*)(?:и\s+)?"
+_HOME_HELP_PAIR = re.compile(
+    rf"(?:{_HOME_ACTIVITY}{_CLAUSE_BREAK}мне нужна помощь|"
+    rf"мне нужна помощь{_CLAUSE_BREAK}{_HOME_ACTIVITY})"
+)
+
+
 def classify_intent(text: str, *, mode=None, descriptor=None) -> str:
     value = text.casefold().strip()
     if _CAREGIVER_REQUEST.fullmatch(value): return "help_request"
     # An explicit request for an adult outranks ordinary navigation/mood.
     if _direct_adult_request(text): return "help_request"
     from .voice_controls import command_text, navigation_intent
+    if mode in {"root_menu", "menu_ready"} and _HOME_HELP_PAIR.fullmatch(command_text(text) or ""):
+        return "help_request"
     navigation = navigation_intent(text, mode=mode, descriptor=descriptor)
     if navigation:
         return navigation
