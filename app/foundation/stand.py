@@ -2362,6 +2362,11 @@ class HardwareIntegrationStand:
         if handle.response_id == "NAME_CONFIRMATION":
             return (state.mode == "exhibition_name_capture" and bool(state.pending_name)
                     and not state.name_confirmation_ready and state.safety_severity == "none")
+        if handle.response_id == "DIALOGUE_GOODBYE":
+            return (state.mode == "bear_dialogue" and state.safety_severity == "none"
+                    and (state.profile_ref, state.identity_request_id) == identity_binding
+                    and (lease.get('_goodbye_without_name') is True or state.profile_status != "identified"
+                         or self.application._identity_scope_live(handle.session_id, "personalize")))
         if handle.response_id == "NAME_ANSWER":
             from .name_understanding import NAME_ANSWER_MODES
             binding = identity_binding or (None, None)

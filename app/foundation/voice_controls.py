@@ -207,6 +207,15 @@ def addressed_elsewhere(text):
         r'(?:\s*[,!:]|\s+(?:послушай|смотри|скажи|включи|покажи|я|а)\b)', value))
 
 
+def dialogue_farewell(text: str) -> bool:
+    """Only a standalone goodbye, never a quote, a subordinate clause or a model tag."""
+    value = ' '.join(str(text or '').casefold().split())
+    return bool(re.fullmatch(
+        r'(?:(?:спасибо|мишка|здоровяк)[,\s.!:…]+){0,2}'
+        r'(?:пока(?:[-,\s]+пока)?|до свидания)'
+        r'(?:[,\s.!:…]+(?:мишка|здоровяк|пожалуйста))?[.!?…]*', value))
+
+
 def menu_help_requested(text):
     value = command_text(text)
     if not value:

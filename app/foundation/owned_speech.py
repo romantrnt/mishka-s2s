@@ -17,7 +17,7 @@ PRIVATE_TYPED_AUDIO_IDS = frozenset({'TYPED_SCHEDULE','TYPED_WHAT_NEXT','TYPED_W
 MENU_AUDIO_IDS = frozenset(MENU_PCM_MODES)
 _PUBLIC_DIALOGUE_INTRO = DEFAULT_DIALOGUE_INTRO
 _PUBLIC_DIALOGUE_INTROS = frozenset({_PUBLIC_DIALOGUE_INTRO, *FREE_CHAT_INTROS, TELL_INTRO, ASK_INTRO, DIRECT_TELL_INTRO, DIRECT_ASK_INTRO})
-TYPED_AUDIO_IDS |= {'PERSONAL_STORY_TOPIC', 'PERSONAL_STORY_STARTING', 'DAY_CLARIFY', 'MENU_CLARIFY', 'STORY_GUIDE'}
+TYPED_AUDIO_IDS |= {'DIALOGUE_GOODBYE', 'PERSONAL_STORY_TOPIC', 'PERSONAL_STORY_STARTING', 'DAY_CLARIFY', 'MENU_CLARIFY', 'STORY_GUIDE'}
 OWNED_PCM_IDS = TYPED_AUDIO_IDS | MENU_AUDIO_IDS | {'PERSONAL_WELCOME', 'PERSONAL_STORY', 'GAME_PROMPT', 'GAME_HINT'}
 
 
@@ -426,6 +426,21 @@ class OwnedSpeechMixin:
             self._invalidate_audio_lease(session_id, 'failed')
             return False
 
+    def _dialogue_goodbye(self, session_id):
+        """Derive private text only at render time; never put the name on an effect."""
+        from .private_welcome import valid_name
+        state = self.canonical_runtime.sessions.get(session_id)
+        if not (state and state.mode == 'bear_dialogue' and state.audio_open
+                and state.safety_severity == 'none' and state.active_audio_id == 'DIALOGUE_GOODBYE'
+                and state.playback_lease):
+            return None, ''
+        known = (state.profile_status == 'identified' and self._identity_scope_live(session_id, 'personalize')
+                 or state.profile_status == 'anonymous' and state.onboarding_name_collected)
+        name = state.display_name if known and valid_name(state.display_name) else None
+        call = 'Пока, ' + name if name else 'Пока'
+        tail = 'До встречи!' if state.age_band == '1-3' else 'Буду рад слышать тебя снова.'
+        return name, f'{call}. {tail}'
+
     async def _render_typed_audio(self, session_id, text, effect, token, current):
         if effect.get('content_id') == 'TYPED_SCHEDULE' and effect.get('_schedule_public'):
             from .canonical_services import SCHEDULE_GUEST_TEXT, SCHEDULE_GUEST_DAY_TEXT, SCHEDULE_MISSING_TEXT
@@ -443,7 +458,19 @@ class OwnedSpeechMixin:
         text = engine.normalizer.normalize(str(text or ''))
         render_limit = getattr(self, '_authored_speech_max_chars', engine.config.max_response_chars)
         literal_current = None
-        if effect.get('content_id') == 'PERSONAL_STORY_TOPIC':
+        if effect.get('content_id') == 'DIALOGUE_GOODBYE':
+            state = self.canonical_runtime.sessions.get(session_id)
+            name, expected = self._dialogue_goodbye(session_id)
+            owner_current = current
+            def literal_current():
+                return bool(owner_current() and state is not None
+                    and self.canonical_runtime.sessions.get(session_id) is state
+                    and state.playback_lease == effect.get('playback_lease')
+                    and (name, expected) == self._dialogue_goodbye(session_id))
+            if not expected or text != engine.normalizer.normalize(expected) or not literal_current():
+                return None
+            current = literal_current
+        elif effect.get('content_id') == 'PERSONAL_STORY_TOPIC':
             state = self.canonical_runtime.sessions.get(session_id)
             owner_current = current
             def literal_current():
@@ -606,6 +633,9 @@ class OwnedSpeechMixin:
                     key = cache.section_key(self, effect['content_id'], text)
             elif literal_current is not None:
                 validation = await engine.response_validator.validate_trusted(text)
+                if effect.get('content_id') == 'DIALOGUE_GOODBYE' and name and self.name_audio_registry is not None:
+                    from .name_audio import VisitNameTTSProvider
+                    render_tts = VisitNameTTSProvider(tts, name, self.name_audio_registry)
                 if effect.get('content_id') == 'PHRASE_062':
                     from .public_menu_audio import PublicMenuAudioCache, providers
                     render_tts, render_voice = providers(self)
@@ -757,6 +787,12 @@ class OwnedSpeechMixin:
 
     def _play_typed_audio(self, session_id, audio, effect, token, *, journal_text=None):
         response_id = effect['content_id']
+        if response_id == 'DIALOGUE_GOODBYE':
+            # Recheck after lighting I/O, just before acquiring a playback lease.
+            goodbye_name, expected = self._dialogue_goodbye(session_id)
+            if not expected or journal_text != expected:
+                raise ValueError('goodbye_owner_stale')
+            journal_text = None
         if response_id == 'TYPED_WEATHER' and '_weather_audio_key' in effect:
             # Recheck after caller awaits (such as dialogue lighting), before a lease exists.
             expected = effect.pop('_weather_audio_key')
@@ -776,9 +812,11 @@ class OwnedSpeechMixin:
             handle.playback_lease,duration_ms=int(1000*len(audio.samples)/audio.sample_rate))
         journal = getattr(self, '_journal_audio_plan', None)
         if callable(journal):
-            private = (response_id == 'TYPED_CARD_DOCTORS'
+            private = (response_id in {'TYPED_CARD_DOCTORS', 'DIALOGUE_GOODBYE'}
                        or (response_id == 'TYPED_SCHEDULE' and not effect.get('_schedule_public')))
             journal(session_id, response_id, journal_text, 'generated', private=private)
+        if response_id == 'DIALOGUE_GOODBYE':
+            self._active_audio[session_id]['_goodbye_without_name'] = goodbye_name is None
         if response_id == 'TYPED_SCHEDULE':
             self._active_audio[session_id]['_schedule_public'] = effect.get('_schedule_public') is True
         if response_id == CATALOGUE_CLARIFY:

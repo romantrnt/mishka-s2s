@@ -267,6 +267,8 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
             "personal_story_theme", "bear_dialogue", "support_intake",
             "wellbeing_check", "schedule_weather", "game_active", "root_menu", "support_menu",
         }
+    if event_type in {"AudioCompleted", "AudioFailed"} and current == "bear_dialogue" and target == "root_menu":
+        return safety_level == "none" and intent == "dialogue_goodbye_terminal"
     if event_type in {"AudioCompleted", "AudioFailed"} and current == "bear_dialogue" and target == "game_menu":
         return True
     if event_type in {"AudioCompleted", "AudioFailed"} and current == "voice_welcome" and target == "root_menu":

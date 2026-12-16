@@ -2791,11 +2791,16 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         self.last_canonical_state = dict(snapshot)
         self.last_canonical_event = {"type": event_type, "source": event.source, "sequence": event.sequence, "session_id": event.session_id, "timestamp": event.timestamp, "monotonic_timestamp": accepted_monotonic, "correlation_id": event.correlation_id, "payload": dict(payload)}
         voice_open = bool(self.canonical_runtime.sessions[event.session_id].audio_open)
+        auth_intent = str(payload.get("intent") or "")
+        if event_type in {"AudioCompleted", "AudioFailed"} and previous_state and previous_state.mode == "bear_dialogue":
+            # Never grant a transition on a caller-supplied audio intent.
+            auth_intent = ("dialogue_goodbye_terminal" if previous_state.active_audio_id in {"DIALOGUE_GOODBYE", "PHRASE_012"}
+                           and decision["reason"] in {"dialogue_goodbye_finished", "dialogue_goodbye_failed"} else "")
         authorization = self.transition_authorizer.authorize(
             previous_state.mode if previous_state is not None else "idle",
             str(snapshot.get("mode") or "idle"),
             event_type,
-            intent=str(payload.get("intent") or ""),
+            intent=auth_intent,
             safety_level=str(payload.get("safety_severity") or "none"),
         )
         if not authorization["ok"]:
@@ -3886,6 +3891,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             elif kind == "dialogue_prompt":
                 def prompt_current():
                     clinic_current = True
+                    if effect.get('content_id') == 'DIALOGUE_GOODBYE':
+                        clinic_current = (state_owner.mode == 'bear_dialogue' and state_owner.safety_severity == 'none')
                     if effect.get('content_id') == 'CLINIC_INTRO':
                         from .clinic_content import clinic_intro
                         clinic_current = effect.get('text') == clinic_intro(
@@ -3925,6 +3932,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     if not candidate or state_owner.mode != "exhibition_name_capture":
                         return stale_result()
                     prompt_text = f"Я верно услышал: {candidate}? Скажи да или поправь меня. Чтобы пропустить имя, нажми любую кнопку."
+                elif effect["content_id"] == "DIALOGUE_GOODBYE":
+                    # Keep the panel owner in step with the real render, including
+                    # cancellation during a slow first synthetic chunk.
+                    await self._set_dialogue_lighting_phase(event.session_id, 'processing', current=prompt_current)
+                    if not prompt_current():
+                        return stale_result()
+                    _, prompt_text = self._dialogue_goodbye(event.session_id)
                 elif effect["content_id"] == "NAME_ANSWER":
                     name_allowed = (not self.optional_identity or self._identity_scope_live(event.session_id, "personalize"))
                     known_name = (state_owner.display_name if (
@@ -3950,7 +3964,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                              resolution="dialogue_prompt_unavailable")
                 else:
                     try:
-                        if effect["content_id"] in {"DIALOGUE_INTRO", "DIALOGUE_RETURN", "DIALOGUE_RECOVERY", "ACTIVITY_UNAVAILABLE", "CLINIC_INTRO"}:
+                        if effect["content_id"] in {"DIALOGUE_INTRO", "DIALOGUE_RETURN", "DIALOGUE_RECOVERY", "DIALOGUE_GOODBYE", "ACTIVITY_UNAVAILABLE", "CLINIC_INTRO"}:
                             await self._set_dialogue_lighting_phase(event.session_id, "output", current=prompt_current)
                             if not prompt_current():
                                 return stale_result()
@@ -4854,7 +4868,17 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         if not still_current():
             return stale_result()
         effects.extend(deferred_effects)
-        if audio_failure is not None and (event.event_type != "AudioFailed" or decision.get("reason") == "game_prompt_retried"):
+        # A failed render may fall back to one recording and then the Home
+        # title/listing. Each of these distinct leases must get a terminal even
+        # when its predecessor also failed; never retry the same audio ID.
+        next_audio_failure = audio_failure is not None and (
+            decision.get("reason"), audio_failure.get("response_id")) in {
+                ("dialogue_goodbye_fallback", "PHRASE_012"),
+                ("dialogue_goodbye_failed", "SECTION_ROOT"),
+                ("root_menu_listing_started", "PHRASE_008"),
+            }
+        if audio_failure is not None and (event.event_type != "AudioFailed"
+                or decision.get("reason") == "game_prompt_retried" or next_audio_failure):
             failure = await self._receive_canonical_event(self._internal_followup(
                 event, "AudioFailed",
                 "canonical_audio_failure", audio_failure,

@@ -3448,7 +3448,7 @@ class CanonicalRuntime(SceneMenuMixin):
                     return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_open'},
                         {'type': 'lighting_preset', 'preset': 'ROOT_MENU'}, self._root_menu_prompt(state)],
                         'profile_adopted', clear_audio=True)
-                if state.active_audio_id in {'NAME_ANSWER', 'NAME_CONFIRMATION', 'AGE_ACCEPTED', 'AGE_CLARIFY',
+                if state.active_audio_id in {'DIALOGUE_GOODBYE', 'NAME_ANSWER', 'NAME_CONFIRMATION', 'AGE_ACCEPTED', 'AGE_CLARIFY',
                                               'INITIATIVE_OFFER', 'DIALOGUE_OFFER', 'ACTIVITY_UNAVAILABLE'}:
                     return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_open'}],
                         'profile_adopted', clear_audio=True)
@@ -4294,6 +4294,28 @@ class CanonicalRuntime(SceneMenuMixin):
                         'preset': 'BEAR_DIALOGUE' if state.mode == 'bear_dialogue' else 'SUPPORT'}],
                     'dialogue_recovery_failed' if failed else 'dialogue_recovery_finished',
                     clear_audio=True)
+            if response_id in {'DIALOGUE_GOODBYE', 'PHRASE_012'} and state.mode == 'bear_dialogue':
+                if (not state.audio_open or state.safety_severity != 'none'
+                        or state.active_audio_id != response_id or not state.playback_lease
+                        or event.payload.get('playback_lease') != state.playback_lease):
+                    return self._session_action_noop(state, 'dialogue_goodbye_stale')
+                failed = event.event_type == 'AudioFailed'
+                if (failed and response_id == 'DIALOGUE_GOODBYE'
+                        and event.source == 'canonical_audio_failure'
+                        and event.payload.get('error_code') == 'dialogue_prompt_unavailable'):
+                    # The renderer failed before any PCM was dispatched. Only in
+                    # this case may a single recorded, nameless goodbye replace it.
+                    state.state_version += 1
+                    return self._decision(state, [{'type': 'speak', 'phrase_id': 'PHRASE_012'}],
+                        'dialogue_goodbye_fallback', clear_audio=True)
+                state.mode = 'root_menu'
+                state.expected_inputs = [*(f'button_{i}' for i in range(1, 8)), 'speech', 'handset_down']
+                state.state_version += 1
+                # Only this terminal may give Home the speaker. Never replay a
+                # possibly partly heard farewell after a late playback failure.
+                return self._decision(state, ([{'type': 'audio_stop'}] if failed else []) +
+                    [{'type': 'lighting_preset', 'preset': 'ROOT_MENU'}],
+                    'dialogue_goodbye_failed' if failed else 'dialogue_goodbye_finished', clear_audio=True)
             if response_id in {"GAME_PRAISE", "GAME_HINT"}:
                 feedback = "game_praise" if response_id == "GAME_PRAISE" else "game_hint"
                 if (state.mode != "game_active" or state.active_audio_id != response_id
@@ -6019,17 +6041,29 @@ class CanonicalRuntime(SceneMenuMixin):
                     return self._decision(state, [{"type": "speak", "phrase_id": "PHRASE_075"}], "story_choice_unrecognized")
                 return self._request_personal_story(state, intent)
             if is_information_dialogue(state.mode, state.safety_severity):
+                from .voice_controls import dialogue_farewell
+                farewell = (state.mode == 'bear_dialogue' and personal_welcome_answer_verified
+                            and intent in {'return_to_menu', 'free_speech'} and dialogue_farewell(transient_text))
+                if (farewell and state.active_audio_id in {'DIALOGUE_GOODBYE', 'PHRASE_012'} and state.playback_lease):
+                    return self._session_action_noop(state, 'dialogue_goodbye_waiting')
                 pending_information = state.dialogue_information_kind is not None
                 pending_initiative = state.pending_initiative is not None
                 state.pending_initiative = None
                 pending_activity_notice = state.activity_notice_target is not None
                 state.activity_notice_target = None
-                dialogue_entry = state.active_audio_id in {"DIALOGUE_INTRO", "DIALOGUE_RETURN", "CLINIC_INTRO"}
+                dialogue_entry = state.active_audio_id in {"DIALOGUE_INTRO", "DIALOGUE_RETURN", "CLINIC_INTRO", "DIALOGUE_GOODBYE", "PHRASE_012"}
                 state.dialogue_information_kind = None
                 if state.mode == "bear_dialogue":
                     state.dialogue_memory.bounded_turns.append({"intent": intent})
                 state.dialogue_memory.touch(now)
                 state.state_version += 1
+                # The verified current turn, not generated text or history, owns
+                # this exit. A navigation command (Back/Stop) stays immediate.
+                if farewell:
+                    state.expected_inputs = ['speech', 'button_7', 'handset_down']
+                    return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_close'},
+                        {'type': 'dialogue_prompt', 'content_id': 'DIALOGUE_GOODBYE'}],
+                        'dialogue_goodbye', clear_audio=True)
                 # A model action is not the authority for real-world facts.
                 # This runs only after the mandatory input safety/owner gates.
                 followup = None
