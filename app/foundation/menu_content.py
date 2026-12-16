@@ -440,7 +440,7 @@ def _story_items(stories: Any, band: str) -> tuple[tuple[str, str], ...]:
 
 
 def build_menu_page(scene: str, band: str, page: int = 0, *,
-                    stories: Any = None,
+                    stories: Any = None, individual_story_available: bool = True,
                     game_specs: Iterable[Any] = (), personal_story_available: bool = True, personal_story_items: Iterable[tuple[str,str]] | None = None, day_items: Iterable[tuple[str,str]] = ()) -> MenuPage:
     """Build a bounded page; the game chooser owns slots 1..5.
 
@@ -477,7 +477,8 @@ def build_menu_page(scene: str, band: str, page: int = 0, *,
     page %= count
     items = tuple(MenuItem(slot, item_id, title)
                   for slot, (item_id, title) in enumerate(choices[page * size:(page + 1) * size], 1))
-    buttons = tuple(item.slot for item in items) + ((6,) if count > 1 or (scene == 'personal_story_theme' and personal_story_available) else ()) + (7,)
+    custom = scene == 'personal_story_theme' and personal_story_available and individual_story_available
+    buttons = tuple(item.slot for item in items) + ((6,) if count > 1 or custom else ()) + (7,)
     parts = [f"{_BUTTON_WORDS[item.slot].capitalize()} — {item.title}." for item in items]
     if not items:
         parts.append("Сейчас здесь нет доступных вариантов.")
@@ -486,8 +487,10 @@ def build_menu_page(scene: str, band: str, page: int = 0, *,
     elif scene == "fixed_story_menu":
         parts.append("Назови сказку своими словами.")
     elif scene == "personal_story_theme":
-        if personal_story_available:
+        if custom:
             parts.append("Шесть — своя сказка.")
+        elif items:
+            parts.append("Своя сказка сейчас недоступна.")
     if count > 1:
         parts.append("Шесть — следующие варианты.")
     parts.append(MENU_BACK_GUIDE)

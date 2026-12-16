@@ -3899,6 +3899,18 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                                              record.cancellation_token, prompt_current)
                 if not prompt_current():
                     return stale_result()
+                if (event.event_type == 'ButtonPressed' and event.payload.get('button_id') == 6
+                        and state_owner.mode == 'personal_story_theme'
+                        and decision['reason'] in {'personal_story_individual_unavailable',
+                                                   'personal_story_topic_requested'}):
+                    ack = getattr(self.led, 'start_selection_ack', None)
+                    if callable(ack):
+                        # Confirm the pressed button while TTS is pending, then
+                        # restore the chooser. Back is a printed arrow.
+                        lit = {e for b in state_owner.scene_menu_descriptor['buttons']
+                               if b != 7 for e in BUTTON_ELEMENTS.get(b, ())}
+                        frame = tuple(LightingCommand(e, int(e in lit), 0) for e in LIGHTING_ELEMENT_IDS)
+                        ack(6, next_commands=frame, now=self.monotonic_now())
                 # Private onboarding slots never enter effect receipts/public diagnostics.
                 prompt_text = effect.get("text", "")
                 if effect["content_id"] == "INITIATIVE_OFFER":

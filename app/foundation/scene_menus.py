@@ -143,6 +143,7 @@ class SceneMenuMixin:
             state.scene_menu_pages.get(state.mode, 0), stories=self.stories,
             game_specs=ONHOOK_GAME_SPECS if state.handset == "down" else IMMERSIVE_GAME_SPECS,
             personal_story_available=getattr(self,'personal_story_capable',False),
+            individual_story_available=getattr(self, 'personal_story_individual_capable', False),
             personal_story_items=story_items,
             day_items=getattr(self,'day_menu_items',lambda sid:(('date','Дата'),))(state.session_id))
         if state.mode == 'personal_story_theme' and page.items:
@@ -198,6 +199,14 @@ class SceneMenuMixin:
                    and state.scene_menu_descriptor != page.as_dict())
         redraw = redraw or state.scene_menu_descriptor != page.as_dict()
         already_seen = state.mode in state.scene_menu_seen
+        if (changed and state.mode == 'personal_story_theme'
+                and (reason in {'personal_story_individual_unavailable', 'personal_story_topic_requested'}
+                     or (state.playback_lease and state.active_audio_id in {'DIALOGUE_FINISH', 'PERSONAL_STORY_TOPIC'}))
+                and state.scene_menu_descriptor.get('items') == page.as_dict()['items']
+                and set(state.scene_menu_descriptor.get('buttons', ())) ^ set(page.buttons) == {6}):
+            # Slot 6 changed availability, not the mapping of prepared stories.
+            # Redraw without replacing this answer with another listing.
+            changed = False
         if changed:
             state.state_version += 1
             if not already_seen:
@@ -290,6 +299,18 @@ class SceneMenuMixin:
         if button in state.scene_menu_held:
             return self._decision(state, [], 'scene_menu_release_required')
         state.scene_menu_held.append(button)
+        if button == 6 and state.mode == 'personal_story_theme':
+            page = self._menu_page(state)
+            if (page.page_count == 1 and page.items and not state.scene_menu_refresh_required
+                    and state.scene_menu_descriptor.get('items') == page.as_dict()['items']):
+                # A tap can arrive during synthesis as well as during playback.
+                if (state.audio_open and state.playback_lease and
+                        state.active_audio_id in {'PERSONAL_STORY_TOPIC', 'DIALOGUE_FINISH'}):
+                    return self._session_action_noop(state, 'story_topic_response_pending')
+                if not state.audio_open and 6 not in page.buttons:
+                    return self._session_action_noop(state, 'story_topic_unavailable')
+                state.scene_menu_answers[state.mode] = 'skipped'
+                return self._request_story_topic(state)
         if state.scene_menu_phase in {'orienting','invite','narrating','repeat_prompt','repeat_listen'}:
             page = self._menu_page(state)
             action = page.action_for(button)
