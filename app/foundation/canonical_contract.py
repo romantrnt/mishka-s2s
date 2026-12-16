@@ -399,6 +399,22 @@ class CanonicalState:
     seen_correlations: set[str] = field(default_factory=set, repr=False)
     last_sequence_by_source: dict[str, int] = field(default_factory=dict, repr=False)
 
+    def five_available(self) -> bool:
+        """Role of a fresh physical five, before any scene transitions."""
+        if self.mode in {"root_menu", "menu_ready"}:
+            return self.interaction_open and not self.interaction_idle
+        if self.mode == "wellbeing_check":
+            return self.audio_open  # Repeat the current question.
+        if self.mode == "game_active":
+            engine = self.game_engine_state
+            return bool(engine and self.substate != "game_exit_confirmation" and (
+                (engine.immersive and self.game_audio_stage == "prompt_failed")
+                or 5 in game_answer_buttons(engine)))
+        if self.mode in {"game_menu", "fixed_story_menu", "fixed_story_choice_wave", "personal_story_theme"}:
+            return any(item.get("slot") == 5 for item in self.scene_menu_descriptor.get("items", ()))
+        return self.mode in {"exhibition_name_question", "exhibition_name_capture",
+            "exhibition_age_prompt", "exhibition_age_hint", "exhibition_age_selection", "automatic_mood_check"}
+
     @property
     def interaction_open(self) -> bool:
         return (self.mode not in {"session_closed", "soft_end"}
@@ -414,6 +430,8 @@ class CanonicalState:
     def snapshot(self) -> dict[str, Any]:
         value = asdict(self)
         value["interaction_active"] = self.interaction_open
+        if not self.five_available():
+            value["expected_inputs"] = [key for key in self.expected_inputs if key != "button_5"]
         engine = self.game_engine_state
         if self.mode == "game_active" and engine is not None and engine.game_id == self.active_game_id:
             # Project only the role of seven, never the question, options or right answer.
@@ -3291,6 +3309,10 @@ class CanonicalRuntime(SceneMenuMixin):
                 and int(event.payload['button_id']) == state.menu_early_choice_button):
             return self._decision(state, [], "exhibition_menu_choice_held")
         if event.event_type == "ButtonPressed":
+            # Keep gesture ownership until release. A tour or pickup must not
+            # turn an unassigned key into a Home selection on this same edge.
+            if button == 5 and not state.five_available():
+                return self._session_action_noop(state, "game_ignored" if state.mode == "game_active" else "button_unassigned")
             state._pre_button_mode = state.mode
             state._pre_button_monotonic = monotonic_now
             state._pre_button_id = button
@@ -5131,28 +5153,13 @@ class CanonicalRuntime(SceneMenuMixin):
                     ], "bear_dialogue_started", clear_audio=True)
             if state.mode == "session_closed":
                 return self._decision(state, [], "session_closed")
-            if button == 5 and state.mode in {
-                "idle", "visual_welcome", "anonymous_visual", "root_menu",
-                "dialogue_memory_expired", "dialogue_suspended_ram", "voice_welcome",
-                "awaiting_handset", "wellbeing_check", "personal_welcome_listen",
-                "exhibition_name_question", "exhibition_name_capture",
-                "game_active", "fixed_story_playing", "story_paused", "fixed_story_menu",
-                "game_menu", "support_intake", "personal_story_theme", "bear_dialogue",
-                "schedule_weather", "personal_story_generating",
-                "personal_story_validating", "personal_story_playing", "story_pause_announcement", "story_resume_announcement",
-            } and state.mode not in {"game_menu", "fixed_story_menu", "personal_story_theme", "schedule_weather"} and not (
-                state.mode == "game_active" and state.game_engine_state is not None
-                and getattr(state.game_engine_state, 'immersive', False)
-                and (state.game_engine_state.short_back_to_menu
-                     or button in game_answer_buttons(state.game_engine_state, include_narrowed=False))
-            ) and not (self.exhibition_mode and state.mode == "exhibition_age_selection"):
+            if button == 5 and state.mode == "root_menu":
                 state.pending_name = None
                 state.name_confirmation_ready = False
                 state.name_confirmation_attempts = 0
                 state.dialogue_memory.last_game = None
                 state.dialogue_memory.last_story = None
-                question = state.support_question_kind if state.mode == "wellbeing_check" else None
-                state.support_question_kind = question or "pain_or_discomfort"
+                state.support_question_kind = "pain_or_discomfort"
                 state.mode, state.expected_inputs, state.state_version = "wellbeing_check", ["button_1", "button_5", "button_7", "speech", "handset_down"], state.state_version + 1
                 return self._decision(state, [{"type": "audio_stop"}, {"type": "lighting_preset", "preset": "HELP"}, {"type": "support_question", "question": state.support_question_kind}], "help_priority")
             if state.mode == "awaiting_handset" and button == 7:
@@ -5329,7 +5336,6 @@ class CanonicalRuntime(SceneMenuMixin):
                     state.substate, state.state_version = "game_active", state.state_version + 1
                     return self._decision(state, [{"type": "audio_stop"}, self._game_lighting(state.game_engine_state)], "game_exit_cancelled", clear_audio=True)
                 # Other game buttons cannot score or dismiss a pending exit.
-                # The earlier global help/safety path keeps its priority.
                 return self._decision(state, [], "game_exit_confirmation_pending")
             if (state.mode == "game_active" and button == 7
                     and not (state.game_engine_state is not None

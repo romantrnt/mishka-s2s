@@ -209,7 +209,6 @@ function buttonGuide(state) {
       if (Number.isInteger(item?.slot) && item.slot >= 1 && item.slot <= 5 && page.buttons.includes(item.slot))
         add(item.slot,item.title);
     }
-    if (page.buttons.includes(5) && !labels[5] && node !== 'fixed_story_choice_wave') add(5,'Помощь');
     if (page.buttons.includes(6) && node !== 'fixed_story_choice_wave')
       add(6,node === 'personal_story_theme' ? 'Своя сказка' : 'Следующие варианты');
     if (page.buttons.includes(7)) add(7,'Назад');
@@ -226,16 +225,16 @@ function buttonGuide(state) {
     const offer = scene.pending_game_offer || scene.expected_inputs?.includes('button_1')
       || ['INITIATIVE_OFFER','ACTIVITY_UNAVAILABLE'].includes(sim?.prompt?.phrase_id);
     if (offer) add(1,'Начать');
-    add(5,'Помощь');
     add(7,offer ? 'Остаться в разговоре' : 'Назад в меню');
   } else if (['fixed_story_playing','personal_story_playing','story_paused','story_pause_announcement',
               'story_resume_announcement','personal_story_generating','personal_story_validating'].includes(node)) {
-    add(5,'Помощь');
     if (node === 'story_paused') add(6,'Продолжить сказку');
     if (node.endsWith('_playing')) add(6,'Пауза');
     add(7,'Закончить сказку');
   } else if (node === 'game_active') {
     const action = scene.game_seven_action;
+    if (scene.game_audio_stage === 'prompt_failed' && scene.substate !== 'game_exit_confirmation')
+      add(5,['quiz','odd_one_out'].includes(scene.active_game_id) ? 'Повторить вопрос' : 'Повторить инструкцию');
     if (scene.substate === 'game_exit_confirmation') {
       add(6,'Продолжить игру');
       add(7,'Закончить игру');
@@ -1849,7 +1848,6 @@ function interactionGuide(state, media) {
   }
   if (['game_menu', 'fixed_story_menu', 'personal_story_theme', 'schedule_weather', 'support_menu'].includes(node) && page?.scene === node) {
     const choices = (page.items || []).map(item => `${item.slot} — ${item.title}${(page.buttons || []).includes(item.slot) ? "" : " (подними трубку)"}`);
-    if ((page.buttons || []).includes(5) && !(page.items || []).some(item => item.slot === 5)) choices.push('5 — помощь');
     const storyPage = node === 'personal_story_theme';
     if ((page.buttons || []).includes(6)) choices.push(storyPage
       ? '6 — своя сказка' : '6 — следующие варианты');
@@ -1860,7 +1858,7 @@ function interactionGuide(state, media) {
   }
   if (node === 'game_active') {
     const game = state.canonical_state || {};
-    if (game.substate === 'game_exit_confirmation') return ['Закончить игру?', '6 — продолжить игру. 7 — закончить игру. 5 — помощь.'];
+    if (game.substate === 'game_exit_confirmation') return ['Закончить игру?', '6 — продолжить игру. 7 — закончить игру.'];
     const title = {free_lights: 'Живой свет', quiz: 'Вопросы Мишки', repeat_pattern: 'Повтори огоньки',
       odd_one_out: 'Выбери лишнее', word_game: 'Игра в слова', catch_light: 'Поймай огонёк', find_pair: 'Два огонька', press_together: 'Нажми вместе'}[game.active_game_id] || 'Игра';
     if (game.game_exit_hold?.phase === 'ready') return [title, 'Игра завершена. Можно отпустить стрелочку.'];
@@ -1914,16 +1912,16 @@ function interactionGuide(state, media) {
   }
   if (node === 'bear_dialogue') {
     if (state.simulator?.prompt?.phrase_id === 'INITIATIVE_OFFER')
-      return ['Мишка предлагает', 'Дослушай Мишку. 7 — продолжить разговор; 5 — помощь.'];
+      return ['Мишка предлагает', 'Дослушай Мишку. 7 — продолжить разговор.'];
     if (state.simulator?.prompt?.phrase_id === 'ACTIVITY_UNAVAILABLE')
-      return ['Мишка объясняет', 'Дослушай Мишку. 7 — остаться в разговоре; 5 — помощь.'];
+      return ['Мишка объясняет', 'Дослушай Мишку. 7 — остаться в разговоре.'];
     const offered = {free_lights: 'Живой свет', quiz: 'Вопросы Мишки', repeat_pattern: 'Повтори огоньки',
       odd_one_out: 'Выбери лишнее', word_game: 'Игра в слова'}[state.canonical_state?.pending_game_offer];
     if (offered) return ['Поиграем в «' + offered + '»?', state.canonical_state.game_offer_ready
       ? '1 — начать; 7 — продолжить разговор. Можно сказать «да» или «нет».'
       : 'Дослушай предложение Мишки. 7 — продолжить разговор.'];
     if (state.canonical_state?.expected_inputs?.includes('button_1'))
-      return ['Начнём?', '1 — начать; 7 — продолжить разговор; 5 — помощь. Можно сказать «да» или «нет».'];
+      return ['Начнём?', '1 — начать; 7 — продолжить разговор. Можно сказать «да» или «нет».'];
     const text = media.pending
       ? 'Разреши микрофон в окне браузера. Или напиши Мишке в «Инструментах».'
       : !media.microphone
@@ -2031,7 +2029,7 @@ function updateGuide(state, contract = validateButtonContract(state.button_contr
     content[1] = 'Подожди, пока обновятся кнопки.';
   } else if (normalizedState !== 'ENDED' && node === 'game_active' && state.canonical_state?.substate === 'game_exit_confirmation') {
     content[0] = 'Закончить игру?';
-    content[1] = '6 — продолжить игру. 7 — закончить игру. 5 — помощь.';
+    content[1] = '6 — продолжить игру. 7 — закончить игру.';
   } else if (normalizedState !== 'ENDED' && node === 'wellbeing_check' && !state.session.handset_up) {
     content[1] = (state.canonical_state?.support_question === 'fear' ? 'Тебе страшно?' : 'Что-то болит или неприятно?') + ' 1 — нет; 7 — нужна помощь взрослого.';
   }

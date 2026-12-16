@@ -396,8 +396,6 @@ class MenuPage:
         for item in self.items:
             if item.slot == button:
                 return "select", item.id
-        if button == 5:
-            return "help", None
         if button == 6:
             if self.scene == 'personal_story_theme':
                 return "individual_story", None

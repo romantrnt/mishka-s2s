@@ -4652,25 +4652,19 @@ class HardwareIntegrationStand:
             state = self.application.canonical_runtime.sessions.get(session.session_id)
             if state is None or state.mode != mode or state.safety_severity != "none":
                 return []
-            # Help is a priority action in these story modes, independent of
-            # the current audio/checkpoint wait's ordinary expected inputs.
-            return [button for button in range(1, 8)
-                    if (f"button_{button}" in state.expected_inputs
-                        or (button == 5 and mode != "story_speech_analysis"))
-                    and not (button == 5 and mode == "story_speech_analysis")]
+            return [button for button in (6, 7) if f"button_{button}" in state.expected_inputs]
         if mode in {"bear_dialogue", "support_intake"}:
             state = self.application.canonical_runtime.sessions.get(session.session_id)
             if state is None or state.mode != mode or state.safety_severity == "urgent":
                 return []
             if mode == "bear_dialogue" and state.pending_initiative:
-                return [button for button in (1, 5, 7)
+                return [button for button in (1, 7)
                         if f"button_{button}" in state.expected_inputs
                         and (button != 1 or not state.active_audio_id)]
-            # The invitation consumes button presses before priority help.
             # Consent becomes available only after its owned audio terminates.
             if mode == "bear_dialogue" and state.pending_game_offer:
                 return ([1, 7] if state.game_offer_ready and not state.active_audio_id else [7])
-            return [5, 7]
+            return [7]
         if mode == "wellbeing_check":
             # 1/7 are the explicit no/yes controls; 5 repeats the question.
             state = self.application.canonical_runtime.sessions.get(session.session_id)
@@ -4679,7 +4673,8 @@ class HardwareIntegrationStand:
             return []
         state = self.application.canonical_runtime.sessions.get(session.session_id)
         return [button for button in range(1, 8)
-                if state is None or self.application.canonical_runtime.handset_button_available(state, button)]
+                if state is None or ((button != 5 or state.five_available())
+                    and self.application.canonical_runtime.handset_button_available(state, button))]
 
     async def _publish_lighting_wave_stage(self, stage_index: int, commands) -> None:
         self._lighting_wave = {'active': True, 'stage': stage_index + 1, 'total_stages': len(READINESS_WAVE_GROUPS), 'elements': [command.element_id for command in commands]}
