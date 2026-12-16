@@ -149,10 +149,14 @@ class SceneMenuMixin:
         effects = [e for e in effects if e.get('phrase_id') not in {'PHRASE_054','PHRASE_055','PHRASE_075'}
             and not (e.get('type')=='typed_info_request' and e.get('kind')=='menu')
             and not (e.get('type') == 'lighting_preset' and e.get('preset') in {'GAME_MENU','STORY_MENU','PERSONAL_STORY','SCHEDULE_WEATHER'})]
-        if redraw or reason in {'scene_menu_audio_failed', 'scene_menu_skipped',
+        # The selected day tool stays on this page. Release its lift-handset
+        # animation on pickup without listing the menu or replaying the choice.
+        day_pickup = (reason == 'pickup_ring_before_deferred_action'
+                      and state.mode == 'schedule_weather' and state.audio_open and bool(state.pending_tool))
+        if day_pickup or redraw or reason in {'scene_menu_audio_failed', 'scene_menu_skipped',
                                  'scene_menu_repeat_question', 'scene_menu_finished'}:
             frame = {'type': 'scene_menu_page', 'descriptor': page.as_dict()}
-            if reason in {'panel_handset_lifted', 'voice_open_activity', 'typed_menu_after_handset'}:
+            if day_pickup or reason in {'panel_handset_lifted', 'voice_open_activity', 'typed_menu_after_handset'}:
                 frame['transition_ms'] = 180
             effects.append(frame)
         state.expected_inputs = ['button_'+str(b) for b in page.buttons] + ['handset_down']
