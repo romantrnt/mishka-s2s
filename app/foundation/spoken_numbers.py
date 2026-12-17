@@ -418,6 +418,33 @@ def normalize_spoken_numbers(text: str, *, flatten_whitespace: bool = False) -> 
 # Keep "каб. 12Г" together even when the current token ends at "каб.".
 _SENTENCE = re.compile(r'.+?(?!(?<=\bкаб)\.\s*(?:№|\d|$))[.!?…]+(?=\s|$)', re.S | re.I)
 
+# The spoken copy expands «напр.» to «например». Treat its dot as an
+# abbreviation only before a bounded same-line prepositional continuation.
+# Do not assume every capitalized address or lowercase line starts a phrase.
+_INLINE_EXAMPLE_DOT = re.compile(r"\bнапр\.$", re.I)
+_EXAMPLE_SPACE = " \t\u00a0\u202f"
+_EXAMPLE_PREPOSITIONS = frozenset({"без", "в", "во", "для", "из", "к", "на", "о", "об", "по",
+                                    "под", "про", "с", "со", "у", "через"})
+
+
+def _continues_spoken_example(tail: str, *, final: bool) -> bool:
+    continuation = tail.lstrip(_EXAMPLE_SPACE)
+    if not continuation:
+        return not final
+    # Never join across a new line, punctuation or an unsplit longer token.
+    if tail == continuation or not (word := re.match(r"[\w-]+", continuation)):
+        return False
+    token = word[0]
+    if token in _EXAMPLE_PREPOSITIONS:
+        after = continuation[word.end():]
+        argument = after.lstrip(_EXAMPLE_SPACE)
+        if not argument:
+            return not final
+        return after != argument and bool(re.match(r"[А-Яа-яЁё0-9]", argument))
+    return (not final and word.end() == len(continuation)
+            and any(preposition.startswith(token) for preposition in _EXAMPLE_PREPOSITIONS))
+
+
 def sentence_matches(text: str, *, final: bool=False) -> list[re.Match[str]]:
     """Existing sentence matcher with a fence for unfinished numeric dots.
 
@@ -429,6 +456,9 @@ def sentence_matches(text: str, *, final: bool=False) -> list[re.Match[str]]:
         value=match[0]
         if value.endswith('.'):
             head = text[:match.end()]
+            if (_INLINE_EXAMPLE_DOT.search(head)
+                    and _continues_spoken_example(text[match.end():], final=final)):
+                continue
             label = _PENDING_LABEL.search(head)
             if label:
                 tail = text[match.end():]

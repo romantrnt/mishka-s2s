@@ -401,12 +401,13 @@ class VisitNameTTSProvider:
         if len(matches) != 1:
             return None
         match = matches[0]
-        # Within a clause, "много света" and "зелёные поля" are not name
-        # slots. Keep informal lowercase addresses separated by punctuation.
+        # An inferred slot needs a vocative boundary regardless of case.
+        # Initial capitals also occur on ordinary nouns (Лев, Лилия).
+        # Explicit known-name templates bypass this conversational adapter.
         before, after = text[:match.start()].rstrip(), text[match.end():].lstrip()
-        if match[0][0].islower() and before and before[-1] not in ",!?.…":
+        if before and before[-1] not in ",!?.…":
             return None
-        if match[0][0].islower() and after and after[0] not in ",!?.…":
+        if after and after[0] not in ",!?.…":
             return None
         return text[:match.start()] + '{name}' + text[match.end():]
 
