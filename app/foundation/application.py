@@ -2687,11 +2687,17 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 return self._identity_result(event.session_id, "speech_addressed_elsewhere")
             if (current.mode == "bear_dialogue" and safety.verified and safety.severity == "none"
                     and not explicit_help_request and getattr(_speech_ingress_guard, "chat_playback_overlap", False)):
-                from .voice_controls import command_text, dialogue_hold_floor, mishka_addressed, resumed_public_chat_reply
+                from .voice_controls import (command_text, dialogue_hold_floor, mishka_addressed,
+                    postposed_chat_echo_key, postposed_wait_chat_followup, resumed_public_chat_reply)
                 # A standalone present-tense request to wait is directed by
                 # the conversational turn itself; it doesn't require a wake word.
                 addressed = bool((mishka_addressed(text) and command_text(text))
                     or dialogue_hold_floor(text))
+                if not addressed and postposed_wait_chat_followup(text):
+                    # Preserve the veto across natural completion, but only
+                    # for the utterance that overlapped this owned output.
+                    addressed = postposed_chat_echo_key(text) not in getattr(
+                        _speech_ingress_guard, "postposed_chat_echo_keys", ())
                 finished = (getattr(_speech_ingress_guard, "dialogue_finished_prompt", lambda: None)()
                     if getattr(_speech_ingress_guard, "post_prompt_voiced_samples", 0) >= 2048 else None)
                 resumed = bool(not payload.get("_stt_untrusted", False)
@@ -6055,6 +6061,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         # Latch at the beginning of this VAD span, not when a
                         # later playback might have finished during STT.
                         utterance_guard.chat_playback_overlap = playback_active
+                        echo_keys = getattr(self.bounded_s2s, "current_postposed_chat_echo_keys", None)
+                        utterance_guard.postposed_chat_echo_keys = (
+                            echo_keys(session_id) if playback_active and callable(echo_keys) else ())
                 if kwargs["expo_voice_policy"] == "background" or kwargs.get("_native_chat_floor"):
                     kwargs["_background_predecessors"] = tuple(
                         disposition for task in self._audio_completions.get(session_id, ())

@@ -4535,6 +4535,27 @@ class BoundedConversationEngine:
             and getattr(queue, "_output_lifecycle_notified", False)
         )
 
+    def current_postposed_chat_echo_keys(self, session_id):
+        """Ephemeral veto on the widened chat shape, tied to owned playing PCM."""
+        queue = self.active_queues.get(session_id)
+        if queue is None or not self.is_speaking(session_id):
+            return ()
+        from .voice_controls import postposed_chat_output_echo_keys
+        texts = queue._submitted_texts
+        for index, owner in queue._ownership.items():
+            if owner.state == "playing" and index < len(texts):
+                # The matching clause may straddle two validated blocks of
+                # this same response. The immediately queued neighbour is a
+                # negative-only veto, not evidence it reached the speaker.
+                end = min(index + 2, len(texts))
+                cached = getattr(queue, "_postposed_echo_key_cache", None)
+                if cached is None or cached[:2] != (index, end):
+                    span = " ".join(texts[max(0, index - 1):end])
+                    cached = (index, end, postposed_chat_output_echo_keys(span))
+                    queue._postposed_echo_key_cache = cached
+                return cached[2]
+        return ()
+
     def _retire_queue(self, session_id, queue):
         if self.active_queues.get(session_id) is queue:
             self.active_queues.pop(session_id, None)

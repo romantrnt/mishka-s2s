@@ -208,6 +208,104 @@ def dialogue_hold_floor(text):
         r'|(?:секундочку|минутку)[ ,]+я (?:еще )?думаю', value))
 
 
+_POSTPOSED_WAIT_ADDRESS = re.compile(
+    r"(?:погоди|погодь|подожди|постой)[ ,.!?:;…—–]+(?:мишка|здоровяк)[ ,.!?:;…—–]+(.+)"
+)
+_DIRECT_CHAT_FOLLOWUP = re.compile(
+    r"(?:(?:а|и|тогда|ну)[, ]+)?"
+    r"(?:что|почему|отчего|зачем|как|сколько|где|куда|откуда|когда|кто|како(?:й|е|го|му)|"
+    r"какая|какие|расскажи|скажи|объясни|ответь) +[а-я0-9].*"
+)
+_ELLIPTIC_CHAT_FOLLOWUP = re.compile(r"а[, ]+у +[а-я0-9-]+(?: +[а-я0-9-]+){0,6} +(?:тоже|так же)")
+
+
+def postposed_wait_chat_followup(text):
+    """Same native-chat floor request when its pause comes before the vocative.
+
+    The name alone after a pause can be the subject of a different sentence.
+    Require a current question or request, not punctuation written by ASR.
+    This doesn't grant menu commands, safety authority or a new capture scope.
+    """
+    raw = str(text or "")
+    if not raw or len(raw) > 240 or not command_text(raw):
+        return False
+    normalized = " ".join(raw.casefold().replace("ё", "е").split())
+    match = _POSTPOSED_WAIT_ADDRESS.fullmatch(normalized)
+    if not match or addressed_elsewhere(match[1]) or named_other_address(match[1]):
+        return False
+    followup = command_text(match[1])
+    return bool(followup and (_DIRECT_CHAT_FOLLOWUP.fullmatch(followup)
+                              or _ELLIPTIC_CHAT_FOLLOWUP.fullmatch(followup)))
+
+
+def postposed_chat_echo_key(text):
+    """One bounded same-utterance comparison; never emit or retain in a visit log."""
+    from hashlib import sha256
+    value = spoken_turn(text)
+    return sha256(value.encode("utf-8")).digest() if value else None
+
+
+def _postposed_terminal_qualifier_variant(phrase):
+    """A single, dictionary-proven omission in the final adjective/noun pair.
+
+    This is only a negative overlap control. The same words from a nearby
+    speaker and a recognizer dropping a modifier are not distinguishable here.
+    Never discard nouns, names, numerals, negation or substitute a word.
+    """
+    flat = " ".join(phrase.casefold().replace("ё", "е").split())
+    pair = re.search(r"\b([а-я]+) ([а-я]+)$", flat)
+    words = spoken_turn(flat).split()
+    if pair is None or len(words) < 7 or words[-3] in {"не", "ни", "или", "либо"}:
+        return None
+    from .word_game import _morphology
+    try:
+        morph = _morphology()
+        if morph is None:
+            return None
+        adjective, noun = pair.groups()
+        left, right = [[item.tag for item in morph.parse(word) if item.is_known]
+                       for word in (adjective, noun)]
+    except (OSError, AttributeError, ValueError):
+        return None
+    protected = {"Name", "Surn", "Patr", "Geox", "Orgn", "Abbr", "Apro", "Anph", "Poss", "Numr"}
+    if (not left or not right or any(tag.POS != "ADJF" or protected & tag.grammemes for tag in left)
+            or any(tag.POS != "NOUN" or protected & tag.grammemes for tag in right)):
+        return None
+    if not any("Qual" in adj and adj.case is not None and adj.case == head.case
+            and adj.number == head.number and (adj.number == "plur" or
+                (adj.number == "sing" and adj.gender is not None and adj.gender == head.gender))
+            for adj in left for head in right):
+        return None
+    return " ".join((*words[:-2], words[-1]))
+
+
+def postposed_chat_output_echo_keys(authored):
+    """Bounded exact comparisons, including one specific ASR omission."""
+    keys, omission_keys = [], []
+    for start in re.finditer(r"\b(?:погоди|погодь|подожди|постой)\b", authored, re.I):
+        tail = authored[start.start():start.start() + 241]
+        # A wait clause may finish before its follow-up. Consider exact
+        # sentence/quotation endpoints, not fuzzy transcript similarity.
+        ends = [i for i, char in enumerate(tail) if char in '.!?…»”"'][:6]
+        if len(authored) - start.start() <= 240:
+            ends.append(len(tail))
+        for end in ends:
+            part = tail[:end]
+            if postposed_wait_chat_followup(part):
+                key = postposed_chat_echo_key(part)
+                if key is not None and key not in keys:
+                    keys.append(key)
+                if len(omission_keys) < 2:
+                    variant = _postposed_terminal_qualifier_variant(part)
+                    omitted = postposed_chat_echo_key(variant) if variant else None
+                    if omitted is not None and omitted not in omission_keys:
+                        omission_keys.append(omitted)
+                # The optional veto must not evict an existing exact match.
+                if len(keys) == 4:
+                    return tuple(keys + [key for key in omission_keys if key not in keys])
+    return tuple(keys + [key for key in omission_keys if key not in keys])
+
+
 def resumed_public_chat_reply(text, finished_prompt):
     """Treat continuing speech as ordinary input, not as a playback stop cue."""
     value = command_text(text)
