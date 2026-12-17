@@ -4016,6 +4016,21 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     continue
                 if hasattr(self, "_cancel_game_prewarm"):
                     self._cancel_game_prewarm(event.session_id)
+                if (event.event_type == 'ButtonPressed' and event.payload.get('button_id') == 6
+                        and state_owner.mode == 'personal_story_theme' and state_owner.audio_open
+                        and decision['reason'] in {'personal_story_individual_unavailable',
+                                                   'personal_story_topic_requested'}
+                        and state_owner.active_audio_id in {'PERSONAL_STORY_TOPIC', 'DIALOGUE_FINISH'}
+                        and state_owner.playback_lease and still_current()):
+                    ack = getattr(self.led, 'start_selection_ack', None)
+                    if callable(ack):
+                        # The old lease has been invalidated. Acknowledge this
+                        # selection before awaiting its provider teardown; do
+                        # not start the question or change the chooser here.
+                        lit = {e for b in state_owner.scene_menu_descriptor['buttons']
+                               if b != 7 for e in BUTTON_ELEMENTS.get(b, ())}
+                        frame = tuple(LightingCommand(e, int(e in lit), 0) for e in LIGHTING_ELEMENT_IDS)
+                        ack(6, next_commands=frame, now=self.monotonic_now())
                 if speech_interrupted and self.s2s_audio is not None:
                     effect["audio_cleanup"] = await self._cancel_audio_owner(
                         self.s2s_audio, event.session_id,
@@ -4287,18 +4302,6 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                                              record.cancellation_token, prompt_current)
                 if not prompt_current():
                     return stale_result()
-                if (event.event_type == 'ButtonPressed' and event.payload.get('button_id') == 6
-                        and state_owner.mode == 'personal_story_theme'
-                        and decision['reason'] in {'personal_story_individual_unavailable',
-                                                   'personal_story_topic_requested'}):
-                    ack = getattr(self.led, 'start_selection_ack', None)
-                    if callable(ack):
-                        # Confirm the pressed button while TTS is pending, then
-                        # restore the chooser. Back is a printed arrow.
-                        lit = {e for b in state_owner.scene_menu_descriptor['buttons']
-                               if b != 7 for e in BUTTON_ELEMENTS.get(b, ())}
-                        frame = tuple(LightingCommand(e, int(e in lit), 0) for e in LIGHTING_ELEMENT_IDS)
-                        ack(6, next_commands=frame, now=self.monotonic_now())
                 # Private onboarding slots never enter effect receipts/public diagnostics.
                 prompt_text = effect.get("text", "")
                 if effect["content_id"] == "INITIATIVE_OFFER":
