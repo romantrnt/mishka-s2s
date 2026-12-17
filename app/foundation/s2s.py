@@ -4503,10 +4503,12 @@ class BoundedConversationEngine:
             OllamaActivityRequestClassifier(validation_mini) if validation_provider == "ollama" else None,
             timeout_s=min(4.0, validation_timeout_ms / 1000.))
         from .story_context import load_story_contracts
+        receipt_load = {}
         self.story_backend_contracts=load_story_contracts(
             getattr(settings,"story_backend_receipt_path",""),
             base_url=settings.ollama_base_url,generator_model=settings.llm_model,
-            validator_model=validation_model)
+            validator_model=validation_model,receipt_load=receipt_load)
+        self.story_backend_receipt_load = receipt_load['state']
         story_llm=llm.delegate if isinstance(llm,RetryingLLMProvider) else llm
         if isinstance(story_llm,OllamaLLMProvider):
             story_llm.story_backend_contract=self.story_backend_contracts.get('generator')

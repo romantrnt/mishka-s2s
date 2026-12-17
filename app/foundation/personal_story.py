@@ -303,6 +303,45 @@ def story_messages(theme,band,constraints,*,custom_topic=None,session_context=()
         )})
     return messages
 
+def own_story_readiness(application):
+    """Safe feature evidence; no story I/O, hardware probe or service mutation."""
+    engine = getattr(application, 'bounded_s2s', None)
+    receipt = getattr(engine, 'story_backend_receipt_load', None)
+    if receipt not in ('not_configured', 'missing', 'unreadable', 'invalid', 'loaded'):
+        receipt = 'unknown'
+
+    def status(state):
+        return {'state': state, 'receipt': receipt, 'ready': state == 'ready'}
+
+    if receipt != 'loaded':
+        return status({
+            'not_configured': 'receipt_unconfigured', 'missing': 'receipt_missing',
+            'unreadable': 'receipt_unreadable', 'invalid': 'receipt_invalid_or_expired',
+        }.get(receipt, 'unknown'))
+    from .story_context import StoryBackendContract
+    try:
+        pair = [engine.story_backend_contracts.get(role) for role in ('generator', 'validator')]
+        if not all(isinstance(contract, StoryBackendContract) for contract in pair):
+            return status('receipt_invalid_or_expired')
+        if not all(contract.matches(contract.receipt.base_url, contract.receipt.model)
+                   for contract in pair):
+            return status('receipt_not_current')
+        if not all(contract.ready(contract.receipt.base_url, contract.receipt.model)
+                   for contract in pair):
+            failed = any(contract.verification_state == 'failed' for contract in pair)
+            return status('backend_unverified' if failed else 'awaiting_verification')
+        audio = getattr(application, 'audio', None)
+        if not (getattr(audio, 'private_pcm_supported', False)
+                and callable(getattr(audio, 'play_pcm_owned', None))):
+            return status('private_pcm_unavailable')
+        validator = getattr(engine, 'response_validator', None)
+        if getattr(validator, 'enable_llm', True) is False or not PersonalStoryService(engine).capable():
+            return status('dependency_not_capable')
+        return status('ready')
+    except Exception:
+        return status('unknown')
+
+
 class PersonalStoryService:
     def __init__(self, engine):
         self.engine = engine

@@ -6271,7 +6271,17 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
     @api.get("/stand/health")
     def operational_health(): return stand.health_snapshot()
     @api.get("/stand/diagnostics")
-    def operational_diagnostics(): return stand.diagnostics_snapshot()
+    def operational_diagnostics():
+        diagnostics = stand.diagnostics_snapshot()
+        # The existing stand middleware authenticates this request with the
+        # full stand credential. It deliberately allows legacy read-only
+        # diagnostics with no configured token; never attach feature detail
+        # in that mode. The operator-view role is not admitted to this route.
+        if mutation_policy == "token_required" and access_token and access_token.strip():
+            from .personal_story import own_story_readiness
+            diagnostics["feature_readiness"] = {"own_story_6": own_story_readiness(stand.application)}
+            return JSONResponse(diagnostics, headers={"Cache-Control": "no-store"})
+        return diagnostics
     @api.get("/stand/trace")
     def operational_trace(): return {"trace": stand.diagnostics_snapshot().get("trace", [])}
     @api.get("/stand/graph")

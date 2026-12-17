@@ -34,6 +34,7 @@ class StoryBackendContract:
         if type(timeout_s) not in (int,float) or not 0<timeout_s<=5:
             raise StoryContextError("story_backend_timeout")
         self.timeout_s=timeout_s
+        self.verification_state="not_checked"
         self._observed=None
         self._refresh_generation=0
         self._http_slots=asyncio.Semaphore(2)
@@ -94,6 +95,7 @@ class StoryBackendContract:
         generation=self._refresh_generation
         if not self.matches(r.base_url,r.model):
             self._observed=None
+            self.verification_state='failed'
             raise StoryContextError('story_backend_unverified')
         try:
             # Queueing and both metadata calls share one cancellable deadline.
@@ -118,6 +120,7 @@ class StoryBackendContract:
             # successes; an older successful check cannot restore it later.
             self._observed=None
             self._refresh_generation+=1
+            self.verification_state="failed"
             if isinstance(exc,StoryContextError):raise
             raise StoryContextError('story_backend_metadata') from None
         if generation!=self._refresh_generation:
@@ -125,11 +128,16 @@ class StoryBackendContract:
         # Publish a complete verification atomically. Cancellation is not
         # a new observation; providers still refresh before every request.
         self._observed=(r.model_digest,r.server_version)
+        self.verification_state="verified"
 
 
-def load_story_contracts(path, *, base_url, generator_model, validator_model):
+def load_story_contracts(path, *, base_url, generator_model, validator_model, receipt_load=None):
     """Read an operator-owned local JSON document; never accept request data."""
-    if not path:return {}
+    def finish(status, value=None):
+        if receipt_load is not None:
+            receipt_load['state'] = status
+        return {} if value is None else value
+    if not path:return finish('not_configured')
     import os
     import stat
     from dataclasses import fields
@@ -140,30 +148,32 @@ def load_story_contracts(path, *, base_url, generator_model, validator_model):
             result[key]=value
         return result
     try:
-        if not isinstance(path,str) or not os.path.isabs(path):return {}
+        if not isinstance(path,str) or not os.path.isabs(path):return finish('invalid')
         fd=os.open(path,os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
         with os.fdopen(fd,'rb') as stream:
             mode=os.fstat(stream.fileno())
-            if not stat.S_ISREG(mode.st_mode) or mode.st_size>16384:return {}
+            if not stat.S_ISREG(mode.st_mode) or mode.st_size>16384:return finish('invalid')
             raw=stream.read(16385)
-        if len(raw)>16384:return {}
+        if len(raw)>16384:return finish('invalid')
         data=json.loads(raw,object_pairs_hook=strict_pairs)
-        if not isinstance(data,dict) or set(data)!={'generator','validator'}:return {}
+        if not isinstance(data,dict) or set(data)!={'generator','validator'}:return finish('invalid')
         result={};expected={f.name for f in fields(StoryContextReceipt)}
         for role,model in (('generator',generator_model),('validator',validator_model)):
             value=data[role]
-            if not isinstance(value,dict) or set(value)!=expected:return {}
+            if not isinstance(value,dict) or set(value)!=expected:return finish('invalid')
             receipt=StoryContextReceipt(**value)
             contract=StoryBackendContract(receipt)
-            if not contract.matches(base_url,model):return {}
+            if not contract.matches(base_url,model):return finish('invalid')
             # Validate endpoint without issuing any request.
             parsed=urlparse(receipt.base_url)
             if (parsed.scheme!='http' or parsed.hostname not in {'localhost','127.0.0.1','::1'}
                 or parsed.username or parsed.password or parsed.query or parsed.fragment
-                or parsed.path not in {'','/'}):return {}
+                or parsed.path not in {'','/'}):return finish('invalid')
             result[role]=contract
-        return result
-    except (OSError,ValueError,TypeError,AttributeError,OverflowError):return {}
+        return finish('loaded', result)
+    except FileNotFoundError:return finish('missing')
+    except PermissionError:return finish('unreadable')
+    except (OSError,ValueError,TypeError,AttributeError,OverflowError):return finish('invalid')
 
 async def refresh_story_contracts(engine):
     """Controlled startup refresh: only bounded local metadata GETs."""
