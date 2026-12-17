@@ -3964,6 +3964,11 @@ class HardwareIntegrationStand:
                 return {"state": "idle", "reason": "runtime_unavailable", "outputs": []}
         try:
             if event.event_type in {'ButtonPressed', 'ButtonReleased', 'ButtonHeld', 'ButtonLongHeld'}:
+                # Numeric, visit-local epochs only: not a device serial or visitor ID.
+                physical_menu_scope = ((input_generation,
+                    self.application._session_epochs.get(event.session_id, 0),
+                    self.application._profile_context_generations.get(event.session_id, 0))
+                    if source == "physical_hid" and type(input_generation) is int else None)
                 if event.event_type == 'ButtonPressed':
                     cur_state = self.application.canonical_runtime.sessions.get(event.session_id)
                     btn_id = event.payload.get('button_id') if isinstance(event.payload, dict) else None
@@ -3976,8 +3981,13 @@ class HardwareIntegrationStand:
                     # Spoken games own their exact cue frames. A pre-emptive
                     # fill can stick on a rejected choice or a pending arrow.
                     spoken_game = (engine is not None and engine.game_id in {"quiz", "odd_one_out", "word_game"})
+                    runtime = self.application.canonical_runtime
+                    repeated_menu_entry = (physical_menu_scope is not None
+                        and runtime.physical_menu_repeat_guard_applies(cur_state, btn_id)
+                        and runtime.button_transition_debounced(cur_state, btn_id,
+                            self.application.monotonic_now(), physical_menu_scope=physical_menu_scope))
                     if (cur_state is not None and cur_state.mode != 'safety_stop'
-                            and not showing_pattern and not spoken_game
+                            and not showing_pattern and not spoken_game and not repeated_menu_entry
                             and cur_state.safety_severity != 'urgent' and cur_state.handset == 'up'
                             and isinstance(btn_id, int) and 1 <= btn_id <= 7
                             and (f'button_{btn_id}' in cur_state.expected_inputs or 'button' in cur_state.expected_inputs)):
@@ -3989,7 +3999,8 @@ class HardwareIntegrationStand:
                         except Exception:
                             pass
                 with self.application.canonical_runtime.button_input_scope(
-                        f'physical:{getattr(self, "_hid_generation", 0)}:{source}'):
+                        f'physical:{getattr(self, "_hid_generation", 0)}:{source}',
+                        physical_menu_scope=physical_menu_scope):
                     result = await self.application.receive_async(event, None)
             else:
                 lift_guard = self._physical_lift_guard(event, input_generation, lift_receipt)

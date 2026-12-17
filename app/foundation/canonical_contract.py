@@ -1566,14 +1566,14 @@ class CanonicalRuntime(SceneMenuMixin):
         self.optional_identity = bool(optional_identity)
 
     @contextmanager
-    def button_input_scope(self, owner: str, gesture_id: str | None = None, *, current=None):
+    def button_input_scope(self, owner: str, gesture_id: str | None = None, *, current=None, physical_menu_scope=None):
         """Trusted ingress metadata never travels in a caller's event payload."""
         if not isinstance(owner, str) or not owner or len(owner) > 128:
             raise ValueError('invalid button input owner')
         if gesture_id is not None and (not isinstance(gesture_id, str)
                 or re.fullmatch(r'[A-Za-z0-9_.:-]{1,80}', gesture_id) is None):
             raise ValueError('invalid button gesture id')
-        token = self._button_ingress.set((owner, gesture_id, current))
+        token = self._button_ingress.set((owner, gesture_id, current, physical_menu_scope))
         try:
             yield
         finally:
@@ -1588,6 +1588,27 @@ class CanonicalRuntime(SceneMenuMixin):
         return tuple((button, record[1] if record[2] else None)
                      for button, record in getattr(state, '_button_gesture_owners', {}).items()
                      if record[0] == owner and button in state.accepted_buttons_down)
+
+    @staticmethod
+    def button_transition_debounced(state, button, monotonic_now, *, physical_menu_scope=None):
+        last_t = getattr(state, "_last_button_transition_monotonic", None)
+        return bool(state is not None and state.mode != "game_active" and last_t is not None
+            and getattr(state, "_last_button_transition_id", None) == button
+            and (physical_menu_scope is None or physical_menu_scope ==
+                 getattr(state, "_last_button_transition_physical_scope", None))
+            and (getattr(state, "_last_button_transition_version", None) == state.state_version
+                 or (physical_menu_scope is not None
+                     and getattr(state, "_physical_menu_failure_version", None) == state.state_version))
+            # Subtracting the timestamps can round an exact deadline below 160 ms.
+            and last_t < monotonic_now < last_t + 0.16)
+
+    @staticmethod
+    def physical_menu_repeat_guard_applies(state, button):
+        # Seven can immediately change from Day to the printed Back arrow.
+        return type(button) is int and button != 7 and state is not None and state.mode in {
+            "root_menu", "menu_ready", "game_menu", "fixed_story_menu",
+            "personal_story_theme", "schedule_weather", "support_menu",
+        }
 
     def _track_button_gesture(self, state, event):
         button = int(event.payload['button_id'])
@@ -3235,6 +3256,16 @@ class CanonicalRuntime(SceneMenuMixin):
                 state._last_button_transition_monotonic = getattr(state, "_pre_button_monotonic", self.monotonic_now())
                 state._last_button_transition_id = getattr(state, "_pre_button_id", None)
                 state._last_button_transition_version = state.state_version
+                state._last_button_transition_physical_scope = getattr(state, "_pre_button_physical_scope", None)
+                state._physical_menu_failure_version = None
+            state._pre_button_physical_scope = None
+        if (reason in {'scene_menu_audio_failed', 'scene_menu_orientation_failed'}
+                and not mode_changed
+                and getattr(state, '_last_button_transition_physical_scope', None) is not None
+                and getattr(state, '_last_button_transition_version', None) == state.state_version - 1):
+            # A failed narration changes the version, not the newly opened chooser.
+            # Keep only the original reader's remaining window, never restart it.
+            state._physical_menu_failure_version = state.state_version
         return {"reason": reason, "state": state.snapshot(), "effects": effects,
                 "guards": {"expected_state_version": state.state_version},
                 "reset_session": bool(reset_session)}
@@ -3472,24 +3503,31 @@ class CanonicalRuntime(SceneMenuMixin):
             fresh_button_press, rejected = self._track_button_gesture(state, event)
             if rejected:
                 return self._session_action_noop(state, rejected)
-            if event.event_type == "ButtonPressed" and fresh_button_press and event.source in {"uart", "hid", "hardware", "gpio"}:
-                press_times = getattr(state, "_last_button_press_monotonic", None)
-                if press_times is None:
-                    press_times = {}
-                    state._last_button_press_monotonic = press_times
-                last_btn_entry = press_times.get(button)
-                last_trans_t = getattr(state, "_last_button_transition_monotonic", None)
-                if last_btn_entry is not None:
-                    last_btn_t, last_btn_ver = last_btn_entry
-                    if last_btn_ver == state.state_version and 0.0 < (monotonic_now - last_btn_t) < 0.14:
-                        return self._session_action_noop(state, "button_spam_debounced")
-                last_trans_btn = getattr(state, "_last_button_transition_id", None)
-                last_trans_ver = getattr(state, "_last_button_transition_version", None)
-                if (state.mode != "game_active" and last_trans_t is not None
-                        and last_trans_btn == button and last_trans_ver == state.state_version
-                        and 0.0 < (monotonic_now - last_trans_t) < 0.16):
+            if event.event_type == "ButtonPressed" and fresh_button_press:
+                legacy_debounce = event.source in {"uart", "hid", "hardware", "gpio"}
+                press_times = None
+                if legacy_debounce:
+                    press_times = getattr(state, "_last_button_press_monotonic", None)
+                    if press_times is None:
+                        press_times = {}
+                        state._last_button_press_monotonic = press_times
+                    last_btn_entry = press_times.get(button)
+                    if last_btn_entry is not None:
+                        last_btn_t, last_btn_ver = last_btn_entry
+                        if last_btn_ver == state.state_version and 0.0 < (monotonic_now - last_btn_t) < 0.14:
+                            return self._session_action_noop(state, "button_spam_debounced")
+                ingress = self._button_ingress.get()
+                # The headless reader supplies trusted ownership separately
+                # from the event source. Do not suppress fast gameplay taps.
+                physical_scope = ingress[3] if event.source == "physical_hid" and ingress else None
+                physical_menu_press = (physical_scope is not None
+                    and self.physical_menu_repeat_guard_applies(state, button))
+                if ((legacy_debounce or physical_menu_press)
+                        and self.button_transition_debounced(state, button, monotonic_now,
+                            physical_menu_scope=physical_scope if physical_menu_press else None)):
                     return self._session_action_noop(state, "button_transition_debounced")
-                press_times[button] = (monotonic_now, state.state_version)
+                if press_times is not None:
+                    press_times[button] = (monotonic_now, state.state_version)
             if event.event_type == "ButtonPressed" and not fresh_button_press:
                 # A held edge cannot answer or navigate in a successor scene.
                 if self.exhibition_mode and state.mode in {"exhibition_name_question", "exhibition_name_capture"}:
@@ -3589,6 +3627,8 @@ class CanonicalRuntime(SceneMenuMixin):
             state._pre_button_mode = state.mode
             state._pre_button_monotonic = monotonic_now
             state._pre_button_id = button
+            ingress = self._button_ingress.get()
+            state._pre_button_physical_scope = ingress[3] if event.source == "physical_hid" and ingress else None
             state.voice_retry_count = 0
             button = int(event.payload["button_id"])
             menu_entry_effects = []
