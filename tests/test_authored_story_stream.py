@@ -124,7 +124,7 @@ async def test_waiting_wave_changes_real_binary_elements_and_cannot_relight_afte
         assert h.app.led.effect_snapshot()['wave_stage_ms'] == 900
         before = output.snapshot()
         assert before[str(BUTTON_FILL_ELEMENTS[1])] == 1
-        assert before[str(BUTTON_DIGIT_ELEMENTS[7][1])] == 1
+        assert all(before[str(e)] == 0 for e in BUTTON_DIGIT_ELEMENTS[7])  # Printed Back arrow.
         now[0] += 1.1;h.app.led.advance_effects(now[0])
         assert output.snapshot() != before
         assert {c.state for c in output.commands} <= {0,1}

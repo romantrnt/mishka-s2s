@@ -45,7 +45,8 @@
   };
   const label = (map, key, fallback='Неизвестно') => Object.hasOwn(map, key) ? map[key] : fallback;
   const clock = value => new Date(value * 1000).toLocaleTimeString('ru-RU', {hour:'2-digit',minute:'2-digit',second:'2-digit'});
-  let cursor=0,stream='',items=[],timer=null,controller=null,stopped=false;
+  let cursor=0,stream='',items=[],stopped=false;
+  const statusPoll={timer:null,request:null},journalPoll={timer:null,request:null};
   let journalSignature='',journalVisit='',journalEventsSignature='',journalFilter='all',lastSampledAt=null;
   const journalRows=new Map();
   const journalKinds=new Set(['input','decision','output','playback','game','lifecycle','error']);
@@ -302,20 +303,14 @@
     setText('operator-journal-error',message||(unsaved?'Запись в локальный файл не подтверждена. События показаны из памяти.':''));
     feed.scrollTop=follow?feed.scrollHeight:priorScroll;journalLatest();
   }
-  async function refreshJournal(signal) {
-    if(document.body?.dataset?.operatorView==='status') {
-      $('operator-journal-status').textContent='Журнал недоступен в режиме просмотра состояния.';
-      return;
-    }
-    try {
-      const response=await fetch('/stand/operator/session-journal',{cache:'no-store',credentials:'same-origin',signal});
-      if(!response.ok) throw new Error(response.status===401?'auth':response.status===503?'access_unconfigured':'connection');
-      const data=await response.json();if(stopped||document.hidden) return;renderJournal(data);
-    } catch(error) {
-      if(stopped||document.hidden) return;
-      clearJournal();setText('operator-journal-status','Журнал недоступен');$('operator-journal-error').hidden=false;
-      setText('operator-journal-error',error.message==='auth'?'Нет доступа к журналу. Войдите в панель и обновите страницу.':error.message==='access_unconfigured'?'Доступ к журналу не настроен на сервере. Проверьте настройку доступа к стенду.':error.message==='invalid_journal'?'Не удалось прочитать формат журнала. Обновите страницу.':'Не удалось обновить журнал. Повторяем подключение; предыдущие записи скрыты.');
-    }
+  async function refreshJournal(signal,current) {
+    const response=await fetch('/stand/operator/session-journal',{cache:'no-store',credentials:'same-origin',signal});
+    if(!response.ok) throw new Error(response.status===401?'auth':response.status===503?'access_unconfigured':'connection');
+    const data=await response.json();if(current()) renderJournal(data);
+  }
+  function journalUnavailable(error) {
+    clearJournal();setText('operator-journal-status','Журнал недоступен');$('operator-journal-error').hidden=false;
+    setText('operator-journal-error',error.message==='auth'?'Нет доступа к журналу. Войдите в панель и обновите страницу.':error.message==='access_unconfigured'?'Доступ к журналу не настроен на сервере. Проверьте настройку доступа к стенду.':error.message==='invalid_journal'?'Не удалось прочитать формат журнала. Обновите страницу.':'Не удалось обновить журнал. Повторяем подключение; предыдущие записи скрыты.');
   }
 
   const helpOpen = kind => kind === 'help_button' || kind === 'help_voice';
@@ -429,24 +424,56 @@
     renderItems();
   }
   async function refresh() {
-    clearTimeout(timer);
-    if(stopped||controller||document.hidden) return;
-    controller=new AbortController();const timeout=setTimeout(()=>controller?.abort(),5000);
-    const journalRequest=refreshJournal(controller.signal);
-    try {
-      const params=new URLSearchParams({after:String(cursor),stream});
-      const response=await fetch(`/stand/operator?${params}`,{cache:'no-store',credentials:'same-origin',signal:controller.signal});
-      if(!response.ok) throw new Error(response.status===401?'auth':'connection');
-      render(await response.json());
-    } catch(error) {
-      if(stopped) return;
-      $('operator-connection').textContent='Нет связи';$('operator-connection').classList.add('offline');
-      if($('operator-primary-state')) {$('operator-primary-state').textContent='Нет связи';$('operator-primary-state').dataset.state='offline';}
-      if($('operator-status-bar')) $('operator-status-bar').dataset.stale='true';
-      setText('operator-updated',lastSampledAt?`Последний снимок ${clock(lastSampledAt)} · данные устарели`:'Нет свежих данных');
-      $('operator-alert').dataset.stale='true';$('operator-error').hidden=false;
-      $('operator-error').textContent=error.message==='auth'?'Нет доступа. Откройте панель и войдите, затем обновите эту страницу.':'Нет связи с сервером. Последние данные могут быть устаревшими; актуальность сигналов не подтверждена.';
-    } finally {await journalRequest;clearTimeout(timeout);controller=null;if(!stopped&&!document.hidden) timer=setTimeout(refresh,1000);}
+    if(document.body?.dataset?.operatorView==='status') {
+      setText('operator-journal-status','Журнал недоступен в режиме просмотра состояния.');
+      return pollIndependently(statusPoll,refreshStatus,statusUnavailable);
+    }
+    const journal=pollIndependently(journalPoll,refreshJournal,journalUnavailable);
+    const status=pollIndependently(statusPoll,refreshStatus,statusUnavailable);
+    return Promise.all([status,journal]);
+  }
+  async function refreshStatus(signal,current) {
+    const params=new URLSearchParams({after:String(cursor),stream});
+    const response=await fetch(`/stand/operator?${params}`,{cache:'no-store',credentials:'same-origin',signal});
+    if(!response.ok) throw new Error(response.status===401?'auth':'connection');
+    const data=await response.json();if(current()) render(data);
+  }
+  function statusUnavailable(error) {
+    $('operator-connection').textContent='Нет связи';$('operator-connection').classList.add('offline');
+    if($('operator-primary-state')) {$('operator-primary-state').textContent='Нет связи';$('operator-primary-state').dataset.state='offline';}
+    if($('operator-status-bar')) $('operator-status-bar').dataset.stale='true';
+    setText('operator-updated',lastSampledAt?`Последний снимок ${clock(lastSampledAt)} · данные устарели`:'Нет свежих данных');
+    $('operator-alert').dataset.stale='true';$('operator-error').hidden=false;
+    $('operator-error').textContent=error.message==='auth'?'Нет доступа. Откройте панель и войдите, затем обновите эту страницу.':'Нет связи с сервером. Последние данные могут быть устаревшими; актуальность сигналов не подтверждена.';
+  }
+  function stopPoll(poll) {
+    clearTimeout(poll.timer);poll.timer=null;
+    const request=poll.request;poll.request=null;
+    if(request) {clearTimeout(request.timeout);request.controller.abort();}
+  }
+  function pollIndependently(poll,read,unavailable) {
+    clearTimeout(poll.timer);poll.timer=null;
+    if(stopped||document.hidden||poll.request) return;
+    const request={controller:new AbortController(),timeout:null};poll.request=request;
+    const current=()=>poll.request===request&&!stopped&&!document.hidden;
+    const finish=()=>{
+      clearTimeout(request.timeout);
+      if(poll.request!==request) return;
+      poll.request=null;
+      if(!stopped&&!document.hidden) poll.timer=setTimeout(()=>pollIndependently(poll,read,unavailable),1000);
+    };
+    request.timeout=setTimeout(()=>{
+      if(!current()) return;
+      request.controller.abort();
+      try {unavailable(new Error('connection'));} finally {finish();}
+    },5000);
+    // The two channels share no request owner, timeout or scheduling step.
+    // A late response after a timeout or hidden page cannot paint or reschedule.
+    return (async()=>{
+      try {await read(request.controller.signal,current);}
+      catch(error) {if(current()) unavailable(error);}
+      finally {finish();}
+    })();
   }
   $('operator-refresh').addEventListener('click',refresh);
   $('operator-filter').addEventListener('change',renderItems);
@@ -457,8 +484,9 @@
   }
   $('operator-journal-feed').addEventListener('scroll',journalLatest);
   $('operator-journal-latest').addEventListener('click',()=>{const feed=$('operator-journal-feed');feed.scrollTop=feed.scrollHeight;feed.focus();journalLatest();});
-  document.addEventListener('visibilitychange',()=>{if(document.hidden){clearTimeout(timer);controller?.abort();}else refresh();});
-  window.addEventListener('pagehide',()=>{stopped=true;clearTimeout(timer);controller?.abort();clearJournal();});
+  const stopPolls=()=>{stopPoll(statusPoll);stopPoll(journalPoll);};
+  document.addEventListener('visibilitychange',()=>{if(document.hidden) stopPolls();else refresh();});
+  window.addEventListener('pagehide',()=>{stopped=true;stopPolls();clearJournal();});
   window.addEventListener('pageshow',()=>{stopped=false;refresh();});
   refresh();
 })();

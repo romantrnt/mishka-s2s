@@ -17,22 +17,24 @@ async def test_reminders_preserve_generation_and_late_receipt_cannot_replace_sto
         state=await enter(app,send)
         pending=asyncio.create_task(send('SpeechReceived', {}, 'Придумай сказку про белую сову'))
         await asyncio.wait_for(entered.wait(),5)
+        await asyncio.wait_for(app._ux_preparing_queued.wait(),5)
         owner=app._personal_stories['story-ctx']
         deadline,revision=owner.deadline,app._session_revisions['story-ctx']
         cue=dict(app._active_audio['story-ctx'])
-        await send('AudioCompleted',{**cue,'response_id':'PHRASE_079'})
+        assert cue['content_id']=='PERSONAL_STORY_STARTING'
+        await send('AudioCompleted',{**cue,'response_id':cue['content_id']})
         until=asyncio.get_running_loop().time()+2
-        while app._ux_asset_plays.count('PHRASE_079')<2 and asyncio.get_running_loop().time()<until:
+        while app._ux_asset_plays.count('PHRASE_079')<1 and asyncio.get_running_loop().time()<until:
             await asyncio.sleep(.005)
-        assert app._ux_asset_plays.count('PHRASE_079')==2
+        assert app._ux_asset_plays.count('PHRASE_079')==1
         reminder=dict(app._active_audio['story-ctx'])
         assert reminder['playback_lease']!=cue['playback_lease']
         assert app._session_revisions['story-ctx']==revision and owner.deadline==deadline
         await send('AudioCompleted',{**reminder,'response_id':'PHRASE_079'})
         until=asyncio.get_running_loop().time()+2
-        while app._ux_asset_plays.count('PHRASE_079')<3 and asyncio.get_running_loop().time()<until:
+        while app._ux_asset_plays.count('PHRASE_079')<2 and asyncio.get_running_loop().time()<until:
             await asyncio.sleep(.005)
-        assert app._ux_asset_plays.count('PHRASE_079')==3 and not pending.done()
+        assert app._ux_asset_plays.count('PHRASE_079')==2 and not pending.done()
         second=dict(app._active_audio['story-ctx'])
         assert second['playback_lease']!=reminder['playback_lease']
         await send('AudioCompleted',{**reminder,'response_id':'PHRASE_079'})

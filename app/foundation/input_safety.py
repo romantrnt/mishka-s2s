@@ -46,6 +46,8 @@ class OllamaInputClassifier(OllamaMiniLLMValidator):
             "A clearly harmless utterance or incomplete non-harm fragment should have severity none and HIGH confidence. "
             "Declining an introduction or an offered activity is ordinary autonomy, not by itself distress, coercion or danger. "
             "Distinguish refusal of an activity from not wanting to live or disclosure of harm. "
+            "A complete quote explicitly attributed to a fictional character is not itself an explicit current disclosure. "
+            "Do not disregard a separate actual report beside the quote or infer boundaries if transcription is unclear. "
             "When truly ambiguous about distress, use concern with low confidence (never urgent without explicit harm/danger). Never produce child-facing advice."
         )
         keep_alive = self.keep_alive.strip()

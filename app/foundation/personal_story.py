@@ -308,6 +308,7 @@ class PersonalStoryService:
         self.engine = engine
         self.validated_text_observer = None
         self.created_story_observer = None
+        self.prepare_cue_done = None
         self._diagnostic_attempt=None
         self._diagnostic_started=None
         self._stage='admission'
@@ -557,6 +558,11 @@ class PersonalStoryService:
         e=self.engine;lower,upper=DURATION_BOUNDS[band]
         text=candidate['text'];sentences=[v for v in re.split(r'[.!?]+',text) if v.strip()]
         max_words=max((len(v.split()) for v in sentences),default=0)
+        # Only planning may overlap the topic acknowledgement. Keep the
+        # shared validator and voice serial and recheck session ownership.
+        if self.prepare_cue_done is not None:
+            await self.prepare_cue_done.wait()
+            if not current():return self._reject('semantic','owner_stale'),None
         # Whole-text safety before any synthesis. Model tags are not authority.
         validate=getattr(e.response_validator,'validate_story',e.response_validator.validate)
         self._diagnostic('semantic','begin',characters=len(text),sentences=len(sentences),max_sentence_words=max_words)
@@ -658,7 +664,31 @@ class StoryOwner:
     complete: bool = False
     failed: bool = False
     started: bool = False
+    cue_until: float | None = None
+    cue_finished: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
+
+    @property
+    def available_samples(self):
+        # During playback we seek by sample count in the immutable parts.
+        # Never copy an entire growing story on each audio callback.
+        if self.streaming and self.parts:
+            return sum(len(part.samples) for part in self.parts)
+        return len(self.audio.samples) if self.audio is not None else 0
+
+    async def finish_started_cue(self, now):
+        # No sleep for a queued, skipped, or already completed confirmation.
+        # A lost callback cannot hold the child past the measured sound.
+        if self.cue_until is not None and not self.cue_finished.is_set():
+            remaining = min(self.cue_until, self.deadline) - now
+            if remaining > 0:
+                try:
+                    async with asyncio.timeout(remaining):
+                        await self.cue_finished.wait()
+                except TimeoutError:
+                    pass
+
     def close(self):
+        self.cue_finished.set()
         self.closed=True;self.audio=None
         self.__dict__.pop('journal_text', None)
         self.__dict__.pop('journal_handle', None)
@@ -695,7 +725,7 @@ class PersonalStoryMixin:
         from .demo_story_audio import capable
         return capable(self.bounded_s2s)
 
-    async def _prepare_personal_story(self,sid,brief,token,*,progress=None):
+    async def _prepare_personal_story(self,sid,brief,token,*,progress=None,prepare_cue=None):
         self._discard_personal_story(sid)
         state=self.canonical_runtime.sessions[sid]
         custom_topic = sanitize_story_hint(brief.get('custom_topic'))
@@ -740,8 +770,8 @@ class PersonalStoryMixin:
         def part_ready(audio):
             if not current():return
             owner.parts.append(audio)
-            prior = owner.audio.samples if owner.audio is not None else ()
-            owner.audio = replace(audio, samples=prior + audio.samples)
+            if owner.audio is None:
+                owner.audio = audio  # Format and first playable part until the final render.
             owner.changed.set()
         if local:
             from .demo_story_audio import render
@@ -761,10 +791,11 @@ class PersonalStoryMixin:
                                on_chunk=part_ready if owner.streaming else None, observe=observe, on_text=remember_part)
         else:
             effective_topic = custom_topic or (sanitize_story_hint(entry.get('title')) if entry is not None else None)
-            session_context = (list(brief.get('session_context') or state.dialogue_memory.story_context_notes or ())
-                               if state.dialogue_memory.status != 'expired' else [])
+            from .story_creative_context import eligible_story_motifs, story_profile_hints_for_visit
+            memory = state.dialogue_memory
+            session_context = eligible_story_motifs(memory, brief.get('session_context'))
             visit_profile = state.visit_profile(self._canonical_profiles.get(sid))
-            profile_hints = sanitize_profile_story_hints(visit_profile)
+            profile_hints = story_profile_hints_for_visit(visit_profile, memory)
             prompt_context = story_prompt_context(effective_topic, session_context, profile_hints)
             prompt_profile = prompt_context.get('profile_hints', {})
             creative_inputs = {
@@ -773,7 +804,7 @@ class PersonalStoryMixin:
                 'session': {'motifs': prompt_context.get('session_context', [])},
             }
             def remember_created(title, text):
-                if current():
+                if current() and not (memory.creative_context_opt_out or memory.declined_motif_keys):
                     from .story_archive import enqueue_created_story
                     enqueue_created_story(self, owner, source='individual', title=title, text=text,
                         creative_inputs=creative_inputs, listener_name=prompt_profile.get('listener_name', ''))
@@ -798,6 +829,8 @@ class PersonalStoryMixin:
         async def bounded_render():
             async with asyncio.timeout(budget):
                 return await coroutine
+        if not local and callable(prepare_cue):
+            service.prepare_cue_done = asyncio.Event()
         task=asyncio.create_task(bounded_render(),name='mishka-personal-story')
         owner.task=task;self._personal_story_jobs.add(task)
         def observed(done):
@@ -806,9 +839,23 @@ class PersonalStoryMixin:
             if owner.streaming:
                 owner.complete = True
                 owner.failed = bool(done.cancelled() or error is not None or done.result() is None)
+                if not owner.closed and not owner.failed:
+                    final = done.result()
+                    if (owner.audio is None or final.sample_rate != owner.audio.sample_rate
+                            or len(final.samples) != owner.available_samples):
+                        owner.failed = True
+                    else:
+                        # The renderer has already assembled the validated whole.
+                        owner.audio = final
                 owner.changed.set()
         task.add_done_callback(observed)
         try:
+            if service.prepare_cue_done is not None:
+                await prepare_cue(current)
+                if not current():
+                    owner.close()
+                    return None
+                service.prepare_cue_done.set()
             if owner.streaming:
                 first = asyncio.create_task(owner.changed.wait())
                 try:
@@ -818,6 +865,8 @@ class PersonalStoryMixin:
                                                   return_when=asyncio.FIRST_COMPLETED)
                         if done or not current():break
                         if not local and callable(progress):await progress(owner)
+                    if current() and owner.audio is not None and not owner.failed:
+                        await owner.finish_started_cue(self.monotonic_now())
                     if not current() or owner.audio is None or owner.failed:
                         owner.close();return None
                     service._diagnostic('prepare','ready')
@@ -844,6 +893,11 @@ class PersonalStoryMixin:
                 owner.close();return None
             owner.audio=task.result()
             owner.task=None
+            if owner.audio is not None:
+                await owner.finish_started_cue(self.monotonic_now())
+                if not current():
+                    owner.close()
+                    return None
             if owner.audio is None:
                 service._diagnostic(service._stage,'render_none')
                 owner.close();return None
@@ -898,7 +952,7 @@ class PersonalStoryMixin:
         audio=owner.audio
         checkpoint=effect.get('checkpoint') or {}
         offset_ms=checkpoint.get('offset_ms',0)
-        duration_ms=int(1000*len(audio.samples)/audio.sample_rate)
+        duration_ms=int(1000*owner.available_samples/audio.sample_rate)
         if type(offset_ms) is not int or not 0<=offset_ms<=duration_ms:return False
         if checkpoint and (checkpoint.get('story_id')!=STORY_ID or owner.checkpoint_ms!=offset_ms):return False
         owner.offset_ms=offset_ms

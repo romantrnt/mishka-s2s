@@ -9,6 +9,7 @@ from app.foundation.config import Settings
 from app.foundation.domain import Event
 from app.foundation.s2s import InputNormalizer, SoundDevicePlaybackController
 from app.foundation.scene_menus import SECTION_TEXTS
+from app.foundation.clinic_content import STORY_PAUSE_GUIDE
 from app.foundation.stand import HardwareIntegrationStand, HeadlessAudioOutput
 from test_personal_story_service import engine
 
@@ -43,16 +44,18 @@ async def setup(monkeypatch):
     output.on_pause=stand._pause_story_playback
     def pcm(handle,audio):
         handles.append((handle,len(audio.samples)))
+        if handle.response_id in {'PHRASE_062','PHRASE_064'}:
+            return  # Only announcements are completed manually in this fixture.
         binding = native_handle.set(handle)
         try:stand._headless_pcm_play(handle,audio)
         finally:native_handle.reset(binding)
     output.on_pcm_play=pcm
     app.audio=output
     seq=0
-    async def send(kind,payload=None):
+    async def send(kind,payload=None,text=None):
         nonlocal seq
         seq+=1
-        return await app.receive_async(Event(kind,sid,seq,float(seq),'native-story-test',payload or {},f'native:{seq}',float(seq)))
+        return await app.receive_async(Event(kind,sid,seq,float(seq),'native-story-test',payload or {},f'native:{seq}',float(seq)),text)
     async def complete(phrase):
         lease=dict(app._active_audio[sid]);lease['response_id']=phrase
         return await send('AudioCompleted',lease)
@@ -69,13 +72,13 @@ async def test_actual_generated_pause_resume_uses_owned_native_position(monkeypa
     original=playback._run_io; count=0
     async def barrier(operation):
         nonlocal count
-        if operation.__name__=='guarded_write':
+        if operation.__name__=='guarded_write' and streams_handle(stand,-1)=='PERSONAL_STORY':
             count+=1
             if count==2:blocked.set();await release.wait()
         return await original(operation)
     playback._run_io=barrier
     try:
-        assert (await send('ButtonPressed',{'button_id':1}))['reason']=='personal_story_ready'
+        assert (await send('SpeechReceived',{},'Сочини сказку про ёжика'))['reason']=='personal_story_ready'
         generation_calls = list(app.bounded_s2s.llm.calls)
         story_tts_calls = list(app.bounded_s2s.tts.calls)
         assert len(generation_calls) == 1 and story_tts_calls
@@ -89,12 +92,14 @@ async def test_actual_generated_pause_resume_uses_owned_native_position(monkeypa
         assert playback._generation>generation
         release.set();await asyncio.wait_for(pause,2)
         state=app.canonical_runtime.sessions[sid]
-        assert len(writes)==1 and writes[0][0]==0
-        written=writes[0][1]
+        story_writes=[n for index,n in writes if streams_handle(stand,index)=='PERSONAL_STORY']
+        assert len(story_writes)==1
+        written=story_writes[0]
         assert 0<written<len(original_audio.samples)
         expected=int(written*1000/original_audio.sample_rate)
         assert state.dialogue_memory.story_checkpoint=={'story_id':'PERSONAL_STORY','offset_ms':expected}
         assert owner.audio is original_audio
+        del app._owned_menu_voice_capable  # Enable the real title path for return to Home.
         await complete('PHRASE_062');await send('ButtonReleased',{'button_id':6})
         await send('ButtonPressed',{'button_id':6});await complete('PHRASE_064')
         async with asyncio.timeout(4):
@@ -107,10 +112,11 @@ async def test_actual_generated_pause_resume_uses_owned_native_position(monkeypa
         assert sum(n for index,n in writes if streams_handle(stand,index)=='PERSONAL_STORY')==len(original_audio.samples)
         assert len(root_handles)==1 and sum(n for index,n in writes if streams_handle(stand,index)=='SECTION_ROOT')==root_handles[0][1]>0
         assert app.bounded_s2s.llm.calls == generation_calls
-        assert app.bounded_s2s.tts.calls == story_tts_calls + [SECTION_TEXTS['SECTION_ROOT']]
+        assert app.bounded_s2s.tts.calls == story_tts_calls + [STORY_PAUSE_GUIDE, SECTION_TEXTS['SECTION_ROOT']]
         assert sid not in app._personal_stories
         assert state.mode=='root_menu'
-        assert state.active_audio_id is None
+        # The root title completed. Its first visit still owes the numbered recording.
+        assert state.active_audio_id == 'PHRASE_008'
         assert any(item.get('kind')=='private_pcm_finished' and item.get('response_id')=='SECTION_ROOT'
                    for item in app.audio_runtime_diagnostics)
     finally:
@@ -197,6 +203,7 @@ async def test_pause_during_native_close_keeps_full_checkpoint_and_does_not_repl
         state=app.canonical_runtime.sessions[sid]
         assert state.dialogue_memory.story_checkpoint=={'story_id':'PERSONAL_STORY','offset_ms':duration}
         assert owner.checkpoint_ms==duration
+        del app._owned_menu_voice_capable  # Enable the real title path for return to Home.
         await complete('PHRASE_062');await send('ButtonReleased',{'button_id':6})
         await send('ButtonPressed',{'button_id':6}); result=await complete('PHRASE_064')
         async with asyncio.timeout(4):
@@ -207,7 +214,8 @@ async def test_pause_during_native_close_keeps_full_checkpoint_and_does_not_repl
         root_handles = [(handle, count) for handle, count in handles if handle.response_id == 'SECTION_ROOT']
         assert len(story_handles)==1 and sum(n for index,n in writes if streams_handle(stand,index)=='PERSONAL_STORY')==total
         assert len(root_handles)==1 and sum(n for index,n in writes if streams_handle(stand,index)=='SECTION_ROOT')==root_handles[0][1]>0
-        assert state.active_audio_id is None
+        # The root title completed. Its first visit still owes the numbered recording.
+        assert state.active_audio_id == 'PHRASE_008'
         assert any(item.get('kind')=='private_pcm_finished' and item.get('response_id')=='SECTION_ROOT'
                    for item in app.audio_runtime_diagnostics)
         assert result['reason']=='personal_story_finished'

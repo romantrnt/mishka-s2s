@@ -4218,17 +4218,28 @@ class LocalS2SPipeline:
         self.conversation.metrics.event("speech_end", source="audio", samples=len(audio.samples))
         self.conversation.metrics.mark_voice(session_id, "vad_decision", generation_id=generation)
         if predecessors:
+            safety_ready = asyncio.Event()
+
             async def decode_after_previous():
-                # Cancel of this waiter never propagates into the older owned turn.
-                await asyncio.wait(predecessors)
+                # Cancel of these waiters never propagates into their older
+                # owners. Only the exact queue slot can be released early by
+                # close_capture, and only as a safety review.
+                ordinary = asyncio.create_task(asyncio.wait(predecessors))
+                safety = asyncio.create_task(safety_ready.wait())
+                try:
+                    await asyncio.wait((ordinary, safety), return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    ordinary.cancel()
+                    safety.cancel()
+                    await asyncio.gather(ordinary, safety, return_exceptions=True)
                 task = asyncio.current_task()
-                review = getattr(task, "_guest_name_review_generation", None)
+                review = getattr(task, "_safety_review_generation", None)
                 decode_generation = generation if review is None else review
                 if (self._background_queued.get(session_id) is not task
                         or self.generations.get(session_id, 0) != decode_generation
                         or (review is None and self.ingress.get(session_id) is not pipeline)
                         or (review is not None and (review != generation + 1
-                            or turn_handler is None or not task._guest_name_review_owner[2]()))):
+                            or turn_handler is None or not task._safety_review_owner[2]()))):
                     raise asyncio.CancelledError
                 self._background_queued.pop(session_id)
                 self._remember_pending(session_id, task)
@@ -4236,6 +4247,7 @@ class LocalS2SPipeline:
                                                   status, barge_in, turn_handler)
 
             task = asyncio.create_task(decode_after_previous(), name=f"s2s-q-{session_id}")
+            task._safety_review_ready = safety_ready
             self._background_queued[session_id] = task
             def forget_queued(done):
                 if self._background_queued.get(session_id) is done:
@@ -4297,14 +4309,14 @@ class LocalS2SPipeline:
                 await asyncio.shield(pending)
         await self._cancel_conversation_owner(session_id, conversation, scope, current)
 
-    def close_capture(self, session_id: str, *, expected_ingress=None, review_name_turn=None) -> None:
+    def close_capture(self, session_id: str, *, expected_ingress=None, safety_review_turn=None) -> None:
         """Revoke captured PCM synchronously before provider cleanup can yield."""
         if expected_ingress is not None and self.ingress.get(session_id) is not expected_ingress:
             return
         self.generations[session_id] = self.generations.get(session_id, 0) + 1
-        review = (review_name_turn is not None and self._background_queued.get(session_id) is review_name_turn
-                  and hasattr(review_name_turn, "_guest_name_review_owner")
-                  and not hasattr(review_name_turn, "_guest_name_review_generation"))
+        review = (safety_review_turn is not None and self._background_queued.get(session_id) is safety_review_turn
+                  and hasattr(safety_review_turn, "_safety_review_owner")
+                  and not hasattr(safety_review_turn, "_safety_review_generation"))
         if not review:
             self._cancel_background_queue(session_id)
         pipeline = self.ingress.pop(session_id, None)
@@ -4315,17 +4327,21 @@ class LocalS2SPipeline:
                 self._cancel_background_queue(session_id)
                 raise
         if review:
-            review_name_turn._guest_name_review_generation = self.generations[session_id]
+            safety_review_turn._safety_review_generation = self.generations[session_id]
+            if safety_review_turn._safety_review_owner[3] == "native_voice":
+                # Canonical transition has already committed audio_stop.
+                # A new scene's model/render latency cannot hold this check.
+                safety_review_turn._safety_review_ready.set()
 
-    async def cancel_session(self, session_id: str, *, ownership_guard=None, review_name_turn=None) -> None:
+    async def cancel_session(self, session_id: str, *, ownership_guard=None, safety_review_turn=None) -> None:
         if ownership_guard is not None and not ownership_guard():
             return
         failure = None
         try:
-            if review_name_turn is None:
+            if safety_review_turn is None:
                 self.close_capture(session_id)
             else:
-                self.close_capture(session_id, review_name_turn=review_name_turn)
+                self.close_capture(session_id, safety_review_turn=safety_review_turn)
         except Exception as exc:
             failure = exc
         generation = self.generations[session_id]
@@ -4709,15 +4725,17 @@ class BoundedConversationEngine:
         history = self._bound_history(context.history)
         rephrase = (initiative_semantics and not current_inline and not inline_kind
                     and not game_offer_repair and simpler_reply_requested(text, history))
-        clarify_reference = (initiative_semantics and not current_inline and not inline_kind
-                             and unclear_reference(text, context.history))
+        short_reference = (initiative_semantics and not current_inline and not inline_kind
+                           and unclear_reference(text, context.history))
+        opening_topic = getattr(context, "_opening_topic", None)
+        clarify_reference = short_reference and not opening_topic
         if (initiative_semantics and not context.guided_conversation and not previous_initiative
                 and not inline_kind and not game_offer_repair and social_reply(text, "")):
             response_contract = replace(response_contract, catalogue=False, initiatives=False,
                                         speech_only=True, allow_return=False)
-        if clarify_reference or rephrase:
+        if short_reference or rephrase:
             response_contract = replace(response_contract, catalogue=False, initiatives=False,
-                                        speech_only=clarify_reference or response_contract.speech_only,
+                                        speech_only=short_reference or response_contract.speech_only,
                                         allow_return=False)
         if game_offer_repair and structured and activities_allowed and response_contract.initiatives:
             response_contract = replace(response_contract, game_offer_only=True)
@@ -4800,6 +4818,10 @@ class BoundedConversationEngine:
         ceiling_only = dialogue_age(context.profile.age) is None
         if initiative_semantics:
             output_format += conversation_style(context.profile.age_band, ceiling_only=ceiling_only)
+            if context.node_id == 'bear_dialogue' and not context.guided_conversation:
+                from .public_chat_topics import discussion_cue
+                if cue := discussion_cue(text, opening_topic):
+                    output_format += ' Для текущего разговора: ' + cue + ' '
             if rephrase:
                 output_format += (" Собеседник не понял ответ. Сейчас объясни свою последнюю мысль проще, "
                                   "на одном знакомом примере. Не проси повторить уже услышанное. ")

@@ -19,7 +19,24 @@ _EXTRA_NOUNS = frozenset('''лес море океан река ручей ос�
     ракета планета звезда звёздочка луна комета космос космонавт дракон дракончик
     единорог фея принцесса волшебник дружба приключение маяк сокровище чайник
     лисёнок медвежонок зайчонок рисование музыка танец спорт'''.split())
+# Map the deliberately closed card buckets, not arbitrary profile text.
+# A decline of a known motif must not silently re-enter a prompt as a card tag.
+_PROFILE_MOTIF_NOUNS = {
+    'cars': {'автомобиль', 'машина', 'машинка'},
+    'dinosaurs': {'динозавр', 'динозаврик'},
+    'princesses': {'принцесса'},
+    'magic': {'магия', 'волшебство', 'волшебник', 'фея', 'единорог'},
+    'space': {'космос', 'космонавт', 'ракета', 'планета', 'луна', 'комета', 'звезда', 'звездочка'},
+    'animals': {*ANIMALS, 'животное'},
+    'forest': {'лес', 'дерево', 'гриб'},
+    'sea': {'море', 'океан', 'маяк'},
+    'drawing': {'рисование', 'рисунок'},
+    'music': {'музыка', 'песня'},
+    'dancing': {'танец'},
+    'sports': {'спорт'},
+}
 _NOUNS = frozenset((*ANIMALS, *FOOD, *OBJECTS)) | _EXTRA_NOUNS
+_PRIVACY_NOUNS = _NOUNS | frozenset().union(*_PROFILE_MOTIF_NOUNS.values())
 _DESCRIPTORS = frozenset('''белый чёрный черный рыжий красный синий голубой зелёный
     зеленый жёлтый желтый розовый фиолетовый серый золотой серебряный серебристый маленький
     большой добрый дружелюбный весёлый веселый смешной волшебный лесной морской
@@ -61,7 +78,7 @@ _MARKUP = re.compile(r'["\'«»“”‘’`<>]|https?://|\d|[_@=/\\]')
 _PRIVATE_TAGS = {'Name', 'Surn', 'Patr', 'Geox', 'Orgn', 'Abbr'}
 
 
-def _phrase(value, *, closed):
+def _phrase(value, *, closed, noun_vocabulary=_NOUNS):
     if not isinstance(value, str):
         return None
     text = ' '.join(value.split()).strip(' .,:;!?—-')
@@ -77,18 +94,18 @@ def _phrase(value, *, closed):
             continue
         if morph is None:
             lemma = _FALLBACK_FORMS.get(word, word)
-            if lemma in _NOUNS:
+            if lemma in noun_vocabulary:
                 nouns += 1
             elif lemma not in _DESCRIPTORS:
                 return None
             continue
         parses = [p for p in morph.parse(word) if p.is_known]
-        if not parses and _FALLBACK_FORMS.get(word, word) in _NOUNS:
+        if not parses and _FALLBACK_FORMS.get(word, word) in noun_vocabulary:
             nouns += 1
             continue
         common = [p for p in parses if not (_PRIVATE_TAGS & set(p.tag.grammemes))]
         noun = [p for p in common if p.tag.POS == 'NOUN']
-        public = [p for p in noun if p.normal_form in _NOUNS]
+        public = [p for p in noun if p.normal_form in noun_vocabulary]
         if public:
             nouns += 1
         elif not closed and noun and not any(_PRIVATE_TAGS & set(p.tag.grammemes) for p in parses):
@@ -306,18 +323,95 @@ def _notes(values):
     return result if len(result) <= MAX_STORY_MOTIFS else result[:4] + result[-8:]
 
 
+_CREATIVE_OPT_OUT = re.compile(
+    r"(?:(?:не (?:запоминай(?:те)?|сохраняй(?:те)?))(?: (?:это|рассказанное|"
+    r"то что я сказал[а]?|мои интересы|то что мне нравится))?|"
+    r"забудь(?:те)? (?:это|то что я сказал[а]?|мои интересы))"
+)
+_DECLINED_MOTIF = re.compile(
+    r"(?:(?:а )?теперь |пожалуйста )?(?:я )?не (?:хочу|надо|нужно) (?:про|о|об) (?P<topic>.+)"
+)
+
+
+def _motif_keys(hint):
+    """Closed non-person nouns only; never retain a declined phrase or name."""
+    if not isinstance(hint, str):
+        return set()
+    # Broader inherited tags are only for privacy, never Help or navigation.
+    hint = _phrase(_HOBBIES.get(hint, hint), closed=True, noun_vocabulary=_PRIVACY_NOUNS)
+    if not hint:
+        return set()
+    morph = _morphology()
+    keys = set()
+    for word in re.split(r'[ -]', hint.casefold()):
+        if morph:
+            parse = next((item for item in morph.parse(word) if item.is_known and item.tag.POS == 'NOUN'
+                          and not (_PRIVATE_TAGS & set(item.tag.grammemes))
+                          and item.normal_form in _PRIVACY_NOUNS), None)
+            if parse:
+                keys.add(_norm_tok(parse.normal_form))
+                continue
+        fallback = _FALLBACK_FORMS.get(word, word)
+        if fallback in _PRIVACY_NOUNS:
+            keys.add(_norm_tok(fallback))
+    return keys
+
+
+def creative_motif_allowed(memory, hint):
+    return not (memory.creative_context_opt_out
+                or (memory.declined_motif_keys and memory.declined_motif_keys & _motif_keys(hint)))
+
+
+def eligible_story_motifs(memory, values=None):
+    if memory.status == 'expired' or memory.creative_context_opt_out:
+        return []
+    return [hint for hint in _notes(memory.story_context_notes if values is None else values)
+            if creative_motif_allowed(memory, hint)]
+
+
+def apply_creative_context_choice(memory, text):
+    """Apply only a verified current command, without changing consent on other visits."""
+    from .voice_controls import command_text
+    value = command_text(text)
+    if not value or len(value) > 160:
+        return False
+    value = ' '.join(re.sub(r'[,.!?;:—–…]+', ' ', value).split())
+    value = re.sub(r' (?:мишка|здоровяк)$', '', value)
+    if _CREATIVE_OPT_OUT.fullmatch(value):
+        memory.creative_context_opt_out = True
+        memory.declined_motif_keys.clear()
+    else:
+        refused = _DECLINED_MOTIF.fullmatch(value)
+        motifs = _motif_keys(refused['topic']) if refused else set()
+        if not motifs:
+            return False
+        if not memory.creative_context_opt_out:
+            memory.declined_motif_keys.update(motifs)
+            if len(memory.declined_motif_keys) > MAX_STORY_MOTIFS:
+                memory.creative_context_opt_out = True
+                memory.declined_motif_keys.clear()
+    memory.story_context_notes[:] = eligible_story_motifs(memory)
+    if memory.named_interest and not creative_motif_allowed(memory, memory.named_interest[1]):
+        memory.named_interest = None
+    memory.opening_subject = None
+    return True
+
+
 def record_story_context_hint(state, text):
     """Caller proves trusted/current/verified-none input before this RAM-only hook."""
     if state is None or getattr(state, 'safety_severity', 'none') != 'none':
         return None
     memory = getattr(state, 'dialogue_memory', None)
-    if memory is None or not isinstance(getattr(memory, 'story_context_notes', None), list):
+    if (memory is None or not isinstance(getattr(memory, 'story_context_notes', None), list)
+            or memory.creative_context_opt_out):
         return None
     extracted = extract_story_context_hint(text)
     if extracted is None:
         return None
     hint, _ = extracted
-    prior = [] if memory.status == 'expired' else memory.story_context_notes
+    if not creative_motif_allowed(memory, hint):
+        return None
+    prior = eligible_story_motifs(memory)
     memory.story_context_notes[:] = _notes([*prior, hint])
     if memory.status == 'expired':
         memory.status = 'active'
@@ -352,6 +446,20 @@ def sanitize_profile_story_hints(profile):
     if isinstance(gender, str) and gender in {'masculine', 'feminine', 'neutral'}:
         result['grammatical_gender'] = gender
     return result
+
+
+def story_profile_hints_for_visit(profile, memory):
+    hints = sanitize_profile_story_hints(profile)
+    if memory.creative_context_opt_out:
+        hints.pop('interests', None)
+    elif memory.declined_motif_keys and hints.get('interests'):
+        keep = [tag for tag in hints['interests'] if not memory.declined_motif_keys.intersection(
+            _norm_tok(noun) for noun in _PROFILE_MOTIF_NOUNS.get(tag, ()))]
+        if keep:
+            hints['interests'] = keep
+        else:
+            hints.pop('interests', None)
+    return hints
 
 
 def story_prompt_context(custom_topic=None, session_context=(), profile_hints=None):

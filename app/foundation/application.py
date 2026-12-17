@@ -1146,14 +1146,30 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         except (asyncio.CancelledError, Exception):
             return
 
+    def _voice_safety_scope(self, guard):
+        mode = getattr(guard, "admitted_mode", None)
+        if mode in {"exhibition_name_capture", "exhibition_name_question"}:
+            return "guest_name"
+        if getattr(guard, "live_menu_input", False):
+            return "native_voice"
+        return None
+
     @staticmethod
-    def _active_guest_prefix(owner, session_id, sequence, epoch):
+    def _voice_safety_lifetime(guard, scope):
+        # Hardware/capture and profile consent, not permission to answer the
+        # new prompt. Do not resurrect a fragment across a native echo reset.
+        if scope == "native_voice":
+            return lambda: guard.lifecycle_current() and guard.capture_current()
+        return guard.lifecycle_current
+
+    @staticmethod
+    def _active_safety_prefix(owner, session_id, sequence, epoch, scope="guest_name"):
         pipeline = owner.ingress.get(session_id)
         original = getattr(pipeline, "_canonical_private_owner", None)
-        origin = getattr(original, "guest_name_origin", None)
+        origin = getattr(original, "safety_prefix_origin", None)
         if not (origin and pipeline.active and origin[0] > sequence and origin[1] == epoch
                 and owner.generations.get(session_id, 0) == origin[2]
-                and original.lifecycle_current() and original.capture_current()):
+                and origin[3] == scope and original.lifecycle_current() and original.capture_current()):
             return None
         return pipeline, original, origin
 
@@ -1177,24 +1193,30 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         sequence = state.last_sequence_by_source.get("uart_audio")
         if sequence is None:
             return False
-        active = self._active_guest_prefix(owner, session_id, sequence, self._session_epochs.get(session_id, 0))
+        active = self._active_safety_prefix(owner, session_id, sequence, self._session_epochs.get(session_id, 0))
         return bool(active and getattr(active[1], "live_menu_input", False))
 
-    def _guest_name_handoff(self, owner, session_id, boundary):
+    def _voice_safety_handoff(self, owner, session_id, boundary):
         """Keep exactly one already-admitted successor for safety, not for the next answer."""
         from .s2s import LocalS2SPipeline
-        sequence, epoch = boundary
+        sequence, epoch, scope = boundary
         if (owner is not self.s2s_audio or not isinstance(owner, LocalS2SPipeline)
                 or self._session_epochs.get(session_id, 0) != epoch):
             return None, False
+        state = self.canonical_runtime.sessions.get(session_id)
+        story_origin = (getattr(state, "_story_memory_owner", None)
+                        if scope == "native_voice" and state and state.mode == "personal_story_generating" else None)
         queued = owner._background_queued.get(session_id)
         if queued is not None:
-            review = getattr(queued, "_guest_name_review_owner", None)
-            if review and review[0] > sequence and review[1] == epoch and review[2]():
+            review = getattr(queued, "_safety_review_owner", None)
+            if (review and review[0] > sequence and review[1] == epoch
+                    and review[3] == scope and review[2]()):
+                if story_origin is not None:
+                    queued._speech_story_safety = story_origin, review[2]
                 return queued, False
             return None, False
 
-        active = self._active_guest_prefix(owner, session_id, sequence, epoch)
+        active = self._active_safety_prefix(owner, session_id, sequence, epoch, scope)
         if active is None:
             return None, False
         pipeline, original, origin = active
@@ -1204,22 +1226,63 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         generation = origin[2] + 1
         def safety_only():
             return False
-        safety_only.guest_prefix = True
-        state = self.canonical_runtime.sessions.get(session_id)
-        if (state and state.pending_name and getattr(original, "live_menu_input", False)):
+        safety_only.safety_only_prefix = True
+        safety_only.story_safety_origin = story_origin
+        if (scope == "guest_name" and state and state.pending_name
+                and getattr(original, "live_menu_input", False)):
             safety_only.confirmation_origin = (state, state.state_version, state.playback_lease)
         safety_only.admitted_mode = original.admitted_mode
+        safety_only.physical_safety_prefix = scope == "native_voice"
+        safety_only.capture_current = original.capture_current
+        safety_only.capture_lifetime = lambda: original.lifecycle_current() and original.capture_current()
         safety_only.lifecycle_current = lambda: (
             owner is self.s2s_audio and owner.generations.get(session_id, 0) == generation
-            and original.lifecycle_current() and original.capture_current())
+            and safety_only.capture_lifetime())
         pipeline._canonical_private_owner = safety_only
         return None, True
+
+    def physical_safety_prefix(self, sid):
+        """A continuation receipt for an active VAD, never a new listener."""
+        state = self.canonical_runtime.sessions.get(sid)
+        ingress = getattr(self.s2s_audio, "ingress", {}).get(sid)
+        guard = getattr(ingress, "_canonical_private_owner", None)
+        if (state is not None and state.audio_open and state.handset == "up" and not state.interaction_idle
+                and state.mode != "safety_stop" and ingress is not None and ingress.active
+                and getattr(guard, "physical_safety_prefix", False) and guard.lifecycle_current()):
+            return guard
+        return None
+
+    def _same_story_safety_pending(self, sid, state):
+        """A renderer becoming ready is not a second input-ownership change."""
+        from .s2s import LocalS2SPipeline
+        source = self.s2s_audio
+        story_origin = getattr(state, "_story_memory_owner", None)
+        if story_origin is None or not isinstance(source, LocalS2SPipeline):
+            return False
+        pending = [task for task in (source.pending_tasks.get(sid), source._background_queued.get(sid))
+                   if task is not None and not task.done()]
+        ingress = source.ingress.get(sid)
+        if ingress is not None and (ingress.active or ingress._vad_pending or ingress._pre_roll):
+            guard = getattr(ingress, "_canonical_private_owner", None)
+            return (not pending and ingress.active and getattr(guard, "story_safety_origin", None) is story_origin
+                    and getattr(guard, "physical_safety_prefix", False) and guard.lifecycle_current())
+        if len(pending) != 1:
+            return False
+        receipt = getattr(pending[0], "_speech_story_safety", None)
+        return bool(receipt and receipt[0] is story_origin and receipt[1]())
+
+    def _decoded_safety_lifetime(self, sid, owner, capture_lifetime):
+        """Same visit only, after one exact-generation decode."""
+        state = self.canonical_runtime.sessions.get(sid)
+        return lambda: (state is not None and self.canonical_runtime.sessions.get(sid) is state
+            and state.audio_open and state.handset == "up" and not state.interaction_idle
+            and state.mode != "safety_stop" and owner is self.s2s_audio and capture_lifetime())
 
     async def _cancel_audio_owner(self, owner: Any, session_id: str, *, operation: str,
                                   ownership_guard: Callable[[], bool] | None = None,
                                   cleanup_tasks: set[asyncio.Task[Any]] | None = None,
                                   preserve_capture: bool = False,
-                                  name_boundary=None) -> dict[str, Any]:
+                                  safety_boundary=None) -> dict[str, Any]:
         """Bound provider cleanup so HID/reset cannot be held by native audio I/O."""
         cancel_session = getattr(owner, "cancel_output" if preserve_capture else "cancel_session", None)
         if not callable(cancel_session):
@@ -1236,14 +1299,14 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             # The cancellation task can start after a newer event has run.
             # Check authority in that task before touching the shared owner.
             if cleanup_current():
-                review_name_turn = None
-                if name_boundary is not None:
-                    review_name_turn, keep_prefix = self._guest_name_handoff(owner, session_id, name_boundary)
+                safety_review_turn = None
+                if safety_boundary is not None:
+                    safety_review_turn, keep_prefix = self._voice_safety_handoff(owner, session_id, safety_boundary)
                     if keep_prefix:
                         await owner.cancel_output(session_id, ownership_guard=cleanup_current)
                         return
-                if review_name_turn is not None and "review_name_turn" in inspect.signature(cancel_session).parameters:
-                    await cancel_session(session_id, ownership_guard=cleanup_current, review_name_turn=review_name_turn)
+                if safety_review_turn is not None and "safety_review_turn" in inspect.signature(cancel_session).parameters:
+                    await cancel_session(session_id, ownership_guard=cleanup_current, safety_review_turn=safety_review_turn)
                 elif "ownership_guard" in inspect.signature(cancel_session).parameters:
                     await cancel_session(session_id, ownership_guard=cleanup_current)
                 else:
@@ -2795,18 +2858,24 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 and event.source == 'uart_audio' and current is not None and personal_welcome_answer_verified
                 and getattr(_speech_ingress_guard, 'live_menu_input', False)
                 and current.mode in {'root_menu', 'menu_ready', 'exhibition_menu_tutorial_buttons',
-                                     'exhibition_menu_replay_buttons', 'personal_story_theme'}
+                                     'exhibition_menu_replay_buttons', 'personal_story_theme',
+                                     'fixed_story_menu', 'support_menu', 'schedule_weather', 'game_menu'}
                 and current.substate != 'individual_story_topic'
                 and payload.get('safety_severity') == 'none' and payload.get('intent') != 'help_request'):
-            from .scene_menus import story_guide_request
-            if story_guide_request(transient_text):
+            from .scene_menus import defer_menu_call, story_guide_request
+            guide = story_guide_request(transient_text, current)
+            if guide:
                 # Never retire a newer utterance for an optional explanation.
+                owner = self._profile_context_generations.get(event.session_id, 0)
                 ingress = getattr(self.s2s_audio, 'ingress', {}).get(event.session_id)
                 if (getattr(ingress, 'active', False)
                         or event.session_id in getattr(self.s2s_audio, '_background_queued', {})):
+                    defer_menu_call(current, owner, self.monotonic_now(), guide)
                     return self._identity_result(event.session_id, 'menu_guide_yields_to_speech')
                 payload['intent'] = 'story_menu_guide'
-                current._guide_owner = self._profile_context_generations.get(event.session_id, 0)
+                current._guide_owner = owner
+            else:
+                current._deferred_menu_call = None
         if (self.canonical_runtime.exhibition_mode and event.event_type == 'SpeechReceived'
                 and event.source == 'uart_audio' and current is not None and personal_welcome_answer_verified
                 and current.mode == 'game_active' and current.active_game_id in {'quiz', 'odd_one_out'}
@@ -2826,7 +2895,17 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 and payload.get("intent") not in {"help_request", "story_menu_guide", "game_question_repeat"}
                 and not current.mode.startswith("exhibition_")
                 and current.mode not in {"voice_welcome", "personal_welcome_listen"}):
-            record_story_context_hint(current, transient_text)
+            from .story_creative_context import apply_creative_context_choice
+            if apply_creative_context_choice(current.dialogue_memory, transient_text):
+                # Do not let a live or suspended dialogue echo the forgotten
+                # motif back into the story before the next frame is admitted.
+                stored = self._game_callers.get(event.session_id)
+                for dialogue in (self.conversation_contexts.get(event.session_id),
+                                 stored["context"] if stored else None):
+                    if dialogue is not None:
+                        dialogue.history.clear()
+            else:
+                record_story_context_hint(current, transient_text)
         activity_notice_choice_authorized = False
         if (current is not None and event.event_type in {"AudioCompleted", "AudioFailed"}
                 and current.active_audio_id == "ACTIVITY_UNAVAILABLE"
@@ -3417,6 +3496,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         audio_failure: dict[str, Any] | None = None
         deferred_effects: list[dict[str, Any]] = []
 
+        prepare_story_cue = None
+
         def dispatch_story_audio(response_id, asset_path, effect, *, asset_status="approved",
                                  offset_ms=0, duration_ms=None):
             nonlocal audio_failure
@@ -3655,7 +3736,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         if effect.get("story_id") == STORY_ID:
                             owner = self._personal_stories.get(event.session_id)
                             if (not self._personal_story_scope(event.session_id,owner,checkpoint=True)
-                                    or offset_ms > int(1000*len(owner.audio.samples)/owner.audio.sample_rate)):
+                                    or offset_ms > int(1000*owner.available_samples/owner.audio.sample_rate)):
                                 raise ValueError("story_pause_invalid_position")
                             owner.checkpoint_ms = offset_ms
                         else:
@@ -3853,21 +3934,45 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 if not speech_interrupted and self.s2s_audio is not None and self.s2s_audio is not self.bounded_s2s:
                     # Resolve the current successor *inside* the cancellation
                     # task. A second utterance can finish during its scheduling.
-                    handoff = (event.event_type == "SpeechReceived" and event.source == "uart_audio"
-                               and previous_state is not None and previous_state.mode in {
-                                   "exhibition_name_capture", "exhibition_name_question"}
-                               and state_owner.profile_status == "anonymous" and state_owner.audio_open
-                               and ((decision["reason"] == "exhibition_age_question_started"
-                                     and state_owner.onboarding_name_collected and state_owner.mode == "exhibition_age_prompt")
-                                    or (decision["reason"] == "exhibition_name_confirmation_started"
-                                        and state_owner.pending_name and not state_owner.name_confirmation_ready
-                                        and state_owner.mode == "exhibition_name_capture")))
-                    effect["s2s_cleanup"] = await self._cancel_audio_owner(
-                        self.s2s_audio, event.session_id, operation="audio_stop",
-                        name_boundary=(event.sequence, epoch) if handoff else None,
-                        ownership_guard=still_current,
-                        cleanup_tasks=local_safety_cleanup_tasks if local_safety_batch else None,
-                    )
+                    scope = None
+                    if (event.event_type == "SpeechReceived" and event.source == "uart_audio"
+                            and previous_state is not None and state_owner.audio_open
+                            and state_owner.handset == "up" and not state_owner.interaction_idle
+                            and state_owner.safety_severity == "none"
+                            and previous_state.profile_status == state_owner.profile_status):
+                        if (previous_state.mode in {"exhibition_name_capture", "exhibition_name_question"}
+                                and state_owner.profile_status == "anonymous"
+                                and ((decision["reason"] == "exhibition_age_question_started"
+                                      and state_owner.onboarding_name_collected and state_owner.mode == "exhibition_age_prompt")
+                                     or (decision["reason"] == "exhibition_name_confirmation_started"
+                                         and state_owner.pending_name and not state_owner.name_confirmation_ready
+                                         and state_owner.mode == "exhibition_name_capture"))):
+                            scope = "guest_name"
+                        elif (personal_welcome_answer_verified and payload.get("intent") != "help_request"
+                              and previous_state.audio_open and previous_state.handset == "up"
+                              and not previous_state.interaction_idle
+                              and previous_state.safety_severity == "none"
+                              and previous_state.profile_ref == state_owner.profile_ref
+                              and previous_state.identity_request_id == state_owner.identity_request_id
+                              and getattr(_speech_ingress_guard, "live_menu_input", False)
+                              and _speech_lifecycle_guard is not None and _speech_lifecycle_guard()):
+                            # A verified physical utterance changed the activity.
+                            # Keep only an already-admitted successor from this
+                            # capture as safety evidence, never its scene authority.
+                            scope = "native_voice"
+                    if (event.event_type == "PersonalStoryReady" and personal_story_authorized
+                            and self._same_story_safety_pending(event.session_id, state_owner)):
+                        # Initial story admission already revoked ordinary
+                        # recording authority. Do not cancel that exact
+                        # successor again at this internal playback stage.
+                        effect["s2s_cleanup"] = {"status": "preserved_owned_safety", "operation": "audio_stop"}
+                    else:
+                        effect["s2s_cleanup"] = await self._cancel_audio_owner(
+                            self.s2s_audio, event.session_id, operation="audio_stop",
+                            safety_boundary=(event.sequence, epoch, scope) if scope else None,
+                            ownership_guard=still_current,
+                            cleanup_tasks=local_safety_cleanup_tasks if local_safety_batch else None,
+                        )
             elif kind == "lighting":
                 elements = tuple(int(element_id) for element_id in effect.get("elements", ()))
                 target_state = int(effect.get("state", 0))
@@ -4024,6 +4129,42 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         and hasattr(self, "_schedule_game_prompt_prewarm")):
                     self._schedule_game_prompt_prewarm(event.session_id, state_owner)
             elif kind == "dialogue_prompt":
+                if effect.get("content_id") == "PERSONAL_STORY_STARTING" and guest_story_work:
+                    # The generation owner admits the provider before we spend a
+                    # turn confirming the topic. Bind this lease, not the next effect.
+                    async def prepare_story_cue(owner_current, cue=effect):
+                        def valid():
+                            return (still_current() and owner_current() and state_owner.audio_open
+                                    and state_owner.active_audio_id == cue["content_id"]
+                                    and state_owner.playback_lease == cue["playback_lease"])
+                        if not valid():
+                            return
+                        text = cue.get("text", "")
+                        pcm = await self._render_typed_audio(event.session_id, text, cue,
+                                                             record.cancellation_token, valid)
+                        if not valid():
+                            return
+                        failure = "dialogue_prompt_unavailable"
+                        if pcm is not None:
+                            try:
+                                self._play_typed_audio(event.session_id, pcm, cue,
+                                                       record.cancellation_token, journal_text=text)
+                            except Exception:
+                                failure = "dialogue_prompt_dispatch_failed"
+                            else:
+                                _set_audio_effect_status(cue, asset_status="approved", queued=True,
+                                                         resolution="dialogue_prompt_pcm_queued")
+                                return
+                        # A missing cue is not a missing story. Resolve only this
+                        # lease now; never let a late failure replace StoryReady.
+                        _set_audio_effect_status(cue, asset_status="unavailable", queued=False,
+                                                 resolution=failure)
+                        ack = await self._receive_canonical_event(self._internal_followup(
+                            event, "AudioFailed", "story_preparation_cue_failure",
+                            {"response_id": cue["content_id"], "playback_lease": cue["playback_lease"],
+                             "error_code": failure}, "story-preparation-cue-failed"))
+                        deferred_effects.extend(ack.get("outputs") or [])
+                    continue
                 def prompt_current():
                     clinic_current = True
                     if effect.get('content_id') == 'DIALOGUE_GOODBYE':
@@ -4543,6 +4684,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                 and state_owner.safety_severity == "none" and payload.get("safety_severity") == "none"):
                             from .dialogue_memory import visit_interest
                             interest = visit_interest(transient_text)
+                            if interest:
+                                from .story_creative_context import creative_motif_allowed
+                                if not creative_motif_allowed(state_owner.dialogue_memory, interest):
+                                    interest = None
                             if interest is not None:
                                 # A correction or refusal takes effect before generation.
                                 state_owner.dialogue_memory.named_interest = None
@@ -4560,7 +4705,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                   'Используй её только для неясной ссылки в текущей реплике. '
                                   'Если собеседник сменил тему, следуй за ним.\n')
                             from .clinic_content import opening_cue
-                            if opening_cue(opening_subject):
+                            if not opening_cue(opening_subject):
+                                # A reviewed one-turn topic is an antecedent, not a synthetic invitation.
+                                turn_context._opening_topic = opening_subject
+                            else:
                                 turn_context.system_prompt += (
                                     'Это завершённое приглашение Мишки, не слова собеседника и не согласие. '
                                     '«Первое» и «второе» относятся к порядку вариантов. '
@@ -4630,6 +4778,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                             turn_context._word_state = live_context._word_state
                         turn_context.__dict__.pop("_word_reserve", None)
                         turn_context.__dict__.pop("_initiative_reserve", None)
+                        turn_context.__dict__.pop("_opening_topic", None)
                         if opening_subject or help_turn:
                             turn_context.system_prompt = live_context.system_prompt
                         self.conversation_contexts[event.session_id] = turn_context
@@ -4813,7 +4962,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                             and self._personal_story_scope(event.session_id, owner))
                     deferred_effects.extend(feedback.get('outputs') or [])
                 owner = await self._prepare_personal_story(event.session_id, effect.get("brief") or {},
-                    record.cancellation_token, progress=story_progress)
+                    record.cancellation_token, progress=story_progress,
+                    **({"prepare_cue": prepare_story_cue} if prepare_story_cue is not None else {}))
                 if not still_current():
                     return stale_result()
                 if owner is not None:
@@ -5514,25 +5664,39 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             session = self.sessions.get(session_id)
             if session is None or session.state == Lifecycle.ENDED or self._session_epochs.get(session_id, 0) != epoch or session.correlation_id != correlation_id:
                 return
-            if (getattr(_ingress_guard, "guest_prefix", False)
+            if (getattr(_ingress_guard, "safety_only_prefix", False)
                     and (not _ingress_guard.lifecycle_current()
                          or audio_result.stt is None or not audio_result.stt.text.strip())):
                 return
-            review_generation = getattr(pending, "_guest_name_review_generation", None)
+            review_generation = getattr(pending, "_safety_review_generation", None)
             if review_generation is not None:
                 # The ordinary phase is irreversibly stale. Reuse normal safety
                 # classification and lifecycle checks; no retry or age mutation.
                 captured = _ingress_guard
                 source = self.s2s_audio
+                receipt = pending._safety_review_owner
                 def review_current():
                     return (source is self.s2s_audio and source is not None
                             and source.generations.get(session_id, 0) == review_generation
-                            and captured.lifecycle_current())
+                            and receipt[2]())
                 if audio_result.stt is None or not audio_result.stt.text.strip() or not review_current():
                     return
                 _ingress_guard = lambda: False
                 _ingress_guard.admitted_mode = captured.admitted_mode
-                _ingress_guard.lifecycle_current = review_current
+                if receipt[3] == "native_voice":
+                    # The data has already been decoded in the correct
+                    # generation. A Back button can invalidate content but
+                    # not the handset/identity/capture owner of this check.
+                    _ingress_guard.lifecycle_current = self._decoded_safety_lifetime(
+                        session_id, source, receipt[2])
+                else:
+                    _ingress_guard.lifecycle_current = review_current
+            elif getattr(_ingress_guard, "physical_safety_prefix", False):
+                captured = _ingress_guard
+                _ingress_guard = lambda: False
+                _ingress_guard.admitted_mode = captured.admitted_mode
+                _ingress_guard.lifecycle_current = self._decoded_safety_lifetime(
+                    session_id, self.s2s_audio, captured.capture_lifetime)
             if audio_result.ingress_status == "stt_busy":
                 payload = await self._canonical_stt_busy(session_id, sequence,
                     ingress_guard=_ingress_guard, barge_in=audio_result.barge_in)
@@ -5605,11 +5769,19 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             return {"session_id": session_id, "state": Lifecycle.IDLE.value, "outputs": [], "reason": "audio_session_required", "audio_status": "ignored", "pending": False}
         if self.s2s_audio is None:
             return {**self._result(session, [], "audio_unavailable"), "audio_status": "ignored", "barge_in": False, "pending": False}
-        if session.state == Lifecycle.ENDED or sequence <= session.last_sequence:
-            return {**self._result(session, [], "late_or_duplicate_audio"), "pending": False}
+        # HID, a panel action and playback completion each have their own
+        # sequence. None can consume a microphone frame or rewind replay
+        # protection while VAD is still collecting an unfinished answer.
         active = self.canonical_runtime.sessions.get(session_id)
+        cursors = active.last_sequence_by_source if active is not None else {}
+        if session.state == Lifecycle.ENDED or sequence <= max(
+                cursors.get("uart_pcm_frame", 0), cursors.get("uart_audio", 0)):
+            return {**self._result(session, [], "late_or_duplicate_audio"), "pending": False}
         if active is None or not active.audio_open:
             return {**self._result(session, [], "audio_not_listening"), "audio_status": "handset_required", "pending": False, "barge_in": False}
+        # Reserve before the first await. uart_audio is the later SpeechReceived
+        # event; using that same cursor here would reject our own ASR result.
+        cursors["uart_pcm_frame"] = sequence
         epoch = self._session_epochs.get(session_id, 0)
         session.last_sequence, session.last_activity_at = sequence, self.now()
         context = self._canonical_audio_context(session_id)
@@ -5626,13 +5798,14 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if age_origin is not None and age_origin[0] is None:
                 _ingress_guard.age_capture_origin = (pipeline, pipeline.speech_confirmations, age_origin[2])
             prior_owner = getattr(pipeline, "_canonical_private_owner", None)
-            if ((getattr(prior_owner, "guest_prefix", False) or hasattr(prior_owner, "guest_name_origin"))
+            if ((getattr(prior_owner, "safety_only_prefix", False) or hasattr(prior_owner, "safety_prefix_origin"))
                     and not prior_owner.lifecycle_current()):
                 pipeline.reset()
                 prior_owner = None
-            if getattr(_ingress_guard, "admitted_mode", None) in {
-                    "exhibition_name_capture", "exhibition_name_question"}:
-                _ingress_guard.guest_name_origin = (sequence, epoch, self.s2s_audio.generations.get(session_id, 0))
+            safety_scope = self._voice_safety_scope(_ingress_guard)
+            if safety_scope:
+                _ingress_guard.safety_prefix_origin = (
+                    sequence, epoch, self.s2s_audio.generations.get(session_id, 0), safety_scope)
             buffered = pipeline.active or bool(pipeline._vad_pending) or bool(pipeline._pre_roll)
             state = self.canonical_runtime.sessions.get(session_id)
             if (buffered and not pipeline.active
@@ -5658,14 +5831,15 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             else:
                 utterance_guard = _ingress_guard
                 pipeline._canonical_private_owner = (_ingress_guard
-                    if state is not None and state.mode in {"personal_welcome_listen", "game_active", 'game_menu', 'fixed_story_menu',
+                    if state is not None and (safety_scope == "native_voice" or state.mode in {
+                                                           "personal_welcome_listen", "game_active", 'game_menu', 'fixed_story_menu',
                                                            'root_menu', 'menu_ready', 'personal_story_theme', 'personal_story_playing',
                                                            'personal_story_generating', 'personal_story_validating',
                                                            'fixed_story_playing', 'story_speech_analysis', 'story_paused',
                                                            'exhibition_menu_repeat_listen', 'exhibition_menu_tutorial_buttons',
                                                            'exhibition_menu_replay_buttons', 'exhibition_menu_wave', 'exhibition_menu_repeat_prompt',
                                                            'exhibition_age_prompt', 'wellbeing_check',
-                                                           'exhibition_name_question', 'exhibition_name_capture', 'exhibition_age_selection', 'bear_dialogue'} else None)
+                                                           'exhibition_name_question', 'exhibition_name_capture', 'exhibition_age_selection', 'bear_dialogue'}) else None)
         async def no_llm_turn(_text: str, _generation: int):
             return TurnResult((), (), False, None)
         async def speech_started():
@@ -5714,7 +5888,12 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 )
             )
             kwargs = {"_speech_started": speech_started, "_on_ingress_end": _on_ingress_end, "playback_active": playback_active} if isinstance(self.s2s_audio, LocalS2SPipeline) else {}
-            if kwargs and self.canonical_runtime.exhibition_mode:
+            if kwargs and getattr(utterance_guard, "physical_safety_prefix", False):
+                # This was already admitted before the transition; never let
+                # it barge in or wait behind the new scene's full response.
+                kwargs["expo_voice_policy"] = "background"
+                kwargs["playback_active"] = False
+            elif kwargs and self.canonical_runtime.exhibition_mode:
                 kwargs["expo_voice_policy"] = ("chat" if cur_st is not None
                     and cur_st.mode == "bear_dialogue" and not cur_st.pending_initiative
                     and not cur_st.pending_game_offer else "background")
@@ -5770,12 +5949,15 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if audio_result.pending is not None:
                 epoch = self._session_epochs.get(session_id, 0)
                 disposition = asyncio.get_running_loop().create_future()
+                safety_scope = self._voice_safety_scope(_ingress_guard)
                 if (isinstance(self.s2s_audio, LocalS2SPipeline)
                         and self.s2s_audio._background_queued.get(session_id) is audio_result.pending
-                        and getattr(_ingress_guard, "admitted_mode", None) in {
-                            "exhibition_name_question", "exhibition_name_capture"}
-                        and callable(getattr(_ingress_guard, "lifecycle_current", None))):
-                    audio_result.pending._guest_name_review_owner = sequence, epoch, _ingress_guard.lifecycle_current
+                        and safety_scope and callable(getattr(_ingress_guard, "lifecycle_current", None))):
+                    audio_result.pending._safety_review_owner = (
+                        sequence, epoch, self._voice_safety_lifetime(_ingress_guard, safety_scope), safety_scope)
+                if getattr(_ingress_guard, "story_safety_origin", None) is not None:
+                    audio_result.pending._speech_story_safety = (
+                        _ingress_guard.story_safety_origin, _ingress_guard.lifecycle_current)
                 completion = asyncio.create_task(self._complete_canonical_audio_turn(session_id, sequence,
                     audio_result.pending, epoch, session.correlation_id, _ingress_guard=_ingress_guard,
                     _game_audio_wait=audio_wait, _disposition=disposition), name=f"canonical-audio-{session_id}")

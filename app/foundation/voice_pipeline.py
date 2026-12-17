@@ -211,7 +211,7 @@ def _apply_shtorm_pronunciation(value: str) -> str:
 
 def prepare_shtorm_text(text: str, *, ensure_terminal_period: bool = True) -> str:
     """Prepare Russian text for Shtorm-VoxCPM2-RU: expanded words + '+' before vowel, no SSML."""
-    value = _apply_shtorm_pronunciation(apply_stress(_prepare_clean_text(text), style="silero"))
+    value = _apply_shtorm_pronunciation(apply_stress(_prepare_clean_text(text), style="silero", restore_yo=True))
     value = re.sub(r"\s+", " ", value).strip()
     if ensure_terminal_period:
         if value.endswith(","):

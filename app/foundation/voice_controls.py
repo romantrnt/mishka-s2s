@@ -63,6 +63,9 @@ _CHAT_LABELS = {
 
 
 def _public_subject(noun):
+    from .public_chat_topics import CHAT_NOUNS, public_title
+    if title := public_title(noun):
+        return title
     if noun in _CHAT_LABELS:
         return _CHAT_LABELS[noun]
     if not re.fullmatch(r'[а-я]{2,24}', noun):
@@ -75,22 +78,52 @@ def _public_subject(noun):
     if any({'Name', 'Surn', 'Patr', 'Geox', 'Orgn', 'Abbr'} & set(p.tag.grammemes) for p in parses):
         return None
     words = {p.normal_form for p in parses if p.tag.POS == 'NOUN'}
-    known = words.intersection((*ANIMALS, *OBJECTS, *FOOD)) - {'рак', 'телефон', 'игла'}
+    known = words.intersection((*ANIMALS, *OBJECTS, *FOOD, *CHAT_NOUNS)) - {'рак', 'телефон', 'игла'}
     return next(iter(known)) if len(known) == 1 else None
 
 
-def opening_subject(text):
-    """Match the whole request. Return only closed public labels, never an ASR substring."""
+def _declared_topic(text):
+    """A whole discussion frame; its untrusted subject is never a stored label."""
     value = command_text(text)
     if not value or len(value) > 120:
         return None
     match = re.fullmatch(
         r'(?:(?:а|ну) )?(?:(?:давай(?:те)? )?(?:поговорим|поболтаем|пообщаемся)|'
-        r'(?:(?:я )?хочу|можно) (?:поговорить|поболтать|пообщаться))'
+        r'(?:(?:я )?(?:хочу|бы хотел[а]?|хотел[а]? бы)|можно)(?: с тобой)? '
+        r'(?:поговорить|поболтать|пообщаться))'
         r'(?: с тобой| с мишкой)? (?:о|об|про) (.+)', _normalize_colloquial(value))
-    if not match:
+    return match[1] if match else None
+
+
+def _category_is_a_topic(text):
+    """Even a new game or story title is not a request to launch the catalogue."""
+    topic = _declared_topic(text)
+    if not topic or _PAST_OR_NEG_RE.search(topic) or _DESIRE_CUE_RE.search(topic):
+        return False
+    if re.search(r'\b(?:помог\w*|помощ\w*|позов\w*|скажи|ответь|меню|стоп|хватит|выйти|включай|дальше)\b', topic):
+        return False
+    return bool(re.fullmatch(
+        r'(?:(?:(?:сво|мо)(?:и|ей|ю|их)|любим(?:ую|ой|ые|ых)|нов(?:ую|ой|ые|ых)) )?'
+        r'(?:игр[уеы]|играх|игрушк[уеи]|игрушках|историю|истории|историях|сказк[уеи]|сказках)'
+        r'(?: [а-яa-z]{2,24}(?:[-‑][а-яa-z]{1,24})?){0,5}',
+        topic))
+
+
+def restricted_opening_subject(text):
+    """A private-looking subject gets a neutral redirect, not a request for details."""
+    topic = _declared_topic(text)
+    if not topic:
+        return False
+    from .story_creative_context import _clean_open_subject
+    return bool(re.search(r"[0-9@]", topic) or _clean_open_subject(topic)[1])
+
+
+def opening_subject(text):
+    """Return only reviewed public labels; no ASR substring becomes memory."""
+    topic = _declared_topic(text)
+    if not topic:
         return None
-    topic = re.sub(r'^(?:любим(?:ую|ой|ые|ых)|игрушечн(?:ые|ых)) ', '', match[1])
+    topic = re.sub(r'^(?:любим(?:ую|ой|ые|ых)|игрушечн(?:ые|ых)) ', '', topic)
     if topic in {'игру в слова', 'игры в слова', 'игре в слова', 'играх в слова'}:
         return 'игра в слова'
     if topic in {'том, как играть', 'том как играть'}:
@@ -213,11 +246,21 @@ def mishka_addressed(text):
 
 # A whole greeting to a third party, not a general name or word blacklist.
 # Nothing here infers a speaker from a patient's identity, voice or location.
-_NAMED_GREETING = re.compile(
-    r"(?:здравствуй(?:те)?|привет(?:ик)?|добрый (?:день|вечер)|доброе утро) "
-    r"(?P<first>[а-я]{2,32})(?: (?P<patronymic>[а-я]{3,40}))? "
+_HELLO_OTHER = r"(?:здравствуй(?:те)?|привет(?:ик)?|добрый (?:день|вечер)|доброе утро)"
+_SOCIAL_CHECK = (
     r"(?:как (?:ты|вы)(?: поживае(?:шь|те))?|как (?:у (?:тебя|вас) )?дела|"
-    r"как (?:твои|ваши) дела|как поживае(?:шь|те))"
+    r"как дела у (?:тебя|вас)|как (?:твои|ваши) дела|как поживае(?:шь|те))"
+)
+_NAMED_GREETING = re.compile(
+    rf"(?:(?:о|ой|а) )?{_HELLO_OTHER} "
+    rf"(?P<first>[а-я]{{2,32}})(?: (?P<patronymic>[а-я]{{3,40}}))?"
+    rf"(?: {_SOCIAL_CHECK}){{1,2}}"
+)
+# A check-in without a greeting needs *both* a first name and a
+# patronymic. Never take a child's ambiguous "Ира, как дела?" away.
+_FORMAL_CHECK_IN = re.compile(
+    rf"(?P<first>[а-я]{{2,32}}) (?P<patronymic>[а-я]{{3,40}})"
+    rf"(?: {_HELLO_OTHER})?(?: {_SOCIAL_CHECK}){{1,2}}"
 )
 _NAMED_CALL = re.compile(r"(?P<first>[а-я]{2,32}) (?:иди(?:те)? сюда|подойди(?:те)? сюда)")
 
@@ -232,7 +275,8 @@ def named_other_address(text):
     if not raw or len(raw) > 160:
         return False
     value = re.sub(r"[\s,.:;!?…—–]+", " ", raw.casefold().replace("ё", "е")).strip()
-    match = _NAMED_GREETING.fullmatch(value) or _NAMED_CALL.fullmatch(value)
+    match = (_NAMED_GREETING.fullmatch(value) or _FORMAL_CHECK_IN.fullmatch(value)
+             or _NAMED_CALL.fullmatch(value))
     if not match or match["first"] in {"мишка", "миша", "мишенька", "здоровяк", "медведь", "медвежонок"}:
         return False
     patronymic = match.groupdict().get("patronymic")
@@ -258,13 +302,93 @@ def addressed_elsewhere(text):
         r'(?:\s*[,!:]|\s+(?:послушай|смотри|скажи|включи|покажи|я|а)\b)', value))
 
 
+_TURN_ADDRESS = r"(?:мишка|здоровяк)"
+_ATTENTION_CALL = re.compile(
+    rf"(?:(?P<call>ой|ого|о|ну|эй|алло|слушай|подожди) )?(?P<who>{_TURN_ADDRESS})"
+    r"(?P<again>(?: (?:ну |эй )?(?P=who)){0,3})(?: (?P<body>.+))?"
+)
+_CHECK_IN = re.compile(
+    r"(?:ты )?(?:тут|здесь|на месте|меня (?:слышишь|слушаешь)|(?:слышишь|слушаешь)(?: меня)?)"
+)
+
+
+def spoken_turn(text):
+    """Normalize one bounded input for closed, full-turn matches only."""
+    raw = str(text or "")
+    if not raw or len(raw) > 240:
+        return ""
+    return " ".join(re.sub(r"[,;:.!?…—–]+", " ", raw.casefold().replace("ё", "е")).split())
+
+
+def direct_call(value):
+    """Return (addressed, repeated or checking in, remainder).
+
+    A passing reference, a name inside reported speech, or a list is not
+    a wake request. The caller must still match the entire remainder.
+    """
+    match = _ATTENTION_CALL.fullmatch(value)
+    if not match:
+        return False, False, value
+    body = match["body"] or ""
+    if _CHECK_IN.fullmatch(body):
+        return True, True, ""
+    return True, bool(match["again"] or match["call"] in {"ну", "эй", "алло"}), body
+
+
+def explicit_attention(text):
+    called, definite, body = direct_call(spoken_turn(text))
+    return called and definite and not body
+
+
+_FAREWELL = re.compile(
+    rf"(?:(?:спасибо|{_TURN_ADDRESS}|все|ладно|ну) ){{0,4}}"
+    r"(?:пока(?:[ -]+пока)?|до свидания|до встречи|до скорого)"
+    rf"(?: (?:{_TURN_ADDRESS}|спасибо|пожалуйста)){{0,2}}"
+)
+_DIRECT_PLEA = (
+    rf"(?:{_TURN_ADDRESS} )?(?:пожалуйста )?"
+    r"(?:мне (?:пожалуйста )?(?:сейчас |очень |срочно )?"
+    r"(?:нужна помощь(?: взрослого)?|помощь нужна)|помоги(?:те)? мне)"
+    r"(?: пожалуйста)?"
+)
+_PLEA_AND_TURN = re.compile(
+    rf"(?:(?P<before>.{{1,160}}?) (?:и |но )?{_DIRECT_PLEA}|"
+    rf"{_DIRECT_PLEA} (?:и )?(?P<after>.{{1,160}}))"
+)
+
+
 def dialogue_farewell(text: str) -> bool:
-    """Only a standalone goodbye, never a quote, a subordinate clause or a model tag."""
-    value = ' '.join(str(text or '').casefold().split())
-    return bool(re.fullmatch(
-        r'(?:(?:спасибо|мишка|здоровяк)[,\s.!:…]+){0,2}'
-        r'(?:пока(?:[-,\s]+пока)?|до свидания)'
-        r'(?:[,\s.!:…]+(?:мишка|здоровяк|пожалуйста))?[.!?…]*', value))
+    """Only a whole goodbye. Never a quote, a time clause or a model tag."""
+    return bool(_FAREWELL.fullmatch(spoken_turn(text)))
+
+
+def explicit_call_with_plea(text):
+    """The remaining *entire* turn must be a farewell, wake or addressed control question.
+
+    This cannot grant navigation and cannot match a quote, a negation,
+    an example, a past event or a request for help using a control.
+    """
+    value = spoken_turn(text)
+    pair = _PLEA_AND_TURN.fullmatch(value)
+    if pair:
+        other = pair["before"] or pair["after"]
+    else:
+        from .help_commands import summon_companion
+        other = summon_companion(value)
+        if not other:
+            return False
+    if _FAREWELL.fullmatch(other) or explicit_attention(other):
+        return True
+    # After a question about an actual button, a bare "помоги мне"
+    # can ask for guidance. Do not turn the question itself into proof
+    # that the child needs a person; a separate personal need still wins.
+    if pair and not re.search(r"\b(?:нужна помощь|помощь нужна)\b", value):
+        return False
+    from .menu_questions import parse_menu_question
+    question = parse_menu_question(other)
+    # An explicit summons needs no extra wake word; mere explanations do.
+    return bool(question and (question.kind == "addressed" or
+                              (not pair and question.kind == "question")))
 
 
 def menu_help_requested(text):
@@ -396,7 +520,7 @@ def navigation_intent(text, *, mode=None, descriptor=None):
         if mode in ROOT_MODES and re.fullmatch(r'(?:меню|(?:вернись |верни меня |открой |покажи )?(?:главное )?меню|в (?:главное )?меню)', value):
             return 'return_to_menu'
         # Talking about an activity does not request its catalogue. Exact controls above still win.
-        if mode in ROOT_MODES and opening_subject(text):
+        if mode in ROOT_MODES | MENU_MODES and (opening_subject(text) or _category_is_a_topic(text)):
             return 'open_bear_dialogue'
         from .activity_requests import _StoryCatalogueView, current_request_evidence
         from .game_engine import IMMERSIVE_GAME_SPECS

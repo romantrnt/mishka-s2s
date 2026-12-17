@@ -1,6 +1,8 @@
 """Public clinic guidance, separate from private schedule and visitor facts."""
 import re
 
+from .public_chat_topics import PUBLIC_TOPIC_INTROS, spoken_topic_opening
+
 MENU_BACK_GUIDE = 'Чтобы вернуться, нажми стрелочку.'
 SUPPORT_SECTION_TEXT = 'Клиника и полезные фразы.'
 SUPPORT_MENU_ITEMS = (('clinic', 'О клинике'), ('tell', 'Как сказать, что нужно'), ('ask', 'Как задать вопрос'))
@@ -20,8 +22,11 @@ _CHAT_MIDDLE = 'Поговорим про зверей или про машин�
 _CHAT_OLDER = 'Поболтаем про космос или про океан?'
 _CHAT_GENERAL = 'Поговорим о животных или о путешествиях?'
 _CHAT_RESUME = 'Я слушаю. Можем продолжить.'
-_CHAT_TOPIC = 'Давай! Я слушаю.'
-FREE_CHAT_INTROS = frozenset({_CHAT_YOUNG, _CHAT_MIDDLE, _CHAT_OLDER, _CHAT_GENERAL, _CHAT_RESUME, _CHAT_TOPIC})
+_CHAT_TOPIC = 'Что хочешь об этом узнать?'
+_CHAT_CLARIFY_TOPIC = 'Расскажешь, что это такое?'
+_CHAT_PRIVATE_TOPIC = 'Личное можно не рассказывать. О чём ещё поговорим?'
+FREE_CHAT_INTROS = frozenset({_CHAT_YOUNG, _CHAT_MIDDLE, _CHAT_OLDER, _CHAT_GENERAL, _CHAT_RESUME,
+                              _CHAT_TOPIC, _CHAT_CLARIFY_TOPIC, _CHAT_PRIVATE_TOPIC, *PUBLIC_TOPIC_INTROS})
 
 
 def opening_cue(intro, request=None):
@@ -31,7 +36,11 @@ def opening_cue(intro, request=None):
 
 def free_chat_intro(state, request=None):
     if re.search(r'\b(?:о|об|про)\s+\w', request or '', re.I):
-        return _CHAT_TOPIC
+        from .voice_controls import opening_subject, restricted_opening_subject
+        label = opening_subject(request)
+        if not label:
+            return _CHAT_PRIVATE_TOPIC if restricted_opening_subject(request) else _CHAT_CLARIFY_TOPIC
+        return spoken_topic_opening(label) or _CHAT_TOPIC
     memory = state.dialogue_memory
     if (memory.named_interest or memory.story_context_notes
             or any(isinstance(t, dict) and 'intent' in t for t in memory.bounded_turns)):

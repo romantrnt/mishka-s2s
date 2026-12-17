@@ -56,11 +56,11 @@ _RANGE_PARTS = re.compile(rf'(?P<a>{_NUM})\s*[-–—…]\s*(?P<b>{_NUM})')
 
 
 def _case(prefix: str) -> str:
-    match = re.search(r'\b(до|от|около|после|без|более|менее|к|по|при|о|об|между|с|со)\s*$', prefix, re.I)
+    match = re.search(r'\b(до|от|из|около|после|без|более|менее|к|ко|по|при|о|об|между|с|со)\s*$', prefix, re.I)
     if not match: return 'nominative'
     word = match[1].lower()
-    return ('genitive' if word in {'до','от','около','после','без','более','менее'} else
-            'dative' if word in {'к','по'} else 'prepositional' if word in {'при','о','об'} else 'instrumental')
+    return ('genitive' if word in {'до','от','из','около','после','без','более','менее'} else
+            'dative' if word in {'к','ко','по'} else 'prepositional' if word in {'при','о','об'} else 'instrumental')
 
 
 def _words(raw: str, case='nominative', gender='masculine') -> str:
@@ -118,7 +118,8 @@ def _one(raw: str) -> bool:
 
 
 _WAIT = re.compile(
-    r'\b(?:через|подожди(?:те)?)\s+(?:\d+\s*(?:ч|час(?:а|ов)?|мин|минут[уы]?)\s+(?:и\s+)?)?$',
+    r'\b(?:через|подожди(?:те)?|подожд[её]м|(?:у?держивай|держи)(?:те)?(?:\s+кнопку)?)\s+'
+    r'(?:ещ[её]\s+)?(?:\d+\s*(?:ч|час(?:а|ов)?|мин|минут[уы]?)\s+(?:и\s+)?)?$',
     re.I,
 )
 
@@ -171,7 +172,7 @@ def _equations(text: str) -> str:
 
 # Before unit matching: «12Г» and «12С» could otherwise become grams or seconds.
 # The schedule renderer emits a room label without a number marker. Only a
-# directly attached uppercase Cyrillic suffix under this label is a room letter.
+# directly attached uppercase Cyrillic suffix after a room or explicit number label is a letter.
 _ROOM_LETTERS = {
     'А': 'а', 'Б': 'бэ', 'В': 'вэ', 'Г': 'гэ', 'Д': 'дэ', 'Е': 'е', 'Ё': 'ё',
     'Ж': 'жэ', 'З': 'зэ', 'И': 'и', 'Й': 'и краткое', 'К': 'ка', 'Л': 'эль',
@@ -180,13 +181,97 @@ _ROOM_LETTERS = {
     'Ъ': 'твёрдый знак', 'Ы': 'ы', 'Ь': 'мягкий знак', 'Э': 'э', 'Ю': 'ю', 'Я': 'я',
 }
 _ROOM_ID = re.compile(
-    r'\b(?P<label>(?i:кабинет(?:[аеу]|ом)?\s+(?:№\s*|номер\s+)?))'
+    r'(?P<label>(?i:\bкабинет(?:[аеу]|ом)?\s+(?:№\s*|номер\s+)?|\bномер\s+|(?<!\w)№\s*))'
     rf'(?P<num>[0-9]{{1,4}})(?P<letter>[{"".join(_ROOM_LETTERS)}])(?=$|\s|[.,!?…;:»)])'
 )
 
 
+# A bare numeral is a count only with evidence in the adjacent word.
+# Reuse the optional local lexicon. Never download a model, retain text,
+# inflect the source noun, or guess from a guessed/ambiguous word ending.
+_NEXT_WORDS = re.compile(r'\s+([а-яё]{1,36})(?![\w-])(?:\s+([а-яё]{1,36})(?![\w-]))?', re.I)
+_LABEL = re.compile(r'\b(?:цифр[ауыие]|кнопк[ауыие]|номер|код|пункт|кабинет|этаж|канал)\s+$', re.I)
+_KEY = re.compile(r'\b(?:нажми(?:те)?|нажимай(?:те)?|выбери(?:те)?|попробуй(?:те)?|цифр[ауыие]|'
+                  r'кнопк[ауыие]|номер|пункт|игра)(?: на)?\s+$', re.I)
+
+
+def _known_tags(word: str | None):
+    if not word:
+        return ()
+    from .word_game import _morphology
+    try:
+        morph = _morphology()
+        if morph is not None:
+            return tuple(p.tag for p in morph.parse(word.casefold()) if p.is_known
+                         and not {'Name', 'Surn', 'Patr', 'Abbr', 'Geox', 'Orgn'}.intersection(p.tag.grammemes))
+    except (ImportError, OSError, ValueError, RuntimeError):
+        pass
+    return ()
+
+
+def _counted_number(raw: str, prefix: str, suffix: str) -> str | None:
+    if (not raw.isdecimal() or raw.startswith('0') or raw[-1] not in '12'
+            or raw.endswith(('11', '12')) or _LABEL.search(prefix)):
+        return None
+    following = _NEXT_WORDS.match(suffix)
+    if not following:
+        return None
+    tags = _known_tags(following[1])
+    if raw[-1] == '2':
+        # Two takes a genitive singular noun. An intervening adjective
+        # agrees in the plural and cannot decide gender on its own.
+        if any(t.POS == 'ADJF' and t.number == 'plur' for t in tags) and not any(
+                t.POS == 'NOUN' and t.number == 'sing' and t.case == 'gent' for t in tags):
+            tags = _known_tags(following[2])
+        genders = {t.gender for t in tags if t.POS == 'NOUN' and t.number == 'sing' and t.case == 'gent'}
+        if genders == {'femn'}:
+            return _words(raw, 'nominative', 'feminine')
+        return None
+    # «одно» is the same in the nominative and accusative. «Одна» is not.
+    forms = {(t.gender, t.case == 'accs' and (t.gender == 'femn' or t.animacy == 'anim')) for t in tags
+             if t.POS in {'NOUN', 'ADJF'} and t.number == 'sing' and t.case in {'nomn', 'accs'}}
+    if len(forms) != 1:
+        return None
+    gender, accusative = forms.pop()
+    if gender == 'masc' and accusative:
+        return _words(raw, 'accusative', 'masculine')
+    if gender in {'femn', 'neut'}:
+        return _words(raw, 'accusative' if accusative else 'nominative',
+                      'feminine' if gender == 'femn' else 'neuter')
+    return None
+
+
+def _feminine_ordinal(prefix: str, suffix: str) -> bool:
+    if not re.search(r'\b(?:в|во|на|о|об|при|из|от|до|к|ко|с|со)\s+$', prefix, re.I):
+        return False
+    following = _NEXT_WORDS.match(suffix)
+    if not following:
+        return False
+    if following[1].casefold() == 'комнате':
+        return True  # Preserve the original no-lexicon reading.
+    tags = _known_tags(following[1])
+    if any(t.POS == 'ADJF' and t.number == 'sing' and t.gender == 'femn' for t in tags):
+        tags = _known_tags(following[2])
+    return {t.gender for t in tags if t.POS == 'NOUN' and t.number == 'sing'
+            and t.case in {'gent', 'datv', 'loct', 'ablt'}} == {'femn'}
+
+
+def _button_with(raw: str, prefix: str, suffix: str) -> bool:
+    """A separate с in «нажми 1 с мамой» need not mean 'seconds'."""
+    if not re.fullmatch(r'[1-7]\s+с', raw, re.I) or not _KEY.search(prefix):
+        return False
+    following = _NEXT_WORDS.match(suffix)
+    if not following:
+        return False
+    return following[1].casefold() in {'мамой', 'папой', 'тобой', 'ним', 'ней'} or any(
+        t.case == 'ablt' and t.POS in {'NOUN', 'ADJF', 'NPRO'} for t in _known_tags(following[1]))
+
+
 def normalize_spoken_numbers(text: str) -> str:
     """Return a speakable copy, retaining punctuation and nonnumeric words."""
+    if not any(c.isdecimal() for c in text):
+        return text
+
     def room(match):
         label = re.sub(r'№\s*', 'номер ', match['label'])
         return f'{label}{_words(match["num"])} {_ROOM_LETTERS[match["letter"]]}'
@@ -202,6 +287,10 @@ def normalize_spoken_numbers(text: str) -> str:
     text = re.sub(r'(\b(?i:кабинете?\s+(?:(?:номер|№)\s*)?)\d{1,4}[А-ЯЁ]?,\s+)([1-9]\d?)\s+(?i:этаж)\b',
                   r'\1\2-й этаж', text)
     text = _equations(_ROOM_ID.sub(room, text))
+    # Only the standalone ordinal «второй» has the initial cluster, not
+    # «два», «двадцать второй», clock readings or a two-metre quantity.
+    text = re.sub(r'\b(?:в(?=\s+2-(?:й|м|ом|ое|ую|ый|е|ю)\b)|к(?=\s+2-(?:й|му)\b)|'
+                  r'с(?=\s+2-(?:й|го|м|ым)\b))', lambda m: m[0] + 'о', text, flags=re.I)
 
     def replace(match):
         raw=match[0]; prefix=text[max(0,match.start()-40):match.start()]; case=_case(prefix)
@@ -226,18 +315,22 @@ def normalize_spoken_numbers(text: str) -> str:
         if match['clock']:
             parts=raw.split(':')
             return ' '.join(_words(part,case) if int(part)>=10 else ('ноль ноль' if int(part)==0 else 'ноль '+_words(str(int(part)),case)) if i else _words(str(int(part)),case) for i,part in enumerate(parts))
-        if match['quantity']: return _quantity(raw, case, prefix)
+        if match['quantity']:
+            if _button_with(raw, prefix, text[match.end():]):
+                return _words(raw[0]) + raw[1:]
+            return _quantity(raw, case, prefix)
         if match['range']:
             pair=_RANGE_PARTS.fullmatch(raw)
             return f'от {_words(pair["a"],"genitive")} до {_words(pair["b"],"genitive")}'
         if match['ordinal']:
-            number,suffix=raw.split('-')
+            number,suffix=raw.lower().split('-')
             gender='feminine' if suffix in {'я','ая','ую','ю'} else 'neuter' if suffix in {'е','ое'} else 'masculine'
-            if (suffix == 'й' and re.search(r'\bв\s+$', prefix, re.I)
-                    and re.match(r'\s+комнате\b', text[match.end():], re.I)):
-                gender, case = 'feminine', 'prepositional'
+            if suffix.lower() == 'й' and _feminine_ordinal(prefix, text[match.end():]):
+                gender = 'feminine'
+                if case == 'nominative':
+                    case = 'prepositional'
             if suffix=='м':
-                if re.search(r'\b(?:в|на|о|об|при)\s*$',prefix,re.I): case='prepositional'
+                if re.search(r'\b(?:в|во|на|о|об|при)\s*$',prefix,re.I): case='prepositional'
                 elif case!='instrumental': return _words(number)+' эм'
             case={'ю':'accusative','ую':'accusative','го':'genitive','му':'dative','ым':'instrumental','ом':'prepositional','ых':'genitive'}.get(suffix,case)
             return num2words(int(number),lang='ru',to='ordinal',gender=gender,case=case)
@@ -247,6 +340,8 @@ def normalize_spoken_numbers(text: str) -> str:
                 if noun[1].lower().endswith('у') and _one(raw):
                     return _words(raw, 'accusative', 'feminine')
                 return _words(raw, case, 'feminine')
+            if agreed := _counted_number(raw, prefix, text[match.end():]):
+                return agreed
         return _words(raw,case)
     return _TOKEN.sub(replace,text)
 

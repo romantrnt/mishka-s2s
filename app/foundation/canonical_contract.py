@@ -246,6 +246,8 @@ class DialogueMemory:
     last_story: dict[str, Any] | None = field(default=None, repr=False)
     greeting_exchanged: bool = field(default=False, repr=False)
     story_context_notes: list[str] = field(default_factory=list, repr=False)
+    creative_context_opt_out: bool = field(default=False, repr=False)
+    declined_motif_keys: set[str] = field(default_factory=set, repr=False)
     # Same RAM owner (session epoch, opaque profile reference) as the conversation.
     named_interest: tuple[tuple[int, str | None], str] | None = field(default=None, repr=False)
     opening_subject: tuple[tuple[int, int], str | tuple[str, str, bool, str]] | None = field(default=None, repr=False)
@@ -261,11 +263,14 @@ class DialogueMemory:
         if self.status == "suspended":
             self.expires_at = now + self.ttl_seconds
 
-    def clear(self) -> None:
+    def clear(self, *, new_visit=False) -> None:
         self.status, self.bounded_turns, self.story_checkpoint = "expired", [], None
         self.last_game = None
         self.last_story = None
         self.story_context_notes.clear()
+        if new_visit:
+            self.creative_context_opt_out = False
+            self.declined_motif_keys.clear()
         self.named_interest = None
         self.opening_subject = None
         self.greeting_exchanged = False
@@ -1804,7 +1809,7 @@ class CanonicalRuntime(SceneMenuMixin):
                               schedule_ref=str(value.get("schedule_ref")) if value.get("schedule_ref") else None,
                               game_level=max(0, min(9, prior_level)))
 
-    def _clear_identity_only(self, state: CanonicalState) -> None:
+    def _clear_identity_only(self, state: CanonicalState, *, preserve_creative_choice=False) -> None:
         state._story_memory_owner = None
         fresh = self._new_state(state.session_id, None)
         for name in ("profile_ref", "profile_status", "display_name", "grammatical_gender", "language", "timezone",
@@ -1814,14 +1819,14 @@ class CanonicalRuntime(SceneMenuMixin):
                      "name_confirmation_attempts", "name_confirmation_return_to_age", "reported_age", "age_clarification_issued", "stt_busy_notified", "activity_notice_target", "pending_initiative", "dialogue_recovery_count"):
             setattr(state, name, getattr(fresh, name))
         state.history_tail.clear()
-        state.dialogue_memory.clear()
+        state.dialogue_memory.clear(new_visit=not preserve_creative_choice)
         state.mood_result = None
         state.identity_request_id = None
         state.identity_ready_deadline = None
         state.identity_expires_monotonic = None
         state.identity_capabilities = []
 
-    def clear_identity(self, state: CanonicalState) -> None:
+    def clear_identity(self, state: CanonicalState, *, preserve_creative_choice=False) -> None:
         """Scrub private and derived identity independently of local safety mode."""
         state._story_memory_owner = None
         state.handset_invitation = None
@@ -1847,7 +1852,7 @@ class CanonicalRuntime(SceneMenuMixin):
         state.scene_menu_descriptor={}
         state.menu_pressed_buttons.clear()
         state.history_tail.clear()
-        state.dialogue_memory.clear()
+        state.dialogue_memory.clear(new_visit=not preserve_creative_choice)
         state.pending_tool = None
         state.pending_mode = None
         state.active_story_id = state.active_game_id = None
@@ -2456,8 +2461,8 @@ class CanonicalRuntime(SceneMenuMixin):
             return self._decision(state, [{"type": "visual", "view": "lift_handset"}], "story_audio_required")
         state.mode, state.substate = "personal_story_generating", 'story_requested'
         local = bool(selected and not custom_topic)
-        session_notes = (list(state.dialogue_memory.story_context_notes)
-                         if state.dialogue_memory.status != "expired" else [])
+        from .story_creative_context import eligible_story_motifs
+        session_notes = eligible_story_motifs(state.dialogue_memory)
         brief = {"age_band": state.age_band, "theme": theme,
             "catalogue_story_id": theme if any(item["id"] == theme for item in state.personal_story_selection) else None,
             "custom_topic": custom_topic,
@@ -2470,8 +2475,9 @@ class CanonicalRuntime(SceneMenuMixin):
         if not local:
             state.expected_inputs.append('audio_completed')
         return self._decision(state, [{'type': 'audio_stop'},
-            *([] if local else ([self._dialogue_prompt('PERSONAL_STORY_STARTING', f'Хорошо, придумаю сказку про {custom_topic}. Подожди минутку.')] if custom_topic else [{'type': 'speak', 'phrase_id': 'PHRASE_079'}])),
+            # Replace the chooser immediately, before voice or model latency.
             {"type": "lighting_wave_intent", "pattern": "story_preparing_wave", **({"button_id": button} if button else {})},
+            *([] if local else ([self._dialogue_prompt('PERSONAL_STORY_STARTING', f'Хорошо, придумаю сказку про {custom_topic}.')] if custom_topic else [{'type': 'speak', 'phrase_id': 'PHRASE_079'}])),
             {"type": "generate_personal_story", "brief": brief}], reason)
 
     def _start_fixed_story(self, state, story_id):
@@ -3735,7 +3741,7 @@ class CanonicalRuntime(SceneMenuMixin):
                     and state.safety_severity == "none"
                     and (state.mode in {"game_menu", "root_menu", "menu_ready", "fixed_story_menu"}
                          or (state.mode == "game_active" and state.active_game_id != "word_game"))):
-                self._clear_identity_only(state)
+                self._clear_identity_only(state, preserve_creative_choice=event.payload.get("reason_code") == "session_expired")
                 if state.game_return_mode == "bear_dialogue":
                     state.game_return_mode = "game_menu"
                 state.activity_return_mode = None
@@ -3746,7 +3752,8 @@ class CanonicalRuntime(SceneMenuMixin):
                     state.expected_inputs = ["speech", *(f"button_{b}" for b in range(1, 8)), "handset_down"]
                     effects = [{"type": "audio_stop"}, {"type": "capture_open"}, *effects]
                 return self._decision(state, effects, reason_code)
-            self.clear_identity(state)
+            self.clear_identity(state, preserve_creative_choice=bool(
+                public_story_expiry and event.payload.get("reason_code") == "session_expired"))
             state.state_version += 1
             effects = [{"type": "audio_stop"}, {"type": "capture_close"}, {"type": "identity_cleared"}]
             if public_story_expiry:
@@ -3766,7 +3773,9 @@ class CanonicalRuntime(SceneMenuMixin):
                     and state.safety_severity == "none"
                     and (state.mode in {"game_menu", "root_menu", "fixed_story_menu"}
                          or (state.mode == "game_active" and state.active_game_id != "word_game"))):
-                self._clear_identity_only(state)
+                # The same handset visit continues anonymously. Forget the card
+                # and its details, not the visitor’s choice about creative reuse.
+                self._clear_identity_only(state, preserve_creative_choice=True)
                 if state.game_return_mode == "bear_dialogue":
                     state.game_return_mode = "game_menu"
                 state.activity_return_mode = None
@@ -3777,7 +3786,7 @@ class CanonicalRuntime(SceneMenuMixin):
                     state.expected_inputs = ["speech", *(f"button_{b}" for b in range(1, 8)), "handset_down"]
                     effects = [{"type": "audio_stop"}, {"type": "capture_open"}, *effects]
                 return self._decision(state, effects, reason_code)
-            self.clear_identity(state)
+            self.clear_identity(state, preserve_creative_choice=bool(public_story_expiry))
             state.state_version += 1
             effects = [{"type": "audio_stop"}, {"type": "capture_close"}, {"type": "identity_cleared"}]
             if public_story_expiry:

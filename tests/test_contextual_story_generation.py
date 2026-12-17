@@ -168,8 +168,11 @@ async def test_session_context_from_dialogue_and_button4_flows_into_real_llm_and
         assert "зелёный дракончик" in prompt_text
         assert "белый кролик" in prompt_text
         assert "Милана" in prompt_text
-        assert 'interests' not in json.loads(prompt_text.split('Brief: ', 1)[1]).get('profile_hints', {})
         brief = json.loads(prompt_text.split('Brief: ', 1)[1])
+        # Transport is a permitted canonical category. Clinical labels and
+        # the raw profile strings must not leak into the creative prompt.
+        assert brief['profile_hints'] == {'listener_name': 'Милана', 'interests': ['cars']}
+        assert 'поезда' not in json.dumps(brief, ensure_ascii=False)
         assert all(marker not in json.dumps(brief, ensure_ascii=False) for marker in ('врач', 'болит'))
 
         # SessionReset scrubs RAM-only story context completely
@@ -423,10 +426,16 @@ async def test_verified_model_story_never_plays_partial_or_late_pcm(stage, stop)
         else:
             # Exercise the actual private-owner revocation seam without Max/real profiles.
             app._drop_identity_owner('story-ctx')
+        # The handset must detach immediately even when a provider suppresses
+        # cancellation. The admission slot stays held until it actually exits.
+        assert owner.closed and not app._personal_stories
+        if stage == "generation":
+            assert len(app._personal_story_jobs) == 1
         release.set()
         result = await asyncio.wait_for(pending, 2)
         assert result['reason'] != 'personal_story_ready'
         assert owner.closed and owner.audio is None
+        await asyncio.wait_for(asyncio.gather(*tuple(app._personal_story_jobs), return_exceptions=True), 2)
         assert not app._personal_stories and not app._personal_story_jobs
         assert not any(command.get('response_id') == STORY_ID for command in app.audio.commands)
     finally:

@@ -42,13 +42,13 @@ async def test_native_stream_pause_resume_uses_written_frames_and_new_lease(monk
     blocked, release = asyncio.Event(), asyncio.Event()
     original = playback._run_io
     calls = 0
-    async def barrier(operation):
+    async def barrier(operation, **options):
         nonlocal calls
-        if operation.__name__ == 'guarded_write':
+        if operation.__name__ == 'guarded_chunk':
             calls += 1
             if calls == 2 and not at_end:
                 blocked.set();await release.wait()
-        return await original(operation)
+        return await original(operation, **options)
     playback._run_io = barrier
     original_close = playback._close_stream
     async def close_barrier(stream, *, drain=False):
@@ -56,7 +56,12 @@ async def test_native_stream_pause_resume_uses_written_frames_and_new_lease(monk
             blocked.set();await release.wait()
         await original_close(stream,drain=drain)
     playback._close_stream = close_barrier
+    from test_personal_story_service import engine
+    from app.foundation.s2s import InputNormalizer
+    app.bounded_s2s = engine()
+    app.bounded_s2s.normalizer = InputNormalizer()
     port = HeadlessAudioOutput()
+    port.on_pcm_play = lambda *_:None  # Announcement completions are driven by done().
     port.on_pcm_stream_play = stand._headless_pcm_stream_play
     port.on_pause = stand._pause_story_playback
     port.on_cancel = lambda token:stand._cancel_response_audio()
@@ -72,7 +77,7 @@ async def test_native_stream_pause_resume_uses_written_frames_and_new_lease(monk
         assert app._play_personal_story(sid,{'playback_lease':state.playback_lease},1)
         await asyncio.wait_for(blocked.wait(),2)
         first_handle = app._active_audio[sid]['playback_id']
-        written = writes[0][1]
+        written = sum(n for idx,n in writes if idx == 0)
         pause = asyncio.create_task(send('ButtonPressed',{'button_id':6}))
         for _ in range(100):
             if playback._generation:break
@@ -83,7 +88,7 @@ async def test_native_stream_pause_resume_uses_written_frames_and_new_lease(monk
         if at_end:
             assert sum(n for _,n in writes)==32000+48  # Actual native fade tail.
         else:
-            assert writes == [(0,written)]
+            assert written == 16000 and sum(n for _,n in writes) == written
         assert owner.checkpoint_ms == (2000 if at_end else written*1000//16000)
         assert state.dialogue_memory.story_checkpoint['offset_ms']==owner.checkpoint_ms
         await done();await send('ButtonReleased',{'button_id':6})

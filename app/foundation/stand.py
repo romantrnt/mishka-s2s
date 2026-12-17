@@ -1300,7 +1300,14 @@ class HardwareIntegrationStand:
             # Not a general upload/remote gate. Never admit a fresh answer
             # over the private confirmation, only finish its native predecessor.
             return self._duplex_audio_accepting(guest_prefix=True)
-        return self._interaction_audio_accepting()
+        return self._owned_physical_safety_prefix() is not None or self._interaction_audio_accepting()
+
+    def _owned_physical_safety_prefix(self):
+        if (self.hardware_mode != "physical" or not self._native_duplex_ready()
+                or self.active_session_id in getattr(self, "_audio_collection_leases", {})):
+            return None
+        candidate = getattr(self.application, "physical_safety_prefix", None)
+        return candidate(self.active_session_id) if callable(candidate) else None
 
     def _native_duplex_ready(self) -> bool:
         frontend = getattr(self, "native_echo", None)
@@ -1515,6 +1522,14 @@ class HardwareIntegrationStand:
     def _headless_frame_owner(self):
         # Called in the capture callback, before scheduling on the event loop.
         sid = self.active_session_id
+        prefix = self._owned_physical_safety_prefix()
+        if prefix is not None:
+            def same_prefix():
+                return self.active_session_id == sid and self._owned_physical_safety_prefix() is prefix
+            same_prefix.lifecycle_current = prefix.lifecycle_current
+            same_prefix.capture_token = self._headless_capture_token()
+            same_prefix.capture_current = prefix.capture_current
+            return sid, self._audio_capture_guard(sid, same_prefix)
         continuation = self._menu_tour_continuation_owner()
         if continuation is not None:
             return sid, self._audio_capture_guard(sid, continuation)
@@ -2451,6 +2466,11 @@ class HardwareIntegrationStand:
         if handle.response_id == "PERSONAL_STORY":
             owner = self.application._personal_stories.get(handle.session_id)
             return self.application._personal_story_scope(handle.session_id, owner, playback=True)
+        if handle.response_id == "PERSONAL_STORY_STARTING":
+            owner = self.application._personal_stories.get(handle.session_id)
+            return (state.mode == "personal_story_generating" and state.safety_severity == "none"
+                    and (state.profile_ref, state.identity_request_id) == identity_binding
+                    and self.application._personal_story_scope(handle.session_id, owner))
         if handle.response_id == "PERSONAL_STORY_TOPIC":
             return (state.mode == "personal_story_theme" and state.substate == "individual_story_topic"
                     and state.safety_severity == "none")
@@ -2473,8 +2493,16 @@ class HardwareIntegrationStand:
                     and (state.profile_ref, state.identity_request_id) == binding
                     and (not any(binding) or not self.application.optional_identity
                          or self.application._identity_scope_live(handle.session_id, "personalize")))
+        if handle.response_id == "MENU_CLARIFY":
+            return (state.mode in {"root_menu", "menu_ready", "support_menu"}
+                    and state.safety_severity == "none")
+        if handle.response_id == "DAY_CLARIFY":
+            return (state.safety_severity == "none" and (state.mode == "schedule_weather"
+                    or is_information_dialogue(state.mode, state.safety_severity)))
         if handle.response_id == 'STORY_GUIDE':
-            return (state.mode in {'root_menu', 'menu_ready', 'personal_story_theme'}
+            return (state.mode in {'root_menu', 'menu_ready', 'personal_story_theme',
+                                   'fixed_story_menu', 'support_menu', 'schedule_weather', 'game_menu'}
+                    and state.substate != 'individual_story_topic'
                     and state.safety_severity == 'none' and state.handset == 'up')
         if handle.response_id == "AGE_ACCEPTED":
             return (state.mode == "exhibition_age_complete" and state.reported_age is not None
@@ -2532,6 +2560,14 @@ class HardwareIntegrationStand:
             return (state.mode == "root_menu" or (state.mode == "personal_story_theme"
                 and state.scene_menu_phase == "ready" and state.substate != "individual_story_topic"
                 and state.safety_severity == "none"))
+        if handle.response_id in {"GAME_PRAISE", "GAME_HINT"} and state.game_audio_stage == "playing":
+            # Success and retry are spoken over the current visual round, not
+            # a new question. A stale lease must never revive a previous run.
+            engine = state.game_engine_state
+            return (state.mode == "game_active" and state.safety_severity == "none"
+                    and state.substate != "game_exit_confirmation" and engine is not None
+                    and engine.game_id == state.active_game_id
+                    and engine.game_id in {"catch_light", "find_pair", "press_together", "repeat_pattern"})
         if handle.response_id in {"GAME_PROMPT", "GAME_HINT"}:
             return state.mode == "game_active" and state.game_audio_stage == "prompt"
         from .scene_menus import MENU_PCM_MODES, SECTION_PCM_MODES, CATALOGUE_CLARIFY
@@ -2543,8 +2579,10 @@ class HardwareIntegrationStand:
                 and lease.get('_catalogue_choice_descriptor') == state.scene_menu_descriptor)
         if handle.response_id in MENU_PCM_MODES:
             return state.mode == MENU_PCM_MODES[handle.response_id]
-        return (state.mode == "schedule_weather" or (is_information_dialogue(state.mode, state.safety_severity)
-            and handle.response_id == 'TYPED_'+str(state.dialogue_information_kind).upper()))
+        # A new owned ID does not automatically become a day-menu response.
+        return (handle.response_id in {"TYPED_MENU", "TYPED_WEATHER", "TYPED_DATE"}
+            and (state.mode == "schedule_weather" or (is_information_dialogue(state.mode, state.safety_severity)
+                and handle.response_id == 'TYPED_'+str(state.dialogue_information_kind).upper())))
 
     def _personal_story_checkpoint_current(self, handle, story_owner, hid_generation) -> bool:
         # A paused lease grants one position update, never renewed PCM authority.
@@ -3001,7 +3039,7 @@ class HardwareIntegrationStand:
                     and self._personal_story_checkpoint_current(handle, story_owner, hid_generation)):
                 self._story_pause_requested = False
                 position = offset_samples + result.written_samples
-                total = len(story_owner.audio.samples)
+                total = story_owner.available_samples
                 tail = max(2, int(story_owner.audio.sample_rate * .003)) if story_owner.complete else 0
                 if not offset_samples <= position <= total + tail:
                     raise RuntimeError('personal_story_progress_invalid')
@@ -3046,7 +3084,7 @@ class HardwareIntegrationStand:
         identity_binding = (state.profile_ref, state.identity_request_id) if state is not None else None
         previous = tuple(self._response_audio_tasks)
         story_owner = (self.application._personal_stories.get(handle.session_id)
-                       if handle.response_id == "PERSONAL_STORY" else None)
+                       if handle.response_id in {"PERSONAL_STORY", "PERSONAL_STORY_STARTING"} else None)
         task = asyncio.create_task(self._play_pcm_audio(handle, audio, previous, identity_binding,
             hid_generation=getattr(self, "_hid_generation", 0), story_owner=story_owner),
             name="mishka-private-pcm")
@@ -3067,7 +3105,7 @@ class HardwareIntegrationStand:
         def current():
             return bool((hid_generation is None or getattr(self, "_hid_generation", 0) == hid_generation)
                 and self._pcm_owner_current(handle, identity_binding)
-                and (handle.response_id != "PERSONAL_STORY"
+                and (handle.response_id not in {"PERSONAL_STORY", "PERSONAL_STORY_STARTING"}
                      or self.application._personal_stories.get(handle.session_id) is story_owner))
         async def report(kind):
             if not current():
@@ -3086,6 +3124,7 @@ class HardwareIntegrationStand:
             if callable(recorder):
                 recorder(code, session_id=handle.session_id, response_id=handle.response_id)
         journal_handle = None
+        started_cue = False
         try:
             # Registration may follow the synchronous port call before yield.
             # Stale PCM must never cancel a newer owner's playback.
@@ -3127,6 +3166,17 @@ class HardwareIntegrationStand:
                             self.application._game_audio_started(handle.session_id, handle.playback_id,
                                 handle.playback_lease, handle.generation)
                     result = await play_owned(audio, current, on_started=started)
+                elif handle.response_id == "PERSONAL_STORY_STARTING" and story_owner is not None:
+                    def cue_started():
+                        nonlocal started_cue
+                        if current():
+                            started_cue = True
+                            self._journal_playback_state(journal_handle, "started")
+                            pads = (getattr(self.playback, "leading_silence_ms", 0)
+                                    + getattr(self.playback, "trailing_silence_ms", 0))
+                            story_owner.cue_until = (self.application.monotonic_now()
+                                + len(audio.samples) / audio.sample_rate + pads / 1000)
+                    result = await play_owned(audio, current, on_started=cue_started)
                 else:
                     result = await play_owned(audio, current,
                         **self._journal_started_kwargs(play_owned, journal_handle, current))
@@ -3156,6 +3206,9 @@ class HardwareIntegrationStand:
                     await report("AudioFailed")
                 except Exception:
                     pass
+        finally:
+            if started_cue:
+                story_owner.cue_finished.set()
 
     def _headless_asset_play(self, response_id: str, asset_id: str, token: int, offset_ms: int = 0,
                              handle: PlaybackHandle | None = None) -> None:
@@ -4574,6 +4627,16 @@ class HardwareIntegrationStand:
             return ((id(state), state.mode, state.state_version, getattr(state, '_navigation_epoch', 0),
                      state.scene_menu_generation, state.profile_ref, state.identity_request_id, state.playback_lease)
                     if state is not None else None)
+        def turn_finished(result):
+            # A low-confidence transcript may still carry an explicit plea.
+            # Its decision is final even when the recognizer labels it unknown.
+            # Do not consume more of this upload or hide the decision under
+            # a subsequent silent frame, including in the generated VAD tail.
+            return isinstance(result, dict) and (
+                result.get("pending")
+                or result.get("audio_status") in {"speech_end", "stt_unknown", "stt_low_confidence", "stt_failure"}
+                or result.get("reason") in {"bounded_s2s_audio", "quick_reply_audio", "s2s_return", "audio_retry"})
+
         admitted_attention_owner = attention_owner()
         if sample_rate!=16000:
             samples=await self._offload_audio(resample, tuple(float(value) for value in values), sample_rate, 16000)
@@ -4653,8 +4716,7 @@ class HardwareIntegrationStand:
                 # A completed turn changes the scenario node. Stop feeding the
                 # remainder of the same upload so it cannot be mistaken for a new
                 # turn or overwrite the useful result with a stale tail frame.
-                if isinstance(result,dict) and (result.get('pending') or result.get("audio_status") == "speech_end"
-                        or result.get("reason") in {"bounded_s2s_audio", "quick_reply_audio", "audio_retry"}):
+                if turn_finished(result):
                     turn_completed=True
                     break
             if flush_silence and not turn_completed:
@@ -4682,8 +4744,7 @@ class HardwareIntegrationStand:
                             or result.get('reason') not in {'collecting', 'too_short'}):
                         turn_completed = True
                         break
-                    if isinstance(result,dict) and (result.get('pending') or result.get("audio_status") == "speech_end"
-                            or result.get("reason") in {"bounded_s2s_audio","quick_reply_audio","s2s_return", "audio_retry"}):
+                    if turn_finished(result):
                         turn_completed=True
                         break
             if wait_for_turn and isinstance(result, dict) and result.get("reason") == "audio_retry":
@@ -4805,7 +4866,11 @@ class HardwareIntegrationStand:
         if mode in {"personal_story_generating", "personal_story_validating", "fixed_story_choice_wave"}:
             if state is None or state.mode != mode or state.safety_severity != "none":
                 return []
-            return [button for button in range(1, 8) if f"button_{button}" in state.expected_inputs]
+            # Match the handset and the public state. A fifth catalogue slot
+            # still works; Help is not an action while preparing a story.
+            return [button for button in range(1, 8)
+                    if f"button_{button}" in state.expected_inputs
+                    and (button != 5 or state.five_available())]
         if mode in {"fixed_story_playing", "personal_story_playing", "story_speech_analysis",
                     "story_pause_announcement", "story_paused", "story_resume_announcement"}:
             state = self.application.canonical_runtime.sessions.get(session.session_id)

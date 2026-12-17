@@ -19,7 +19,7 @@ def valid_name(value):
     prior_letter = False
     for char in value:
         letter = unicodedata.category(char).startswith('L')
-        if not letter and (char not in " -'’" or not prior_letter):
+        if not letter and (char not in " -'’‐‑" or not prior_letter):
             return False
         prior_letter = letter
     if not prior_letter:

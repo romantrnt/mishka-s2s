@@ -85,21 +85,102 @@ _DETAIL = re.compile(
 
 # Only on the identity path: these details cannot license an operator
 # request, set an age or tell us anything about an individual visitor.
+_FIRST_VISIT = r"(?:(?:я|мы) (?:тут |здесь |в клинике )?(?:впервые|(?:в )?первый раз))"
 _VISIT_DETAIL = re.compile(
-    rf"(?:мне(?: уже)? {_AGE_WORD}(?: с половиной)? годик(?:а|ов)?|"
+    rf"(?:мне (?:вот |ну |сейчас |целых )?(?:уже )?{_AGE_WORD}(?: с половиной)?(?: год(?:а|ик(?:а|ов)?)?| лет)?|"
     rf"у меня (?:есть )?{_AGE_WORD} (?:собаки|собак|кошки|кошек|кот(?:а|ов)|"
     r"щенк(?:а|ов)|брат(?:а|ьев)|сестры|сест[её]р)|"
     r"я (?:сейчас )?в (?:клинике|поликлинике|больнице|кабинете|школе|садике))")
 
 
+# A visitor can name an accompanying person or mention school before
+# answering. An entire, first-person clause is *context* only: it cannot
+# identify a visitor, set an age or request help on its own.
+_TOGETHER = r"(?:мамой|папой|бабушкой|дедушкой|братом|сестрой|тетей|дядей|родителями)"
+_HERE = r"(?:(?:сейчас|здесь|тут|сегодня|сюда) )?"
+_SCHOOL = r"в (?:школу|садик|детский сад)"
+_ATTEND = r"(?:(?:еще|пока|уже) )?(?:не )?"
+_COMPANY = rf"с {_TOGETHER}(?: и {_TOGETHER})?"
+_WITH_COMPANION = re.compile(
+    rf"(?:{_HERE}я {_HERE}(?:(?:пришел|пришла|приехала?) )?{_COMPANY}|"
+    rf"{_HERE}мы {_HERE}(?:(?:пришли|приехали) {_COMPANY}|{_COMPANY}(?: (?:пришли|приехали))?)|"
+    r"со мной (?:мама|папа|бабушка|дедушка|брат|сестра|тетя|дядя|родители))"
+)
+_VISITOR_CONTEXT = re.compile(
+    rf"(?:{_WITH_COMPANION.pattern}|{_FIRST_VISIT}|(?:я )?{_ATTEND}хожу {_SCHOOL}|(?:я {_SCHOOL}|{_SCHOOL}(?: я)?) {_ATTEND}хожу|"
+    rf"(?:я )?{_ATTEND}учусь в школе|(?:я в школе|в школе(?: я)?) {_ATTEND}учусь)"
+)
+
+
+# Additional arrival details licensed only by an explicit self-introduction.
+# Do not share these projections with age, Help, or general intent matching.
+_ARRIVAL_SITE = r"(?:сюда|в (?:эту )?(?:клинику|поликлинику|больницу|кабинет)|к врачу)"
+_ARRIVAL_PLACE = r"(?:тут|здесь|в (?:этой )?(?:клинике|поликлинике|больнице|кабинете))"
+_ARRIVAL_FIRST_PERSON = r"(?:я (?:(?:сегодня|только что) )?(?:пришел|пришла|приехала?)|мы (?:(?:сегодня|только что) )?(?:пришли|приехали))"
+_ARRIVAL_COMPANY = rf"(?:вместе )?{_COMPANY}"
+_AT_FIRST_VISIT = r"(?:впервые|(?:в )?первый раз)"
+_OWN_AGE_FRAGMENT = rf"мне (?:уже )?{_AGE_WORD}(?: с половиной)?(?: год(?:а|ик(?:а|ов)?)?| лет)?"
+_OWN_ARRIVAL = re.compile(
+    rf"(?:ой )?(?:{_ARRIVAL_FIRST_PERSON}(?: {_ARRIVAL_SITE})? {_ARRIVAL_COMPANY}|"
+    rf"{_ARRIVAL_SITE} {_ARRIVAL_FIRST_PERSON} {_ARRIVAL_COMPANY}|"
+    rf"{_ARRIVAL_COMPANY} (?:(?:я (?:сюда |сегодня )?(?:пришел|пришла|приехала?))|"
+    rf"(?:мы (?:сюда |сегодня )?(?:пришли|приехали)))(?: {_ARRIVAL_SITE})?|"
+    rf"(?:я|мы) {_ARRIVAL_PLACE} {_ARRIVAL_COMPANY}|"
+    rf"(?:я|мы) {_AT_FIRST_VISIT} {_ARRIVAL_PLACE}(?: {_ARRIVAL_COMPANY})?|"
+    rf"(?:я|мы) {_ARRIVAL_PLACE} {_AT_FIRST_VISIT}(?: {_ARRIVAL_COMPANY})?)"
+    rf"(?: {_OWN_AGE_FRAGMENT})?"
+)
+
+
+_VISIT_COMPANION = rf"(?:{_WITH_COMPANION.pattern}|{_FIRST_VISIT})"
+_COMPANION_PAIR = re.compile(
+    rf"(?:{_VISIT_COMPANION} (?:и )?(?P<after>.{{1,160}})|"
+    rf"(?P<before>.{{1,160}}?) (?:и )?{_VISIT_COMPANION})"
+)
+
+
+def accompanied_turn(words: str) -> str | None:
+    """Other half of a normalized two-part turn; never remove arbitrary context."""
+    pair = _COMPANION_PAIR.fullmatch(words)
+    return (pair["before"] or pair["after"]) if pair else None
+
+
+def visitor_context(clause: str) -> bool:
+    """Match one complete companion/education detail, never a substring."""
+    return bool(_VISITOR_CONTEXT.fullmatch(clause.casefold().replace("ё", "е")))
+
+
+def _own_arrival(clause: str) -> bool:
+    return bool(_OWN_ARRIVAL.fullmatch(clause.casefold().replace("ё", "е")))
+
+
+def visit_clauses(text: str, separator: str, *, for_identity: bool = False) -> list[str]:
+    """Do not split 'я с мамой и папой' into two independent speakers."""
+    parts = []
+    for clause in re.split(separator, text):
+        pieces = re.split(r"\s+(а|и)\s+", clause)
+        parts.append(pieces[0])
+        for conjunction, following in zip(pieces[1::2], pieces[2::2]):
+            joined = f"{parts[-1]} {conjunction} {following}"
+            if conjunction == "и" and (visitor_context(joined.strip())
+                                         or (for_identity and _own_arrival(joined.strip()))):
+                parts[-1] = joined
+            else:
+                parts.append(following)
+    return parts
+
+
 def _personal_lead(text: str, *, identity_details: bool = False) -> bool:
-    parts = re.split(r"[,;.!?…:—–]+|\s+(?:а|и)\s+", text.casefold())
+    parts = (visit_clauses(text.casefold(), r"[,;.!?…:—–]+", for_identity=True) if identity_details
+             else re.split(r"[,;.!?…:—–]+|\s+(?:а|и)\s+", text.casefold()))
     for clause in parts:
         clause = re.sub(rf"^(?:(?:{_FILL}|алло|привет(?:ик)?|{_ADDRESS}|"
                         r"здравствуй(?:те)?|нет|да|спасибо|на самом деле|а|и|но)(?:\s+|$))+", "", clause.strip())
-        if not clause or clause in {"я","меня"}:
+        if not clause or clause in {"я", "меня"} or (identity_details and clause == "ой"):
             continue
-        if not _DETAIL.fullmatch(clause) and not (identity_details and _VISIT_DETAIL.fullmatch(clause)):
+        if not _DETAIL.fullmatch(clause) and not (
+                identity_details and (_VISIT_DETAIL.fullmatch(clause)
+                                      or visitor_context(clause) or _own_arrival(clause))):
             return False
     return True
 
@@ -225,6 +306,41 @@ def _not_naming(token: str, rest: str) -> bool:
                 and not re.fullmatch(r"(?:люблю|[а-яё]+(?:аю|яю|ую|юсь)|умею|пою|учу(?:сь)?|хочу|здесь|тут)", other[1], re.I))
 
 
+def preferred_alias(text: str) -> str | None:
+    """Only a complete request, never a quotation, role, negation or second cue.
+
+    None is not an alias cue; the empty string is a cue without a safe
+    candidate. The usual identity and acoustic confidence checks still run.
+    """
+    match = re.fullmatch(
+        rf"(?:(?:{_ADDRESS}|пожалуйста)[ ,]+)?называй(?:те)? меня "
+        rf"({_NAME_TOKEN})(?:[, ]+пожалуйста)?[.!?…]*", text, re.I)
+    if not match:
+        return None
+    word = match[1]
+    if guest_names_someone_else(word) or re.fullmatch(
+            rf"{_ADDRESS}|{_POSSESSIVE}|"
+            r"давай|потом|тогда|быстр(?:о|ее|ей)|позже|громче|тише|никогда|"
+            r"папой|мамой|врачом|другом|братом|сестрой|доктором|"
+            r"помощь|помоги|позови|расскажи|повтори|скажи|зови|"
+            r"беда|больно|страшно|плохо|стыдно|неприятно|обидно|"
+            r"называй(?:те)?|игнорируй|стоп|всех|без|вместе|сам[ао]?|себе|себя", word, re.I):
+        return ""
+    from .word_game import _morphology
+    try:
+        morph = _morphology()
+        parses = [p for p in morph.parse(word) if p.is_known and "Abbr" not in p.tag] if morph else []
+    except (ImportError, OSError, RuntimeError, ValueError):
+        parses = []
+    # Non-name instrumental nouns ("котом") and instructions are not a
+    # safe nominative. Unknown regional names need no vocabulary entry.
+    if parses and all("Name" not in p.tag and (
+            p.tag.POS in {"ADVB", "PRED", "COMP", "NPRO", "VERB", "INFN"}
+            or (p.tag.POS == "NOUN" and p.tag.case == "ablt")) for p in parses):
+        return ""
+    return word
+
+
 def focused_name_reply(value: str, *, for_identity: bool = True) -> str | None:
     """None keeps the short-slot parser; '' rejects, otherwise one naming cue.
 
@@ -238,6 +354,11 @@ def focused_name_reply(value: str, *, for_identity: bool = True) -> str | None:
         short = re.match(rf"^(?:(?:это )?я )?{_NAME_TOKEN}[\s,;:.!…—–]+(.+)$", text, re.I)
         if short and _other_reply(short[1]):
             return ""
+    alias = preferred_alias(text) if for_identity else None
+    if alias is not None:
+        if not alias:
+            return ""
+        text = "Зови меня " + alias
     if not re.search(r"\b(?:зовут|имя|зови)\b", text, re.I):
         return None
     if any(c in text for c in '"«»“”‘’\x27⟪⟫' + chr(96)):
@@ -311,7 +432,7 @@ def focused_name_reply(value: str, *, for_identity: bool = True) -> str | None:
                         r"(?:я )?не уверен(?:а)?|поправлю|точнее)[ ,;:-]*", prefix, re.I):
             return None
         return ""
-    repaired = text != original
+    repaired = alias is not None or text != original
     if len(cues) == 2:
         # A second cue must explain why it supersedes the first.
         between = text[cue.end():cues[1].start()].strip(" ,;.!?:—–")
@@ -391,6 +512,19 @@ def focused_name_reply(value: str, *, for_identity: bool = True) -> str | None:
     longer = bool(prefix and not re.fullmatch(
         rf"(?:(?:привет(?:ик)?|здравствуй(?:те)?|алло|нет|да|спасибо|{_ADDRESS}|ну)[\s,:;—–!]*)+",
         prefix, re.I))
+    if for_identity and re.fullmatch(rf"(?:(?:а|и|но) )?{_FIRST_VISIT}", rest, re.I):
+        repaired = True
+        rest = ""
+    # Commit only the name even when a full arrival clause follows it.
+    # Existing conflict, negation, quotation and Help checks ran above.
+    if for_identity and rest:
+        arrival_rest = re.sub(r"^(?:а|и|но)\s+", "", rest, flags=re.I)
+        parts = [part.strip() for part in visit_clauses(
+            arrival_rest.casefold(), r"[,;.!?…:—–]+", for_identity=True) if part.strip()]
+        if (parts and _own_arrival(parts[0])
+                and all(_personal_lead(part, identity_details=True) for part in parts[1:])):
+            repaired = True
+            rest = ""
     if rest and not re.match(personal, rest, re.I):
         if repaired or longer:
             return ""

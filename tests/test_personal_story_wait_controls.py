@@ -24,11 +24,12 @@ async def test_generation_wait_controls_follow_canonical_actions_across_cue_boun
         set_block(release)
         pending = asyncio.create_task(send("SpeechReceived", {}, "Придумай сказку про белую сову"))
         await asyncio.wait_for(entered.wait(), 5)
+        await asyncio.wait_for(app._ux_preparing_queued.wait(), 5)
         owner = app._personal_stories["story-ctx"]
         cue = dict(app._active_audio["story-ctx"])
-        assert cue["content_id"] == "PHRASE_079"
+        assert cue["content_id"] == "PERSONAL_STORY_STARTING"
         if cue_event:
-            payload = {**cue, "response_id": "PHRASE_079"}
+            payload = {**cue, "response_id": cue["content_id"]}
             if cue_event == "SpeechStarted":
                 await send("AudioStarted", payload)
             await send(cue_event, payload)
@@ -36,8 +37,11 @@ async def test_generation_wait_controls_follow_canonical_actions_across_cue_boun
         assert state.mode == "personal_story_generating"
         assert app._personal_stories["story-ctx"] is owner and not pending.done()
         expected = [button for button in range(1, 8)
-                    if f"button_{button}" in state.expected_inputs]
-        assert expected == [5, 7]
+                    if f"button_{button}" in state.snapshot()["expected_inputs"]]
+        assert expected == [7]  # Help is a root action, not a global binding.
+        await send("ButtonPressed", {"button_id": 5})
+        await send("ButtonReleased", {"button_id": 5})
+        assert state.mode == "personal_story_generating" and not pending.done()
         panel = stand.panel_snapshot()
         assert panel["session"]["enabled_buttons"] == expected
         assert len(captured) == 1

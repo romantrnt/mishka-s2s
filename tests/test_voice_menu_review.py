@@ -19,6 +19,16 @@ async def tutorial_capture(replay=False, *, playing=True):
         await complete(h, stand)
         await h.send('ExhibitionOnboardingComplete')
         assert h.state.mode == 'exhibition_menu_tutorial_buttons'
+        # First entry has a separately owned title before the numbered
+        # choices. An explicit replay starts with the choices themselves.
+        assert h.state.active_audio_id == 'SECTION_ROOT'
+        first_title = h.state.playback_lease
+        assert first_title
+        await playback_started(h)
+        await complete(h, stand)
+        assert h.state.mode == 'exhibition_menu_tutorial_buttons'
+        assert h.state.active_audio_id == 'PHRASE_008'
+        assert h.state.playback_lease and h.state.playback_lease != first_title
         if replay:
             await playback_started(h)
             await complete(h, stand)
@@ -42,7 +52,11 @@ async def test_native_choice_is_admitted_during_the_root_audio_tour(replay):
         async with held_answer(h, 'root_full', 'safety') as (entered, release, recognized, checks, updates):
             await utterance(stand)
             await asyncio.wait_for(entered.wait(), 2)
-            assert h.state.mode == 'root_menu' and h.state.active_audio_id is None
+            # VAD alone, or speech still under review, cannot cancel the tour.
+            assert h.state.mode == ('exhibition_menu_replay_buttons' if replay
+                                    else 'exhibition_menu_tutorial_buttons')
+            assert h.state.active_audio_id == 'PHRASE_008'
+            assert h.app._active_audio[h.sid] == tour_audio
             assert h.state.root_menu_heard is replay
             release.set()
             await asyncio.wait_for(completions(h), 3)
@@ -227,7 +241,12 @@ async def test_bare_menu_during_tour_has_a_real_root_prompt(replay):
     async with tutorial_capture(replay) as (h, stand):
         result = await h.send('SpeechReceived', text='Меню')
         assert result['reason'] == 'root_menu_announced' and h.state.mode == 'root_menu'
-        assert h.state.active_audio_id == ('SECTION_ROOT' if replay else 'PHRASE_008')
+        # Back to this same menu is a short title, not a forced replay.
+        assert h.state.active_audio_id == 'SECTION_ROOT'
+        await playback_started(h)
+        await complete(h, stand)
+        assert h.state.mode == 'root_menu' and h.state.active_audio_id is None
+        assert h.state.root_menu_heard is replay
 
 
 def test_payload_cannot_authorize_a_fresh_wave_voice_command():

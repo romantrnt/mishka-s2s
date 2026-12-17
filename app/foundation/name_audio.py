@@ -26,7 +26,7 @@ ALLOWED_NAME_CASES = frozenset({
 
 
 def _norm_name_key(value: str) -> str:
-    return " ".join(value.strip().casefold().split()).replace("ё", "е")
+    return " ".join(value.strip().casefold().split()).replace("ё", "е").replace("‐", "-").replace("‑", "-")
 
 
 @dataclass(frozen=True)
@@ -46,10 +46,15 @@ class NameRegistryReport:
     corrupt_files: tuple[str, ...] = ()
     ambiguous_keys: tuple[str, ...] = ()
     invalid_cases: tuple[str, ...] = ()
+    rejected_entries: int = 0
 
     @property
     def ok(self) -> bool:
-        return not (self.missing_files or self.corrupt_files or self.ambiguous_keys or self.invalid_cases)
+        return (
+            self.total_entries > 0 and self.valid_entries == self.total_entries
+            and not (self.missing_files or self.corrupt_files or self.ambiguous_keys
+                     or self.invalid_cases or self.rejected_entries)
+        )
 
 
 def _read_wav_chunk(path: Path, expected_sha256: str | None = None) -> AudioChunk | None:
@@ -100,6 +105,7 @@ class NameAudioRegistry:
         self._lookup: dict[tuple[str, str], NameEntry] = {}
         self._ambiguous: set[tuple[str, str]] = set()
         self._invalid_cases: list[str] = []
+        self._total_entries = 0
         self._load()
 
     def _load(self) -> None:
@@ -113,9 +119,11 @@ class NameAudioRegistry:
             return
         if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
             return
+        self._total_entries = len(data["entries"])
         default_case = str(data.get("default_case") or "nominative").strip().casefold()
         for raw in data.get("entries") or ():
-            if not isinstance(raw, dict):
+            if (not isinstance(raw, dict) or not isinstance(raw.get("key"), str)
+                    or not isinstance(raw.get("file"), str)):
                 continue
             key = str(raw.get("key") or "").strip()
             case = str(raw.get("case") or default_case).strip().casefold()
@@ -162,7 +170,8 @@ class NameAudioRegistry:
             valid_count += 1
         ambiguous_labels = tuple(sorted(f"{k}:{c}" for k, c in self._ambiguous))
         return NameRegistryReport(
-            total_entries=len(self.entries),
+            total_entries=self._total_entries,
+            rejected_entries=self._total_entries - len(self.entries),
             valid_entries=valid_count,
             missing_files=tuple(missing),
             corrupt_files=tuple(corrupt),
@@ -258,6 +267,37 @@ async def _call_tts(tts: Any, text: str, synthesize_fn: Callable[[str], Any] | N
     return res if valid_pcm(res) else None
 
 
+async def _render_recorded_slot(
+    template: str, recorded: AudioChunk, tts: Any, synthesize_fn: Callable[[str], Any] | None,
+) -> tuple[AudioChunk | None, str]:
+    """One resolved recording for one template. No cache across visits or turns."""
+    prefix, suffix = template.split("{name}", 1)
+    segments: list[tuple[AudioChunk, bool]] = []
+    target_rate: int | None = None
+    if any(char.isalnum() for char in prefix):
+        pre_chunk = await _call_tts(tts, prefix.strip(), synthesize_fn)
+        if pre_chunk is None:
+            return None, "tts_prefix_failed"
+        target_rate = pre_chunk.sample_rate
+        segments.append((pre_chunk, False))
+    from dataclasses import replace
+    recorded = replace(recorded, token=segments[0][0].token if segments else recorded.token)
+    segments.append((recorded, True))
+    if any(char.isalnum() for char in suffix):
+        post_chunk = await _call_tts(tts, suffix.strip(), synthesize_fn)
+        if post_chunk is None:
+            return None, "tts_suffix_failed"
+        if target_rate is None:
+            target_rate = post_chunk.sample_rate
+        if len(segments) == 1:
+            segments[0] = (replace(recorded, token=post_chunk.token), True)
+        segments.append((post_chunk, False))
+    spliced = splice_audio_chunks(segments, target_rate=target_rate or recorded.sample_rate)
+    if spliced is not None:
+        return spliced, "recorded_name_spliced"
+    return None, "splice_failed"
+
+
 async def render_phrase_with_name(
     template: str,
     name: str | None,
@@ -280,30 +320,9 @@ async def render_phrase_with_name(
     if has_name and registry is not None:
         recorded = registry.resolve(name, case=case)
         if recorded is not None:
-            prefix, suffix = template.split("{name}", 1)
-            segments: list[tuple[AudioChunk, bool]] = []
-            target_rate: int | None = None
-            if any(char.isalnum() for char in prefix):
-                pre_chunk = await _call_tts(tts, prefix.strip(), synthesize_fn)
-                if pre_chunk is None:
-                    return None, "tts_prefix_failed"
-                target_rate = pre_chunk.sample_rate
-                segments.append((pre_chunk, False))
-            from dataclasses import replace
-            recorded = replace(recorded, token=segments[0][0].token if segments else recorded.token)
-            segments.append((recorded, True))
-            if any(char.isalnum() for char in suffix):
-                post_chunk = await _call_tts(tts, suffix.strip(), synthesize_fn)
-                if post_chunk is None:
-                    return None, "tts_suffix_failed"
-                if target_rate is None:
-                    target_rate = post_chunk.sample_rate
-                if len(segments) == 1:
-                    segments[0] = (replace(recorded, token=post_chunk.token), True)
-                segments.append((post_chunk, False))
-            spliced = splice_audio_chunks(segments, target_rate=target_rate or recorded.sample_rate)
-            if spliced is not None:
-                return spliced, "recorded_name_spliced"
+            audio, outcome = await _render_recorded_slot(template, recorded, tts, synthesize_fn)
+            if outcome != "splice_failed":
+                return audio, outcome
     if has_name and case == "nominative":
         full_text = template.replace("{name}", name.strip())
         chunk = await _call_tts(tts, full_text, synthesize_fn)
@@ -361,7 +380,6 @@ class VisitNameTTSProvider:
         self.provider_name = getattr(delegate, 'provider_name', None)
         self.supports_native_stream = (callable(getattr(delegate, 'synthesize_audio_stream', None))
                                        and self.provider_name != 'qwen765')
-        self._recorded = registry.resolve(name, case='nominative')
 
     def _prepare(self, text):
         from .s2s import prepare_provider_tts_text
@@ -369,11 +387,14 @@ class VisitNameTTSProvider:
 
     def _template(self, text):
         import re
-        if self._recorded is None or not valid_name(self.name):
+        if not valid_name(self.name) or '{name}' in text:
             return None
         boundary = r"[\w'’+\u0301‐‑-]"
         # Use the same е/ё equivalence as the registry. Keep original offsets.
-        spelling = ''.join('[её]' if c.lower() in 'её' else re.escape(c) for c in self.name)
+        spelling = ''.join(
+            '[её]' if c.lower() in 'её' else '[‐‑-]' if c in '-‐‑' else re.escape(c)
+            for c in self.name
+        )
         matches = list(re.finditer(rf"(?<!{boundary}){spelling}(?!{boundary})", text, re.IGNORECASE))
         # Only one exact nominative occurrence is safe to splice. Declined or
         # repeated forms remain a whole phrase in the configured primary voice.
@@ -389,38 +410,63 @@ class VisitNameTTSProvider:
             return None
         return text[:match.start()] + '{name}' + text[match.end():]
 
-    async def synthesize(self, text, token, cancelled):
-        from dataclasses import replace
+    def _selection(self, text):
+        # Do not read a WAV for a visit that never says the child's name.
         template = self._template(text)
         if template is None:
+            return None
+        recorded = self.registry.resolve(self.name, case='nominative')
+        return (template, recorded) if recorded is not None else None
+
+    async def _render(self, text, token, cancelled, selection):
+        from dataclasses import replace
+        if cancelled():
+            return None
+        if selection is None:
             return await synthesize_private_text(self.delegate, self._prepare(text), token, cancelled)
-        audio, realization = await render_phrase_with_name(
-            template, self.name, registry=self.registry,
-            synthesize_fn=lambda part: synthesize_private_text(
+        template, recorded = selection
+        audio, realization = await _render_recorded_slot(
+            template, recorded, None,
+            lambda part: synthesize_private_text(
                 self.delegate, self._prepare(part.lstrip(' ,:;.!?…')), token, cancelled))
-        if cancelled() or not valid_pcm(audio):
+        if cancelled():
+            return None
+        if realization == "splice_failed":
+            return await synthesize_private_text(self.delegate, self._prepare(text), token, cancelled)
+        if not valid_pcm(audio):
             return None
         if realization == "recorded_name_spliced" and self.observe:
             self.observe(realization)
         return replace(audio, token=token)
 
+    async def synthesize(self, text, token, cancelled):
+        if cancelled():
+            return None
+        return await self._render(text, token, cancelled, self._selection(text))
+
     async def synthesize_stream_chunk(self, text, token, cancelled, *, first_chunk=True):
-        if self._template(text) is None:
+        if cancelled():
+            return None
+        selection = self._selection(text)
+        if selection is None:
             method = getattr(self.delegate, 'synthesize_stream_chunk', None)
-            if callable(method):
+            if callable(method) and not cancelled():
                 return await method(self._prepare(text), token, cancelled, first_chunk=first_chunk)
-        return await self.synthesize(text, token, cancelled)
+        return await self._render(text, token, cancelled, selection)
 
     async def synthesize_audio_stream(self, text, token, cancelled, *, first_chunk=True):
-        if self._template(text) is None:
+        if cancelled():
+            return
+        selection = self._selection(text)
+        if selection is None:
             native = getattr(self.delegate, 'synthesize_audio_stream', None)
-            if callable(native):
+            if callable(native) and not cancelled():
                 async for chunk in native(self._prepare(text), token, cancelled, first_chunk=first_chunk):
                     if cancelled():
                         return
                     yield chunk
                 return
-        audio = await self.synthesize(text, token, cancelled)
+        audio = await self._render(text, token, cancelled, selection)
         if audio is not None and not cancelled():
             yield audio
 

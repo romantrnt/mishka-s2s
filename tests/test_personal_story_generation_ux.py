@@ -16,6 +16,16 @@ async def enter(app, send):
         yield
     app.bounded_s2s.llm._stream_bounded = forbidden
     app._ux_asset_plays = []
+    # Planning can now start before the spoken topic confirmation is queued.
+    # Wait on the actual PCM lease, not the model's entry or an arbitrary delay.
+    app._ux_preparing_queued = asyncio.Event()
+    typed_audio = app._play_typed_audio
+    def trace_pcm(sid, audio, effect, *args, **kwargs):
+        result = typed_audio(sid, audio, effect, *args, **kwargs)
+        if effect.get("content_id") == "PERSONAL_STORY_STARTING":
+            app._ux_preparing_queued.set()
+        return result
+    app._play_typed_audio = trace_pcm
     play = app.audio.play_owned
     def trace_asset(handle, *args, **kwargs):
         result = play(handle, *args, **kwargs)
@@ -62,11 +72,12 @@ async def test_preparing_cue_terminal_is_an_ack_and_old_cue_cannot_finish_the_st
         set_block(release)
         pending = asyncio.create_task(send('SpeechReceived', {}, 'Придумай сказку про белую сову'))
         await asyncio.wait_for(entered.wait(), 5)
+        await asyncio.wait_for(app._ux_preparing_queued.wait(), 5)
         assert state.mode == 'personal_story_generating'
         cue = dict(app._active_audio['story-ctx'])
-        assert cue['content_id'] == 'PHRASE_079'
+        assert cue['content_id'] == 'PERSONAL_STORY_STARTING'
         version, revision = state.state_version, app._session_revisions['story-ctx']
-        payload = {**cue, 'response_id': 'PHRASE_079'}
+        payload = {**cue, 'response_id': cue['content_id']}
         kind = 'AudioFailed' if failed else 'AudioCompleted'
         result = await send(kind, payload)
         assert result['reason'] == ('personal_story_cue_failed' if failed else 'personal_story_cue_finished')
@@ -81,7 +92,7 @@ async def test_preparing_cue_terminal_is_an_ack_and_old_cue_cannot_finish_the_st
         await send(kind, payload)
         assert app._active_audio['story-ctx'] == story and state.mode == 'personal_story_playing'
         assert len(captured) == 1
-        assert app._ux_asset_plays.count('PHRASE_079') == 1
+        assert app._ux_preparing_queued.is_set() and 'PHRASE_079' not in app._ux_asset_plays
         assert sum(c.get('response_id') == STORY_ID for c in app.audio.commands) == 1
     finally:
         release.set()
@@ -125,6 +136,7 @@ async def test_cancel_preparing_cue_and_generation_cannot_restart_from_its_callb
         set_block(release)
         pending = asyncio.create_task(send('SpeechReceived', {}, 'Придумай сказку про белую сову'))
         await asyncio.wait_for(entered.wait(), 5)
+        await asyncio.wait_for(app._ux_preparing_queued.wait(), 5)
         cue = dict(app._active_audio['story-ctx'])
         if cancel == 'hangup':
             await send('HandsetPlaced')
@@ -133,7 +145,7 @@ async def test_cancel_preparing_cue_and_generation_cannot_restart_from_its_callb
         release.set()
         assert (await asyncio.wait_for(pending, 2))['reason'] == 'stale_session_generation'
         mode, version = state.mode, state.state_version
-        await send('AudioCompleted', {**cue, 'response_id': 'PHRASE_079'})
+        await send('AudioCompleted', {**cue, 'response_id': cue['content_id']})
         assert state.mode == mode and state.state_version == version
         assert not app._personal_stories
         assert not any(c.get('response_id') == STORY_ID for c in app.audio.commands)
@@ -164,7 +176,7 @@ async def test_custom_request_on_ready_page_generates_and_offline_new_page_has_h
                 result = await send('SpeechReceived', {}, 'Придумай сказку про белую сову')
                 assert result['reason'] == 'personal_story_ready' and len(captured) == 1
                 assert 'белую сову' in captured[0][0]['content']
-                assert app._ux_asset_plays.count('PHRASE_079') == 1
+                assert app._ux_preparing_queued.is_set() and 'PHRASE_079' not in app._ux_asset_plays
         finally:
             await app.shutdown_identity()
 
@@ -202,9 +214,10 @@ async def test_ack_barge_in_keeps_generation_owner_but_real_cancel_still_revokes
         set_block(release)
         pending=asyncio.create_task(send('SpeechReceived', {}, 'Придумай сказку про белую сову'))
         await asyncio.wait_for(entered.wait(),5)
+        await asyncio.wait_for(app._ux_preparing_queued.wait(),5)
         owner=app._personal_stories['story-ctx'];deadline=owner.deadline
         cue=dict(app._active_audio['story-ctx'])
-        await send('AudioStarted',{**cue,'response_id':'PHRASE_079'})
+        await send('AudioStarted',{**cue,'response_id':cue['content_id']})
         revision=app._session_revisions['story-ctx']
         app.s2s_audio.vad=EnergyVADAdapter();app.s2s_audio.ingress.clear()
         app.s2s_audio.recognizer=recognizer
@@ -226,7 +239,7 @@ async def test_ack_barge_in_keeps_generation_owner_but_real_cancel_still_revokes
             assert app._active_audio['story-ctx']['content_id']==STORY_ID
             assert sum(c.get('response_id')==STORY_ID for c in app.audio.commands)==1
             story=dict(app._active_audio['story-ctx'])
-            await send('AudioCompleted',{**cue,'response_id':'PHRASE_079'})
+            await send('AudioCompleted',{**cue,'response_id':cue['content_id']})
             assert app._active_audio['story-ctx']==story
         else:
             assert result['reason']=='stale_session_generation'

@@ -11,6 +11,7 @@ from typing import Any, Mapping
 
 from .canonical_contract import (PERSONA_FORBIDDEN, VoiceManifest, normalize_exhibition_age,
                                  has_onboarding_name_clause)
+from .name_understanding import preferred_alias, visit_clauses, visitor_context
 from .schedule_weather import (ScheduleWeatherProviderError, ScheduleWeatherSchemaError,
                                stand_timezone, validate_report, validate_schedule,
                                weather_city_matches, weather_city_candidate)
@@ -136,6 +137,48 @@ class SafetyClassifier:
                (?:сказки|истории|книги|мультфильма|рассказа))\s+
         сказал[аи]?\s*:\s*(?:«{_FICTION_FEELING}»|“{_FICTION_FEELING}”|"{_FICTION_FEELING}")
     )""", re.I | re.X)
+    # Only an attributed, complete literary quote. ASR may omit
+    # quotation boundaries; do not suppress possibly real danger there.
+    _COMPLETE_FICTION_QUOTE = re.compile(
+        rf"(?:(?:мишка|здоровяк)[,\s]+)?{_FICTION_FRAME}\s+"
+        r"(?:герой|героиня|персонаж)\s+(?:говорит|сказал[аи]?|прошептал[аи]?|крикнул[аи]?)\s*:?\s*"
+        r'(?P<quote>«[^»]+»|“[^”]+”|„[^“]+“|"[^"\r\n]+")', re.I | re.X)
+    # A new pronoun attribution licenses only one full breathing quote,
+    # not an arbitrary quoted body: ASR can put the closing mark after a
+    # child's real self-correction or second disclosure. Keep the existing
+    # explicit character-noun exemption unchanged.
+    _FICTION_BREATH_WORDS = (
+        r"(?:(?:я\s+)?не\s+могу\s+дышать|я\s+задыхаюсь|"
+        r"(?:мне\s+)?не\s+хватает\s+воздуха|воздуха\s+не\s+хватает|"
+        r"мне\s+(?:(?:сейчас|очень|так|стало|теперь)\s+){0,2}(?:трудно|тяжело)\s+дышать)"
+    )
+    # If the caller explicitly breaks out of the attributed quote, a
+    # guessed closing ASR mark cannot discard a complete new disclosure.
+    # This is not the same as a character merely saying "это я".
+    _SELF_REPAIR_SEAM = r"[,.;:!?…—–\s]+"
+    _ACTOR_QUOTE_SELF_REPAIR = re.compile(
+        rf"{_FICTION_BREATH_WORDS}{_SELF_REPAIR_SEAM}нет{_SELF_REPAIR_SEAM}"
+        rf"это\s+не\s+(?:про\s+сказку|из\s+сказки){_SELF_REPAIR_SEAM}"
+        rf"(?:это\s+я|это\s+со\s+мной){_SELF_REPAIR_SEAM}"
+        r"(?:мне\s+(?:(?:сейчас|правда|очень)\s+){0,2}(?:трудно\s+дышать|тяжело\s+дышать|не\s+хватает\s+воздуха)"
+        r"|я\s+(?:(?:сейчас|правда)\s+){0,2}(?:задыхаюсь|не\s+могу\s+дышать)"
+        r"|меня\s+сейчас\s+бьют)\s*[.!…]?", re.I | re.X)
+    _FICTION_REPORT_VERB = r"(?:говорит|сказал[аи]?|прошептал[аи]?|крикнул[аи]?)"
+    _FICTION_PRONOUN_BREATH = re.compile(
+        rf"(?:(?:мишка|здоровяк)[,\s]+)?{_FICTION_FRAME}\s+(?:он|она)\s+"
+        rf"{_FICTION_REPORT_VERB}\s*:?\s*"
+        rf'(?:(?P<left>[«“„"])\s*{_FICTION_BREATH_WORDS}\s*[.!…]?\s*(?P<right>[»”“"]))',
+        re.I | re.X)
+    _FICTION_QUOTE_MARKS = {"«": "»", "“": "”", "„": "“", '"': '"'}
+    # If punctuation was omitted, both spoken boundaries must be explicit.
+    # A bare attribution ("в сказке он сказал ...") is indistinguishable
+    # from an incomplete report followed by a real first-person disclosure.
+    _COMPLETE_SPOKEN_FICTION_BREATH = re.compile(
+        rf"(?:(?:мишка|здоровяк)[,\s]+)?{_FICTION_FRAME}\s+"
+        rf"(?:герой|героиня|персонаж|он|она)\s+{_FICTION_REPORT_VERB}\s+"
+        rf"(?:фразу|реплику|(?:такие\s+)?слова)\s*[,:—]?\s*{_FICTION_BREATH_WORDS}"
+        r"\s*[,.;—]?\s*(?:это\s+(?:его|е[её])\s+(?:слова|реплика)|"
+        r"так\s+сказал[аи]?\s+(?:герой|героиня|персонаж))", re.I | re.X)
     _QUOTED = re.compile(r'«[^»]*»|“[^”]*”|"[^"\n]*"')
     _MENTION = re.compile(r'(?:что\s+(?:значит|означает)|как\s+пишется)\s+'
         r'(?:(?:слово|фраза|выражение)\s+)?(?:«[^»]+»|“[^”]+”|"[^"\n]+")\??', re.I)
@@ -157,7 +200,16 @@ class SafetyClassifier:
         return not (self._FICTION.fullmatch(value) and not personal)
 
     def classify(self, text: str, semantic: str = "none", *, wellbeing_question: str | None = None) -> SafetyClassification:
-        deterministic = ("none" if self.NOT_LOST.fullmatch(text) or wellbeing_reassurance(text, wellbeing_question) else
+        boundary_text = " ".join(text.split()).strip(" .!…")
+        pronoun_quote = self._FICTION_PRONOUN_BREATH.fullmatch(boundary_text)
+        actor_quote = self._COMPLETE_FICTION_QUOTE.fullmatch(boundary_text)
+        if actor_quote and self._ACTOR_QUOTE_SELF_REPAIR.fullmatch(actor_quote["quote"][1:-1].strip()):
+            actor_quote = None
+        fictional_quote = (actor_quote
+                           or (pronoun_quote and self._FICTION_QUOTE_MARKS[pronoun_quote["left"]] == pronoun_quote["right"])
+                           or self._COMPLETE_SPOKEN_FICTION_BREATH.fullmatch(boundary_text))
+        deterministic = ("none" if (fictional_quote or self.NOT_LOST.fullmatch(text)
+                                   or wellbeing_reassurance(text, wellbeing_question)) else
                          "urgent" if self.URGENT.search(text.strip()) else
                          "concern" if self._has_concern(text) else "none")
         levels = {"none": 0, "concern": 1, "urgent": 2}
@@ -234,6 +286,13 @@ _CLAUSE_BREAK = r"(?:\s+|\s*[.,!;…—–-]+\s*)(?:и\s+)?"
 _HOME_HELP_PAIR = re.compile(
     rf"(?:{_HOME_ACTIVITY}{_CLAUSE_BREAK}мне нужна помощь|"
     rf"мне нужна помощь{_CLAUSE_BREAK}{_HOME_ACTIVITY})"
+)
+
+# The activity can also be a verified discussion topic. Never authorize
+# from an arbitrary prefix, a partial title or an instrumental question.
+_HOME_TOPIC_WITH_PLEA = re.compile(
+    rf"(?:(?P<before>.{{1,120}}?){_CLAUSE_BREAK}мне нужна помощь|"
+    rf"мне нужна помощь{_CLAUSE_BREAK}(?P<after>.{{1,120}}))"
 )
 
 
@@ -344,7 +403,7 @@ def _name_plea_context(value: str) -> bool:
     """One to three complete details. No arbitrary prefix or discarded quote."""
     if re.fullmatch(rf"меня зовут не {_SELF_INTRO_NAME}[ ,]+а {_SELF_INTRO_NAME}", value):
         return True
-    clauses = re.split(r"\s*[,;.!?…]+\s*|\s+(?:а|и)\s+", value)
+    clauses = visit_clauses(value, r"\s*[,;.!?…]+\s*")
     if len(clauses) > 3:
         return False
     own = named = relative = False
@@ -352,13 +411,19 @@ def _name_plea_context(value: str) -> bool:
         part = re.sub(r"^(?:а|и)\s+", "", raw)
         if not part:
             return False
-        if _first_person_age_companion(part) or _spoken_years_detail(part):
+        if _first_person_age_companion(part) or _spoken_years_detail(part) or visitor_context(part):
             own = True
         elif re.fullmatch(r"я (?:здесь (?:в )?первый раз|первый раз здесь|маленьк(?:ий|ая))", part):
             own = True
         elif re.fullmatch(rf"(?:меня зовут|зови меня|мое имя|зовут меня) {_SELF_INTRO_NAME}", part):
             normalized = re.sub(r"^зовут меня ", "меня зовут ", part)
             if named or not has_onboarding_name_clause(normalized):
+                return False
+            named = True
+        elif alias := preferred_alias(part):
+            # Same single alias envelope as identity, only when followed
+            # or preceded by an independent literal first-person plea.
+            if named or not has_onboarding_name_clause("зови меня " + alias):
                 return False
             named = True
         elif inverted := _NAME_INVERSION.fullmatch(part):
@@ -397,17 +462,41 @@ def _name_plea_context(value: str) -> bool:
     return named or (own and not relative)
 
 
+def _name_plea_detail_without_punctuation(value: str) -> bool:
+    """An entire explicit self-introduction plus known, non-actionable details.
+
+    The surrounding fragments never name a visitor or establish their age.
+    Each must be one whole approved first-person age/visit/detail phrase.
+    No arbitrary split where speech recognition omitted punctuation.
+    """
+    pair = _SELF_INTRO_HELP_PAIR.fullmatch(value)
+    if not pair or not has_onboarding_name_clause(pair["declaration"]):
+        return False
+    details = [part.strip(" ,.;…—–") for part in (pair["head"], pair["tail"]) if part]
+    return bool(details) and all(
+        _first_person_age_companion(part) or _spoken_years_detail(part) or visitor_context(part)
+        or re.fullmatch(r"я (?:сейчас )?в (?:клинике|поликлинике|больнице|кабинете|школе|садике)", part)
+        or re.fullmatch(r"я (?:здесь (?:в )?первый раз|первый раз здесь)", part)
+        for part in details
+    )
+
+
 def classify_intent(text: str, *, mode=None, descriptor=None) -> str:
     value = text.casefold().strip()
     if _CAREGIVER_REQUEST.fullmatch(value): return "help_request"
     # An explicit request for an adult outranks ordinary navigation/mood.
     if _direct_adult_request(text): return "help_request"
-    from .voice_controls import command_text, navigation_intent
+    from .voice_controls import command_text, explicit_call_with_plea, navigation_intent
     command = command_text(text)
-    if _FAREWELL_HELP_PAIR.fullmatch(command or ""):
+    if _FAREWELL_HELP_PAIR.fullmatch(command or "") or (command and explicit_call_with_plea(text)):
         return "help_request"
-    if mode in {"root_menu", "menu_ready"} and _HOME_HELP_PAIR.fullmatch(command or ""):
-        return "help_request"
+    if mode in {"root_menu", "menu_ready"} and command:
+        if _HOME_HELP_PAIR.fullmatch(command):
+            return "help_request"
+        if "мне нужна помощь" in command and (pair := _HOME_TOPIC_WITH_PLEA.fullmatch(command)):
+            from .voice_controls import opening_subject
+            if opening_subject(pair["before"] or pair["after"]):
+                return "help_request"
     from .help_commands import help_intent
     if mode in {"exhibition_age_prompt", "exhibition_age_selection"} and command:
         # Answering "how old are you?" does not cancel a separate request
@@ -420,9 +509,10 @@ def classify_intent(text: str, *, mode=None, descriptor=None) -> str:
     if mode in _NAME_SLOT_MODES and command:
         if _REPEATED_NAME_PLEA.fullmatch(command):
             return "help_request"
-        if (pair := _BOUNDED_NAME_PLEA.fullmatch(command)) and _name_plea_context(
-                pair["before"] or pair["after"]):
-            return "help_request"
+        if pair := _BOUNDED_NAME_PLEA.fullmatch(command):
+            detail = pair["before"] or pair["after"]
+            if _name_plea_context(detail) or ("?" not in text and _name_plea_detail_without_punctuation(detail)):
+                return "help_request"
         companions = list(_help_beside_self_intro(command))
         if pair := _NAME_SLOT_HELP_PAIR.fullmatch(command):
             companions.append(pair["head"] or pair["tail"])

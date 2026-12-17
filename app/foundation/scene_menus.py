@@ -2,6 +2,7 @@
 import re
 from dataclasses import replace
 from .menu_content import build_menu_page
+from .menu_questions import CHECK, PUBLIC_ANSWERS, control_reply, parse_menu_question
 from .clinic_content import MENU_BACK_GUIDE, SUPPORT_SECTION_TEXT
 
 MENU_PCM_MODES = {'MENU_FIXED_STORY': 'fixed_story_menu', 'MENU_GAME': 'game_menu', 'MENU_STORY_THEMES': 'personal_story_theme', 'MENU_DAY': 'schedule_weather', 'MENU_SUPPORT': 'support_menu'}
@@ -46,7 +47,7 @@ STORY_GUIDE_NEW = 'Можно выбрать сказку или придума�
 STORY_GUIDE_CREATE = 'Нажми шесть и назови героя. Я придумаю сказку.'
 STORY_GUIDE_PICK = 'Здесь можно выбрать готовую историю кнопкой.'
 STORY_GUIDE_ASK = 'Я слушаю. Про какой пункт рассказать?'
-STORY_GUIDES = (STORY_GUIDE_ROOT, STORY_GUIDE_NEW, STORY_GUIDE_CREATE, STORY_GUIDE_PICK, STORY_GUIDE_ASK)
+STORY_GUIDES = (STORY_GUIDE_ROOT, STORY_GUIDE_NEW, STORY_GUIDE_CREATE, STORY_GUIDE_PICK, STORY_GUIDE_ASK, *PUBLIC_ANSWERS)
 
 
 def _story_six_availability_changed(previous, current):
@@ -57,63 +58,111 @@ def _story_six_availability_changed(previous, current):
             and set(previous.get('buttons', ())) ^ set(current.get('buttons', ())) == {6})
 
 
-def story_guide_request(text):
-    """Closed public FAQ. Punctuation never supplies a question or an addressee."""
-    value = ' '.join(re.sub(r'[,.!?:…]+', ' ', str(text or '').casefold().replace('ё', 'е')).split())
-    match = re.fullmatch(
-        r'(?P<wake>мишка |здоровяк )?(?:а )?(?:пожалуйста )?'
-        r'(?:(?:подскажи(?: мне)?|объясни(?: мне)?|можешь (?:подсказать|объяснить))(?: пожалуйста)? )?'
-        r'(?:что (?:такое|значит|за) |как работает )'
-        r'(?:новая|своя) (?:история|сказка)', value)
-    if match:
-        return 'addressed' if match['wake'] else 'question'
-    if value in {'мишка', 'здоровяк'}:
-        return 'wake'
-    return None
+def _guide_query(text, state):
+    query = parse_menu_question(text)
+    if not query or state is None:
+        return query
+    if state.mode in SCENE_AUDIO:
+        if (state.substate == 'individual_story_topic' or state.scene_menu_refresh_required
+                or state.scene_menu_active != state.mode or not state.scene_menu_descriptor.get('items')):
+            return None
+        if query.subject == 'compare_chat' or (query.subject == 'story' and state.mode != 'personal_story_theme'):
+            return None
+    elif state.mode not in {'root_menu', 'menu_ready', 'exhibition_menu_tutorial_buttons',
+                            'exhibition_menu_replay_buttons'}:
+        return None
+    return query
+
+
+def story_guide_request(text, state=None):
+    """Only rewrite the intent where the current page can answer it."""
+    query = _guide_query(text, state)
+    return query.kind if query else None
+
+
+_GUIDE_FOLLOW_UP = 8.
+
+
+def _guide_scope(state):
+    return (getattr(state, '_navigation_epoch', 0), state.mode, state.scene_menu_generation,
+            state.scene_menu_descriptor.get('page'), getattr(state, '_guide_owner', 0))
+
+
+def defer_menu_call(state, owner, now, kind):
+    """Carry *only* evidence of a current address to the overlapping turn.
+
+    Starting playback here would cancel the child's second recording. Store
+    no transcript and grant no command or safety action. Even the next
+    recording must independently pass capture, recognition and safety.
+    """
+    state._deferred_menu_call = None
+    if (kind in {'wake', 'check'} and state.audio_open and state.handset == 'up'
+            and state.interaction_open and not state.interaction_idle
+            and state.safety_severity == 'none'):
+        state._guide_owner = owner
+        state._deferred_menu_call = _guide_scope(state), now + _GUIDE_FOLLOW_UP
 
 
 class SceneMenuMixin:
     def _story_menu_guide(self, state, text, now):
+        # The guide may explain a button on this exact menu, not press it.
+        query = _guide_query(text, state)
+        if not query:
+            return None
         story = state.mode == 'personal_story_theme'
-        if story:
-            if (state.substate == 'individual_story_topic' or state.scene_menu_refresh_required
-                    or state.scene_menu_active != state.mode or not state.scene_menu_descriptor.get('items')):
-                return None
+        submenu = state.mode in SCENE_AUDIO
+        page = None
+        if submenu:
             page = self._menu_page(state)
-        elif state.mode not in {'root_menu', 'menu_ready', 'exhibition_menu_tutorial_buttons',
-                                'exhibition_menu_replay_buttons'}:
-            return None
-        request = story_guide_request(text)
-        if not request:
-            return None
-        # No transcript or identity stored. One addressed follow-up in the same menu.
-        scope = (getattr(state, '_navigation_epoch', 0), state.mode, state.scene_menu_generation,
-                 state.scene_menu_descriptor.get('page'), getattr(state, '_guide_owner', 0))
+            if (page.as_dict() != state.scene_menu_descriptor
+                    and not (story and _story_six_availability_changed(state.scene_menu_descriptor, page.as_dict()))):
+                return self._session_action_noop(state, 'menu_guide_stale')
+        # A single address during speech leaves room for a split request.
+        # A deliberate check-in ("ты меня слышишь?") can obtain a short
+        # answer. An ongoing answer must not recursively interrupt itself.
         previous, until, answered = getattr(state, '_guide_wake', (None, 0, False))
+        scope = _guide_scope(state)
         awake = previous == scope and now < until
-        if request == 'wake':
-            if awake and (answered or state.active_audio_id):
+        pending = getattr(state, '_deferred_menu_call', None)
+        state._deferred_menu_call = None
+        if pending and pending[0] == scope and now < pending[1]:
+            # One direct call, one continuation. Preserve later speech over
+            # our own reply, even if ASR returned the first turn late.
+            if query.kind == 'question':
+                awake = True
+            elif query.kind == 'wake':
+                query = replace(query, kind='check')
+        if query.kind in {'wake', 'check'}:
+            if state.active_audio_id == 'STORY_GUIDE' or (awake and answered):
                 return self._session_action_noop(state, 'menu_guide_waiting')
-            state._guide_wake = scope, now + 8., not state.active_audio_id
-            if state.active_audio_id:
+            if query.kind == 'wake' and state.active_audio_id:
+                if not awake:
+                    state._guide_wake = scope, now + _GUIDE_FOLLOW_UP, False
                 return self._session_action_noop(state, 'menu_guide_waiting')
-            reply = STORY_GUIDE_ASK
+            reply = CHECK if query.kind == 'check' else STORY_GUIDE_ASK
         else:
-            if request == 'question' and not awake:
+            if query.kind == 'question' and not awake:
                 return self._session_action_noop(state, 'menu_guide_unaddressed')
-            state._guide_wake = None, 0, False
             if state.active_audio_id == 'STORY_GUIDE' and not (awake and answered):
-                return self._session_action_noop(state, 'menu_guide_playing')
-            reply = (STORY_GUIDE_NEW if getattr(self, 'personal_story_individual_capable', False)
-                     else STORY_GUIDE_ROOT)
-            if story:
-                if (page.as_dict() != state.scene_menu_descriptor
-                        and not _story_six_availability_changed(state.scene_menu_descriptor, page.as_dict())):
+                # Do not loop on an identical echo, or discard a different
+                # fully addressed question just because the last reply plays.
+                if query.kind != 'addressed' or getattr(state, '_guide_subject', None) in {
+                        None, (_guide_scope(state), query.subject)}:
+                    return self._session_action_noop(state, 'menu_guide_playing')
+            state._guide_wake = None, 0, False
+            capable = getattr(self, 'personal_story_individual_capable', False)
+            if not submenu and query.subject in {'story', 3}:
+                reply = STORY_GUIDE_NEW if capable else STORY_GUIDE_ROOT
+            elif story and (query.subject == 'story' or
+                            (query.subject == 6 and page.action_for(6) == ('individual_story', None))):
+                reply = (STORY_GUIDE_CREATE if capable and page.action_for(6) == ('individual_story', None)
+                         else STORY_GUIDE_PICK)
+            else:
+                reply = control_reply(query.subject, page)
+                if reply is None:
                     return self._session_action_noop(state, 'menu_guide_stale')
-                reply = (STORY_GUIDE_CREATE if getattr(self, 'personal_story_individual_capable', False)
-                         and page.action_for(6) == ('individual_story', None) else STORY_GUIDE_PICK)
         effects = [{'type': 'audio_stop'}, {'type': 'capture_close'}] if state.active_audio_id else []
-        if story:
+        if submenu:
             state.scene_menu_phase = 'ready'
             effects.append({'type': 'scene_menu_page', 'descriptor': page.as_dict()})
         else:
@@ -125,7 +174,14 @@ class SceneMenuMixin:
             effects.append({'type': 'lighting_preset', 'preset': 'ROOT_MENU'})
         state.state_version += 1
         effects.append(self._dialogue_prompt('STORY_GUIDE', reply))
-        return self._decision(state, effects, 'story_menu_guide', clear_audio=True)
+        result = self._decision(state, effects, 'story_menu_guide', clear_audio=True)
+        if state.active_audio_id == 'STORY_GUIDE':
+            # _decision may advance the navigation epoch. Preserve precisely
+            # one short follow-up on the destination page, not the old tour.
+            state._guide_subject = _guide_scope(state), query.subject
+            if query.kind in {'wake', 'check'}:
+                state._guide_wake = _guide_scope(state), now + _GUIDE_FOLLOW_UP, True
+        return result
 
     @staticmethod
     def _refresh_story_variant(state):

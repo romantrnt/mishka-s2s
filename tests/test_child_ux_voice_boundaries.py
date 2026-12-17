@@ -283,13 +283,26 @@ async def test_answer_during_queued_question_survives_its_late_natural_callback(
         async with recognized_answer(h, text, hold=hold) as (samples, checked, updates, entered, release):
             await utterance(stand)
             await asyncio.wait_for(entered.wait(), 2)
-            assert len(samples) == 1 and h.state.active_audio_id is None
+            # An onset no longer cancels a public question. Its real
+            # completion may open listening without taking away the answer.
+            assert len(samples) == 1 and h.state.active_audio_id == old['content_id']
+            assert h.app._active_audio[h.sid] == old
             sync_sequence(h, stand)
-            terminal = await h.send('AudioCompleted', {**old, 'response_id': old['content_id']})
-            assert terminal['reason'] == 'stale_exhibition_audio_completion'
+            payload = {**old, 'response_id': old['content_id']}
+            terminal = await h.send('AudioCompleted', payload)
+            assert terminal['reason'] == ('exhibition_age_selection_started' if kind == 'age'
+                                          else 'exhibition_menu_repeat_listen_ready')
+            assert h.state.active_audio_id is None
             release.set()
             await completions(h)
             assert checked == [text] and updates == [reason]
+            # The same callback a second time must never finish the successor.
+            successor = dict(h.app._active_audio[h.sid])
+            assert successor['content_id'] == ('PHRASE_107' if kind == 'age' else 'SECTION_ROOT')
+            sync_sequence(h, stand)
+            stale = await h.send('AudioCompleted', payload)
+            assert stale['reason'] == 'stale_exhibition_audio_completion'
+            assert h.app._active_audio[h.sid] == successor
 
 
 @pytest.mark.asyncio

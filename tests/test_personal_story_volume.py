@@ -311,8 +311,11 @@ async def test_actual_authored_application_cancel_or_original_deadline_revokes_r
         assert len(deadlines)==1
         assert not app.bounded_s2s.llm.calls and not app._personal_story_jobs
         if stage=='trusted_validation':
-            from app.foundation.scene_menus import SECTION_TEXTS
-            assert app.bounded_s2s.tts.calls == ([SECTION_TEXTS['SECTION_ROOT']] if stop=='cancel' else [])
+            # start_app deliberately disables menu narration: no synthesizer
+            # call is valid before the trusted content gate releases.
+            assert app.bounded_s2s.tts.calls == []
+            if stop=='cancel':
+                assert app.canonical_runtime.sessions['story-test'].mode=='root_menu'
         assert not any(item.get('response_id')=='PERSONAL_STORY' for item in app.audio.commands)
     finally:
         if pending:pending.cancel();await asyncio.gather(pending,return_exceptions=True)

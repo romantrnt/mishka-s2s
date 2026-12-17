@@ -29,7 +29,7 @@ def install(app,provider):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('kind,button,response',[('weather',2,'TYPED_WEATHER'),('date',1,'TYPED_DATE')])
+@pytest.mark.parametrize('kind,button,response',[('weather',3,'TYPED_WEATHER'),('date',2,'TYPED_DATE')])
 async def test_actual_public_typed_request_reaches_normalized_worker(worker_spy,kind,button,response):
     from test_product_typed_speech import Harness
     h=Harness();provider,texts=worker_spy;install(h.app,provider)
@@ -54,10 +54,14 @@ async def test_actual_menu_and_game_prompt_use_normalized_provider(worker_spy):
     h=Harness();provider,texts=worker_spy;install(h.app,provider)
     try:
         await h.button(1);await h.release(1)
-        await h.complete()  # Actual recorded invitation terminal opens owned menu.
         assert h.state.active_audio_id=='MENU_GAME' and texts()
         menu_text=texts()[-1]
         assert 'один' in menu_text.lower() and not re.search(r'\d',menu_text)
+        await h.complete()
+        assert h.state.active_audio_id == 'PHRASE_009'
+        await h.complete()
+        await h.send('SpeechReceived', text='Нет')
+        assert h.state.scene_menu_phase == 'ready'
         await h.button(2);await h.release(2)
         assert h.state.active_game_id=='quiz'
         await h.complete()
@@ -126,6 +130,10 @@ async def test_actual_story_service_keeps_decimal_in_one_tts_request(worker_spy)
         # Full semantic/structure path stays real. Tiny fixture PCM is expected
         # to fail the 60-second duration floor after its TTS input was observed.
         assert await PersonalStoryService(e).render('лес','3-5',(),7,lambda:True) is None
-        assert texts() and texts()[0]=='Зайчик отмерил две целых пять десятых литра воды.'
+        # The first semantic block can include more than one sentence.
+        # The entire quantity must survive in the first request, exactly once.
+        expected = 'Зайчик отмерил две целых пять десятых литра воды.'
+        assert texts() and texts()[0].startswith(expected)
+        assert sum(item.count(expected) for item in texts()) == 1
         assert not any(re.search(r'\d',text) for text in texts())
     finally:await provider.close()

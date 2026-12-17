@@ -568,7 +568,7 @@ def _disambiguate_homograph(
 
 # A bare word or a cut chunk is not enough to choose a reading. Retain the
 # original spelling in that case, even if the dictionary has a punctuated alias.
-_LOCAL_READINGS = {"дома", "плачу", "мою", "моем", "берет", "стоит"}
+_LOCAL_READINGS = {"дома", "плачу", "мою", "моем", "берет", "стоит", "поем"}
 # A local adjective is stronger than a remote «дверь» in a comparison:
 # «Чем дворцовый замок отличается от замка на двери?». Do not add a
 # sentence-wide дворц* cue or assume that a bare «замок» names a palace.
@@ -599,15 +599,76 @@ _ROOM_PAIRS = {
 }
 
 
-def _local_reading(key, words, i, bounds, after):
+def _unambiguous_yo(source: str) -> str | None:
+    """Use dictionary spelling only when е admits no exact reading.
+
+    Called after curated words, explicit accents and protected forms. Never
+    choose a top-ranked parse, rewrite names or cache any visit's words.
+    """
+    word = source.casefold()
+    if ("е" not in word or not (source.islower() or source.istitle())
+            or re.fullmatch("[а-я]{3,}", word) is None):
+        return None
+    from .word_game import _morphology
+    try:
+        morph = _morphology()
+        if morph is None or morph.word_is_known(word, strict=True) or not morph.word_is_known(word):
+            return None
+        parses = [p for p in morph.parse(word) if p.is_known]
+        if not parses or any({"Name", "Surn", "Patr", "Abbr", "Geox", "Orgn"}.intersection(
+                p.tag.grammemes) for p in parses):
+            return None
+        forms = {p.word for p in parses}
+        if len(forms) == 1:
+            form = forms.pop()
+            if "ё" in form and form.replace("ё", "е") == word:
+                return _match_case(source, form)
+    except (ImportError, OSError, RuntimeError, ValueError):
+        pass
+    return None
+
+
+def _local_reading(key, words, i, bounds, after, before=""):
+    """Only commit a pronunciation where nearby Russian grammar supports it.
+
+    The optional morphology dictionary is already used by spoken numbers.
+    Never treat its top-ranked parse (or a guessed unknown word) as truth.
+    Ambiguous standalone forms keep the speaker's spelling.
+    """
+    from .spoken_numbers import _known_tags
+
     start, end = bounds
     prev = words[i - 1] if i > start else ""
     nxt = words[i + 1] if i + 1 < end else ""
+    left = words[max(start, i - 2):i]
+    right = words[i + 1:min(end, i + 4)]
     if key == "дома":
-        if prev in {"ты", "мы", "я", "уже", "быть", "остаться", "сидим", "у", "из", "около", "крыша"}:
+        # «Три высоких дома» has the singular genitive, unlike «высокие дома».
+        counts = {"два", "три", "четыре", "оба", "полтора"}
+        if prev in counts or (len(left) == 2 and left[0] in counts
+                              and any(t.POS == "ADJF" for t in _known_tags(prev))):
             return "д+ома"
-        if prev in {"эти", "новые", "высокие", "красивые", "строят", "стоят", "наши"}:
+        if prev in {"эти", "новые", "высокие", "красивые", "строят", "стоят", "наши",
+                    "строить", "нарисовали", "нарисуй", "видны", "виднеются", "вижу"}:
             return "дом+а"
+        if prev in {"ты", "мы", "я", "он", "она", "вы", "они", "уже", "быть", "остаться", "сидим",
+                    "у", "из", "около", "крыша", "возле", "остался", "осталась",
+                    "остались", "останься", "живём", "живем", "играть", "играю", "играем",
+                    "делаешь", "делаете", "мама", "папа", "бабушка", "дедушка"}:
+            return "д+ома"
+        if len(left) == 2 and left[0] == "у" and prev in {"нас", "вас", "меня", "тебя", "него", "неё", "нее", "них"}:
+            return "д+ома"
+        if i == start and nxt in {"я", "ты", "он", "она", "мы", "вы"}:
+            return "д+ома"
+        if i == start and nxt in {"бывают", "стояли", "построены", "видны", "похожи"}:
+            return "дом+а"
+        if prev in {"все", "всё", "одни", "другие"}:
+            return None
+        for tag in _known_tags(prev):
+            if tag.POS == "ADJF" and tag.number == "plur" and tag.case in {"nomn", "accs"}:
+                return "дом+а"
+            if tag.POS == "ADJF" and tag.number == "sing" and tag.case == "gent" and tag.gender == "masc":
+                return "д+ома"
     if key == "стоит":
         tail = words[i + 1:min(end, i + 6)]
         if tail and tail[0] == "ли":
@@ -618,42 +679,91 @@ def _local_reading(key, words, i, bounds, after):
         # Never cross a clause or borrow the locative cue «домой».
         if tail[:2] in (["всё", "же"], ["все", "же"]):
             tail = tail[2:]
-        elif tail and tail[0] in {"сейчас", "сегодня", "завтра", "сначала", "сразу", "пока"}:
+        elif tail and tail[0] in {"сейчас", "сегодня", "завтра", "сначала", "сразу", "пока", "так", "это", "здесь"}:
             tail = tail[1:]
         # "Кровать", "мать" and numerals like "пять" are not infinitives.
         # Leave the price/location decision to the surrounding words.
         if tail and (tail[0] in {"кровать", "мать", "пять", "девять", "десять"}
                      or tail[0].endswith("дцать")
                      or (nxt == "печь" and tail == ["печь"]
-                         and prev in {"доме", "углу", "кухне", "избе", "комнате", "рядом"})):
+                         and (prev in {"доме", "углу", "кухне", "избе", "комнате", "рядом"}
+                              or (len(left) == 2 and left[0] in {"в", "на", "у", "около", "возле"}
+                                  and any(t.POS == "NOUN" for t in _known_tags(prev)))))):
             return None
+        if tail:
+            tags = _known_tags(tail[0])
+            if tags and all(t.POS == "INFN" for t in tags):
+                return "ст+оит"
+            if tags and not any(t.POS == "INFN" for t in tags):
+                return None
         if tail and (tail[0].endswith(("ать", "ять", "ить", "еть", "уть", "ыть", "ться", "тись", "чь"))
                      or tail[0] in {"пойти", "идти", "уйти", "выйти", "прийти"}):
             return "ст+оит"
     if key == "мою":
-        if prev == "я" and nxt in {"игрушку", "машинку", "куклу", "посуду", "чашку", "голову", "пол"}:
-            return "м+ою"
-        if prev in {"дай", "верни", "возьми", "покажи", "про", "на", "в", "за"}:
+        washing = {"руки", "ладошки", "ладони", "ручки", "лицо", "овощи", "волосы", "яблоко",
+                   "посуду", "окна", "полы", "ноги", "ушки", "зубы", "тарелки", "зеркало"}
+        if prev in {"дай", "верни", "возьми", "покажи", "про", "на", "в", "за", "под", "через",
+                    "берёт", "берет", "берёшь", "берешь", "беру"}:
             return "мо+ю"
-        if nxt in {"руки", "лицо", "овощи", "волосы", "яблоко"}:
+        if nxt and right[1:2] == ["зовут"] and nxt in {"маму", "сестру", "бабушку", "подругу", "кошку", "собаку"}:
+            return "мо+ю"
+        if prev == "я" and nxt in {"игрушку", "машинку", "куклу", "посуду", "чашку", "голову", "пол", "мою", "свою"}:
+            return "м+ою"
+        if prev and nxt:
+            tags = _known_tags(prev)
+            noun = _known_tags(nxt)
+            feminine = any(t.POS in {"ADJF", "NOUN"} and t.gender == "femn" and t.case == "accs"
+                           for t in noun)
+            if feminine and tags and all(t.POS in {"VERB", "INFN"} and t.transitivity == "tran" for t in tags):
+                return "мо+ю"
+            if prev == "я" and feminine and any(t.POS == "ADJF" for t in noun):
+                return "м+ою"
+        if nxt in washing:
             return "м+ою"
     if key == "моем":
-        if prev == "мы" or nxt in {"руки", "посуду", "окна", "полы", "яблоки"}:
-            return "м+оем"
         if prev in {"в", "во", "на", "о", "об", "при"}:
             return "моём"
+        if prev == "мы" or nxt in {"руки", "ладошки", "ладони", "ручки", "лицо", "посуду", "окна",
+                                  "полы", "яблоки", "ноги", "овощи", "волосы", "тарелки"}:
+            return "м+оем"
     if key == "берет":
-        if prev in {"красный", "синий", "белый", "мой", "этот", "надел", "надень", "шерстяной"}:
+        if prev in {"берет", "берёт"} and i > start + 1:
             return "бер+ет"
-        if prev in {"он", "она", "мишка", "миша"} or nxt in {"книгу", "мяч", "игрушку", "за", "меня", "руку"}:
+        if prev in {"красный", "синий", "белый", "мой", "этот", "надел", "надень", "надела",
+                    "надевает", "надеваю", "шерстяной", "носит", "лежит", "вязаный", "носить", "висит"}:
+            return "бер+ет"
+        if prev in {"он", "она", "мишка", "миша", "мама", "папа", "дедушка", "бабушка", "ребёнок", "ребенок"} or nxt in {
+                "книгу", "мяч", "игрушку", "за", "меня", "руку", "трубку", "мою", "свою", "карандаш"}:
             return "берёт"
+        if (prev and nxt and any(t.POS == "NOUN" and t.animacy == "anim" and t.case == "nomn"
+                                and t.number == "sing" for t in _known_tags(prev))
+                and any(t.case == "accs" for t in _known_tags(nxt))):
+            return "берёт"
+        if any(t.POS == "ADJF" and t.gender == "masc" and t.case in {"nomn", "accs"}
+               for t in _known_tags(prev)) and nxt in {"", "лежит", "висит", "упал", "потерялся"}:
+            return "бер+ет"
+    if key == "поем":
+        if prev == "мы" or nxt in {"песню", "песенку", "песни", "песенки", "хором"}:
+            return "поём"
+        if prev == "я" or nxt in {"кашу", "суп", "яблоко", "хлеб", "обед"}:
+            return "по+ем"
     if key == "плачу":
+        # A causal phrase or a first-person companion clause is narrow evidence.
+        # Never reach back across a period or classify "за маму" as a payment.
+        if (nxt == "от" and len(right) > 1
+                and right[1] in {"радости", "счастья", "боли", "страха", "грусти", "обиды", "смеха"}):
+            return "пл+ачу"
+        after = _strip_stress_marks(after)
         if re.match(r",\s*а потом (?:буду улыбаться|улыбнусь|засмеюсь)\b", after, re.I):
             return "пл+ачу"
-        if re.match(r",\s*потому что мне (?:грустно|больно|обидно)\b", after, re.I):
+        if re.match(r",\s*(?:потому что|когда) мне (?:грустно|больно|обидно|страшно)\b", after, re.I):
             return "пл+ачу"
-        if nxt in {"картой", "наличными", "деньги"}:
+        if nxt in {"картой", "наличными", "деньги"} or (nxt == "за" and len(right) > 1 and right[1] in {
+                "хлеб", "проезд", "обед", "билет", "покупку", "покупки", "такси", "мороженое", "товар"}):
             return "плач+у"
+        if not nxt and re.search(
+                r"\bмне (?:грустно|больно|обидно|страшно),\s*(?:и\s+)?я\s+$", _strip_stress_marks(before), re.I):
+            return "пл+ачу"
     return None
 
 
@@ -663,6 +773,7 @@ def apply_stress(
     *,
     style: str = "acute",
     use_ruaccent: bool | None = None,
+    restore_yo: bool = False,
 ) -> str:
     """Apply contextual homograph stress, curated Roman dictionary, and optional RUAccent.
 
@@ -670,7 +781,8 @@ def apply_stress(
     1. Contextual homograph rules
     2. Multi-word curated dictionary phrases
     3. Single-word curated dictionary & project-protected terms
-    4. Optional RUAccent on remaining unresolved polysyllabic non-'ё' Russian words
+    4. Optional dictionary-only restoration of unambiguous ё for Shtorm
+    5. Optional RUAccent on remaining unresolved polysyllabic non-'ё' Russian words
 
     ``style='acute'`` emits Unicode combining acute (``бе́лки``);
     ``style='silero'`` emits ``+vowel`` markers before the stressed vowel (``б+елки``).
@@ -729,7 +841,8 @@ def apply_stress(
             continue
         if key in _LOCAL_READINGS:
             end = matches[idx].end()
-            reading = _local_reading(key, words, idx, clause_bounds[idx], text[end:end + 64])
+            reading = _local_reading(key, words, idx, clause_bounds[idx],
+                                     text[end:end + 64], text[max(0, matches[idx].start() - 64):matches[idx].start()])
             if not reading and key in {"плачу", "стоит"}:
                 reading = _disambiguate_homograph(tok, raw_tokens, idx, clause_bounds[idx])
             resolved[idx] = fmt(_match_case(tok, reading)) if reading else tok
@@ -837,10 +950,13 @@ def apply_stress(
             continue
         if tok.lower().replace("ё", "е") in _PROTECTED_TERMS:
             continue
+        if restore_yo and (spelling := _unambiguous_yo(tok)):
+            single_dict_resolved[idx] = spelling
+            continue
         if _is_russian_polysyllable(tok):
             needs_ruaccent = True
 
-    # 4. Optional RUAccent pass only on remaining unresolved polysyllabic Russian words.
+    # 5. Optional RUAccent pass only on remaining unresolved polysyllabic Russian words.
     ru_map: dict[int, str] = {}
     if needs_ruaccent and use_ruaccent is not False:
         ru_map = _ruaccent_token_map(text, raw_tokens)

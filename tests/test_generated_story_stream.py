@@ -139,13 +139,17 @@ async def test_generated_owner_streams_before_tail_and_releases_late_work(ending
         assert handle.response_id != STORY_ID, 'streaming story used buffered playback'
     port.on_pcm_play = buffered
     port.on_pcm_stream_play = lambda handle, stream, on_cue=None: streams.append((handle, stream, on_cue))
-    async def pause():return {'story_id': STORY_ID, 'offset_ms': 1000}
+    # Seek beyond the first part, before the tail is available.
+    async def pause():return {'story_id': STORY_ID, 'offset_ms': 12500}
     port.on_pause = pause
     app.audio = port
     tail_entered, tail_release = asyncio.Event(), asyncio.Event()
     synthesize, calls, spoken = app.bounded_s2s.tts.synthesize, 0, []
     async def delayed(*args):
         nonlocal calls
+        # Count the generated text only, not the spoken topic or menu.
+        if not app._ux_preparing_queued.is_set():
+            return await synthesize(*args)
         calls += 1
         if calls == 4:
             tail_entered.set()
@@ -163,12 +167,15 @@ async def test_generated_owner_streams_before_tail_and_releases_late_work(ending
         assert (await asyncio.wait_for(request, 2))['reason'] == 'personal_story_ready'
         owner = app._personal_stories['story-ctx']
         assert owner.streaming and not owner.complete and owner.parts
+        assert owner.audio is owner.parts[0] and len(owner.parts) == 3
+        assert len(owner.audio.samples) < 12500 * owner.audio.sample_rate / 1000 < owner.available_samples
         assert state.mode == 'personal_story_playing' and len(captured) == 1
         assert owner.journal_text == ' '.join(spoken) and len(spoken) == 3
         await asyncio.gather(*tuple(app._journal_jobs))
         outputs = [e for e in app._journal_snapshot('story-ctx')['events']
                    if e['kind'] == 'output' and e.get('source') == 'generated']
-        assert [e['text'] for e in outputs] == [owner.journal_text]
+        assert [e['text'] for e in outputs] == [
+            'Хорошо, придумаю сказку про белую сову.', owner.journal_text]
         handle, stream, cue = streams[-1]
         task = owner.task
         if ending.startswith('native_'):
@@ -210,7 +217,7 @@ async def test_generated_owner_streams_before_tail_and_releases_late_work(ending
             first, _ = await anext(stream)
             cue(())
             await send('ButtonPressed', {'button_id': 6})
-            assert state.mode == 'story_pause_announcement' and owner.checkpoint_ms == 1000
+            assert state.mode == 'story_pause_announcement' and owner.checkpoint_ms == 12500
             current = dict(app._active_audio['story-ctx'])
             await send('AudioCompleted', {**current, 'response_id': current['content_id']})
             assert state.mode == 'story_paused'
@@ -224,7 +231,7 @@ async def test_generated_owner_streams_before_tail_and_releases_late_work(ending
             new_handle, resumed, _ = streams[-1]
             assert new_handle.playback_lease != handle.playback_lease
             resumed_samples = sum([len(part.samples) async for part, _ in resumed])
-            assert resumed_samples == len(owner.audio.samples) - owner.audio.sample_rate
+            assert resumed_samples == len(owner.audio.samples) - int(owner.audio.sample_rate * 12.5)
             current = dict(app._active_audio['story-ctx'])
             await send('AudioCompleted', {**current, 'response_id': STORY_ID})
             assert state.mode == 'root_menu' and not app._personal_stories
@@ -233,15 +240,21 @@ async def test_generated_owner_streams_before_tail_and_releases_late_work(ending
             assert first.token == handle.token and first.session_id == 'story-ctx'
             cue(())
             assert owner.started
-            await (send('HandsetPlaced') if ending == 'hangup'
-                   else send('ButtonPressed', {'button_id': 5 if ending == 'help' else 7}))
+            if ending == "help":
+                await send("ButtonPressed", {"button_id": 5})
+                await send("ButtonReleased", {"button_id": 5})
+                assert state.mode == "personal_story_playing" and not owner.closed
+                await send("SpeechReceived", {}, "Мне нужна помощь")
+            else:
+                await (send("HandsetPlaced") if ending == "hangup"
+                       else send("ButtonPressed", {"button_id": 7}))
             tail_release.set()
             await asyncio.gather(task, return_exceptions=True)
             assert owner.closed and not owner.parts and owner.audio is None
             assert not hasattr(owner, 'journal_text')
             assert 'story-ctx' not in app._personal_stories
             with pytest.raises(StopAsyncIteration): await anext(stream)
-            assert state.mode == {'help': 'wellbeing_check', 'back': 'root_menu',
+            assert state.mode == {'help': 'safety_stop', 'back': 'root_menu',
                                   'hangup': 'dialogue_suspended_ram'}[ending]
         else:
             first, _ = await anext(stream)
