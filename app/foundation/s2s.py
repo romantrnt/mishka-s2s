@@ -2692,7 +2692,8 @@ class SoundDevicePlaybackController:
     async def play(self, audio):
         return await self._play_guarded(audio)
 
-    async def play_owned_pcm(self, audio, owner_current, *, start_position_samples=None, on_started=None):
+    async def play_owned_pcm(self, audio, owner_current, *, start_position_samples=None, on_started=None,
+                             before_first_content_write=None):
         # A resumed RAM story binds its offset to this request, not a mutable
         # controller field set before waiting for another stream to close.
         if (start_position_samples is not None
@@ -2701,6 +2702,8 @@ class SoundDevicePlaybackController:
         options = {"start_position_samples": start_position_samples}
         if on_started is not None:
             options["on_started"] = on_started
+        if before_first_content_write is not None:
+            options["before_first_content_write"] = before_first_content_write
         return await self._play_guarded(audio, owner_current, **options)
 
     async def play_recorded_pcm(self, audio, owner_current, *, start_position_samples=None, on_started=None):
@@ -2732,7 +2735,8 @@ class SoundDevicePlaybackController:
             scaled = scaled * (0.89 / peak)
         return scaled, gain
 
-    async def _play_guarded(self, audio, owner_current=None, *, start_position_samples=None, on_started=None, _recorded=False):
+    async def _play_guarded(self, audio, owner_current=None, *, start_position_samples=None, on_started=None,
+                            before_first_content_write=None, _recorded=False):
         generation = self._generation
         task = asyncio.current_task()
         offset = int(start_position_samples or 0)
@@ -2814,9 +2818,16 @@ class SoundDevicePlaybackController:
                     if not current():
                         return outcome()
                     chunk = samples[offset_in_audio:offset_in_audio + block]
-                    def guarded_write(chunk=chunk):
+                    def guarded_write(chunk=chunk, first=offset_in_audio == 0):
                         if not current():
                             return False
+                        if first and before_first_content_write is not None:
+                            # Signal before the blocking write: output may be
+                            # audible before that write returns. Not the pad
+                            # or stream.start(), and not a receipt of hearing.
+                            before_first_content_write()
+                            if not current():
+                                return False
                         self._write_pcm(stream, chunk, audio.sample_rate)
                         return True
                     if not await self._run_io(guarded_write):

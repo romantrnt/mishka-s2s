@@ -856,6 +856,16 @@ def _calibrate_usb_audio_mixer() -> dict[str, Any]:
         return {"calibrated": False, "reason": type(exc).__name__, "card": card_idx}
 
 
+class _QuietHintFirstContentWrite:
+    """Exact owned native output; the I/O worker only sets its Event."""
+    def __init__(self):
+        self.output_owner = None
+        self.started = threading.Event()
+
+    def __call__(self):
+        self.started.set()
+
+
 class _HeadlessTurnTakingPlaybackController(SoundDevicePlaybackController):
     """Observe both recorded and generated physical PCM at the shared backend."""
 
@@ -872,14 +882,19 @@ class _HeadlessTurnTakingPlaybackController(SoundDevicePlaybackController):
             return {"ready": False, "provider": "sounddevice", "reason": "usb_output_unavailable"}
         return super().readiness()
 
-    async def _play_guarded(self, audio, owner_current=None, *, start_position_samples=None, on_started=None, _recorded=False):
+    async def _play_guarded(self, audio, owner_current=None, *, start_position_samples=None, on_started=None,
+                            before_first_content_write=None, _recorded=False):
         owner = self._output_started(audio.session_id)
+        if isinstance(before_first_content_write, _QuietHintFirstContentWrite):
+            before_first_content_write.output_owner = owner
         try:
             options = {"start_position_samples": start_position_samples}
             if _recorded:
                 options["_recorded"] = True
             if on_started is not None:
                 options["on_started"] = on_started
+            if before_first_content_write is not None:
+                options["before_first_content_write"] = before_first_content_write
             return await super()._play_guarded(audio, owner_current, **options)
         except Exception:
             if self.defer_usb:
@@ -1153,6 +1168,8 @@ class HardwareIntegrationStand:
         self.application._optional_name_ready = self._optional_name_ready
         self.application._dialogue_hint_transport_ready = self._dialogue_hint_transport_ready
         self.application._await_dialogue_hint_capture_drain = self._await_dialogue_hint_capture_drain
+        self.application._native_unwritten_quiet_hint = self._native_unwritten_quiet_hint
+        self._quiet_hint_first_content = None
         self.application._mic_unavailable_probe = lambda: (
             self.hardware_mode == "physical"
             and getattr(self, "_headless_audio_status", {}).get("state") == "unavailable"
@@ -3173,6 +3190,35 @@ class HardwareIntegrationStand:
                 if await drain(closing) or closing.cancelled():
                     raise asyncio.CancelledError
 
+    def _owns_quiet_hint_marker(self, sid, lease):
+        app = self.application
+        state = app.canonical_runtime.sessions.get(sid)
+        return bool(self.hardware_mode == 'physical' and self.active_session_id == sid
+            and type(self.playback) is _HeadlessTurnTakingPlaybackController
+            and type(self.audio_output) is HeadlessAudioOutput and app.audio is self.audio_output
+            and self.audio_output.on_pcm_play == self._headless_pcm_play
+            and state is not None and state.mode == 'bear_dialogue' and state.handset == 'up'
+            and state.safety_severity == 'none' and state.audio_open and not state.interaction_idle
+            and not state.pending_game_offer and not state.pending_initiative
+            and state.active_audio_id == 'DIALOGUE_RECOVERY' and state.playback_lease == lease
+            and getattr(state, '_native_quiet_hint_lease', None) == (
+                lease, app._session_epochs.get(sid, 0), app._profile_context_generations.get(sid, 0)))
+
+    def _native_unwritten_quiet_hint(self, sid, lease):
+        if (not self._owns_quiet_hint_marker(sid, lease)
+                or not self._native_duplex_ready() or not self._headless_audio_accepting()):
+            return False
+        registered = self.application._active_audio.get(sid)
+        if registered is None:
+            # Rendering has not acquired the speaker. Any other output
+            # already using it keeps the normal overlap policy.
+            return not self._headless_output_owners
+        pending = self._quiet_hint_first_content
+        if not pending or pending[0] != registered.get('playback_id') or registered.get('playback_lease') != lease:
+            return False
+        marker = pending[1]
+        return not marker.started.is_set() and not (self._headless_output_owners - {marker.output_owner})
+
     def _headless_pcm_play(self, handle: PlaybackHandle, audio: AudioChunk) -> None:
         from .owned_speech import OWNED_PCM_IDS
         if (handle.response_id not in OWNED_PCM_IDS or audio.token != handle.token
@@ -3183,8 +3229,12 @@ class HardwareIntegrationStand:
         previous = tuple(self._response_audio_tasks)
         story_owner = (self.application._personal_stories.get(handle.session_id)
                        if handle.response_id in {"PERSONAL_STORY", "PERSONAL_STORY_STARTING"} else None)
+        marker = None
+        if self._owns_quiet_hint_marker(handle.session_id, handle.playback_lease):
+            marker = self._quiet_hint_first_content = (handle.playback_id, _QuietHintFirstContentWrite())
         task = asyncio.create_task(self._play_pcm_audio(handle, audio, previous, identity_binding,
-            hid_generation=getattr(self, "_hid_generation", 0), story_owner=story_owner),
+            hid_generation=getattr(self, "_hid_generation", 0), story_owner=story_owner,
+            before_first_content_write=marker[1] if marker is not None else None),
             name="mishka-private-pcm")
         self._response_audio_tasks.add(task)
         if handle.response_id == "PERSONAL_STORY":
@@ -3192,6 +3242,8 @@ class HardwareIntegrationStand:
             self._active_story_task, self._active_story_id = task, handle.response_id
         def observe(done):
             self._response_audio_tasks.discard(done)
+            if marker is not None and self._quiet_hint_first_content is marker:
+                self._quiet_hint_first_content = None
             if not done.cancelled():
                 # Never retain or report exception messages from private PCM.
                 done.exception()
@@ -3199,7 +3251,7 @@ class HardwareIntegrationStand:
 
     async def _play_pcm_audio(self, handle: PlaybackHandle, audio: AudioChunk,
                               previous=(), identity_binding=None, *, hid_generation=None,
-                              story_owner=None):
+                              story_owner=None, before_first_content_write=None):
         def current():
             return bool((hid_generation is None or getattr(self, "_hid_generation", 0) == hid_generation)
                 and self._pcm_owner_current(handle, identity_binding)
@@ -3276,8 +3328,10 @@ class HardwareIntegrationStand:
                                 + len(audio.samples) / audio.sample_rate + pads / 1000)
                     result = await play_owned(audio, current, on_started=cue_started)
                 else:
-                    result = await play_owned(audio, current,
-                        **self._journal_started_kwargs(play_owned, journal_handle, current))
+                    options = self._journal_started_kwargs(play_owned, journal_handle, current)
+                    if before_first_content_write is not None:
+                        options["before_first_content_write"] = before_first_content_write
+                    result = await play_owned(audio, current, **options)
                 from .s2s import PCMPlaybackResult
                 completed = (result.completed if isinstance(result, PCMPlaybackResult)
                              else bool(getattr(self.playback, "last_playback_completed", False)))

@@ -2688,7 +2688,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if (current.mode == "bear_dialogue" and safety.verified and safety.severity == "none"
                     and not explicit_help_request and getattr(_speech_ingress_guard, "chat_playback_overlap", False)):
                 from .voice_controls import (command_text, dialogue_hold_floor, mishka_addressed,
-                    postposed_chat_echo_key, postposed_wait_chat_followup, resumed_public_chat_reply)
+                    postposed_chat_echo_key, postposed_wait_chat_followup, resumed_public_chat_reply, spoken_turn)
                 # A standalone present-tense request to wait is directed by
                 # the conversational turn itself; it doesn't require a wake word.
                 addressed = bool((mishka_addressed(text) and command_text(text))
@@ -2702,12 +2702,27 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     if getattr(_speech_ingress_guard, "post_prompt_voiced_samples", 0) >= 2048 else None)
                 resumed = bool(not payload.get("_stt_untrusted", False)
                     and resumed_public_chat_reply(text, finished))
-                if not addressed and not resumed:
+                clean_hint_lease = getattr(_speech_ingress_guard, "quiet_hint_clean_endpoint", None)
+                # A validated ordinary turn can replace the exact still-owned
+                # quiet cue if its input ended before that cue's first write.
+                # No authority from short backchannels, other addressees,
+                # unreliable ASR or an incomplete capped utterance.
+                words = (command_text(text) or "").split() if clean_hint_lease else ()
+                quiet_reply = bool(clean_hint_lease and current.active_audio_id == 'DIALOGUE_RECOVERY'
+                    and current.playback_lease == clean_hint_lease and not payload.get("_chat_partial_audio")
+                    and not payload.get("_stt_untrusted", False) and _speech_ingress_guard()
+                    and _speech_ingress_guard.dialogue_native_current()
+                    and words and not all(w in {"ага", "угу", "ого", "да", "нет", "мм", "ясно"} for w in words)
+                    and spoken_turn(text) != getattr(current, "_native_quiet_hint_words", None)
+                    and not addressed_elsewhere(text) and not named_other_address(text))
+                if not addressed and not resumed and not quiet_reply:
                     # Post-AEC VAD alone is not a vote to give up the floor.
                     # Do not stop, reply to, or save ordinary overlapping echo,
                     # a backchannel, or an undirected voice. Safety wins above.
                     return self._identity_result(event.session_id, "chat_overlap_ignored")
-                if addressed and not payload.get("_stt_untrusted", False):
+                if (addressed or quiet_reply) and not payload.get("_stt_untrusted", False):
+                    # Existing owned stop + capture handoff; never leave the
+                    # dormant cue free to write behind the newer answer.
                     payload["_dialogue_confirmed_overlap"] = True
             previous_state = copy.deepcopy(current)
             state_version = current.state_version
@@ -3009,6 +3024,15 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         if decision["reason"] in {"welcome_started", "personal_welcome_started"}:
             self._choose_private_welcome(event.session_id)
         snapshot, effects = decision["state"], decision["effects"]
+        if (event.event_type == 'DialogueFallback' and dialogue_fallback_authorized
+                and event.source == 'dialogue_wait' and decision["reason"] == 'dialogue_hint'):
+            hint_state = self.canonical_runtime.sessions[event.session_id]
+            hint_state._native_quiet_hint_lease = (
+                hint_state.playback_lease, self._session_epochs.get(event.session_id, 0),
+                self._profile_context_generations.get(event.session_id, 0))
+            from .voice_controls import spoken_turn as public_hint_words
+            hint_state._native_quiet_hint_words = public_hint_words(next(
+                (effect.get("text") for effect in effects if effect.get("content_id") == "DIALOGUE_RECOVERY"), ""))
         profile_adopted = decision['reason'] == 'profile_adopted'
         public_identity_preserved = decision["reason"] in {"public_game_identity_expired", "public_menu_identity_expired"}
         if decision["reason"] != "public_story_identity_expired":
@@ -6064,6 +6088,21 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         echo_keys = getattr(self.bounded_s2s, "current_postposed_chat_echo_keys", None)
                         utterance_guard.postposed_chat_echo_keys = (
                             echo_keys(session_id) if playback_active and callable(echo_keys) else ())
+                        unwritten = getattr(self, "_native_unwritten_quiet_hint", None)
+                        lease = cur_st.playback_lease
+                        utterance_guard.quiet_hint_candidate = (
+                            lease if lease and unwritten is not None and unwritten(session_id, lease) else None)
+                        utterance_guard.quiet_hint_clean_endpoint = None
+                    quiet_hint = getattr(utterance_guard, "quiet_hint_candidate", None)
+                    if quiet_hint:
+                        def ambiguous_until_endpoint():
+                            unwritten = self._native_unwritten_quiet_hint
+                            if (utterance_guard.dialogue_native_current()
+                                    and unwritten(session_id, quiet_hint)):
+                                utterance_guard.quiet_hint_clean_endpoint = quiet_hint
+                            if _on_ingress_end is not None:
+                                _on_ingress_end()
+                        kwargs["_on_ingress_end"] = ambiguous_until_endpoint
                 if kwargs["expo_voice_policy"] == "background" or kwargs.get("_native_chat_floor"):
                     kwargs["_background_predecessors"] = tuple(
                         disposition for task in self._audio_completions.get(session_id, ())
