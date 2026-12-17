@@ -140,6 +140,13 @@ class EngagementIdleMixin:
                 owner['dialogue_hint'] = (0, None)
             elif reason == 'dialogue_hint':
                 owner['busy_resets_wait'] = False
+                if event.source == 'dialogue_wait':
+                    # Consume only an accepted cue; ingress can get busy
+                    # while the proposed event awaits a lifecycle gate.
+                    if event.payload.get('step') == 0:
+                        owner['dialogue_hint'] = (1, None)
+                    else:
+                        owner.pop('dialogue_hint', None)
             elif event.event_type == 'AudioCompleted' and 'dialogue_hint' in owner:
                 step, due = owner['dialogue_hint']
                 expected = {0: ('DIALOGUE_INTRO',), 1: ('DIALOGUE_RECOVERY',),
@@ -330,22 +337,30 @@ class EngagementIdleMixin:
             if self.monotonic_now() < due:
                 continue
 
-            def current():
+            drain_current = None
+
+            def current(*, check_transport=True):
+                transport_ready = getattr(self, '_dialogue_hint_transport_ready', None)
                 return (self._engagement_owners.get(sid) is owner
+                    and owner.get('dialogue_hint') == (step, due)
                     and self._engagement_scope(sid) == owner['scope']
                     and self.canonical_runtime.sessions.get(sid) is state
                     and state is not None and state.audio_open and state.mode == 'bear_dialogue'
+                    and state.handset == 'up' and not state.interaction_idle
                     and state.safety_severity == 'none' and not state.active_audio_id
                     and not state.pending_game_offer and not state.pending_initiative
                     and not self._engagement_ingress.get((sid, owner['scope']))
                     and not getattr(getattr(self.s2s_audio, 'ingress', {}).get(sid), '_dialogue_cut', False)
-                    and not self._engagement_busy(sid) and self.monotonic_now() < owner['deadline'])
+                    and not self._engagement_busy(sid) and self.monotonic_now() < owner['deadline']
+                    and (not check_transport or (drain_current() if drain_current is not None
+                           else transport_ready is None or transport_ready(sid))))
             if not current():
-                continue
-            if step == 0:
-                owner['dialogue_hint'] = (1, None)
-            else:
-                owner.pop('dialogue_hint')
+                wait = getattr(self, '_await_dialogue_hint_capture_drain', None)
+                if wait is None or not current(check_transport=False):
+                    continue
+                drain_current = await wait(sid, owner['deadline'])
+                if drain_current is None or not current():
+                    continue
             await self._receive_canonical_event(Event('DialogueFallback', sid,
                 state.last_sequence_by_source.get('dialogue_wait', 0) + 1, self.now(),
                 'dialogue_wait', {'reason': 'dialogue_hint', 'step': step},

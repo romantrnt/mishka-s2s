@@ -1013,6 +1013,8 @@ class HardwareIntegrationStand:
         self._lighting_status: dict[str, Any] = {"state": "starting"}
         self.audio_input = None
         self._headless_audio_queue: asyncio.Queue[Any] | None = None
+        self._headless_dispatching: tuple[asyncio.Queue[Any], str] | None = None
+        self._headless_dialogue_drain: tuple[asyncio.Queue[Any], str, asyncio.Future[None]] | None = None
         self._headless_audio_task: asyncio.Task[Any] | None = None
         self._headless_audio_dropped = 0
         self._headless_capture_baseline = self._headless_capture_state = None
@@ -1149,6 +1151,8 @@ class HardwareIntegrationStand:
         self.application.technical_state_observer=self.operator.observe
         self.application.technical_reset_observer=self.operator.session_reset
         self.application._optional_name_ready = self._optional_name_ready
+        self.application._dialogue_hint_transport_ready = self._dialogue_hint_transport_ready
+        self.application._await_dialogue_hint_capture_drain = self._await_dialogue_hint_capture_drain
         self.application._mic_unavailable_probe = lambda: (
             self.hardware_mode == "physical"
             and getattr(self, "_headless_audio_status", {}).get("state") == "unavailable"
@@ -1283,6 +1287,53 @@ class HardwareIntegrationStand:
                 and not (self._headless_capture_state or {}).get("hold")
                 and sid not in self._audio_collection_leases
                 and (self._headless_audio_queue is None or self._headless_audio_queue.empty()))
+
+    def _dialogue_hint_transport_ready(self, sid: str) -> bool:
+        """A native idle cue yields to capture even before VAD sees its first frame."""
+        if self.hardware_mode != "physical":
+            return True
+        queue = self._headless_audio_queue
+        return bool(queue is not None and queue.empty() and self._headless_dispatching != (queue, sid)
+                    and self._dialogue_hint_capture_available(sid))
+
+    def _dialogue_hint_capture_available(self, sid: str) -> bool:
+        return bool(self.hardware_mode == "physical" and sid == self.active_session_id
+            and self._headless_audio_status.get("state") == "active"
+            and not (self._headless_capture_state or {}).get("hold")
+            and sid not in self._audio_collection_leases and self._headless_audio_accepting())
+
+    async def _await_dialogue_hint_capture_drain(self, sid: str, deadline: float):
+        # The periodic timer can repeatedly observe the same phase of a
+        # healthy reader. Wait for a drain edge, never grant the cue by time.
+        queue = self._headless_audio_queue
+        wait_s = min(.25, deadline - self.application.monotonic_now())
+        if (queue is None or self._headless_dialogue_drain is not None or wait_s <= 0
+                or not self._dialogue_hint_capture_available(sid)
+                or (queue.empty() and self._headless_dispatching != (queue, sid))):
+            return None
+        def scope():
+            return (self._hid_generation, getattr(self, "_capture_generation", 0),
+                    self._audio_collection_epochs.get(sid, 0),
+                    self.application._profile_context_generations.get(sid, 0))
+        generations = scope()
+        token = self._headless_capture_token()
+        future = asyncio.get_running_loop().create_future()
+        owner = self._headless_dialogue_drain = (queue, sid, future)
+        try:
+            await asyncio.wait_for(future, wait_s)
+        except TimeoutError:
+            return None
+        finally:
+            if self._headless_dialogue_drain is owner:
+                self._headless_dialogue_drain = None
+
+        def current():
+            capture = self._headless_capture_token()
+            return (self.hardware_mode == "physical" and self._headless_audio_queue is queue
+                    and scope() == generations and capture[0] is token[0] and capture[1:] == token[1:]
+                    and self._dialogue_hint_transport_ready(sid))
+
+        return current if current() else None
 
     def _headless_io_ready(self) -> bool:
         return not getattr(self, "_usb", None) or (
@@ -1888,6 +1939,7 @@ class HardwareIntegrationStand:
                 self._headless_capture_gap((sid, guard))
                 self._headless_quiet_gap()
                 continue
+            dispatching = self._headless_dispatching = (queue, sid)
             try:
                 async with self._audio_ingress_locks.setdefault(sid, asyncio.Lock()):
                     # Finished uploads own their buffer and the shared VAD.
@@ -1990,6 +2042,13 @@ class HardwareIntegrationStand:
                     "error_code": "capture_dispatch_failed",
                     "exception_type": type(exc).__name__,
                 })
+            finally:
+                if self._headless_dispatching is dispatching:
+                    self._headless_dispatching = None
+                pending = self._headless_dialogue_drain
+                if (pending is not None and pending[:2] == dispatching
+                        and queue.empty() and not pending[2].done()):
+                    pending[2].set_result(None)
 
     def _start_headless_audio_capture(self) -> None:
         capture = getattr(self, "audio_input", None)
