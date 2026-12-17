@@ -28,7 +28,7 @@ from .activity_requests import (ActivityRequestGate, ActivityRequestReceipt,
                                 DialogueInitiative, InitiativeConsentReceipt, consume_initiative, initiative_target,
                                 inline_request, initiative_declined, initiative_continuation_requested, initiative_agreed)
 from .age_policy import dialogue_age
-from .spoken_numbers import sentence_matches
+from .spoken_numbers import preserve_spoken_label_lines, sentence_matches
 from collections import defaultdict, deque
 from collections.abc import AsyncIterator, Callable
 from contextvars import ContextVar
@@ -1367,7 +1367,8 @@ class _DialogueJSONBridge:
                 match = clause
         if not match:
             return None
-        phrase = match.group(0).strip()
+        # A skipped abbreviation can leave only the suffix in match.group(0).
+        phrase = decoded[:match.end()].strip()
         return phrase if any(c.isalnum() for c in phrase) else None
 
     async def stream(self, messages, request_id, cancelled):
@@ -4541,6 +4542,7 @@ class BoundedConversationEngine:
     async def speak_text(self, session_id: str, text: str, *, output_observer=None) -> TurnResult:
         """Synthesize trusted application text through the normal audio path."""
         output_observer = self.output_observer if output_observer is None else output_observer
+        authored = text
         text = self.normalizer.normalize(text)
         if not text or len(text) > getattr(self, '_authored_speech_max_chars', self.config.max_response_chars):
             return TurnResult((), (), True, "provider_or_validation_failure")
@@ -4563,7 +4565,15 @@ class BoundedConversationEngine:
             if decision.blocked:
                 await queue.abort(session_id, invalidate=False)
                 return TurnResult((), (), True, "provider_or_validation_failure")
-            await queue.submit(text)
+            # The trusted validator and returned chunk still use the exact
+            # existing normalized text. Preserve only a layout hint on its
+            # content-equivalent synthesis copy, before TTS decides on pauses.
+            spoken = text
+            if "\n" in authored or "\r" in authored or "&" in authored:
+                layout = preserve_spoken_label_lines(html.unescape(authored))
+                if "\n" in layout and layout.replace("\n", " ") == text:
+                    spoken = layout
+            await queue.submit(spoken)
             await queue.wait_first_audio(self.config.first_audio_gate_s)
             await queue.finish()
             if queue.closed or self.cancel.cancelled(session_id, token):

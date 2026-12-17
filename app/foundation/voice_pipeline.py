@@ -12,7 +12,7 @@ import math
 import re
 from collections.abc import Iterable
 from .russian_stress import acute_to_silero_plus, apply_stress
-from .spoken_numbers import normalize_spoken_numbers
+from .spoken_numbers import normalize_spoken_numbers, preserve_spoken_label_lines
 
 SILERO_SAMPLE_RATE = 48_000
 RVC_SAMPLE_RATE = 40_000
@@ -56,18 +56,6 @@ _ABBREVIATION_REPLACEMENTS = (
     (re.compile(r"\bт\.\s*к\.", re.IGNORECASE), "так как"),
     (re.compile(r"\bи\s+др\.", re.IGNORECASE), "и другие"),
     (re.compile(r"\bнапр\.", re.IGNORECASE), "например"),
-    # Day + abbreviated month -> genitive month before spoken_numbers runs.
-    (re.compile(r"\b(\d{1,2})\s+янв\.(?!\w)", re.IGNORECASE), r"\1 января"),
-    (re.compile(r"\b(\d{1,2})\s+февр?\.(?!\w)", re.IGNORECASE), r"\1 февраля"),
-    (re.compile(r"\b(\d{1,2})\s+мар\.(?!\w)", re.IGNORECASE), r"\1 марта"),
-    (re.compile(r"\b(\d{1,2})\s+апр\.(?!\w)", re.IGNORECASE), r"\1 апреля"),
-    (re.compile(r"\b(\d{1,2})\s+июн\.(?!\w)", re.IGNORECASE), r"\1 июня"),
-    (re.compile(r"\b(\d{1,2})\s+июл\.(?!\w)", re.IGNORECASE), r"\1 июля"),
-    (re.compile(r"\b(\d{1,2})\s+авг\.(?!\w)", re.IGNORECASE), r"\1 августа"),
-    (re.compile(r"\b(\d{1,2})\s+сент?\.(?!\w)", re.IGNORECASE), r"\1 сентября"),
-    (re.compile(r"\b(\d{1,2})\s+окт\.(?!\w)", re.IGNORECASE), r"\1 октября"),
-    (re.compile(r"\b(\d{1,2})\s+нояб?\.(?!\w)", re.IGNORECASE), r"\1 ноября"),
-    (re.compile(r"\b(\d{1,2})\s+дек\.(?!\w)", re.IGNORECASE), r"\1 декабря"),
     (re.compile(r"\b(на|по|в)\s+ул\.\s*", re.IGNORECASE), r"\1 улице "),
     (re.compile(r"\bкаб\.\s*", re.IGNORECASE), "кабинет "),
     # A previous Shtorm pass may put '+' immediately before a vowel.
@@ -104,7 +92,7 @@ _YO_REPLACEMENTS = {
 
 def _prepare_clean_text(text: str) -> str:
     """Expand abbreviations, numbers/dates/units, and 'ё' before accentuation."""
-    value = re.sub(r"\s+", " ", str(text)).strip()
+    value = preserve_spoken_label_lines(str(text))
     if not value:
         raise ValueError("Silero cannot synthesize empty text")
     value = re.sub(r"!+", "!", value)
@@ -112,7 +100,7 @@ def _prepare_clean_text(text: str) -> str:
 
     for pattern, replacement in _ABBREVIATION_REPLACEMENTS:
         value = pattern.sub(replacement, value)
-    value = normalize_spoken_numbers(value)
+    value = normalize_spoken_numbers(value, flatten_whitespace=True)
     for pattern, replacement in _PRONUNCIATION_REPLACEMENTS:
         value = pattern.sub(replacement, value)
 

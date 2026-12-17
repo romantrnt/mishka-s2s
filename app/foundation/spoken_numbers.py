@@ -267,9 +267,78 @@ def _button_with(raw: str, prefix: str, suffix: str) -> bool:
         t.case == 'ablt' and t.POS in {'NOUN', 'ADJF', 'NPRO'} for t in _known_tags(following[1]))
 
 
-def normalize_spoken_numbers(text: str) -> str:
+# The same calendar grammar is used before story segmentation and before TTS.
+_MONTH_ABBR = {
+    'янв': 1, 'фев': 2, 'февр': 2, 'мар': 3, 'апр': 4, 'июн': 6, 'июл': 7,
+    'авг': 8, 'сен': 9, 'сент': 9, 'окт': 10, 'ноя': 11, 'нояб': 11, 'дек': 12,
+}
+_SHORT_MONTH = '(?:' + '|'.join(_MONTH_ABBR) + r')\.'
+_DAY_MONTH = re.compile(rf'\b(\d{{1,2}})\s+({_SHORT_MONTH})(?!\w)', re.I)
+_NUMERIC_DATE = r'(?:\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4})'
+_YEAR_LABEL = re.compile(
+    rf'\b(?:(?P<numeric>{_NUMERIC_DATE})|(?P<words>\d{{1,2}}\s+{_MONTH}\s+\d{{4}}))\s+г\.(?!\w)', re.I)
+_TIME_LABEL = re.compile(r'\b(\d+)\s+(ч|мин|сек)\.(?=\s)', re.I)
+# A dot with no following token may still belong to the abbreviation.
+_PENDING_LABEL = re.compile(
+    rf'\b(?:\d{{1,2}}\s+{_SHORT_MONTH}|\d+\s+(?:ч|мин|сек)\.|'
+    rf'(?:{_NUMERIC_DATE}|\d{{1,2}}\s+(?:{_MONTH}|{_SHORT_MONTH})\s+\d{{4}})\s+г\.)$', re.I)
+
+
+def _join_label(label: str, tail: str) -> bool:
+    # A new line or a capitalized sentence is a real break.
+    if re.match(r'[^\S\r\n]+[а-яё]', tail):
+        return True
+    if label in {'ч', 'мин'}:
+        return bool(re.match(r'[^\S\r\n]+\d+\s*(?:мин|сек|с)\b', tail, re.I))
+    return label in _MONTH_ABBR and bool(re.match(r'[^\S\r\n]+\d{4}\b', tail))
+
+
+def _calendar_copy(text: str) -> str:
+    def month(m):
+        label = m[2][:-1].lower()
+        value = m[1] + ' ' + _MONTHS[_MONTH_ABBR[label] - 1]
+        tail = text[m.end():]
+        return value if _join_label(label, tail) or tail[:1] in (',', ';', ':', '?', '!') else value + '.'
+
+    text = _DAY_MONTH.sub(month, text)
+
+    def year(m):
+        # Numeric dates already emit «года». Never reinterpret a bare mass.
+        value = m['numeric'] or (m['words'] + ' года')
+        tail = text[m.end():]
+        return value if _join_label('г', tail) or tail[:1] in (',', ';', ':', '?', '!') else value + '.'
+
+    text = _YEAR_LABEL.sub(year, text)
+    return _TIME_LABEL.sub(lambda m: m[0][:-1] if _join_label(m[2].lower(), text[m.end():]) else m[0], text)
+
+
+def preserve_spoken_label_lines(text: str) -> str:
+    """Fold layout whitespace, retaining real line breaks after date/time dots.
+
+    A plain wrap does not create punctuation. Keep the distinction until the
+    calendar grammar has decided whether an existing dot ends the sentence.
+    """
+    if "\n" not in text and "\r" not in text:
+        return re.sub(r"\s+", " ", text).strip()
+
+    def space(match):
+        gap = match[0]
+        if (("\n" in gap or "\r" in gap) and match.start()
+                and text[match.start() - 1] == "." and _PENDING_LABEL.search(text[:match.start()])):
+            return "\n"
+        return " "
+
+    return re.sub(r"\s+", space, text).strip()
+
+
+def normalize_spoken_numbers(text: str, *, flatten_whitespace: bool = False) -> str:
     """Return a speakable copy, retaining punctuation and nonnumeric words."""
-    if not any(c.isdecimal() for c in text):
+    has_digits = any(c.isdecimal() for c in text)
+    if has_digits:
+        text = _calendar_copy(text)
+    if flatten_whitespace:
+        text = re.sub(r"\s+", " ", text).strip()
+    if not has_digits:
         return text
 
     def room(match):
@@ -358,6 +427,15 @@ def sentence_matches(text: str, *, final: bool=False) -> list[re.Match[str]]:
     result=[]
     for match in _SENTENCE.finditer(text):
         value=match[0]
+        if value.endswith('.'):
+            head = text[:match.end()]
+            label = _PENDING_LABEL.search(head)
+            if label:
+                tail = text[match.end():]
+                last = label[0].split()[-1][:-1].lower()
+                if (_join_label(last, tail)
+                        or (not final and re.fullmatch(r'\s*(?:\d+\s*(?:м|ми|с|се)?)?', tail, re.I))):
+                    continue
         # A token may end at the question mark just before ». Match the
         # unsplit input instead of sending a dangling quote to the next block.
         if not final and match.end() == len(text) and text.rfind('«') > text.rfind('»'):
