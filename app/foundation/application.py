@@ -3241,6 +3241,32 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             self._profile_context_generations[event.session_id] = self._profile_context_generations.get(event.session_id, 0) + 1
             self._fence_profile_turn(event.session_id, revision)
         next_owner = self.canonical_runtime.sessions.get(event.session_id)
+        if decision["reason"] == "dialogue_wait_for_child":
+            context = self.conversation_contexts.get(event.session_id)
+            pending = context.__dict__.pop("_pending_chat_playback", None) if context is not None else None
+            marker = getattr(_speech_ingress_guard, "chat_capture_marker", None)
+            capture = getattr(_speech_ingress_guard, "capture_current", None)
+            if (pending is not None and len(pending) == 4 and marker is not None
+                    and event.event_type == "SpeechReceived" and event.source == "uart_audio"
+                    and personal_welcome_answer_verified and previous_state is not None and next_owner is not None
+                    and previous_state.mode == next_owner.mode == "bear_dialogue"
+                    and previous_state.handset == next_owner.handset == "up"
+                    and previous_state.audio_open and next_owner.audio_open
+                    and previous_state.safety_severity == next_owner.safety_severity == "none"
+                    and previous_state.profile_ref == next_owner.profile_ref
+                    and previous_state.identity_request_id == next_owner.identity_request_id
+                    and getattr(previous_state, "_navigation_epoch", 0) == getattr(next_owner, "_navigation_epoch", 0)
+                    and next_owner.state_version == previous_version + 1
+                    and [effect.get("type") for effect in effects] == ["audio_stop", "capture_open"]
+                    and pending[:2] == ((self._session_epochs.get(event.session_id, 0),
+                        admitted_profile_generation, getattr(next_owner, "_navigation_epoch", 0), marker), previous_version)
+                    and self._profile_context_generations.get(event.session_id, 0) == admitted_profile_generation
+                    and callable(capture) and capture() and callable(_speech_lifecycle_guard)
+                    and _speech_lifecycle_guard() and pending[3]()):
+                # A single explicit no-output pause may carry this receipt forward.
+                # Never extend it on a second pause or spend it after a stale/new visit.
+                context._pending_chat_playback = (pending[0], next_owner.state_version,
+                    pending[2], pending[3], time.monotonic() + 15.0)
         identity_owner_changed = bool(self.optional_identity and previous_state is not None
             and previous_state.identity_request_id != getattr(next_owner, "identity_request_id", None))
         identity_ended = bool(previous_state is not None and previous_state.profile_ref
@@ -4742,6 +4768,30 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                 state_owner.dialogue_memory.named_interest = None
                         live_context = self._bounded_dialogue_context(event.session_id, game_id=effect.get("game_id"))
                         turn_context = copy.deepcopy(live_context)
+                        context_receipt = turn_context.__dict__.pop("_pending_chat_playback", None)
+                        # Carry no speech or playback authority beyond this exact
+                        # open handset visit, profile, mode and navigation boundary.
+                        chat_capture = getattr(_speech_ingress_guard, "chat_capture_marker", None)
+                        chat_capture_current = getattr(_speech_ingress_guard, "capture_current", lambda: False)
+                        old_visit_current = _speech_lifecycle_guard if callable(_speech_lifecycle_guard) else lambda: False
+                        track_chat = (chat_capture is not None and chat_capture_current() and old_visit_current()
+                            and event.event_type == "SpeechReceived" and event.source == "uart_audio"
+                            and state_owner.mode == "bear_dialogue" and state_owner.handset == "up"
+                            and state_owner.audio_open and state_owner.safety_severity == "none"
+                            and personal_welcome_answer_verified and not effect.get("game_id")
+                            and not state_owner.support_conversation_choice
+                            and initiative_input_scope is None and initiative_button_nonce is None)
+                        receipt_scope = (epoch, admitted_profile_generation,
+                                         getattr(state_owner, "_navigation_epoch", 0), chat_capture)
+                        if track_chat:
+                            turn_context._track_chat_prefix = True
+                            if (context_receipt is not None and previous_state is not None
+                                    and previous_state.mode == "bear_dialogue"
+                                    and context_receipt[:2] == (receipt_scope, previous_state.state_version)
+                                    and context_receipt[3]()
+                                    and (len(context_receipt) == 4 or time.monotonic() <= context_receipt[4])):
+                                turn_context._interrupted_chat_prefix = " ".join(context_receipt[2])
+
                         help_turn = state_owner.mode == 'support_intake' and state_owner.support_question_kind == 'sharing'
                         if help_turn:
                             from .clinic_content import HELP_TURN_GUIDANCE
@@ -4812,8 +4862,41 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                 options = ({"initiative_input_scope": initiative_input_scope,
                                     "initiative_button_nonce": initiative_button_nonce}
                                     if ordinary_dialogue and (initiative_input_scope is not None or initiative_button_nonce is not None) else {})
-                                if journal_visit is not None:
-                                    options["output_observer"] = self._journal_output_observer(event.session_id, journal_visit, still_current)
+                                journal_observer = (self._journal_output_observer(event.session_id, journal_visit, still_current)
+                                                    if journal_visit is not None else None)
+                                if track_chat:
+                                    prefix = []
+                                    prefix_owner = None
+                                    owner_task = asyncio.current_task()
+
+                                    def observe_chat_output(item):
+                                        nonlocal prefix_owner
+                                        if journal_observer is not None:
+                                            with contextlib.suppress(Exception, asyncio.CancelledError):
+                                                journal_observer(item)
+                                        if (not still_current() or not chat_capture_current() or not old_visit_current()
+                                                or self.conversation_contexts.get(event.session_id) is not live_context
+                                                or (owner_task is not None and owner_task.cancelling())
+                                                or item.get("session_id") != event.session_id):
+                                            return
+                                        index = item.get("chunk_index")
+                                        owner = (item.get("turn_id"), item.get("token"))
+                                        if item.get("chat_pcm_planned") is True and index == 0:
+                                            prefix_owner = owner
+                                            prefix.clear()
+                                        elif (item.get("chat_pcm_completed") is True and owner == prefix_owner
+                                              and index == len(prefix) and len(prefix) < 3
+                                              and isinstance(piece := item.get("text"), str) and piece.strip()
+                                              and len(" ".join((*prefix, piece))) <= 320):
+                                            prefix.append(piece)
+                                        else:
+                                            return
+                                        live_context._pending_chat_playback = (
+                                            receipt_scope, state_owner.state_version, tuple(prefix), old_visit_current)
+
+                                    options["output_observer"] = observe_chat_output
+                                elif journal_observer is not None:
+                                    options["output_observer"] = journal_observer
                                 turn = await self.bounded_s2s.run_text_turn(transient_text or "", turn_context, **options)
                         finally:
                             if lighting_owner is not None and self._support_lighting_owners.get(event.session_id) is lighting_owner:
@@ -4828,6 +4911,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         turn_context.__dict__.pop("_word_reserve", None)
                         turn_context.__dict__.pop("_initiative_reserve", None)
                         turn_context.__dict__.pop("_opening_topic", None)
+                        turn_context.__dict__.pop("_track_chat_prefix", None)
+                        turn_context.__dict__.pop("_interrupted_chat_prefix", None)
                         if opening_subject or help_turn:
                             turn_context.system_prompt = live_context.system_prompt
                         self.conversation_contexts[event.session_id] = turn_context
@@ -6212,6 +6297,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         phase_guard.admitted_mode = getattr(transport_guard, "admitted_mode", getattr(state, "mode", None))
         phase_guard.initiative_scope = initiative_scope
         phase_guard.capture_current = capture_current
+        native_marker = getattr(transport_guard, "capture_token", None)
+        if isinstance(native_marker, tuple) and len(native_marker) == 3 and native_marker[0] is not None:
+            phase_guard.chat_capture_marker = (id(native_marker[0]), native_marker[1], native_marker[2])
         if getattr(transport_guard, 'headless_worker_pcm', False):
             phase_guard.dialogue_native_current = getattr(transport_guard, 'dialogue_native_current', lambda: False)
             phase_guard.dialogue_safety_visit_current = getattr(transport_guard, 'dialogue_safety_visit_current', lambda: False)

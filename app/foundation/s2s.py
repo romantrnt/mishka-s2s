@@ -3325,7 +3325,7 @@ class AudioSynthesisQueue:
         self._native_pcm_queued_bytes = 0
         self._native_producer: asyncio.Task[None] | None = None
 
-    def _observe_output(self, chunk_index: int, state: str) -> None:
+    def _observe_output(self, chunk_index: int, state: str, *, owned_pcm: bool = False) -> None:
         """Best-effort synchronous sink; dispatch is not proof of playback."""
         if self._observer_texts is None or chunk_index not in self._observer_texts:
             return
@@ -3334,6 +3334,8 @@ class AudioSynthesisQueue:
                 "kind": "output", "source": "dialogue", "session_id": self.session_id,
                 "turn_id": self.turn_id, "token": self.token, "chunk_index": chunk_index,
                 "state": state, "text": self._observer_texts[chunk_index],
+                **({"chat_pcm_completed": True} if owned_pcm and getattr(self, "_ordinary_chat_receipts", False) else {}),
+                **({"chat_pcm_planned": True} if state == "planned" and getattr(self, "_ordinary_chat_receipts", False) else {}),
             })
             if inspect.iscoroutine(result):
                 result.close()  # The observer contract never schedules asynchronous work.
@@ -3390,7 +3392,7 @@ class AudioSynthesisQueue:
         self.first_audio_ready=asyncio.Event(); self.failure_event=asyncio.Event()
         self.worker=asyncio.create_task(self._run(session_id,token), name=f"s2s-tts-{session_id}-{token}")
 
-    def _transition(self, chunk_index: int, state: str, *, audio_bytes: int = 0) -> bool:
+    def _transition(self, chunk_index: int, state: str, *, audio_bytes: int = 0, owned_pcm: bool = False) -> bool:
         """Apply one idempotent ownership transition on the event-loop owner."""
         ownership=self._ownership.get(chunk_index)
         if ownership is None or ownership.state in self._TERMINAL_STATES:
@@ -3424,7 +3426,7 @@ class AudioSynthesisQueue:
             observed_state = {"playing": "dispatch_started", "finished": "completed",
                               "cancelled": "cancelled", "failed": "failed"}.get(state)
             if observed_state is not None:
-                self._observe_output(chunk_index, observed_state)
+                self._observe_output(chunk_index, observed_state, owned_pcm=owned_pcm)
         if hasattr(self.metrics, "chunk_trace"):
             event_name = {"processing": "start", "playing": "play_start", "finished": "play_finish", "cancelled": "cancel", "failed": "fail"}.get(state, state)
             self.metrics.chunk_trace(
@@ -3716,14 +3718,19 @@ class AudioSynthesisQueue:
         producer = asyncio.create_task(produce(), name=f"s2s-native-{session_id}-{token}-{chunk_index}")
         self._native_producer = producer
         playing = False
+        native_samples = 0
+        native_eof = False
+        native_completed = False
         try:
             async with asyncio.timeout(self.config.max_turn_seconds):
                 if hasattr(self.playback, "play_stream"):
                     async def _native_chunks():
+                        nonlocal native_samples, native_eof
                         while True:
                             audio = await pcm_queue.get()
                             slots.release()
                             if audio is None:
+                                native_eof = True
                                 break
                             if isinstance(audio, BaseException):
                                 raise audio
@@ -3733,6 +3740,7 @@ class AudioSynthesisQueue:
                                                session_id, self.trace_generation_id, audio.state)
                             self.metrics.event("audio_ready", provider=provider, chunk_index=chunk_index, token=token,
                                                sample_rate=audio.sample_rate, samples=len(audio.samples), native_streaming=True)
+                            native_samples += len(audio.samples)
                             yield audio
                             audio = None
 
@@ -3767,6 +3775,9 @@ class AudioSynthesisQueue:
                         self.config.playback_timeout_s,
                     )
                     self._check_playback_result(result, cancelled)
+                    native_completed = bool(native_eof and native_samples > 0
+                        and isinstance(result, PCMPlaybackResult) and result.completed and result.stream_started
+                        and result.start_position_samples == 0 and result.written_samples >= native_samples)
                     self.metrics.observe("playback", started)
                     self.metrics.observe_voice_stage(session_id, "playback", started, generation_id=self.trace_generation_id)
                     if cancelled():
@@ -3816,7 +3827,7 @@ class AudioSynthesisQueue:
                         audio = None
                 if cancelled():
                     raise asyncio.CancelledError
-                self._transition(chunk_index, "finished")
+                self._transition(chunk_index, "finished", owned_pcm=native_completed)
                 self.metrics.event("playback_finished", chunk_index=chunk_index, token=token, native_streaming=True)
         finally:
             if not producer.done():
@@ -4119,12 +4130,23 @@ class LocalS2SPipeline:
 
     async def _recognize_turn(self, session_id: str, audio: AudioChunk, context: ConversationContext, generation: int, status: str, barge_in: bool, turn_handler=None) -> AudioTurnResult:
         """Run the expensive part after VAD has released the ingress loop."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.config.stt_timeout_s
+
+        def cancelled():
+            return loop.time() >= deadline or self.generations.get(session_id, 0) != generation
+
         try:
             started=time.perf_counter()
-            result = await asyncio.wait_for(
-                self.recognizer.transcribe(audio, lambda: self.generations.get(session_id, 0) != generation),
-                self.config.stt_timeout_s,
-            )
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise TimeoutError
+            result = await asyncio.wait_for(self.recognizer.transcribe(audio, cancelled), remaining)
+            # A provider can swallow timeout cancellation, or return after
+            # blocking the loop past the timer. Such text owns no downstream
+            # routing or safety mutation, even for the same current visit.
+            if loop.time() >= deadline:
+                raise TimeoutError
             self.conversation.metrics.observe("stt",started)
             self.conversation.metrics.observe_voice_stage(session_id, "stt", started, generation_id=generation)
             self.conversation.metrics.mark_voice(session_id, "stt_result", generation_id=generation)
@@ -4767,7 +4789,8 @@ class BoundedConversationEngine:
         short_reference = (initiative_semantics and not current_inline and not inline_kind
                            and unclear_reference(text, context.history))
         opening_topic = getattr(context, "_opening_topic", None)
-        clarify_reference = short_reference and not opening_topic
+        prior_playback = getattr(context, "_interrupted_chat_prefix", None) if initiative_semantics else None
+        clarify_reference = short_reference and not (opening_topic or prior_playback)
         if (initiative_semantics and not context.guided_conversation and not previous_initiative
                 and not inline_kind and not game_offer_repair and social_reply(text, "")):
             response_contract = replace(response_contract, catalogue=False, initiatives=False,
@@ -4874,6 +4897,12 @@ class BoundedConversationEngine:
         for previous_input, previous_reply in history:
             messages.extend([{"role": "user", "content": previous_input},
                              {"role": "assistant", "content": previous_reply}])
+        if prior_playback is not None:
+            if prior_playback:
+                messages.append({"role": "assistant", "content": prior_playback})
+            messages.append({"role": "system", "content":
+                "Предыдущий ответ был прерван. Учитывай только завершённый звуковой фрагмент, если он есть. "
+                "Не выдумывай остаток. Если неясно, о чём вопрос, кратко уточни. Отвечай на последнюю реплику."})
         messages.append({"role": "user", "content": text})
         if attention_turn:
             messages.insert(-1, {"role": "system", "content":
@@ -5031,6 +5060,12 @@ class BoundedConversationEngine:
                                 self.response_validator.timeout_s * 1000.0,
                             )
                         pre_stream_pair = (pre_task, pre_q) if (pre_task is not None and pre_q is not None) else None
+                        queue._ordinary_chat_receipts = bool(
+                            getattr(context, "_track_chat_prefix", False) and structured and native_streaming
+                            and callable(getattr(queue.playback, "play_stream", None)) and pre_stream_pair is None
+                            and initiative_semantics and not context.guided_conversation and not previous_initiative
+                            and not (attention_turn or greeting_turn or return_allowed or inline_kind
+                                     or initiative_output or actions))
                         for idx, chunk in enumerate(values):
                             chunks.append(chunk)
                             self.metrics.event("chunk_closed", chunk_index=len(chunks) - 1, chars=len(chunk),
