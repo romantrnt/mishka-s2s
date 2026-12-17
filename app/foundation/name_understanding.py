@@ -341,6 +341,121 @@ def preferred_alias(text: str) -> str | None:
     return word
 
 
+# One concrete, independent first-person arrival clause can preface a literal
+# name answer. Handles spoken fillers and ASR without punctuation, but does
+# not grant arbitrary narration, quoted text, or game roles identity authority.
+_SCHOOL_SOURCE = r"(?:из|с) (?:садика|сад[ау]|детского сада|школы|занятий)"
+_SCHOOL_RETURN = r"(?:пришел|пришла|вернулся|вернулась|приехала?)"
+_SCHOOL_PREFACE = re.compile(
+    rf"^(?:(?:ой|а|ну|да|привет|{_ADDRESS})[ ,]+){{0,4}}"
+    rf"я (?:(?:вот|только что|сейчас|сегодня|уже|и) ){{0,3}}"
+    rf"(?:{_SCHOOL_RETURN} {_SCHOOL_SOURCE}|{_SCHOOL_SOURCE} {_SCHOOL_RETURN})"
+    r"(?=$|[ ,;.])"
+)
+_SCHOOL_DETAIL = re.compile(
+    rf"(?:{_OWN_AGE_FRAGMENT}|я (?:(?:вот|и|тут|сейчас|уже) ){{0,3}}"
+    rf"(?P<activity>играю|рисую|собираю|сижу|катаюсь)(?: (?P<object>{_NAME_TOKEN}(?: {_NAME_TOKEN}){{0,6}}))?)"
+)
+# Open verb complements cannot be discarded before a following naming cue.
+# For example, «рисую надпись [меня зовут ...]» and «играю за папу ...»
+# don't establish that the speaker is introducing themself.
+_SCHOOL_DRAW = re.compile(
+    r"(?:робот(?:а|ов|ы)?|машин(?:у|ку|ки|ы)|цвет(?:ок|ы)|кот(?:а|ов)|"
+    r"дом(?:ик|ики|а)?|ракет(?:у|ы)|солнце|звезд(?:у|ы|очки)|дерев(?:о|ья)|"
+    r"круг(?:и)?|карандашами|фломастерами|красками|на бумаге|на листе)"
+)
+_SCHOOL_DRAW_CLOSED_LABEL = re.compile(
+    r"(?:надпись|плакат|вывеску|табличку|буквы|заголовок) "
+    r"(?:на бумаге|на листе|на картоне|на доске|карандашом|фломастером)"
+)
+_SCHOOL_PLAY = re.compile(rf"(?:в|во) (?P<title>{_NAME_TOKEN}(?: {_NAME_TOKEN}){{0,3}}?)"
+                          rf"(?: с {_TOGETHER})?")
+_SCHOOL_PLAY_ROLE = re.compile(
+    r"\b(?:за|как|под|от|вместо|роль|роли|персонаж\w*|"
+    r"маму|папу|врача|доктора|учителя|няню|пирата|полицейского|семью|больницу|"
+    r"себя|я|мы|он|она)\b"
+)
+
+
+# Known closed activity names need no punctuation. An open game title (like
+# an open written label) may itself include the apparent naming cue. Never
+# treat an arbitrary «играю в ...» as its own completed assertion.
+_SCHOOL_KNOWN_GAME = re.compile(
+    r"(?:майнкрафт|minecraft|роблокс|roblox|футбол|баскетбол|волейбол|шахматы|шашки|домино)"
+)
+
+
+def _school_activity_complete(activity: str, complement: str, *, detached_topic: bool) -> bool:
+    if activity == "играю":
+        if not complement:
+            return True
+        if detached_topic and re.fullmatch(r"за (?:папу|маму|брата|сестру)", complement):
+            return True  # A completed role only allows a separate confirmation.
+        game = _SCHOOL_PLAY.fullmatch(complement)
+        if not game or _SCHOOL_PLAY_ROLE.search(game["title"]):
+            return False
+        title = game["title"]
+        return bool(_SCHOOL_KNOWN_GAME.fullmatch(title)
+                    or (detached_topic and re.fullmatch(rf"игру {_NAME_TOKEN}(?: {_NAME_TOKEN}){{0,2}}", title)))
+    if activity == "рисую":
+        return (not complement or bool(_SCHOOL_DRAW.fullmatch(complement))
+                or (detached_topic and bool(_SCHOOL_DRAW_CLOSED_LABEL.fullmatch(complement))))
+    if activity == "собираю":
+        return not complement or complement in {"игрушки", "камушки", "конструктор", "пазл", "пазлы", "марки"}
+    if activity == "сижу":
+        return (not complement or complement in {"на стуле", "на бревне", "на скамейке", "у окна"}
+                or bool(re.fullmatch(r"(?:и )?(?:(?:вот|как|так) ){1,4}сижу", complement)))
+    if activity == "катаюсь":
+        return not complement or complement in {"на роликах", "на велике", "на велосипеде", "на самокате"}
+    return False
+_SCHOOL_DETAIL_BLOCKED = re.compile(
+    r"\b(?:кто|что|где|почему|будто|если|без|не|нет|"
+    r"рол\w*|геро\w*|персонаж\w*|называл?а?|назван\w*|"
+    r"сказк\w*|истори\w*|рассказ\w*|книж\w*|"
+    r"книг\w*|песн\w*|кино|мульт\w*|фраз\w*|притвор\w*|пример\w*|"
+    r"подскажи|позови|помоги|помощь|спаси|объясни)\b"
+)
+
+
+def _school_reply_details(raw: str, *, detached_title: bool = False) -> bool:
+    # Only whole owned first-person details, optionally the repetition of
+    # a verb from the immediately preceding clause: «я и сижу, и вот так сижу».
+    raw = raw.casefold().replace("ё", "е").strip(" ,;.!…")
+    if not raw:
+        return True
+    if ":" in raw or "?" in raw or _REPORTED.search(raw) or _SCHOOL_DETAIL_BLOCKED.search(raw):
+        return False
+    raw = re.sub(r"^(?:а|и|но) ", "", raw)
+    parts = re.split(r"[,;.]+|\s+(?:(?:а|и|но)\s+)?(?=(?:я|мне) )", raw)
+    last_activity = ""
+    checked = 0
+    parts = [part.strip() for part in parts if part.strip()]
+    for index, part in enumerate(parts):
+        part = re.sub(r"^(?:а|и|но) ", "", part)
+        checked += 1
+        if checked > 5:
+            return False
+        detail = _SCHOOL_DETAIL.fullmatch(part)
+        if detail:
+            last_activity = detail["activity"] or ""
+            if last_activity and not _school_activity_complete(
+                    last_activity, detail["object"] or "",
+                    detached_topic=detached_title and index == len(parts) - 1):
+                return False
+        elif not (last_activity == "сижу" and
+                  re.fullmatch(r"(?:(?:вот|как|так) ){1,4}сижу", part)):
+            return False
+    return True
+
+
+def _school_prelude(prefix: str, *, detached_title: bool) -> bool:
+    text = prefix.casefold().replace("ё", "е")
+    if len(text) > 200:
+        return False
+    intro = _SCHOOL_PREFACE.match(text)
+    return bool(intro and _school_reply_details(text[intro.end():], detached_title=detached_title))
+
+
 def focused_name_reply(value: str, *, for_identity: bool = True) -> str | None:
     """None keeps the short-slot parser; '' rejects, otherwise one naming cue.
 
@@ -415,7 +530,11 @@ def focused_name_reply(value: str, *, for_identity: bool = True) -> str | None:
     if _REPORTED.search(text) or len(cues) > 2:
         return ""
     cue = cues[0]
-    prefix = text[:cue.start()].strip()
+    raw_prefix = text[:cue.start()]
+    prefix = raw_prefix.strip()
+    # A closed written-object clause alone is not a boundary: require both
+    # its complete location/material and a new overt first-person statement.
+    detached_title = bool(re.search(r"[.!]\s+а\s*$", raw_prefix, re.I))
     age_lead = False
     if for_identity:
         prefix = _before_own_cue(prefix).strip(' ,;:!?.…—–')
@@ -426,7 +545,14 @@ def focused_name_reply(value: str, *, for_identity: bool = True) -> str | None:
             prefix = re.sub(r" (?:старш(?:ий|ая)|младш(?:ий|ая)) ", " ", prefix, flags=re.I)
         age_lead = re.fullmatch(
             rf"{_AGE_WORD}(?:\s+с половиной)?\s+(?:год|года|лет|годик|годика|годиков)", prefix, re.I)
-    if prefix and not (age_lead or _personal_lead(prefix, identity_details=for_identity)):
+    normal_lead = not prefix or age_lead or _personal_lead(prefix, identity_details=for_identity)
+    school_candidate = (not normal_lead and for_identity
+                        and all(c[0].casefold().split() == ["меня", "зовут"] for c in cues))
+    ordinary_school_lead = school_candidate and _school_prelude(prefix, detached_title=False)
+    detached_school_lead = (school_candidate and not ordinary_school_lead and detached_title
+                            and _school_prelude(prefix, detached_title=True))
+    school_lead = ordinary_school_lead or detached_school_lead
+    if not (normal_lead or school_lead):
         # Preserve the old uncertainty route, never upgrade it to a fact.
         if re.fullmatch(r"(?:(?:мне )?кажется|наверное|возможно|вроде(?: бы)?|"
                         r"(?:я )?не уверен(?:а)?|поправлю|точнее)[ ,;:-]*", prefix, re.I):
@@ -488,7 +614,16 @@ def focused_name_reply(value: str, *, for_identity: bool = True) -> str | None:
     if not choice:
         return "" if tail and not tail.startswith((".", "!", "?")) else None
     token = choice[1]
-    rest = tail[choice.end():].strip(" .!,?:;…—–")
+    literal_tail = tail[choice.end():]
+    rest = literal_tail.strip(" .!,?:;…—–")
+    # A closed label/title/role can establish a separate candidate.
+    # ASR punctuation cannot establish the literal as the visitor's name:
+    # a spoken label and a new answer may have produced the same text.
+    # A possibly questioning end here also uses the existing confirmation.
+    school_provisional = detached_school_lead or (ordinary_school_lead and
+        bool(re.fullmatch(r"\s*\?+[.!…]*", literal_tail)))
+    if school_lead and not _school_reply_details(rest):
+        return ""
     if for_identity and _not_naming(token, rest):
         return ""
     if (re.fullmatch(r"обедать|ужинать|гулять|кушать|завтракать|домой|родители|ребята|"
@@ -544,4 +679,4 @@ def focused_name_reply(value: str, *, for_identity: bool = True) -> str | None:
             or re.fullmatch(r"меня|мне|это|мы|я|да|ну|не|он|она|они|его|е[её]|хочу|"
                             r"зовут|сейчас|потом|без|здравствуйте|пожалуйста|давай|помоги|врач|мальчик|девочка|шесть|семь|пять|два|три|один|четыре", token, re.I)):
         return ""
-    return "Меня зовут " + token
+    return "Меня зовут " + ("наверное " if school_provisional else "") + token
