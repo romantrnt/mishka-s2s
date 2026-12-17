@@ -2937,7 +2937,12 @@ class CanonicalRuntime(SceneMenuMixin):
                 if engine.game_id == "press_together" and len(nxt) >= 2:
                     eff["next_pattern"] = "simultaneous"
                 effects.append(eff)
-            elif engine.game_id != 'free_lights' and not noop_release:
+            elif (engine.game_id != 'free_lights' and not noop_release
+                    and not (not state.audio_open and state.handset == "down"
+                             and event.event_type == "ButtonPressed"
+                             and outcome.status == "ignored"
+                             and desired_buttons(outcome.state) == desired_buttons(engine))):
+                # A non-game key cannot replace owned quiet feedback with a static frame.
                 effects.append(self._game_lighting(outcome.state))
             if outcome.speech_text and state.audio_open:
                 effects = [{"type":"audio_stop"}, {"type":"capture_close"},
