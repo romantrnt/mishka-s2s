@@ -912,7 +912,7 @@ class AudioIngressPipeline:
         self._expo_vad_noise_mult = _env_float("MISHKA_EXPO_VAD_NOISE_MULT", 0.0)
         self._expo_barge_min_rms = _env_float("MISHKA_EXPO_PLAYBACK_BARGE_MIN_RMS", 0.0)
         self._expo_barge_confirm_ms = _env_float("MISHKA_EXPO_PLAYBACK_BARGE_MS", 0.0)
-    def feed(self, samples: tuple[float, ...], token: int, *, playback_active: bool = False, expo_voice_policy: str | None = None) -> tuple[str, AudioChunk | None]:
+    def feed(self, samples: tuple[float, ...], token: int, *, playback_active: bool = False, expo_voice_policy: str | None = None, dialogue_floor: bool = False) -> tuple[str, AudioChunk | None]:
         if self._capture_closed:
             raise RuntimeError('audio capture is closed')
         acquire = getattr(self.vad, 'acquire_capture', None)
@@ -927,12 +927,12 @@ class AudioIngressPipeline:
             # arbitrary larger window). Keep any remainder for the next call.
             frame = tuple(self._vad_pending[:512])
             del self._vad_pending[:512]
-            result = self._feed_frame(frame, token, playback_active=playback_active, expo_voice_policy=expo_voice_policy)
+            result = self._feed_frame(frame, token, playback_active=playback_active, expo_voice_policy=expo_voice_policy, dialogue_floor=dialogue_floor)
             if result[0] != "collecting":
                 return result
         return result
 
-    def _feed_frame(self, samples: tuple[float, ...], token: int, *, playback_active: bool = False, expo_voice_policy: str | None = None) -> tuple[str, AudioChunk | None]:
+    def _feed_frame(self, samples: tuple[float, ...], token: int, *, playback_active: bool = False, expo_voice_policy: str | None = None, dialogue_floor: bool = False) -> tuple[str, AudioChunk | None]:
         frame_ms=len(samples)*1000/self.config.sample_rate; probability=self.vad.speech_probability(samples, self.config.sample_rate)
         frame_rms = math.sqrt(sum(x * x for x in samples) / len(samples)) if samples else 0.0
         # Higher Silero probability floors are stricter. Preserve installed
@@ -954,7 +954,10 @@ class AudioIngressPipeline:
             if probability < onset_threshold or (gate_rms > 0.0 and frame_rms < gate_rms):
                 if self._dialogue_cut:
                     self.silence_ms += frame_ms
-                    if self.silence_ms >= self.config.vad_silence_ms:
+                    cut_end_ms = self.config.vad_silence_ms
+                    if dialogue_floor:
+                        cut_end_ms = max(cut_end_ms, 480 if stronger_barge else 760)
+                    if self.silence_ms >= cut_end_ms:
                         self._dialogue_cut = False
                 if self._pre_roll.maxlen:
                     self._pre_roll.extend(samples)
@@ -992,12 +995,24 @@ class AudioIngressPipeline:
             elif self._voiced_samples * 1000 >= self.config.min_speech_ms * self.config.sample_rate:
                 self._speech_confirmed = True
                 self.speech_confirmations += 1
-        if self.buffer.duration_ms >= self.config.max_speech_ms:
+        # A verified native open-chat input owns this longer floor. It
+        # never expands the configured PCM buffer or overrides a deliberately
+        # shortened speech cap. Take the greatest whole window the buffer fits.
+        speech_cap_ms = self.config.max_speech_ms
+        if dialogue_floor and speech_cap_ms >= 12000:
+            capped_ms = (self.buffer.limit // 512) * 512 * 1000 / self.config.sample_rate
+            speech_cap_ms = min(speech_cap_ms + 3000, capped_ms)
+        if self.buffer.duration_ms >= speech_cap_ms:
             chunk=self.buffer.chunk(token); self.reset(); return "max_duration", chunk
         # ``silence_ms`` already includes the current silent frame above.
         # Comparing it again with ``+ frame_ms`` would end speech one VAD
         # window early and truncate the final syllable.
-        if self.active and self.silence_ms >= self.config.vad_silence_ms:
+        end_ms = self.config.vad_silence_ms
+        if dialogue_floor and self._speech_confirmed:
+            # Keep a short, confirmed interrupt responsive when the output
+            # was active; do not take a quiet pause as the end of a thought.
+            end_ms = max(end_ms, 480 if stronger_barge else 760)
+        if self.active and self.silence_ms >= end_ms:
             chunk=self.buffer.chunk(token)
             speech_samples = self._speech_samples
             self.reset()
@@ -4097,6 +4112,9 @@ class LocalS2SPipeline:
         self.generations: dict[str, int] = {}
         self.pending_tasks: dict[str, asyncio.Task[AudioTurnResult]] = {}
         self._background_queued: dict[str, asyncio.Task[AudioTurnResult]] = {}
+        # One terminal tail of the same owned over-cap phone utterance,
+        # independent of the ordinary successor slot. Never transferred.
+        self._native_chat_tail_queued: dict[str, asyncio.Task[AudioTurnResult]] = {}
         self.pending_started_at: dict[str, float] = {}
 
     async def _recognize_turn(self, session_id: str, audio: AudioChunk, context: ConversationContext, generation: int, status: str, barge_in: bool, turn_handler=None) -> AudioTurnResult:
@@ -4150,16 +4168,19 @@ class LocalS2SPipeline:
 
         task.add_done_callback(forget)
 
-    async def feed_audio(self, session_id: str, samples: tuple[float, ...], context: ConversationContext, *, wait_for_turn: bool = True, turn_handler=None, _speech_started=None, _on_ingress_end=None, playback_active: bool = False, expo_voice_policy: str | None = None, _background_predecessors=()) -> AudioTurnResult:
+    async def feed_audio(self, session_id: str, samples: tuple[float, ...], context: ConversationContext, *, wait_for_turn: bool = True, turn_handler=None, _speech_started=None, _on_ingress_end=None, playback_active: bool = False, expo_voice_policy: str | None = None, _background_predecessors=(), _native_chat_floor=False, _native_chat_capture_current=None) -> AudioTurnResult:
         generation = self.generations.get(session_id, 0)
         self.conversation.metrics.begin_voice_turn(session_id, generation_id=generation)
         self.conversation.metrics.mark_voice(session_id, "ingress", generation_id=generation)
         pipeline = self.ingress.setdefault(session_id, AudioIngressPipeline(self.vad, self.config))
         cut_before = pipeline._dialogue_cut
+        native_chat = bool(_native_chat_floor and expo_voice_policy == "chat"
+            and context.scenario_id == "canonical_product" and context.node_id == "bear_dialogue")
         confirmations_before = pipeline.speech_confirmations
         vad_started = time.monotonic()
         try:
-            status, audio = pipeline.feed(samples, generation, playback_active=playback_active, expo_voice_policy=expo_voice_policy)
+            status, audio = pipeline.feed(samples, generation, playback_active=playback_active, expo_voice_policy=expo_voice_policy,
+                dialogue_floor=native_chat)
             self.conversation.metrics.observe_voice_stage(session_id, "vad", vad_started, generation_id=generation)
         except (RuntimeError, ValueError):
             # A provider-specific VAD error must not tear down the browser
@@ -4194,6 +4215,7 @@ class LocalS2SPipeline:
             return AudioTurnResult(status,barge_in=barge_in)
         # A duration cut is not a complete command. Keep the bounded audio for
         # safety classification only, including a tail captured before the pause.
+        terminal_cut_tail = (cut_before and status == "speech_end")
         if (turn_handler is not None and context.scenario_id == "canonical_product"
                 and context.node_id == "bear_dialogue" and expo_voice_policy != "background"
                 and audio is not None):
@@ -4206,10 +4228,18 @@ class LocalS2SPipeline:
             self.conversation.metrics.finish_voice_turn(session_id, "audio_too_long", generation_id=generation)
             return AudioTurnResult(status, turn=TurnResult((), (), True, "audio_too_long"),barge_in=barge_in)
         predecessors = ()
-        if expo_voice_policy == "background":
-            if session_id in self._background_queued:
-                return AudioTurnResult("background_stt_saturated")
-            predecessors = tuple(set(task for task in (pending, *_background_predecessors)
+        queue = self._background_queued
+        terminal_queue = False
+        if expo_voice_policy == "background" or (native_chat and status == "dialogue_partial"):
+            older = queue.get(session_id)
+            ongoing_tail = self._native_chat_tail_queued.get(session_id)
+            if older is not None or ongoing_tail is not None:
+                terminal_queue = bool(native_chat and terminal_cut_tail and ongoing_tail is None
+                    and callable(_native_chat_capture_current) and _native_chat_capture_current())
+                if not terminal_queue:
+                    return AudioTurnResult("background_stt_saturated")
+                queue = self._native_chat_tail_queued
+            predecessors = tuple(set(task for task in (pending, older, *_background_predecessors)
                 if task is not None and not task.done() and task is not asyncio.current_task()))
         # This is the user-facing latency boundary: VAD has observed the
         # configured silence window and released the utterance.  Recording it
@@ -4235,23 +4265,24 @@ class LocalS2SPipeline:
                 task = asyncio.current_task()
                 review = getattr(task, "_safety_review_generation", None)
                 decode_generation = generation if review is None else review
-                if (self._background_queued.get(session_id) is not task
+                if (queue.get(session_id) is not task
                         or self.generations.get(session_id, 0) != decode_generation
+                        or (terminal_queue and not _native_chat_capture_current())
                         or (review is None and self.ingress.get(session_id) is not pipeline)
                         or (review is not None and (review != generation + 1
                             or turn_handler is None or not task._safety_review_owner[2]()))):
                     raise asyncio.CancelledError
-                self._background_queued.pop(session_id)
+                queue.pop(session_id)
                 self._remember_pending(session_id, task)
                 return await self._recognize_turn(session_id, audio, context, decode_generation,
                                                   status, barge_in, turn_handler)
 
             task = asyncio.create_task(decode_after_previous(), name=f"s2s-q-{session_id}")
             task._safety_review_ready = safety_ready
-            self._background_queued[session_id] = task
+            queue[session_id] = task
             def forget_queued(done):
-                if self._background_queued.get(session_id) is done:
-                    self._background_queued.pop(session_id)
+                if queue.get(session_id) is done:
+                    queue.pop(session_id)
             task.add_done_callback(forget_queued)
         else:
             task = asyncio.create_task(self._recognize_turn(session_id, audio, context, generation,
@@ -4280,7 +4311,13 @@ class LocalS2SPipeline:
             kwargs["ownership_guard"] = ownership_guard
         await method(session_id, **kwargs)
 
+    def _cancel_native_chat_tail(self, session_id: str) -> None:
+        tail = self._native_chat_tail_queued.pop(session_id, None)
+        if tail is not None and not tail.done() and tail is not asyncio.current_task():
+            tail.cancel(_AUDIO_OWNER_CANCELLED)
+
     def _cancel_background_queue(self, session_id: str) -> None:
+        self._cancel_native_chat_tail(session_id)
         queued = self._background_queued.pop(session_id, None)
         if queued is not None and not queued.done() and queued is not asyncio.current_task():
             queued.cancel(_AUDIO_OWNER_CANCELLED)
@@ -4319,6 +4356,8 @@ class LocalS2SPipeline:
                   and not hasattr(safety_review_turn, "_safety_review_generation"))
         if not review:
             self._cancel_background_queue(session_id)
+        else:
+            self._cancel_native_chat_tail(session_id)
         pipeline = self.ingress.pop(session_id, None)
         if pipeline is not None:
             try:

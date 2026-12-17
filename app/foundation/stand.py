@@ -1673,6 +1673,39 @@ class HardwareIntegrationStand:
                 and state.audio_open and not state.interaction_idle
                 and not ingress.active and ingress.speech_confirmations == start_count + 1
                 and getattr(ingress, '_canonical_private_owner', None) is None)
+        chat_navigation = getattr(state, "_navigation_epoch", 0)
+        prompt_reference = getattr(state, "_native_chat_public_prompt", None)
+        chat_prompt = (prompt_reference if prompt_reference
+            and prompt_reference[:2] == (getattr(state, "active_audio_id", None), name_lease)
+            and lease is not None and lease.get("playback_lease") == name_lease else None)
+        originated_chat = bool(state is not None and node == "bear_dialogue"
+            and state.mode == "bear_dialogue" and state.support_conversation_choice is None)
+        def dialogue_safety_visit_current():
+            # This protects an already-admitted decoder result, not speech
+            # in a new scene. Leaving the menu doesn't change the physical
+            # visit, while a hook/profile/device/AEC change always does.
+            return bool(originated_chat and accepting and self.hardware_mode == "physical"
+                and self.application.canonical_runtime is runtime
+                and owner_current() and capture_current() and runtime.sessions.get(sid) is state
+                and state.audio_open and state.handset == "up" and not state.interaction_idle
+                and state.mode not in {"idle", "session_closed", "soft_end", "safety_stop"}
+                and self.application._profile_context_generations.get(sid, 0) == profile_generation)
+        def dialogue_native_current():
+            # By contrast, ordinary chat owns exactly this scene/consent,
+            # and only post-AEC native ingress may enter the new floor.
+            return bool(dialogue_safety_visit_current()
+                and getattr(getattr(self, "native_echo", None), "ready", False)
+                and state.mode == "bear_dialogue"
+                and getattr(state, "_navigation_epoch", 0) == chat_navigation
+                and state.safety_severity == "none" and state.support_conversation_choice is None
+                and not state.pending_initiative and not state.pending_game_offer)
+        def dialogue_finished_prompt():
+            return (chat_prompt[2] if chat_prompt is not None and dialogue_native_current()
+                and state.active_audio_id is None and state.playback_lease is None
+                and self.application._active_audio.get(sid) is None
+                and getattr(state, "_native_chat_natural_terminal", None)
+                    == (chat_prompt[0], chat_prompt[1], state.state_version)
+                else None)
         def ordinary_phase_current():
             current = runtime.sessions.get(sid) if runtime is not None else None
             age_retry_current = age_retry_capture_current()
@@ -1716,6 +1749,9 @@ class HardwareIntegrationStand:
         phase_current.question_capture_current = question_capture_current
         phase_current.menu_tour_capture_current = menu_tour_capture_current
         phase_current.age_retry_current = age_retry_capture_current
+        phase_current.dialogue_native_current = dialogue_native_current
+        phase_current.dialogue_safety_visit_current = dialogue_safety_visit_current
+        phase_current.dialogue_finished_prompt = dialogue_finished_prompt
         if menu_tour_scope is not None:
             phase_current.menu_tour_capture_origin = (state, menu_tour_scope)
         if game_phase:
@@ -1737,7 +1773,7 @@ class HardwareIntegrationStand:
             return original() and (collection is not None or (admitted and epochs.get(sid, 0) == epoch))
         current.lifecycle_current = getattr(original, 'lifecycle_current', original)
         current.initiative_scope = getattr(original, 'initiative_scope', None)
-        for name in ('accept_interruption', 'release_interruption', 'catalogue_descriptor', 'capture_token', 'capture_current', 'name_capture_current', 'root_capture_current', 'question_capture_current', 'menu_tour_capture_current', 'menu_tour_capture_origin', 'age_capture_origin', 'age_retry_current', 'game_voice_scope', 'game_capture_current'):
+        for name in ('accept_interruption', 'release_interruption', 'catalogue_descriptor', 'capture_token', 'capture_current', 'name_capture_current', 'root_capture_current', 'question_capture_current', 'menu_tour_capture_current', 'menu_tour_capture_origin', 'age_capture_origin', 'age_retry_current', 'game_voice_scope', 'game_capture_current', 'dialogue_native_current', 'dialogue_safety_visit_current', 'dialogue_finished_prompt'):
             if hasattr(original, name):
                 setattr(current, name, getattr(original, name))
         game_current = getattr(original, 'game_capture_current', None)
@@ -1918,6 +1954,9 @@ class HardwareIntegrationStand:
                 name_wait = getattr(self.application, '_engagement_owners', {}).get(sid, {}).get('name_wait')
                 if name_wait and name_wait['stage'] == -1:
                     pending = len(getattr(ingress, '_vad_pending', ()))
+                # Stamp transport provenance in the protected worker (not
+                # on arbitrary direct/API calls or by guessing block size).
+                guard.headless_worker_pcm = True
                 result = await self.inject_pcm(
                     tuple(float(value) for value in np.asarray(values, dtype=np.float32).reshape(-1)),
                     self.settings.audio_sample_rate,

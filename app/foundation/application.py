@@ -2522,7 +2522,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 event_type, event.session_id, event.sequence, state_version, event.source,
                 payload, event.correlation_id, event.timestamp, accepted_monotonic,
             ))
-            if rejected:
+            def late_chat_safety_current():
+                return (event.source == "uart_audio"
+                    and getattr(_speech_ingress_guard, "native_chat_floor", False)
+                    and getattr(_speech_ingress_guard, "dialogue_safety_visit_current", lambda: False)()
+                    and (_speech_lifecycle_guard is None or _speech_lifecycle_guard()))
+            late_chat_safety = (rejected == "stale_sequence" and late_chat_safety_current())
+            if rejected and not late_chat_safety:
                 self.record_audio_diagnostic('audio_admission_rejected', stage='reservation', code=rejected)
                 self._journal_voice_rejected(event.session_id, reason=rejected, code=rejected, stage="reservation")
                 return self._identity_result(event.session_id, rejected)
@@ -2602,14 +2608,31 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     stage='lifecycle_after_safety', code='handset_changed')
                 self._journal_voice_rejected(event.session_id, reason="stale_session_generation", code="handset_changed", stage="lifecycle_after_safety")
                 return self._identity_result(event.session_id, "stale_session_generation")
+            if late_chat_safety:
+                # The newer speech event owns ordinary intent. Keep only the
+                # known same-visit danger/clear Help result from the prior
+                # captured audio; do not rewind the UART or retry stale chat.
+                if (not late_chat_safety_current() or not safety.verified
+                        or (safety.severity != "urgent" and not explicit_help_request)):
+                    return self._identity_result(event.session_id, "stale_sequence")
+                event = replace(event, source="native_chat_safety",
+                    sequence=max(current.last_sequence_by_source.values(), default=event.sequence) + 1)
+                voice_admission, rejected = self.canonical_runtime.reserve_voice(CanonicalEvent(
+                    event_type, event.session_id, event.sequence, current.state_version, event.source,
+                    payload, event.correlation_id, event.timestamp, accepted_monotonic,
+                ))
+                if rejected:
+                    return self._identity_result(event.session_id, rejected)
             from .voice_controls import addressed_elsewhere, game_exit_requested, game_to_stories_requested, named_other_address
             same_game_exit = bool(safety.verified and safety.severity == 'none'
                 and not payload.get('_stt_untrusted', False)
                 and (game_exit_requested(text) or game_to_stories_requested(text))
                 and getattr(_speech_ingress_guard, 'game_capture_current', lambda: False)())
-            stale_speech_phase = (not same_game_exit and (
+            stale_speech_phase = (late_chat_safety or (not same_game_exit and (
                 (_speech_ingress_guard is not None and not _speech_ingress_guard())
-                or self._dialogue_initiative_scope(event.session_id) != admitted_initiative_scope))
+                or (getattr(_speech_ingress_guard, "native_chat_floor", False)
+                    and not _speech_ingress_guard.dialogue_native_current())
+                or self._dialogue_initiative_scope(event.session_id) != admitted_initiative_scope)))
             same_game_scope = (admitted_game_scope is not None
                 and self._game_voice_scope(event.session_id) == admitted_game_scope)
             same_catalogue_scope = (admitted_catalogue_scope is not None
@@ -2662,6 +2685,24 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 self.record_audio_diagnostic("audio_admission_rejected", stage="background_asr",
                                              code="speech_addressed_elsewhere")
                 return self._identity_result(event.session_id, "speech_addressed_elsewhere")
+            if (current.mode == "bear_dialogue" and safety.verified and safety.severity == "none"
+                    and not explicit_help_request and getattr(_speech_ingress_guard, "chat_playback_overlap", False)):
+                from .voice_controls import command_text, dialogue_hold_floor, mishka_addressed, resumed_public_chat_reply
+                # A standalone present-tense request to wait is directed by
+                # the conversational turn itself; it doesn't require a wake word.
+                addressed = bool((mishka_addressed(text) and command_text(text))
+                    or dialogue_hold_floor(text))
+                finished = (getattr(_speech_ingress_guard, "dialogue_finished_prompt", lambda: None)()
+                    if getattr(_speech_ingress_guard, "post_prompt_voiced_samples", 0) >= 2048 else None)
+                resumed = bool(not payload.get("_stt_untrusted", False)
+                    and resumed_public_chat_reply(text, finished))
+                if not addressed and not resumed:
+                    # Post-AEC VAD alone is not a vote to give up the floor.
+                    # Do not stop, reply to, or save ordinary overlapping echo,
+                    # a backchannel, or an undirected voice. Safety wins above.
+                    return self._identity_result(event.session_id, "chat_overlap_ignored")
+                if addressed and not payload.get("_stt_untrusted", False):
+                    payload["_dialogue_confirmed_overlap"] = True
             previous_state = copy.deepcopy(current)
             state_version = current.state_version
             uncertain_stt = payload.pop("_stt_untrusted", False)
@@ -2673,7 +2714,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 if (current.mode == "bear_dialogue" and current.active_audio_id is None
                         and not (self.bounded_s2s is not None and self.bounded_s2s.is_active(event.session_id))):
                     await self._set_dialogue_lighting_phase(event.session_id, "listening")
-                retry = await self._dialogue_asr_retry(event.session_id, _speech_ingress_guard)
+                retry = await self._dialogue_asr_retry(event.session_id, _speech_ingress_guard,
+                    long_turn=bool(payload.get("_chat_partial_audio")))
                 return {**(retry or self._identity_result(event.session_id, "audio_retry")), "reason": "audio_retry",
                         "outputs": [*((retry or {}).get("outputs") or []),
                                     {"action": "audio_retry", "reason": "stt_low_confidence"}]}
@@ -4176,6 +4218,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     return bool(clinic_current and still_current() and state_owner.audio_open
                         and state_owner.active_audio_id == effect.get("content_id")
                         and state_owner.playback_lease == effect.get("playback_lease"))
+                if (effect["content_id"] in {"DIALOGUE_INTRO", "DIALOGUE_RETURN"}
+                        and state_owner.mode == "bear_dialogue" and prompt_current()):
+                    from .clinic_content import DEFAULT_DIALOGUE_INTRO, DEFAULT_DIALOGUE_RETURN, FREE_CHAT_INTROS
+                    if effect["text"] in FREE_CHAT_INTROS | {DEFAULT_DIALOGUE_INTRO, DEFAULT_DIALOGUE_RETURN,
+                            "Как тебе игра? Чтобы вернуться в меню, нажми стрелочку."}:
+                        state_owner._native_chat_public_prompt = (
+                            effect["content_id"], effect["playback_lease"], effect["text"])
                 streamed = None
                 if effect["content_id"] == "DIALOGUE_INTRO":
                     streamed = await self._stream_menu_audio(event.session_id, effect["text"], effect,
@@ -5598,7 +5647,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         return ConversationContext(session_id, "canonical_product", node_id, allowed_topics, ("diagnosis", "medicine", "secret", "personal_data"), turn_limit, 120, 2, profile=profile_context, system_prompt=prompt,
                                    authored_story_available=bool(getattr(self.canonical_runtime, "personal_story_capable", False)))
 
-    async def _dialogue_asr_retry(self, sid, guard):
+    @staticmethod
+    def _unadmitted_native_chat_hypothesis(result, guard):
+        return (getattr(guard, "chat_playback_overlap", False)
+            or (getattr(guard, "native_chat_floor", False)
+                and getattr(getattr(result, "turn", None), "fallback_reason", None) == "audio_too_long"))
+
+    async def _dialogue_asr_retry(self, sid, guard, *, long_turn=False):
         state = self.canonical_runtime.sessions.get(sid)
         if state is not None and state.mode == 'exhibition_name_capture':
             self._note_unusable_name_answer(sid, state, guard)
@@ -5619,9 +5674,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 and not getattr(pipeline, "active", False) and not getattr(pipeline, "_dialogue_cut", False))
         if not current():
             return None
+        long_turn = bool(long_turn and getattr(guard, "dialogue_native_current", lambda: False)())
         return await self._receive_canonical_event(Event("DialogueFallback", sid,
             state.last_sequence_by_source.get("dialogue_asr", 0) + 1, self.now(), "dialogue_asr",
-            {"reason": "asr_retry"}, "asr-retry:" + uuid.uuid4().hex, self.monotonic_now()),
+            {"reason": "asr_long_turn" if long_turn else "asr_retry"}, "asr-retry:" + uuid.uuid4().hex, self.monotonic_now()),
             dialogue_fallback_authorized=True, _action_guard=current)
 
     async def _canonical_stt_busy(self, session_id, sequence, *, ingress_guard=None, barge_in=False):
@@ -5704,12 +5760,14 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 if payload.get("reason") != "stale_session_generation" and self._session_epochs.get(session_id, 0) == epoch:
                     await self._invoke_audio_update_hook(session_id, payload, generation=epoch, correlation_id=correlation_id)
                 return
-            if _ingress_guard is None or getattr(_ingress_guard, "lifecycle_current", _ingress_guard)():
+            if ((_ingress_guard is None or getattr(_ingress_guard, "lifecycle_current", _ingress_guard)())
+                    and not self._unadmitted_native_chat_hypothesis(audio_result, _ingress_guard)):
                 self._journal_asr(session_id, audio_result,
                                   capture_mode=getattr(_ingress_guard, "admitted_mode", None))
             if audio_result.stt is None or not audio_result.stt.text.strip():
                 if audio_result.ingress_status in {"stt_unknown", "stt_failure", "stt_low_confidence"}:
-                    retry = await self._dialogue_asr_retry(session_id, _ingress_guard)
+                    retry = await self._dialogue_asr_retry(session_id, _ingress_guard,
+                        long_turn=bool(audio_result.turn and audio_result.turn.fallback_reason == "audio_too_long"))
                     if retry is not None:
                         disposition_ready()
                         await self._invoke_audio_update_hook(session_id, {**retry, "reason": "audio_retry",
@@ -5732,7 +5790,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             )
             payload = await self._receive_canonical_event(
                 Event("SpeechReceived", session_id, sequence, self.now(), "uart_audio",
-                      {"length": len(audio_result.stt.text), "_stt_untrusted": self._untrusted_stt(audio_result), "_name_confident": (not self._untrusted_stt(audio_result) and audio_result.stt.confidence >= 0.75), "speech_intonation": (audio_result.stt.metadata or {}).get("intonation")},
+                      {"length": len(audio_result.stt.text), "_chat_partial_audio": bool(audio_result.turn and audio_result.turn.fallback_reason == "audio_too_long"), "_stt_untrusted": self._untrusted_stt(audio_result), "_name_confident": (not self._untrusted_stt(audio_result) and audio_result.stt.confidence >= 0.75), "speech_intonation": (audio_result.stt.metadata or {}).get("intonation")},
                       f"{correlation_id}:audio:{sequence}"),
                 audio_result.stt.text,
                 _speech_ingress_guard=_ingress_guard,
@@ -5853,6 +5911,12 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     or current.pending_game_offer)):
                 return False  # Preserve audio/ASR ownership until recognized and verified.
 
+            pending_decode = getattr(self.s2s_audio, "pending_tasks", {}).get(session_id)
+            if (getattr(utterance_guard, "chat_playback_overlap", False)
+                    or (getattr(utterance_guard, "native_chat_floor", False)
+                        and (getattr(pipeline, "_dialogue_cut", False)
+                            or (pending_decode is not None and not pending_decode.done())))):
+                return False  # A raw onset cannot revoke already-admitted native safety work.
             if not current.active_audio_id:
                 s2s_active = bool(self.bounded_s2s is not None and self.bounded_s2s.is_active(session_id))
                 if not s2s_active:
@@ -5897,10 +5961,20 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 kwargs["expo_voice_policy"] = ("chat" if cur_st is not None
                     and cur_st.mode == "bear_dialogue" and not cur_st.pending_initiative
                     and not cur_st.pending_game_offer else "background")
-                if kwargs["expo_voice_policy"] == "background":
+                if (kwargs["expo_voice_policy"] == "chat"
+                        and getattr(utterance_guard, "dialogue_native_current", lambda: False)()):
+                    kwargs["_native_chat_floor"] = True
+                    kwargs["_native_chat_capture_current"] = utterance_guard.dialogue_native_current
+                    utterance_guard.native_chat_floor = True
+                    if not pipeline.active:
+                        # Latch at the beginning of this VAD span, not when a
+                        # later playback might have finished during STT.
+                        utterance_guard.chat_playback_overlap = playback_active
+                if kwargs["expo_voice_policy"] == "background" or kwargs.get("_native_chat_floor"):
                     kwargs["_background_predecessors"] = tuple(
                         disposition for task in self._audio_completions.get(session_id, ())
                         if (disposition := getattr(task, "_canonical_disposition", None)) is not None)
+                if kwargs["expo_voice_policy"] == "background":
                     if cur_st is not None and cur_st.mode == "game_active" and cur_st.active_game_id == "word_game":
                         # The pipeline calls this only after admitting a complete utterance
                         # for STT. Defer the ordinary hint, never a key or exit gesture.
@@ -5911,7 +5985,15 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                             if _on_ingress_end is not None:
                                 _on_ingress_end()
                         kwargs["_on_ingress_end"] = admitted
+            post_prompt = bool(pipeline is not None and pipeline.active and not playback_active
+                and getattr(utterance_guard, "chat_playback_overlap", False)
+                and getattr(utterance_guard, "dialogue_finished_prompt", lambda: None)())
+            voiced_before = pipeline._voiced_samples if post_prompt else 0
             audio_result = await self.s2s_audio.feed_audio(session_id, samples, context, wait_for_turn=wait_for_turn, turn_handler=no_llm_turn, **kwargs)
+            if post_prompt and pipeline.active and pipeline._voiced_samples > voiced_before:
+                utterance_guard.post_prompt_voiced_samples = min(2048,
+                    getattr(utterance_guard, "post_prompt_voiced_samples", 0)
+                    + pipeline._voiced_samples - voiced_before)
             if (isinstance(self.s2s_audio, LocalS2SPipeline)
                     and getattr(pipeline, "_canonical_private_owner", None) is utterance_guard
                     and audio_result.ingress_status == "collecting"):
@@ -5977,7 +6059,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if audio_result.ingress_status == "stt_busy":
                 return await self._canonical_stt_busy(session_id, sequence,
                     ingress_guard=_ingress_guard, barge_in=audio_result.barge_in)
-            self._journal_asr(session_id, audio_result,
+            if not self._unadmitted_native_chat_hypothesis(audio_result, _ingress_guard):
+                self._journal_asr(session_id, audio_result,
                                   capture_mode=getattr(_ingress_guard, "admitted_mode", None))
             if audio_result.stt is not None and audio_result.stt.text.strip():
                 logger.info(
@@ -5986,7 +6069,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     float(getattr(audio_result.stt, "confidence", 0.0) or 0.0),
                     getattr(active, "mode", None),
                 )
-                result = await self._receive_canonical_event(Event("SpeechReceived", session_id, sequence, self.now(), "uart_audio", {"length": len(audio_result.stt.text), "_stt_untrusted": self._untrusted_stt(audio_result), "_name_confident": (not self._untrusted_stt(audio_result) and audio_result.stt.confidence >= 0.75)}, f"{session.correlation_id}:audio:{sequence}"), audio_result.stt.text, _speech_ingress_guard=_ingress_guard, _speech_lifecycle_guard=getattr(_ingress_guard, "lifecycle_current", _ingress_guard))
+                result = await self._receive_canonical_event(Event("SpeechReceived", session_id, sequence, self.now(), "uart_audio", {"length": len(audio_result.stt.text), "_chat_partial_audio": bool(audio_result.turn and audio_result.turn.fallback_reason == "audio_too_long"), "_stt_untrusted": self._untrusted_stt(audio_result), "_name_confident": (not self._untrusted_stt(audio_result) and audio_result.stt.confidence >= 0.75)}, f"{session.correlation_id}:audio:{sequence}"), audio_result.stt.text, _speech_ingress_guard=_ingress_guard, _speech_lifecycle_guard=getattr(_ingress_guard, "lifecycle_current", _ingress_guard))
                 result["audio_status"] = audio_result.ingress_status; result["pending"] = False; result["barge_in"] = audio_result.barge_in
                 return result
             if (_ingress_guard is not None and not _ingress_guard()
@@ -5997,7 +6080,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 if audio_result.barge_in:
                     await self._set_dialogue_lighting_phase(session_id, "listening")
                 if audio_result.ingress_status in {"stt_unknown", "stt_failure", "stt_low_confidence"}:
-                    retry = await self._dialogue_asr_retry(session_id, _ingress_guard)
+                    retry = await self._dialogue_asr_retry(session_id, _ingress_guard,
+                        long_turn=bool(audio_result.turn and audio_result.turn.fallback_reason == "audio_too_long"))
                     if retry is not None:
                         return {**retry, "reason": "audio_retry", "audio_status": audio_result.ingress_status,
                                 "pending": False, "barge_in": audio_result.barge_in}
@@ -6128,6 +6212,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         phase_guard.admitted_mode = getattr(transport_guard, "admitted_mode", getattr(state, "mode", None))
         phase_guard.initiative_scope = initiative_scope
         phase_guard.capture_current = capture_current
+        if getattr(transport_guard, 'headless_worker_pcm', False):
+            phase_guard.dialogue_native_current = getattr(transport_guard, 'dialogue_native_current', lambda: False)
+            phase_guard.dialogue_safety_visit_current = getattr(transport_guard, 'dialogue_safety_visit_current', lambda: False)
+            phase_guard.dialogue_finished_prompt = getattr(transport_guard, 'dialogue_finished_prompt', lambda: None)
         # A finished upload can contain a wake prefix and a later help request.
         # Never terminate that transport at the prefix.
         phase_guard.live_menu_input = (hasattr(transport_guard, 'capture_token')

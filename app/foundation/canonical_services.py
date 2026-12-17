@@ -529,6 +529,10 @@ def classify_intent(text: str, *, mode=None, descriptor=None) -> str:
     help_route = help_intent(command, mode)
     if help_route == "help_request" or (help_route or "").startswith("wellbeing_"):
         return help_route
+    if mode == "bear_dialogue":
+        from .voice_controls import dialogue_hold_floor
+        if dialogue_hold_floor(text):
+            return "dialogue_hold_floor"
     navigation = navigation_intent(text, mode=mode, descriptor=descriptor)
     if navigation or help_route:
         return navigation or help_route
@@ -737,7 +741,7 @@ def _information_subject(text: str) -> str | None:
         return None
     if _weather_observation_scope(value) is not None:
         return 'weather'
-    if re.search(r'погод|температур[ауы]|градус(?:ов|а)?\s+(?:в|во|на)\b|(?:сколько\s+(?:градусов\s+|сейчас\s+)?(?:в|во)\s+\S+)|(?:нужно|надо|что|как)\s+(?:мне\s+)?(?:надеть|одеться)|на улице (?:дождь|снег|холодно|тепло)', value):
+    if re.search(r'\b(?:(?:не)?погод(?:а|ы|е|у|ой|ою|ам|ами|ах)?|погодн(?:ый|ая|ое|ые|ого|ой|ому|ым|ую|ых|ыми)|погодк(?:а|и|е|у|ой|ою))\b|температур[ауы]|градус(?:ов|а)?\s+(?:в|во|на)\b|(?:сколько\s+(?:градусов\s+|сейчас\s+)?(?:в|во)\s+\S+)|(?:нужно|надо|что|как)\s+(?:мне\s+)?(?:надеть|одеться)|на улице (?:дождь|снег|холодно|тепло)', value):
         return 'weather'
     # A bare place belongs only to a heard weather turn. The existing
     # dialogue-memory owner expands that follow-up into a full question.

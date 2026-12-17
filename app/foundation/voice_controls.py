@@ -193,6 +193,47 @@ def addressed_question_repeat(text):
         r"|я не расслышал[а]? (?:вопрос|задание))(?: пожалуйста)?", value))
 
 
+def dialogue_hold_floor(text):
+    """One present turn-sharing request, never a quote or a safety substitute."""
+    if len(str(text or "")) > 120:
+        return False
+    value = command_text(text)
+    if not value:
+        return False
+    suffix = re.search(r'[, ]+(?:мишка|здоровяк)$', value)
+    if suffix:
+        value = value[:suffix.start()].strip()
+    return bool(re.fullmatch(
+        r'(?:погоди|погодь|подожди|постой)(?:[ ,]+(?:я )?(?:еще думаю|думаю|сейчас скажу))?'
+        r'|(?:секундочку|минутку)[ ,]+я (?:еще )?думаю', value))
+
+
+def resumed_public_chat_reply(text, finished_prompt):
+    """Treat continuing speech as ordinary input, not as a playback stop cue."""
+    value = command_text(text)
+    if not value or not finished_prompt or len(value) > 240 or addressed_elsewhere(text):
+        return False
+    words = re.findall(r"[а-я0-9]+", value)
+    prompt = re.findall(r"[а-я0-9]+", finished_prompt.casefold().replace('ё', 'е'))
+    if not words or re.search(r'\b(?:чтобы вернуться|нажми стрелочк\w*)\b', value):
+        return False
+    if all(word in {"ага", "угу", "ого", "да", "нет", "мм", "ясно"} for word in words):
+        return False
+    if len(words) >= 3 and any(prompt[i:i+len(words)] == words for i in range(len(prompt))):
+        return False
+    # Only a reply-shaped choice or self-authored topic can bridge a
+    # prompt seam. The subject is open vocabulary; a formally addressed
+    # conversation nearby does not turn into an answer even without morphology.
+    reply = re.fullmatch(
+        r"(?:я )?(?:хочу|хотел[аи]?) (?:рассказать|поговорить) (?:о|об|про) .+"
+        r"|(?:мне нрав(?:ится|ятся)|я люблю|у меня (?:дома )?есть) .+"
+        r"|(?:о|об|про|на|в) [а-я0-9-]+(?: [а-я0-9-]+){0,4}",
+        value)
+    from difflib import SequenceMatcher
+    return bool(reply and words != prompt
+        and SequenceMatcher(a=words, b=prompt, autojunk=False).ratio() < .75)
+
+
 def bare_attention_requested(text):
     return bool(re.fullmatch(r'\s*(?:мишка|здоровяк)[\s,.!?:…]*', str(text or ''), re.I))
 

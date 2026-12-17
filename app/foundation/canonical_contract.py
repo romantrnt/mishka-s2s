@@ -4126,6 +4126,13 @@ class CanonicalRuntime(SceneMenuMixin):
                 if event.payload['step'] == 0:
                     return self._exhibition_name_hint(state, 'optional_name_ack', 'Давай без имени.')
                 return self._start_exhibition_age(state, 'exhibition_name_skipped_to_age')
+            if event.payload.get("reason") == "asr_long_turn" and event.source == "dialogue_asr":
+                if (state.mode != "bear_dialogue" or state.safety_severity != "none" or not state.audio_open
+                        or state.active_audio_id or state.pending_initiative or state.pending_game_offer):
+                    return self._session_action_noop(state, "dialogue_long_retry_stale")
+                state.state_version += 1
+                return self._decision(state, [self._dialogue_prompt("DIALOGUE_RECOVERY",
+                    "Я не всё расслышал. Скажи сначала самое главное.")], "dialogue_recovery_prompt")
             if event.payload.get("reason") == "dialogue_hint":
                 if (state.mode != "bear_dialogue" or not state.audio_open or state.active_audio_id
                         or state.safety_severity != "none" or state.pending_initiative or state.pending_game_offer):
@@ -4629,6 +4636,9 @@ class CanonicalRuntime(SceneMenuMixin):
                         or event.payload["playback_lease"] != state.playback_lease):
                     return self._decision(state, [], "dialogue_prompt_stale_audio")
                 state.state_version += 1
+                if (event.event_type == "AudioCompleted" and state.mode == "bear_dialogue"
+                        and response_id in {"DIALOGUE_INTRO", "DIALOGUE_RETURN"}):
+                    state._native_chat_natural_terminal = (response_id, state.playback_lease, state.state_version)
                 if response_id == "DIALOGUE_OFFER" and state.pending_game_offer:
                     if event.event_type == "AudioFailed":
                         state.pending_game_offer = state.game_offer_id = None
@@ -6373,6 +6383,13 @@ class CanonicalRuntime(SceneMenuMixin):
                 return self._request_personal_story(state, intent)
             if is_information_dialogue(state.mode, state.safety_severity):
                 from .voice_controls import dialogue_farewell
+                if (state.mode == 'bear_dialogue' and personal_welcome_answer_verified
+                        and intent == 'dialogue_hold_floor'
+                        and not state.pending_initiative and not state.pending_game_offer):
+                    state.state_version += 1
+                    state.expected_inputs = ['speech', 'button_5', 'button_7', 'handset_down']
+                    return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_open'}],
+                                          'dialogue_wait_for_child', clear_audio=True)
                 farewell = (state.mode == 'bear_dialogue' and personal_welcome_answer_verified
                             and intent in {'return_to_menu', 'free_speech'} and dialogue_farewell(transient_text))
                 if (farewell and state.active_audio_id in {'DIALOGUE_GOODBYE', 'PHRASE_012'} and state.playback_lease):
@@ -6406,10 +6423,12 @@ class CanonicalRuntime(SceneMenuMixin):
                     reason = 'typed_info_requested' if effect['type'] == 'typed_info_request' else 'information_clarified'
                     return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_close'}, effect],
                                           reason, clear_audio=True)
-                return self._decision(state, ([{'type':'audio_stop'}, {'type':'capture_close'}] if pending_information or dialogue_entry or pending_activity_notice or pending_initiative else [])
+                replace_output = (pending_information or dialogue_entry or pending_activity_notice or pending_initiative
+                    or (state.mode == 'bear_dialogue' and event.payload.get('_dialogue_confirmed_overlap') is True))
+                return self._decision(state, ([{'type':'audio_stop'}, {'type':'capture_close'}] if replace_output else [])
                     + [{"type": "bounded_dialogue_turn", "intent": intent}],
                     "support_dialogue_turn" if state.mode == "support_intake" else "dialogue_turn",
-                    clear_audio=pending_information or dialogue_entry or pending_activity_notice or pending_initiative)
+                    clear_audio=replace_output)
             if state.mode == "schedule_weather":
                 from .canonical_services import day_information_intent
                 information = day_information_intent(transient_text or "")
@@ -6451,6 +6470,15 @@ class CanonicalRuntime(SceneMenuMixin):
                         'support_menu_clarification', clear_audio=True)
                 if state.mode in {"root_menu", "menu_ready"}:
                     low_txt = " ".join(str(transient_text).casefold().split())
+                    # A request for the current floor is not an invitation
+                    # to open free chat. This does not hold tutorial playback.
+                    if self.exhibition_mode and event.source == "uart_audio":
+                        address = r"(?:мишка|здоровяк)"
+                        wait = r"(?:погоди(?:те)?|подожди(?:те)?|постой(?:те)?)"
+                        if re.fullmatch(rf"{address}[ ,.!?…]+{wait}|{wait}[ ,.!?…]+{address}",
+                                        low_txt.strip(" ,.!?…")):
+                            return self._session_action_noop(state, "menu_wait_request")
+
                     if self.exhibition_mode and event.source == "uart_audio":
                         from .canonical_services import conversational_information_intent
                         from .voice_controls import mishka_addressed
