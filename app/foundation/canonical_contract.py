@@ -1701,8 +1701,8 @@ class CanonicalRuntime(SceneMenuMixin):
         return self._decision(state, [
             {"type": "audio_stop"}, {"type": "capture_close"},
             {"type": "lighting", "elements": list(BUTTON_FILL_ELEMENTS.values()), "state": 1, "transition_ms": 240}
-                if extended else {"type": "lighting_dark"},
-            *([] if extended else [{"type": "lighting_select_button", "button": policy_years, "state": 1}]),
+                if extended else {"type": "lighting_select_button", "button": policy_years, "state": 1,
+                                  "age_confirmation_frame": True},
             {"type": "dialogue_prompt", "content_id": "AGE_ACCEPTED"}
                 if not extended and reported_age != policy_years else self._guest_greeting_effect(state),
             {"type": "exhibition_onboarding_step", "step": "age_selected", "age_band": band, "source": source,

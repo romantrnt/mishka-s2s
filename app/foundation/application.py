@@ -3976,7 +3976,18 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 if element_id is None:
                     effect["resolution"] = "invalid_button"
                 else:
-                    self.led.set_element(element_id, int(effect.get("state", 1)))
+                    target = int(effect.get("state", 1))
+                    if (effect.get("age_confirmation_frame") is True
+                            and state_owner.mode == "exhibition_age_complete"):
+                        # A queued dark frame would be revoked by the next
+                        # cancel_effects. Clear the old digits in the same
+                        # generation and keep the selected group's usual fill.
+                        channels = (element_id, *(el for el in LIGHTING_ELEMENT_IDS if el != element_id))
+                        self.led.set_elements(tuple(
+                            LightingCommand(el, target if el == element_id else 0, 0) for el in channels
+                        ))
+                    else:
+                        self.led.set_element(element_id, target)
                     effect["resolution"] = "selected_button_fill_lit"
                     effect["element_id"] = element_id
             elif kind == "play_asset":
