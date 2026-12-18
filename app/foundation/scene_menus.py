@@ -64,7 +64,23 @@ _REPEAT_GUIDE_MODES = frozenset({'exhibition_menu_repeat_prompt', 'exhibition_me
 MENU_GUIDE_MODES = _ROOT_GUIDE_MODES | _REPEAT_GUIDE_MODES | frozenset(SCENE_AUDIO)
 
 
-def _guide_query(text, state):
+def _repeat_guide_phase(state):
+    if state.mode == 'exhibition_menu_repeat_prompt':
+        return state.active_audio_id == 'PHRASE_009' and bool(state.playback_lease)
+    return state.mode == 'exhibition_menu_repeat_listen' and state.active_audio_id is None
+
+
+def repeat_guide_followup_kind(text, state):
+    if not _repeat_guide_phase(state):
+        return None
+    query = parse_menu_question(text)
+    if query and (query.kind in {'wake', 'check'}
+                  or (query.kind == 'question' and query.subject == 'story')):
+        return query.kind
+    return None
+
+
+def _guide_query(text, state, *, repeat_followup=False):
     query = parse_menu_question(text)
     if not query or state is None:
         return query
@@ -75,22 +91,20 @@ def _guide_query(text, state):
         if query.subject == 'compare_chat' or (query.subject == 'story' and state.mode != 'personal_story_theme'):
             return None
     elif state.mode in _REPEAT_GUIDE_MODES:
-        # A direct question about a visible control is neither a vote to
-        # repeat the list nor an unrelated hallway turn. Reuse the same
-        # public answer, not the wake window or a new command path.
-        repeat_prompt = state.mode == 'exhibition_menu_repeat_prompt'
-        if (query.kind != 'addressed'
-                or (repeat_prompt and (state.active_audio_id != 'PHRASE_009' or not state.playback_lease))
-                or (not repeat_prompt and state.active_audio_id is not None)):
+        # A follow-up costs exactly one separately verified native call.
+        # Neither path is a repeat vote or general command authorization.
+        if (not _repeat_guide_phase(state)
+                or not (query.kind == 'addressed'
+                        or (repeat_followup and query.kind == 'question' and query.subject == 'story'))):
             return None
     elif state.mode not in _ROOT_GUIDE_MODES:
         return None
     return query
 
 
-def story_guide_request(text, state=None):
+def story_guide_request(text, state=None, *, repeat_followup=False):
     """Only rewrite the intent where the current page can answer it."""
-    query = _guide_query(text, state)
+    query = _guide_query(text, state, repeat_followup=repeat_followup)
     return query.kind if query else None
 
 
@@ -118,9 +132,9 @@ def defer_menu_call(state, owner, now, kind):
 
 
 class SceneMenuMixin:
-    def _story_menu_guide(self, state, text, now):
+    def _story_menu_guide(self, state, text, now, *, repeat_followup=False):
         # The guide may explain a button on this exact menu, not press it.
-        query = _guide_query(text, state)
+        query = _guide_query(text, state, repeat_followup=repeat_followup)
         if not query:
             return None
         story = state.mode == 'personal_story_theme'
@@ -155,7 +169,8 @@ class SceneMenuMixin:
                 return self._session_action_noop(state, 'menu_guide_waiting')
             reply = CHECK if query.kind == 'check' else STORY_GUIDE_ASK
         else:
-            if query.kind == 'question' and not awake:
+            if query.kind == 'question' and not awake and not (
+                    repeat_followup and state.mode in _REPEAT_GUIDE_MODES):
                 return self._session_action_noop(state, 'menu_guide_unaddressed')
             if state.active_audio_id == 'STORY_GUIDE' and not (awake and answered):
                 # Do not loop on an identical echo, or discard a different

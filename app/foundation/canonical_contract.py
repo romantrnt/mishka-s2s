@@ -3336,6 +3336,7 @@ class CanonicalRuntime(SceneMenuMixin):
                personal_welcome_answer_verified: bool = False,
                newer_name_input: bool = False,
                menu_tour_answer_authorized: bool = False,
+               repeat_guide_followup_authorized: bool = False,
                game_confirmation_authorized: bool = False,
                catalogue_descriptor: dict | None = None,
                information_followup: str | None = None) -> dict[str, Any]:
@@ -5965,7 +5966,9 @@ class CanonicalRuntime(SceneMenuMixin):
             if (self.exhibition_mode and personal_welcome_answer_verified and state.audio_open
                     and state.handset == 'up' and state.interaction_open and not state.interaction_idle
                     and state.safety_severity == severity == 'none' and intent == 'story_menu_guide'):
-                guide = self._story_menu_guide(state, transient_text, monotonic_now)
+                guide = self._story_menu_guide(
+                    state, transient_text, monotonic_now,
+                    repeat_followup=repeat_guide_followup_authorized)
                 if guide is not None:
                     return guide
             if (state.mode in {'root_menu', 'menu_ready', 'game_menu', 'fixed_story_menu',

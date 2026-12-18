@@ -1770,6 +1770,20 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             and state.active_audio_id is None and state.playback_lease is None
             and self._active_audio.get(session_id) is None)
 
+    def _repeat_guide_capture_scope(self, session_id, state, guard):
+        marker = getattr(guard, 'repeat_menu_capture', None)
+        if (marker is None or state.handset != 'up' or not state.interaction_open
+                or state.interaction_idle or not guard.capture_current()):
+            return None
+        scope = self._onboarding_question_capture_scope(session_id)
+        if scope is None:
+            terminal = getattr(state, '_onboarding_question_completed', None)
+            scope = terminal[0] if terminal else None
+        if (scope is not None and scope[1:3] == ('exhibition_menu_repeat_prompt', 'PHRASE_009')
+                and self._onboarding_question_capture_current(session_id, (state, scope))):
+            return scope, marker
+        return None
+
     def _menu_tour_capture_scope(self, session_id):
         state = self.canonical_runtime.sessions.get(session_id)
         lease = self._active_audio.get(session_id)
@@ -2917,14 +2931,31 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             return self._identity_result(event.session_id, "stale_session_generation")
         if event.event_type == "SpeechStarted" and (_speech_interrupt_owner is None or not _speech_interrupt_owner.admitted()):
             return self._identity_result(event.session_id, "stale_session_generation")
-        from .scene_menus import MENU_GUIDE_MODES, defer_menu_call, story_guide_request
+        from .scene_menus import (MENU_GUIDE_MODES, _GUIDE_FOLLOW_UP, defer_menu_call,
+                                  repeat_guide_followup_kind, story_guide_request)
+        repeat_guide_followup_authorized = False
         if (self.canonical_runtime.exhibition_mode and event.event_type == 'SpeechReceived'
                 and event.source == 'uart_audio' and current is not None and personal_welcome_answer_verified
                 and getattr(_speech_ingress_guard, 'live_menu_input', False)
                 and current.mode in MENU_GUIDE_MODES
                 and current.substate != 'individual_story_topic'
                 and payload.get('safety_severity') == 'none' and payload.get('intent') != 'help_request'):
-            guide = story_guide_request(transient_text, current)
+            if current.mode in {'exhibition_menu_repeat_prompt', 'exhibition_menu_repeat_listen'}:
+                kind = repeat_guide_followup_kind(transient_text, current)
+                pending = getattr(current, '_repeat_guide_call', None)
+                current._repeat_guide_call = None
+                scope = self._repeat_guide_capture_scope(event.session_id, current, _speech_ingress_guard)
+                now = self.monotonic_now()
+                if scope is not None and kind in {'wake', 'check'}:
+                    # Keep the prompt/yes-no timer; the second utterance may
+                    # already be entering capture. No replay or response here.
+                    current._repeat_guide_call = scope, now + _GUIDE_FOLLOW_UP
+                    return self._identity_result(event.session_id, 'menu_guide_waiting')
+                repeat_guide_followup_authorized = bool(
+                    kind == 'question' and scope is not None and pending
+                    and pending[0] == scope and now < pending[1])
+            guide = story_guide_request(transient_text, current,
+                                        repeat_followup=repeat_guide_followup_authorized)
             if guide:
                 # Never retire a newer utterance for an optional explanation.
                 owner = self._profile_context_generations.get(event.session_id, 0)
@@ -3003,6 +3034,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                and (getattr(getattr(self.s2s_audio, 'ingress', {}).get(event.session_id), 'active', False)
                     or event.session_id in getattr(self.s2s_audio, '_background_queued', {}))),
            game_confirmation_authorized=game_confirmation_authorized,
+           repeat_guide_followup_authorized=repeat_guide_followup_authorized,
            catalogue_descriptor=catalogue_descriptor,
            menu_tour_answer_authorized=bool(event.event_type == 'SpeechReceived'
                and getattr(_speech_ingress_guard, 'menu_tour_capture_current', lambda: False)()),
@@ -6378,6 +6410,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         phase_guard.name_capture_current = getattr(transport_guard, 'name_capture_current', lambda: False)
         phase_guard.root_capture_current = getattr(transport_guard, 'root_capture_current', lambda: False)
         phase_guard.question_capture_current = getattr(transport_guard, 'question_capture_current', lambda: False)
+        phase_guard.repeat_menu_capture = getattr(transport_guard, 'repeat_menu_capture', None)
         phase_guard.menu_tour_capture_current = getattr(transport_guard, 'menu_tour_capture_current', lambda: False)
         if hasattr(transport_guard, 'menu_tour_capture_origin'):
             phase_guard.menu_tour_capture_origin = transport_guard.menu_tour_capture_origin

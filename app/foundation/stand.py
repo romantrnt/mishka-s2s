@@ -1815,6 +1815,13 @@ class HardwareIntegrationStand:
         phase_current.name_capture_current = name_capture_current
         phase_current.root_capture_current = root_capture_current
         phase_current.question_capture_current = question_capture_current
+        if (name_mode in {'exhibition_menu_repeat_prompt', 'exhibition_menu_repeat_listen'}
+                and accepting and self.hardware_mode == 'physical' and self._native_duplex_ready()):
+            # An opaque equality marker only. This is not permission to
+            # begin a capture or dispatch an utterance.
+            phase_current.repeat_menu_capture = (
+                id(runtime), id(record), getattr(self, '_hid_generation', 0), capture_scope,
+                getattr(self, '_lighting_fault_generation', 0), id(capture_token[0]), *capture_token[1:])
         phase_current.menu_tour_capture_current = menu_tour_capture_current
         phase_current.age_retry_current = age_retry_capture_current
         phase_current.dialogue_native_current = dialogue_native_current
@@ -1841,7 +1848,7 @@ class HardwareIntegrationStand:
             return original() and (collection is not None or (admitted and epochs.get(sid, 0) == epoch))
         current.lifecycle_current = getattr(original, 'lifecycle_current', original)
         current.initiative_scope = getattr(original, 'initiative_scope', None)
-        for name in ('accept_interruption', 'release_interruption', 'catalogue_descriptor', 'capture_token', 'capture_current', 'name_capture_current', 'root_capture_current', 'question_capture_current', 'menu_tour_capture_current', 'menu_tour_capture_origin', 'age_capture_origin', 'age_retry_current', 'game_voice_scope', 'game_capture_current', 'dialogue_native_current', 'dialogue_safety_visit_current', 'dialogue_finished_prompt'):
+        for name in ('accept_interruption', 'release_interruption', 'catalogue_descriptor', 'capture_token', 'capture_current', 'name_capture_current', 'root_capture_current', 'question_capture_current', 'repeat_menu_capture', 'menu_tour_capture_current', 'menu_tour_capture_origin', 'age_capture_origin', 'age_retry_current', 'game_voice_scope', 'game_capture_current', 'dialogue_native_current', 'dialogue_safety_visit_current', 'dialogue_finished_prompt'):
             if hasattr(original, name):
                 setattr(current, name, getattr(original, name))
         game_current = getattr(original, 'game_capture_current', None)
