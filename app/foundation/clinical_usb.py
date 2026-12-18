@@ -30,13 +30,15 @@ class ClinicalUSB:
         self.roles = self.ids.copy()
         for role in self.links.keys() | {"audio"}:
             self.roles[role] = os.getenv("MISHKA_CLINICAL_" + role.upper() + "_ID", self.ids[role]).lower()
+        rfid = os.getenv("MISHKA_CLINICAL_RFID_ID", self.ids["rfid"]).lower()
+        self.roles["rfid"] = rfid if re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{4}", rfid) else None
         self.audio_name = os.getenv("MISHKA_CLINICAL_AUDIO_PRODUCT", "")
         self.status = {}
         self.bound = {}
 
     def _parents(self, role):
         target = self.roles[role]
-        if target not in self.approved or list(self.roles.values()).count(target) != 1:
+        if target is None or target not in self.approved or list(self.roles.values()).count(target) != 1:
             return []
         found = []
         for p in (self.sys / "bus/usb/devices").glob("*"):

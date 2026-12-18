@@ -398,3 +398,46 @@ async def test_replug_first_event_is_metadata_only(rig, event, connected):
         await b.close()
         await h.app.shutdown_identity()
         await h.app._cleanup_session_resources(b.session_id)
+
+
+@pytest.mark.parametrize(
+    "override,listed,kind,duplicate,expected",
+    [
+        (None, True, "03", False, True),
+        ("AbCd:0123", True, "03", False, True),
+        ("abcd:0123", False, "03", False, False),
+        ("abcd:0123", True, "02", False, False),
+        ("abcd:0123", True, "03", True, False),
+        (" abcd:0123", True, "03", False, False),
+        ("", True, "03", False, False),
+        ("abcd:0123,0000:0001", True, "03", False, False),
+        ("abcd:0123", True, "03", None, False),
+    ],
+)
+def test_rfid_role_override_preserves_reader_authority(rig, monkeypatch, override, listed, kind, duplicate, expected):
+    default = clinical_usb.ClinicalUSB.ids["rfid"]
+    alternative = "abcd:0123"
+    if override is None:
+        monkeypatch.delenv("MISHKA_CLINICAL_RFID_ID", raising=False)
+    else:
+        monkeypatch.setenv("MISHKA_CLINICAL_RFID_ID", override)
+    if listed:
+        monkeypatch.setenv("MISHKA_USB_IDS", default + "," + alternative)
+    if duplicate is None:
+        monkeypatch.setenv("MISHKA_CLINICAL_HID_ID", alternative)
+    usb = clinical_usb.ClinicalUSB(rig.settings, sys=rig.sys, dev=rig.dev)
+    stock = rig.parent("rfid", 4, "03").parent
+    if override is not None and override.lower() == alternative:
+        parent = rig.parent("rfid", 5, kind).parent
+        (parent/"idVendor").write_text("abcd")
+        (parent/"idProduct").write_text("0123")
+        if duplicate:
+            collision = rig.parent("rfid", 6, kind).parent
+            (collision/"idVendor").write_text("abcd")
+            (collision/"idProduct").write_text("0123")
+    else:
+        parent = stock
+    endpoint = usb.inspect("rfid")
+    assert (endpoint is not None) == expected
+    if endpoint:
+        assert endpoint.parent == parent
