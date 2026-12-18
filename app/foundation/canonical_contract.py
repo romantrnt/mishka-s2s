@@ -1942,6 +1942,18 @@ class CanonicalRuntime(SceneMenuMixin):
             verified = self.stories.get_verified(story_id) if self.stories else None
             placeholder = self.stories.get_development_placeholder() if self.stories and self.allow_development_placeholders else None
             state.pending_mode = None
+            if verified is None and placeholder is None:
+                # An accepted quiet selection owns this exact recording, never
+                # whatever might now occupy its former button. Recovery must
+                # not present playback controls for audio that cannot start.
+                state.active_story_id = None
+                state.mode = "fixed_story_menu"
+                return self._decision(state, [
+                    {"type": "content_blocked", "story_id": story_id},
+                    {"type": "capture_open"},
+                    self._dialogue_prompt("DIALOGUE_FINISH",
+                        "Эта сказка сейчас недоступна. Можно выбрать другую или нажать стрелочку."),
+                ], "fixed_story_unavailable_after_handset", clear_audio=True)
             state.mode = "fixed_story_playing"
             state.expected_inputs = ["button_6", "button_7", "handset_down"]
             story_wave = {"type": "lighting_wave_intent", "pattern": "story_playback_wave", "groups": "story_playback", "source": "canonical", "loop": True, "stage_ms": 620}

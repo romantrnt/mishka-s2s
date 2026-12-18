@@ -265,6 +265,8 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
     if event_type == "ExhibitionOnboardingComplete":
         return current == "exhibition_onboarding_complete" and target == "exhibition_menu_tutorial_buttons"
     if event_type in {"AudioCompleted", "AudioFailed"} and current == "awaiting_handset":
+        if target == "fixed_story_menu":
+            return safety_level == "none" and intent == "fixed_story_pickup_unavailable"
         return target in {
             "fixed_story_playing", "personal_story_generating", "personal_story_playing",
             "personal_story_theme", "bear_dialogue", "support_intake",
