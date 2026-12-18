@@ -3005,9 +3005,12 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.mode = "fixed_story_playing"
                 effects.append({"type": "story_audio_resume", "story_id": public["story_id"],
                                 "checkpoint": state.dialogue_memory.story_checkpoint})
-        effects.extend([{"type": "lighting_dark"}, {"type": "lighting_select_button", "button": 7}])
-        if offset is not None:
-            effects.append({"type": "lighting_select_button", "button": 6})
+        if state.mode == "story_paused":
+            effects.append({"type": "lighting_story_pause_flash", "public_expiry_frame": True})
+        else:
+            effects.extend([{"type": "lighting_dark"}, {"type": "lighting_select_button", "button": 7}])
+            if offset is not None:
+                effects.append({"type": "lighting_select_button", "button": 6})
         return self._decision(state, effects, "public_story_identity_expired", clear_audio=True)
 
     @staticmethod

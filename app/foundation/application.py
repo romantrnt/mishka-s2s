@@ -3963,9 +3963,27 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 effect["resolution"] = "story_wave_resumed"
             elif kind == "lighting_story_pause_flash":
                 resume_ready = self.canonical_runtime._confirmed_story_checkpoint(state_owner)
-                self.led.set_elements(tuple(
-                    LightingCommand(element, int(button == 7 or (button == 6 and resume_ready)), 180)
-                    for button, element in BUTTON_FILL_ELEMENTS.items()))
+                if (effect.get("public_expiry_frame") is True
+                        and state_owner.mode == "story_paused"):
+                    cancel_effects = getattr(self.led, "cancel_effects", None)
+                    if callable(cancel_effects):
+                        cancel_effects(clear=False)
+                    fills = {BUTTON_FILL_ELEMENTS[7]}
+                    follows_fill = set()
+                    if resume_ready:
+                        fills.add(BUTTON_FILL_ELEMENTS[6])
+                        follows_fill.update((BUTTON_DIGIT_ELEMENTS[6][1], PICTOGRAM_ELEMENTS[6]))
+                    # A single owner replaces the old playback targets. Keep
+                    # the printed Back control usable without a lit symbol.
+                    self.led.set_elements(tuple(
+                        LightingCommand(element, int(element in fills), 0,
+                                        follow_fill=element not in INDICATOR_ELEMENTS or element in follows_fill)
+                        for element in LIGHTING_ELEMENT_IDS
+                    ))
+                else:
+                    self.led.set_elements(tuple(
+                        LightingCommand(element, int(button == 7 or (button == 6 and resume_ready)), 180)
+                        for button, element in BUTTON_FILL_ELEMENTS.items()))
                 effect["resolution"] = "story_pause_resume_cue"
             elif kind == "lighting_select_button":
                 cancel_effects = getattr(self.led, "cancel_effects", None)
