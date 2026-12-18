@@ -4373,6 +4373,7 @@ class CanonicalRuntime(SceneMenuMixin):
             state.state_version += 1
             if state.mode == 'story_paused':
                 state.expected_inputs = ['button_6', 'button_7', 'handset_down']
+            pause_cue = {"type": "lighting_story_pause_flash"}
             if state.public_story_checkpoint_pending:
                 state.public_story_checkpoint_pending = False
                 state.expected_inputs = ["button_6", "button_7", "handset_down"]
@@ -4380,7 +4381,10 @@ class CanonicalRuntime(SceneMenuMixin):
                     state.mode = "fixed_story_playing"
                     return self._decision(state, [{"type": "story_audio_resume", "story_id": state.active_story_id,
                         "checkpoint": state.dialogue_memory.story_checkpoint}], "public_story_checkpoint_resumed")
-            return self._decision(state, [{"type": "lighting_story_pause_flash"}],
+                # Same public pause as an already-confirmed handoff. The
+                # pending frame suppressed indicator compensation until now.
+                pause_cue["public_expiry_frame"] = True
+            return self._decision(state, [pause_cue],
                                   "story_checkpoint_updated", clear_audio=state.audio_status == 'paused')
         if event.event_type == 'AudioStarted':
             owner = getattr(state, '_story_memory_owner', None)
