@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import socket
 import sys
 import urllib.error
 import urllib.request
@@ -104,16 +105,166 @@ def verify(values):
     return 0 if usable else 3
 
 
+STORY_LOOPBACK = "127.0.0.1"
+STORY_STATES = {
+    "not_configured": {"receipt_unconfigured"},
+    "missing": {"receipt_missing"},
+    "unreadable": {"receipt_unreadable"},
+    "invalid": {"receipt_invalid_or_expired"},
+    "unknown": {"unknown"},
+    "loaded": {"receipt_invalid_or_expired", "receipt_not_current",
+               "backend_unverified", "awaiting_verification",
+               "private_pcm_unavailable", "dependency_not_capable", "ready", "unknown"},
+}
+
+
+def _story_namespace(proc):
+    namespace = (proc / "ns" / "net").stat()
+    return namespace.st_dev, namespace.st_ino
+
+
+def _story_start_ticks(proc):
+    # Linux /proc stat field 22 is process starttime; comm may have spaces
+    # or right parentheses.
+    fields = (proc / "stat").read_text().rpartition(") ")[2].split()
+    return int(fields[19])
+
+
+def _story_listener(proc):
+    """Unique possible listener for the IPv4 diagnostics destination."""
+    ipv4_loopback = int.from_bytes(socket.inet_aton(STORY_LOOPBACK), sys.byteorder)
+    listeners = []
+    for table in ("tcp", "tcp6"):
+        with (proc / "net" / table).open() as rows:
+            if "local_address" not in next(rows, "").split():
+                raise RuntimeError("clinical_listener_not_proven")
+            for row in rows:
+                columns = row.split()
+                if len(columns) < 10:
+                    raise RuntimeError("clinical_listener_not_proven")
+                if columns[3] != "0A":
+                    continue
+                address, port = columns[1].split(":")
+                if int(port, 16) != PORT:
+                    continue
+                if table == "tcp6":
+                    # procfs does not report IPV6_V6ONLY. Do not guess
+                    # whether a same-port IPv6 listener can receive IPv4.
+                    raise RuntimeError("clinical_listener_not_proven")
+                if len(address) != 8:
+                    raise RuntimeError("clinical_listener_not_proven")
+                bound = int(address, 16)
+                if bound in (0, ipv4_loopback):
+                    listeners.append((bound, int(columns[9])))
+    if len(listeners) != 1 or listeners[0][1] <= 0:
+        raise RuntimeError("clinical_listener_not_proven")
+    bound, inode = listeners[0]
+    target = f"socket:[{inode}]"
+    for fd in (proc / "fd").iterdir():
+        try:
+            if os.readlink(fd) == target:
+                return bound, inode
+        except FileNotFoundError:
+            # Unrelated descriptors can close while procfs is being read.
+            continue
+    raise RuntimeError("clinical_listener_not_proven")
+
+
+def _story_owner_id(proc_root=Path("/proc")):
+    """Point-in-time loopback ownership check, not source attestation."""
+    pid = int((ROOT / "physical.pid").read_text())
+    if pid <= 1:
+        raise RuntimeError("clinical_listener_not_proven")
+    proc = proc_root / str(pid)
+    start_ticks = _story_start_ticks(proc)
+    local = proc_root / "self"
+    namespace = _story_namespace(local)
+    if start_ticks <= 0 or _story_namespace(proc) != namespace or not owner(proc, ROOT):
+        raise RuntimeError("clinical_listener_not_proven")
+    listener = _story_listener(proc)
+    if (_story_start_ticks(proc) != start_ticks or _story_namespace(proc) != namespace
+            or _story_namespace(local) != namespace):
+        raise RuntimeError("clinical_listener_not_proven")
+    return pid, start_ticks, namespace, listener
+
+
+def verify_story(values, *, previous_pid=None):
+    """Opt-in read-only check; not release, receipt rotation or code proof."""
+    def report(state, ready=False):
+        print(json.dumps({"story_postboot": state, "ready": ready,
+                          "source_revision_verified": False,
+                          "receipt_rotation_verified": False}))
+        return 0 if ready else 3
+
+    try:
+        current = _story_owner_id()
+    except (OSError, ValueError, IndexError, RuntimeError):
+        return report("clinical_listener_not_proven")
+    if previous_pid is not None and current[0] == previous_pid:
+        return report("previous_owner_still_running")
+
+    class LocalOnly(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    client = urllib.request.build_opener(urllib.request.ProxyHandler({}), LocalOnly)
+    req = urllib.request.Request(f"http://{STORY_LOOPBACK}:{PORT}/stand/diagnostics",
+                                 headers={"x-stand-token": values["STAND_ACCESS_TOKEN"]})
+    try:
+        with client.open(req, timeout=8) as response:
+            if response.status != 200 or response.headers.get("Cache-Control", "").lower() != "no-store":
+                return report("feature_status_unavailable")
+            body = response.read(2_000_001)
+            if len(body) > 2_000_000:
+                return report("feature_status_unavailable")
+            payload = json.loads(body)
+    except urllib.error.HTTPError as exc:
+        with exc:
+            return report("stand_auth_mismatch" if exc.code in (401, 403) else "feature_status_unavailable")
+    except (OSError, ValueError, RecursionError):
+        # Never print or include error text, URLs, configuration, or diagnostics body.
+        return report("feature_status_unavailable")
+
+    try:
+        unchanged = _story_owner_id() == current
+    except (OSError, ValueError, IndexError, RuntimeError):
+        unchanged = False
+    if not unchanged:
+        return report("owner_changed")
+    if not isinstance(payload, dict):
+        return report("feature_status_unavailable")
+    health = payload.get("health")
+    if not isinstance(health, dict) or health.get("venue_context") != "clinical" or health.get("hardware_mode") != "physical":
+        return report("clinical_identity_unproven")
+    feature = payload.get("feature_readiness")
+    status = feature.get("own_story_6") if isinstance(feature, dict) else None
+    if not isinstance(status, dict):
+        return report("feature_status_unavailable")
+    state, receipt, ready = (status.get("state"), status.get("receipt"), status.get("ready"))
+    if (not isinstance(state, str) or not isinstance(receipt, str)
+            or state not in STORY_STATES.get(receipt, ())
+            or ready is not (state == "ready")):
+        return report("feature_status_invalid")
+    if ready:
+        return report("runtime_ready_revision_unverified", ready=True)
+    return report(state)
+
+
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument("mode",choices=["plan","run","verify"],nargs="?",default="plan")
+    parser.add_argument("mode",choices=["plan","run","verify","verify-story"],nargs="?",default="plan")
+    parser.add_argument("--previous-pid", type=int, help="For verify-story: require a different PID, not proof of receipt rotation.")
     args=parser.parse_args()
+    if args.previous_pid is not None and (args.mode != "verify-story" or args.previous_pid <= 1):
+        parser.error("--previous-pid requires verify-story and a PID greater than 1")
     values=profile()
     if args.mode=="plan":
         print("Clinical plan only. Profile readable. No hardware, process or task changes.")
         return 0
     if args.mode=="verify":
         return verify(values)
+    if args.mode=="verify-story":
+        return verify_story(values, previous_pid=args.previous_pid)
     exclusive()
     os.chdir(ROOT)
     # Do not inherit overrides from interactive PowerShell or WSLENV.
