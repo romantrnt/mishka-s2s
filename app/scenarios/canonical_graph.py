@@ -134,7 +134,8 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
         return current == 'voice_welcome' and target == 'exhibition_name_question'
     if event_type == 'VoiceIntentReady' and safety_level == 'none':
         if (intent == 'story_menu_guide' and target == 'menu_ready'
-                and current in {'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons'}):
+                and current in {'exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons',
+                                'exhibition_menu_repeat_prompt'}):
             return True
         if current == 'game_active' and intent == 'game_to_stories' and target == 'fixed_story_menu':
             return True

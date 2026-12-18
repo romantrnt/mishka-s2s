@@ -2917,15 +2917,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             return self._identity_result(event.session_id, "stale_session_generation")
         if event.event_type == "SpeechStarted" and (_speech_interrupt_owner is None or not _speech_interrupt_owner.admitted()):
             return self._identity_result(event.session_id, "stale_session_generation")
+        from .scene_menus import MENU_GUIDE_MODES, defer_menu_call, story_guide_request
         if (self.canonical_runtime.exhibition_mode and event.event_type == 'SpeechReceived'
                 and event.source == 'uart_audio' and current is not None and personal_welcome_answer_verified
                 and getattr(_speech_ingress_guard, 'live_menu_input', False)
-                and current.mode in {'root_menu', 'menu_ready', 'exhibition_menu_tutorial_buttons',
-                                     'exhibition_menu_replay_buttons', 'personal_story_theme',
-                                     'fixed_story_menu', 'support_menu', 'schedule_weather', 'game_menu'}
+                and current.mode in MENU_GUIDE_MODES
                 and current.substate != 'individual_story_topic'
                 and payload.get('safety_severity') == 'none' and payload.get('intent') != 'help_request'):
-            from .scene_menus import defer_menu_call, story_guide_request
             guide = story_guide_request(transient_text, current)
             if guide:
                 # Never retire a newer utterance for an optional explanation.

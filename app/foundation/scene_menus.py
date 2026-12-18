@@ -58,6 +58,12 @@ def _story_six_availability_changed(previous, current):
             and set(previous.get('buttons', ())) ^ set(current.get('buttons', ())) == {6})
 
 
+_ROOT_GUIDE_MODES = frozenset({'root_menu', 'menu_ready', 'exhibition_menu_tutorial_buttons',
+                               'exhibition_menu_replay_buttons'})
+_REPEAT_GUIDE_MODES = frozenset({'exhibition_menu_repeat_prompt', 'exhibition_menu_repeat_listen'})
+MENU_GUIDE_MODES = _ROOT_GUIDE_MODES | _REPEAT_GUIDE_MODES | frozenset(SCENE_AUDIO)
+
+
 def _guide_query(text, state):
     query = parse_menu_question(text)
     if not query or state is None:
@@ -68,8 +74,16 @@ def _guide_query(text, state):
             return None
         if query.subject == 'compare_chat' or (query.subject == 'story' and state.mode != 'personal_story_theme'):
             return None
-    elif state.mode not in {'root_menu', 'menu_ready', 'exhibition_menu_tutorial_buttons',
-                            'exhibition_menu_replay_buttons'}:
+    elif state.mode in _REPEAT_GUIDE_MODES:
+        # A direct question about a visible control is neither a vote to
+        # repeat the list nor an unrelated hallway turn. Reuse the same
+        # public answer, not the wake window or a new command path.
+        repeat_prompt = state.mode == 'exhibition_menu_repeat_prompt'
+        if (query.kind != 'addressed'
+                or (repeat_prompt and (state.active_audio_id != 'PHRASE_009' or not state.playback_lease))
+                or (not repeat_prompt and state.active_audio_id is not None)):
+            return None
+    elif state.mode not in _ROOT_GUIDE_MODES:
         return None
     return query
 
