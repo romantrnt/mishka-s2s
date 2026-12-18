@@ -3,17 +3,38 @@ import argparse
 import json
 import os
 from pathlib import Path
+import pwd
+import stat
 import socket
 import sys
 import urllib.error
 import urllib.request
 
-ROOT = Path(__file__).resolve().parents[2]
+ENTRY = Path(os.path.abspath(__file__))
+ROOT = ENTRY.parents[2]
 PORT = 18025
-EXPECTED = Path("/home/clinical-example/mishka-clinical")
+
+
+def _check_checkout():
+    """Trust the running WSL identity, not HOME, a symlink or an example path."""
+    uid = os.geteuid()
+    try:
+        home = Path(pwd.getpwuid(uid).pw_dir)
+        expected = home / "mishka-clinical"
+        if (not home.is_absolute() or home == home.parent
+                or ROOT != expected or ENTRY != expected / "deploy/clinical/boot.py"
+                or ENTRY.resolve(strict=True) != ENTRY):
+            raise RuntimeError("clinical_checkout_mismatch")
+        for path, kind in ((home, stat.S_ISDIR), (ROOT, stat.S_ISDIR), (ENTRY, stat.S_ISREG)):
+            info = path.stat(follow_symlinks=False)
+            if not kind(info.st_mode) or info.st_uid != uid:
+                raise RuntimeError("clinical_checkout_mismatch")
+    except (KeyError, OSError, ValueError, RuntimeError):
+        raise RuntimeError("clinical_checkout_mismatch") from None
 
 
 def profile():
+    _check_checkout()
     sys.path.insert(0,str(ROOT))
     from app.foundation.runtime_env import _parse_env_file
     values = _parse_env_file(ROOT/".env")
@@ -22,7 +43,7 @@ def profile():
         "MISHKA_VENUE_CONTEXT":"clinical", "MISHKA_USB_BEST_EFFORT":"true",
         "MISHKA_ALLOW_DEGRADED_HARDWARE":"true",
     }
-    if (ROOT != EXPECTED or any(values.get(k,"").lower()!=v for k,v in check.items())
+    if (any(values.get(k,"").lower()!=v for k,v in check.items())
             or not values.get("STAND_ACCESS_TOKEN") or (ROOT/".env").stat().st_mode & 0o077):
         raise RuntimeError("clinical_profile_mismatch")
     source = values.get("MISHKA_MAX_CLIENT_SOURCE", "disabled")
@@ -269,7 +290,8 @@ def main():
     os.chdir(ROOT)
     # Do not inherit overrides from interactive PowerShell or WSLENV.
     env={k:v for k,v in os.environ.items() if k in (
-        "HOME","PATH","USER","LANG","WSL_INTEROP","WSL_DISTRO_NAME","LD_LIBRARY_PATH","XDG_RUNTIME_DIR")}
+        "PATH","USER","LANG","WSL_INTEROP","WSL_DISTRO_NAME","LD_LIBRARY_PATH","XDG_RUNTIME_DIR")}
+    env["HOME"]=str(ROOT.parent)
     env["MISHKA_ENV_FILE"]=str(ROOT/".env")
     os.umask(0o077)
     # A non-interactive scheduled WSL action has no console. Keep only

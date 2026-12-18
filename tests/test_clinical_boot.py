@@ -1,15 +1,75 @@
 """Dry-run boot gates, process attribution and loopback readiness. No real launch."""
 import json
+import os
+from types import SimpleNamespace
 from pathlib import Path
 import sys
 import pytest
 from deploy.clinical import boot
 
 
+def install_checkout(home, monkeypatch, folder="mishka-clinical"):
+    root = home / folder
+    entry = root / "deploy/clinical/boot.py"
+    entry.parent.mkdir(parents=True)
+    entry.touch()
+    monkeypatch.setattr(boot, "ROOT", root)
+    monkeypatch.setattr(boot, "ENTRY", entry)
+    monkeypatch.setattr(boot.pwd, "getpwuid", lambda uid: SimpleNamespace(pw_dir=str(home)))
+    return root
+
+
+@pytest.mark.parametrize("account", ["server", "other-operator"])
+def test_checkout_uses_effective_account_not_environment_home(tmp_path, monkeypatch, account):
+    root = install_checkout(tmp_path / account, monkeypatch)
+    monkeypatch.setenv("HOME", str(tmp_path / "untrusted"))
+    uid = os.geteuid()
+    calls = []
+    def lookup(actual_uid):
+        calls.append(actual_uid)
+        return SimpleNamespace(pw_dir=str(root.parent))
+    monkeypatch.setattr(boot.pwd, "getpwuid", lookup)
+    boot._check_checkout()
+    assert calls == [uid]
+
+
+@pytest.mark.parametrize("fault", ["suffix", "other-home", "relative-home", "missing-passwd", "wrong-owner", "symlink-root", "symlink-entry"])
+def test_untrusted_checkout_rejected_before_env(tmp_path, monkeypatch, fault):
+    home = tmp_path / "server"
+    root = install_checkout(home, monkeypatch, folder="mishka-copy" if fault=="suffix" else "mishka-clinical")
+    if fault in {"other-home", "relative-home"}:
+        monkeypatch.setattr(boot.pwd, "getpwuid", lambda uid: SimpleNamespace(
+            pw_dir=str(tmp_path / "other") if fault=="other-home" else "server"))
+    elif fault == "missing-passwd":
+        def absent(uid):
+            raise KeyError(uid)
+        monkeypatch.setattr(boot.pwd, "getpwuid", absent)
+    elif fault == "wrong-owner":
+        original_stat = Path.stat
+        def foreign(path, *a, **k):
+            original = original_stat(path, *a, **k)
+            if path == root:
+                return SimpleNamespace(st_uid=original.st_uid+1, st_mode=original.st_mode)
+            return original
+        monkeypatch.setattr(Path, "stat", foreign)
+    elif fault == "symlink-root":
+        alternate = root.with_name("alternate")
+        root.rename(alternate)
+        root.symlink_to(alternate, target_is_directory=True)
+    elif fault == "symlink-entry":
+        entry = boot.ENTRY
+        alternate = entry.with_name("alternate.py")
+        entry.rename(alternate)
+        entry.symlink_to(alternate)
+    before = list(sys.path)
+    with pytest.raises(RuntimeError, match="^clinical_checkout_mismatch$"):
+        boot.profile()
+    assert sys.path == before
+
+
 @pytest.fixture
 def checkout(tmp_path,monkeypatch):
-    monkeypatch.setattr(boot,"ROOT",tmp_path)
-    monkeypatch.setattr(boot,"EXPECTED",tmp_path)
+    tmp_path = install_checkout(tmp_path, monkeypatch)
     monkeypatch.setattr(sys,"path",list(sys.path))
     (tmp_path/".env").write_text(
         "MISHKA_HARDWARE_MODE=physical\nMISHKA_PORT=18025\nMISHKA_VENUE_CONTEXT=clinical\n"
