@@ -2151,6 +2151,8 @@ class CanonicalRuntime(SceneMenuMixin):
                   "display":getattr(challenge, 'display', 'digits') if challenge else 'colors'}
         if engine and engine.game_id == "press_together" and len(buttons) >= 2:
             effect["pattern"] = "simultaneous"
+        if engine and engine.waiting_quiet_first_frame and engine.phase == 'demonstrate' and not buttons:
+            effect["initial_quiet_sequence_lead"] = True
         return effect
 
     def _game_exit(self, state: CanonicalState, reason: str, *, preserve_output: bool = False, to_stories: bool = False) -> dict[str, Any]:
@@ -2585,8 +2587,12 @@ class CanonicalRuntime(SceneMenuMixin):
             response_window_s=policy.game_response_window_ms / 1000., first_hint_s=policy.first_hint_after_seconds,
             hint_limit=policy.repeat_count, age_band=state.age_band,
             level=state.game_progress.get(selected.game_id, 0), seed=state.game_entry_seed, immersive=True)
-        if selected.mechanic == "sequence" and not state.audio_open:
-            engine = begin_demonstration(engine, now)
+        quiet_sequence_start = selected.game_id == "repeat_pattern" and not state.audio_open
+        if quiet_sequence_start:
+            # Unlike the spoken path, initial quiet entry has no owned audio
+            # terminal. Arm the same lead-in after its owned dark frame.
+            engine = replace(begin_demonstration(engine, now), demonstration_deadline=None,
+                             waiting_quiet_first_frame=True)
         state.game_return_mode = ("bear_dialogue" if from_dialogue
                                   else "game_menu" if state.mode == "game_menu"
                                   else None)
@@ -2610,7 +2616,8 @@ class CanonicalRuntime(SceneMenuMixin):
         state.game_parameters = {"game_id": selected.game_id, "engineering_parameter": True,
                                  "session_progress": True, "automatic_exit": False}
         state.state_version += 1
-        effects = [{"type": "audio_stop"}, {"type": "capture_close"}, self._game_lighting(engine),
+        frame = self._game_lighting(engine)
+        effects = [{"type": "audio_stop"}, {"type": "capture_close"}, frame,
                    {"type": "game_started", "game_id": selected.game_id}]
         if state.audio_open:
             effects.append({"type": "speak", "phrase_id": "PHRASE_020"})
@@ -2830,6 +2837,10 @@ class CanonicalRuntime(SceneMenuMixin):
         if outcome.status == 'exit_pending':
             return self._decision(state, [], 'game_exit_pending')
         if outcome.status == 'exit_aborted':
+            if engine.waiting_quiet_first_frame:
+                # Back was aborted, not committed. The successor owns a new
+                # dark frame if an exit preview superseded the original one.
+                return self._decision(state, [self._game_lighting(outcome.state)], 'game_exit_aborted')
             recognized = (engine.seven_exit_phase in {'progress', 'ready'}
                           or (engine.seven_exit_down_at is not None and now >= engine.seven_exit_down_at + EXIT_RECOGNITION_S))
             if not recognized:
@@ -2849,6 +2860,10 @@ class CanonicalRuntime(SceneMenuMixin):
             return self._decision(state, effects, 'game_exit_aborted', clear_audio=True)
         if outcome.state.seven_exit_phase != 'idle':
             return self._session_action_noop(state, 'game_exit_gesture_held')
+        if engine.waiting_quiet_first_frame and outcome.status in {'paused', 'held', 'released', 'released_cancelled', 'ignored'}:
+            # Before the first cue there is no answer. Keep real key levels
+            # without superseding the one owned dark frame.
+            return self._session_action_noop(state, 'game_' + outcome.status)
         if (immersive and not state.audio_open and outcome.speech_text
                 and outcome.state.phase == "awaiting_prompt"):
             outcome = replace(outcome, state=finish_prompt(outcome.state, now).state)
@@ -4170,6 +4185,15 @@ class CanonicalRuntime(SceneMenuMixin):
             return self._decision(state, [{'type':'audio_stop'}, story_wave,
                 {"type":"play_personal_story", "content_id":"PERSONAL_STORY"}], "personal_story_ready")
         if event.event_type == "DialogueFallback":
+            if (event.source == "local_game_output"
+                    and event.payload.get("reason") == "quiet_sequence_output_unavailable"):
+                engine = state.game_engine_state
+                if (state.mode == "game_active" and state.active_game_id == "repeat_pattern"
+                        and state.safety_severity == "none" and engine is not None
+                        and engine.waiting_quiet_first_frame and engine.seven_exit_phase == "idle"
+                        and engine.run_id == event.payload.get("game_run_id")):
+                    return self._game_exit(state, "quiet_sequence_output_unavailable")
+                return self._session_action_noop(state, "quiet_sequence_output_stale")
             if event.source == 'name_wait' and event.payload.get('reason') == 'optional_name_wait':
                 if (not self.exhibition_mode or state.mode != 'exhibition_name_capture'
                         or state.profile_status != 'anonymous' or state.handset != 'up' or not state.audio_open
@@ -5259,6 +5283,8 @@ class CanonicalRuntime(SceneMenuMixin):
                 elif (state.game_engine_state is not None
                         and state.game_engine_state.game_id == 'free_lights'):
                     state.game_audio_stage = 'playing'
+                elif state.game_engine_state is not None and state.game_engine_state.waiting_quiet_first_frame:
+                    effects.append(self._game_lighting(state.game_engine_state))
             elif state.mode == "fixed_story_playing":
                 state.dialogue_memory.story_checkpoint = {"story_id": state.active_story_id, "offset_ms": int(event.payload.get("offset_ms", 0))}
                 state.mode = "story_suspended_ram"; effects = [{"type": "audio_stop"}, {"type": "capture_close"}]
@@ -5342,7 +5368,10 @@ class CanonicalRuntime(SceneMenuMixin):
                         and state.game_audio_stage in {'starting','prompt'}):
                     return self._decision(state, [self._game_prompt(state)], 'game_prompt_rejoined')
                 # Joining voice must not erase the visual game's current target.
-                return self._decision(state, [{"type": "capture_open"}], "game_voice_join")
+                effects = [{"type": "capture_open"}]
+                if state.game_engine_state is not None and state.game_engine_state.waiting_quiet_first_frame:
+                    effects.insert(0, self._game_lighting(state.game_engine_state))
+                return self._decision(state, effects, "game_voice_join")
             if state.dialogue_memory.status == "suspended" and state.dialogue_memory.expires_at and now < state.dialogue_memory.expires_at:
                 if state.mode == "story_suspended_ram":
                     state.mode = "story_paused"

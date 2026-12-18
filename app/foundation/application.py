@@ -3248,7 +3248,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             age_retry_handoff
             or (event.event_type == "StoryPositionUpdated" and event.source == "audio_pause")
             or (event.event_type in {"PersonalStoryReady", "PersonalStoryProgress", "AudioCompleted"} and personal_story_authorized)
-            or (event.event_type == "DialogueFallback" and dialogue_fallback_authorized)
+            or (event.event_type == "DialogueFallback" and dialogue_fallback_authorized
+                and decision["reason"] != "quiet_sequence_output_unavailable")
             or (speech_interrupted and previous_state is not None
                 and previous_state.mode == snapshot.get('mode') == 'personal_story_generating'
                 and previous_state.active_audio_id in {'PHRASE_079', 'PERSONAL_STORY_STARTING'}
@@ -4656,6 +4657,55 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         preset, desired, 140 if preset == "GAME_EXIT_HOLD" else 0))
                 if choice_frame or back_frame:
                     story_frame(frame, effect)
+                elif preset == "GAME_OUTPUT" and effect.get("initial_quiet_sequence_lead") is True:
+                    initial = state_owner.game_engine_state
+                    lighting_hook = state_owner.handset
+                    profile_generation = self._profile_context_generations.get(event.session_id, 0)
+                    output = getattr(self.led, "output", None)
+                    write_dark = getattr(output, "write_dark_frame", None)
+                    host_receipt = None
+                    if callable(write_dark):
+                        host_receipt = await write_dark(frame, wait_s=.65)
+                        written = host_receipt[0] if host_receipt is not None else None
+                    else:  # In-memory simulation uses a synchronous sink.
+                        self.led.set_elements(frame)
+                        written = True
+
+                    def initial_frame_current():
+                        engine = state_owner.game_engine_state
+                        return bool(button_current() and (_action_guard is None or _action_guard())
+                            and self.canonical_runtime.sessions.get(event.session_id) is state_owner
+                            and self._session_epochs.get(event.session_id, 0) == epoch
+                            and self._profile_context_generations.get(event.session_id, 0) == profile_generation
+                            and state_owner.mode == "game_active" and state_owner.handset == lighting_hook
+                            and state_owner.safety_severity == "none"
+                            and getattr(self.led, "output", None) is output
+                            and (not callable(write_dark) or (host_receipt is not None
+                                and output.dark_receipt_current(host_receipt[1])))
+                            and engine is not None and initial is not None and engine.run_id == initial.run_id
+                            and engine.waiting_quiet_first_frame and engine.seven_exit_phase == "idle")
+
+                    if initial_frame_current():
+                        if written is True:
+                            from .game_engine import DEMONSTRATION_LEAD_IN_S
+                            state_owner.game_engine_state = replace(state_owner.game_engine_state,
+                                waiting_quiet_first_frame=False,
+                                demonstration_deadline=self.monotonic_now() + DEMONSTRATION_LEAD_IN_S)
+                            self._sync_game_timer(event.session_id)
+                        elif written is False:
+                            effect["resolution"] = "quiet_sequence_dark_unconfirmed"
+                            # The ordinary game exit re-owns the chooser frame.
+                            # An obsolete/invalidated write is neither success nor failure for the next owner.
+                            fallback = await self._receive_canonical_event(self._internal_followup(
+                                event, "DialogueFallback", "local_game_output",
+                                {"reason": "quiet_sequence_output_unavailable", "game_run_id": initial.run_id},
+                                "initial-dark-unconfirmed"),
+                                dialogue_fallback_authorized=True, _action_guard=initial_frame_current)
+                            if fallback["reason"] == "quiet_sequence_output_unavailable":
+                                fallback["outputs"].insert(0, dict(effect))
+                            return fallback
+                    if not still_current():
+                        return stale_result()
                 else:
                     self.led.set_elements(frame)
             elif kind == "resume_fixed_story":

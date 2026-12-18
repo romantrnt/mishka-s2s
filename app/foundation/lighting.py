@@ -7,7 +7,7 @@ from collections import deque
 import inspect
 import os
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 import time
 from dataclasses import dataclass, field
 from typing import Mapping, Protocol, Sequence
@@ -1455,7 +1455,7 @@ class PhysicalLightingOutput:
         self._lock = threading.Lock()
         self._condition = threading.Condition(self._lock)
         self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mishka-lighting-io")
-        self._pending: deque[tuple[int, tuple[LightingCommand, ...]]] = deque()
+        self._pending: deque[tuple[int, tuple[LightingCommand, ...], Future[bool] | None]] = deque()
         self._max_pending_batches = max_pending_batches
         self._draining = False
         self._in_flight = False
@@ -1556,9 +1556,9 @@ class PhysicalLightingOutput:
                 recovery = self._pending_recovery
                 if recovery is not None:
                     self._pending_recovery = None
-                    generation, commands = recovery, ()
+                    generation, commands, receipt = recovery, (), None
                 elif self._pending:
-                    generation, commands = self._pending.popleft()
+                    generation, commands, receipt = self._pending.popleft()
                 else:
                     self._draining = False
                     self._condition.notify_all()
@@ -1574,6 +1574,8 @@ class PhysicalLightingOutput:
                         self._written_batches += 1
                     else:
                         self._dropped_batches += 1
+                    if receipt is not None:
+                        receipt.set_result(written and generation == self._generation)
             except Exception as exc:
                 notify_fault = False
                 with self._condition:
@@ -1583,14 +1585,15 @@ class PhysicalLightingOutput:
                     if self._first_failure is None:
                         self._first_failure = dict(error)
                     self._failed_batches += 1
+                    if receipt is not None:
+                        receipt.set_result(False)
                     if generation == self._generation:
                         self._generation_error = error
                         notify_fault = not self._fault_latched
                         self._fault_latched = self._fault_latched or self._auto_dark_recovery or callable(self._on_fault)
                         # Stop the failed producer's queued backlog. A new
                         # generation/reset may explicitly reconcile output.
-                        self._dropped_batches += len(self._pending)
-                        self._pending.clear()
+                        self._drop_pending_locked()
                 if notify_fault and callable(self._on_fault):
                     try:
                         self._on_fault(self, dict(error))
@@ -1604,7 +1607,7 @@ class PhysicalLightingOutput:
                     self._in_flight = False
                     self._condition.notify_all()
 
-    def _enqueue_locked(self, commands: tuple[LightingCommand, ...]) -> None:
+    def _enqueue_locked(self, commands: tuple[LightingCommand, ...], receipt: Future[bool] | None = None) -> None:
         if len(self._pending) + int(self._in_flight) >= self._max_pending_batches:
             self._overflow_batches += 1
             raise BufferError("lighting output queue is full")
@@ -1612,7 +1615,7 @@ class PhysicalLightingOutput:
             raise LightingFaultLatchedError("lighting fault requires a new hardware lifecycle")
         if self._generation_error is not None:
             raise ConnectionError("lighting output requires a new generation after failure")
-        self._pending.append((self._generation, commands))
+        self._pending.append((self._generation, commands, receipt))
         self._submitted_batches += 1
         for command in commands:
             self.state.apply(command)
@@ -1620,10 +1623,16 @@ class PhysicalLightingOutput:
             self._draining = True
             self._writer.submit(self._drain_pending)
 
+    def _drop_pending_locked(self) -> None:
+        self._dropped_batches += len(self._pending)
+        while self._pending:
+            _, _, receipt = self._pending.popleft()
+            if receipt is not None:
+                receipt.set_result(False)
+
     def _invalidate_locked(self) -> None:
         self._generation += 1
-        self._dropped_batches += len(self._pending)
-        self._pending.clear()
+        self._drop_pending_locked()
         self._generation_error = None
 
     def set_element(self, element_id: int, state: int, transition_ms: int = 0) -> None:
@@ -1644,6 +1653,36 @@ class PhysicalLightingOutput:
         except BufferError as exc:
             self._external_fault(_lighting_failure_evidence(exc, stage="output_queue_overflow"))
             raise
+
+    async def write_dark_frame(self, commands: Sequence[LightingCommand], *, wait_s: float) -> tuple[bool, int] | None:
+        """Host-only receipt: (written, owner generation) or None if revoked."""
+        frame = tuple(commands)
+        if ({command.element_id for command in frame} != set(LIGHTING_ELEMENT_IDS)
+                or len(frame) != len(LIGHTING_ELEMENT_IDS) or any(command.state for command in frame)):
+            raise ValueError("expected a full dark frame")
+        receipt: Future[bool] = Future()
+        try:
+            with self._lock:
+                if self._closed or self._closing or self._fault_latched:
+                    return None
+                generation = self._generation
+                self._enqueue_locked(frame, receipt)
+        except BufferError as exc:
+            self._external_fault(_lighting_failure_evidence(exc, stage="output_queue_overflow"))
+            return None
+        except ConnectionError:
+            return (False, generation) if self.dark_receipt_current(generation) else None
+        try:
+            # A native write can still complete after timeout or cancellation;
+            # don't cancel the writer's own receipt or arm a later cue.
+            written = await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(receipt)), wait_s)
+        except TimeoutError:
+            written = False
+        return (written, generation) if self.dark_receipt_current(generation) else None
+
+    def dark_receipt_current(self, generation: int) -> bool:
+        with self._lock:
+            return generation == self._generation and not (self._closed or self._closing or self._fault_latched)
 
     def clear_all(self, transition_ms: int = 0) -> None:
         commands = tuple(

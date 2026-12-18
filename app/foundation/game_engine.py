@@ -107,6 +107,7 @@ class GameState:
     seven_exit_step: int = 0
     seven_gesture_generation: int = 0
     short_back_to_menu: bool = False
+    waiting_quiet_first_frame: bool = False
 
 @dataclass(frozen=True)
 class GameTransition:
@@ -521,5 +522,5 @@ def begin_demonstration(state: GameState, now: float) -> GameState:
         pattern = BUTTONS[:min(4, state.round + 2)]
     return replace(state, phase='demonstrate', pattern=pattern,
         demonstration_index=-1, demonstration_on=False, demonstration_deadline=now + DEMONSTRATION_LEAD_IN_S,
-        answer_index=0, response_deadline=None, hint_deadline=None,
+        answer_index=0, response_deadline=None, hint_deadline=None, waiting_quiet_first_frame=False,
         timer_generation=state.timer_generation + 1, down_times=(), hold_ready=False)

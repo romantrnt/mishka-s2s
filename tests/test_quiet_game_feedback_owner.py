@@ -16,8 +16,8 @@ pytestmark = pytest.mark.asyncio
 
 
 @asynccontextmanager
-async def phone(protocol='legacy'):
-    h = SimulatorAcceptanceHarness(Settings(profile='mock', runtime_mode='clinical',
+async def phone(protocol='legacy', *, runtime_mode='clinical'):
+    h = SimulatorAcceptanceHarness(Settings(profile='mock', runtime_mode=runtime_mode,
                                             hardware_mode='simulator', content_root='content'))
     stand, clock = h.stand, h.clock
     app = stand.application
@@ -76,7 +76,8 @@ async def phone(protocol='legacy'):
 
     try:
         await tap(6, 5.2)
-        assert state().mode == 'root_menu' and state().handset == 'down'
+        assert state().mode == ('menu_ready' if runtime_mode == 'exhibition' else 'root_menu')
+        assert state().handset == 'down'
         yield h, light_wire, state, edge, advance, tap, silence
     finally:
         await stand.aclose()
