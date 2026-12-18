@@ -4103,6 +4103,9 @@ class HardwareIntegrationStand:
                             and not showing_pattern and not spoken_game and not repeated_menu_entry
                             and cur_state.safety_severity != 'urgent' and cur_state.handset == 'up'
                             and isinstance(btn_id, int) and 1 <= btn_id <= 7
+                            # A generic button hint also exists on parked Home;
+                            # a Five the reducer will reject must not light up.
+                            and (btn_id != 5 or cur_state.five_available())
                             and (f'button_{btn_id}' in cur_state.expected_inputs or 'button' in cur_state.expected_inputs)):
                         try:
                             from .lighting import BUTTON_FILL_ELEMENTS
