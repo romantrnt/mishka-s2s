@@ -288,7 +288,9 @@ class EngagementIdleMixin:
         if self.monotonic_now() < wait['due']:
             return
         state = self.canonical_runtime.sessions.get(sid)
-        def current():
+        drain_current = None
+
+        def current(*, check_transport=True):
             now = self.monotonic_now()
             if not (self._engagement_owners.get(sid) is owner and owner.get('name_wait') is wait
                     and self._engagement_scope(sid) == owner['scope'] and wait['due'] <= now < owner['deadline']
@@ -308,9 +310,24 @@ class EngagementIdleMixin:
                 return False
             mic = getattr(self, '_mic_unavailable_probe', None)
             ready = getattr(self, '_optional_name_ready', None)
-            return not (mic and mic()) and (not ready or ready(sid))
+            if mic and mic():
+                return False
+            if not check_transport:
+                return True
+            transport_ready = getattr(self, '_dialogue_hint_transport_ready', None)
+            return ((not ready or ready(sid))
+                    and (transport_ready is None or transport_ready(sid))
+                    and (drain_current is None or drain_current()))
         if not current():
-            return
+            # A healthy native FIFO can be nonempty at every monitor tick.
+            # Wait for its existing bounded drain receipt, never by time alone,
+            # then still require the exact name wait and its own quiet evidence.
+            wait_for_drain = getattr(self, '_await_dialogue_hint_capture_drain', None)
+            if wait_for_drain is None or not current(check_transport=False):
+                return
+            drain_current = await wait_for_drain(sid, owner['deadline'])
+            if drain_current is None or not current():
+                return
         await self._receive_canonical_event(Event('DialogueFallback', sid,
             state.last_sequence_by_source.get('name_wait', 0) + 1, self.now(),
             'name_wait', {'reason': 'optional_name_wait', 'step': wait['stage']},
