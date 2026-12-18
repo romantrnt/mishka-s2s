@@ -40,7 +40,8 @@ async def providers():
         assert generator.ready(URL,MODEL), 'no model request before fresh metadata verification'
         calls.append('generate')
         async for raw in LLM().stream_story(messages,request_id,cancelled):yield wire_story_json(json.loads(raw))
-    async def validate(payload):
+    async def validate(payload, *, story=False):
+        assert story
         assert validator.ready(URL,MODEL), 'no candidate sent before fresh metadata verification'
         calls.append('validate')
         return response()

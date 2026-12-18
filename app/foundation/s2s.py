@@ -1790,7 +1790,12 @@ class OllamaLLMProvider:
             if story:payload.update(truncate=False,shift=False,format=story_schema if story_schema is not None else self.STORY_RESPONSE_SCHEMA)
             if dialogue_schema is not None:
                 payload['format'] = dialogue_schema
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            if story:
+                from .story_context import direct_story_http_client
+                http = direct_story_http_client(self.base_url, timeout=timeout)
+            else:
+                http = httpx.AsyncClient(timeout=timeout)
+            async with http as client:
                 async with client.stream("POST",f"{self.base_url}/api/chat",json=payload,headers={"x-request-id":request_id}) as response:
                     response.raise_for_status()
                     clean_terminal = False

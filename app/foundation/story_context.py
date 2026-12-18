@@ -28,6 +28,20 @@ class StoryContextReceipt:
 class StoryContextError(RuntimeError):
     pass
 
+
+def _is_local_story_endpoint(base_url: str) -> bool:
+    parsed = urlparse(base_url)
+    return (parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+            and not (parsed.username or parsed.password or parsed.query or parsed.fragment)
+            and parsed.path in {"", "/"})
+
+
+def direct_story_http_client(base_url: str, *, timeout):
+    """The receipt's metadata and story content use the same local transport policy."""
+    if not _is_local_story_endpoint(base_url):
+        raise StoryContextError("story_backend_endpoint")
+    return httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False)
+
 class StoryBackendContract:
     def __init__(self, receipt: StoryContextReceipt, *, timeout_s: float = 2.0):
         self.receipt=receipt
@@ -70,13 +84,7 @@ class StoryBackendContract:
 
     async def _metadata(self,path):
         # No caller-provided destination, credentials, profile or prompt is sent.
-        parsed=urlparse(self.receipt.base_url)
-        if (parsed.scheme!='http' or parsed.hostname not in {'localhost','127.0.0.1','::1'}
-                or parsed.username or parsed.password or parsed.query or parsed.fragment
-                or parsed.path not in {'','/'}):
-            raise StoryContextError('story_backend_endpoint')
-        # The receipt permits a direct local endpoint, never an environment proxy.
-        async with httpx.AsyncClient(timeout=self.timeout_s, follow_redirects=False, trust_env=False) as client:
+        async with direct_story_http_client(self.receipt.base_url, timeout=self.timeout_s) as client:
             async with client.stream("GET", self.receipt.base_url.rstrip('/')+path,
                                      headers={"Accept-Encoding": "identity"}) as response:
                 response.raise_for_status()
@@ -165,10 +173,7 @@ def load_story_contracts(path, *, base_url, generator_model, validator_model, re
             contract=StoryBackendContract(receipt)
             if not contract.matches(base_url,model):return finish('invalid')
             # Validate endpoint without issuing any request.
-            parsed=urlparse(receipt.base_url)
-            if (parsed.scheme!='http' or parsed.hostname not in {'localhost','127.0.0.1','::1'}
-                or parsed.username or parsed.password or parsed.query or parsed.fragment
-                or parsed.path not in {'','/'}):return finish('invalid')
+            if not _is_local_story_endpoint(receipt.base_url):return finish('invalid')
             result[role]=contract
         return finish('loaded', result)
     except FileNotFoundError:return finish('missing')

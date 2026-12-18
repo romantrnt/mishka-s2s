@@ -281,8 +281,13 @@ class OllamaMiniLLMValidator:
             value[key] = item
         return value
 
-    async def _request(self, payload: bytes) -> bytes:
-        async with httpx.AsyncClient(timeout=self.timeout_s, follow_redirects=False) as client:
+    async def _request(self, payload: bytes, *, story: bool = False) -> bytes:
+        if story:
+            from .story_context import direct_story_http_client
+            http = direct_story_http_client(self.base_url, timeout=self.timeout_s)
+        else:
+            http = httpx.AsyncClient(timeout=self.timeout_s, follow_redirects=False)
+        async with http as client:
             async with client.stream(
                 "POST", self.base_url + "/api/chat", content=payload,
                 headers={"Content-Type": "application/json", "Accept-Encoding": "identity"},
@@ -297,12 +302,12 @@ class OllamaMiniLLMValidator:
                     body.extend(chunk)
                 return bytes(body)
 
-    async def _request_bytes(self, payload: bytes) -> bytes:
+    async def _request_bytes(self, payload: bytes, *, story: bool = False) -> bytes:
         # One deadline includes queueing, connect and the complete body. Closing
         # the async stream on cancellation also closes the network operation.
         async with asyncio.timeout(self.timeout_s):
             async with self._http_slots:
-                value = self._request(payload)
+                value = self._request(payload, story=True) if story else self._request(payload)
                 # Keep existing in-memory test doubles; production _request is
                 # async and never occupies the shared native executor.
                 if inspect.isawaitable(value):
@@ -376,9 +381,11 @@ class OllamaMiniLLMValidator:
             except StoryContextError as exc:
                 return ValidationDecision('block',False,str(exc),0.,'story_context')
         try:
-            raw = await self._request_bytes(payload)
             if story:
+                raw = await self._request_bytes(payload, story=True)
                 await contract.refresh()
+            else:
+                raw = await self._request_bytes(payload)
             outer = json.loads(raw.decode("utf-8"))
             if story and (outer.get("done") is not True or outer.get("done_reason") != "stop"):
                 return ValidationDecision("block",False,"story_incomplete_terminal",0.,"story_context")

@@ -41,7 +41,7 @@ def response():
 async def test_default_no_receipt_not_full_story_even_when_method_exists():
     mini=OllamaMiniLLMValidator(num_ctx=1)
     assert not mini.supports_full_story
-    mini._request=lambda payload:pytest.fail('must not send child candidate')
+    mini._request=lambda payload, **options:pytest.fail('must not send child candidate')
     decision=await mini.validate_story('safe')
     assert not decision.allowed and decision.reason=='story_backend_unverified'
     llm=OllamaLLMProvider(URL,MODEL,1)
@@ -53,7 +53,11 @@ async def test_default_no_receipt_not_full_story_even_when_method_exists():
 async def test_validation_full_payload_dynamic_context_and_no_shared_mutation():
     c=await contract();mini=OllamaMiniLLMValidator(URL,MODEL,num_ctx=1024,story_backend_contract=c)
     sent=[]
-    def request(payload):sent.append(json.loads(payload));return response()
+    def request(payload, *, story=False):
+        body = json.loads(payload)
+        assert story is (body.get('truncate') is False)
+        sent.append(body)
+        return response()
     mini._request=request
     text='Сказка. '*700+'КОНЕЦ'
     assert (await mini.validate_story(text)).allowed
@@ -69,7 +73,7 @@ async def test_validation_full_payload_dynamic_context_and_no_shared_mutation():
 @pytest.mark.asyncio
 async def test_large_unicode_fails_budget_before_even_metadata_io():
     c=await contract();mini=OllamaMiniLLMValidator(URL,MODEL,story_backend_contract=c)
-    c.calls.clear();mini._request=lambda payload:pytest.fail('oversize candidate sent')
+    c.calls.clear();mini._request=lambda payload, **options:pytest.fail('oversize candidate sent')
     decision=await mini.validate_story('🦖'*6000)
     assert not decision.allowed and decision.reason=='story_context_budget'
     assert c.calls==[]
@@ -89,7 +93,7 @@ async def test_serving_change_invalidates_before_candidate_sent(change):
         return value
     c._metadata=metadata
     if change=='expired':c.receipt=replace(c.receipt,expires_at=time.time()-1)
-    mini._request=lambda payload:pytest.fail('candidate sent after change')
+    mini._request=lambda payload, **options:pytest.fail('candidate sent after change')
     assert not (await mini.validate_story('safe')).allowed
     assert not mini.supports_full_story
 
@@ -138,7 +142,10 @@ async def test_generator_actual_payload_bounded_and_dialogue_unchanged(monkeypat
 async def test_validator_rejects_nonclean_terminal_even_with_allow(terminal):
     c=await contract();mini=OllamaMiniLLMValidator(URL,MODEL,story_backend_contract=c)
     value=json.loads(response());value.pop('done');value.pop('done_reason');value.update(terminal)
-    mini._request=lambda payload:json.dumps(value).encode()
+    def send(payload, *, story=False):
+        assert story
+        return json.dumps(value).encode()
+    mini._request=send
     result=await mini.validate_story('Safe complete text.')
     assert not result.allowed and result.reason=='story_incomplete_terminal'
 
