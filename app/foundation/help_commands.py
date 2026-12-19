@@ -219,9 +219,11 @@ def help_intent(command, mode):
         # prompt with its own caption. Other scenes retain their direct call.
         return "wellbeing_clarify"
     # Only an uninterrupted fictional qualifier belongs to the same clause.
-    # A separate summons or urgent disclosure keeps its existing priority.
+    # Keep punctuation and explicit requests for someone here or now.
     if re.fullmatch(rf"{_DIRECT_SUMMON.pattern} мне (?:нужна помощь|помощь нужна) "
                     r"в (?:сказке|истории|книжке)", command):
+        if re.search(r"\b(?:срочно|скорее|сейчас|сюда|ко мне)\b", command):
+            return "help_request"
         return "free_speech"
     tail = _FINAL_ADDRESS.fullmatch(value)
     if _direct_help(value) or (tail and _direct_help(tail["body"])):
