@@ -71,7 +71,7 @@ async def test_name_question_frames_cannot_become_an_age_answer_after_button_ski
         assert old_guard()
         if after_onset:
             first = await audio(h, SPEECH, old_guard)
-            assert first['barge_in'] and h.state.mode == 'exhibition_name_capture'
+            assert not first['barge_in'] and h.state.active_audio_id == 'PHRASE_099'
             assert old_guard()
         assert (await h.button(7))['reason'] == 'exhibition_name_skipped_to_age'
         await h.release(7)
@@ -89,8 +89,8 @@ async def test_name_question_interruption_keeps_the_same_split_utterance(wait):
     async with question_stand() as (h, stand, captured):
         _, old_guard = stand._headless_frame_owner()
         first = await audio(h, SPEECH, old_guard)
-        assert first['reason'] == 'collecting' and first['barge_in']
-        assert h.state.mode == 'exhibition_name_capture' and old_guard()
+        assert first['reason'] == 'collecting' and not first['barge_in']
+        assert h.state.active_audio_id == 'PHRASE_099' and old_guard()
         result = await audio(h, SILENCE, old_guard, wait=wait)
         if not wait:
             assert result['pending']
@@ -99,4 +99,4 @@ async def test_name_question_interruption_keeps_the_same_split_utterance(wait):
         assert h.state.display_name == 'Рома' and h.state.mode == 'exhibition_age_prompt'
         assert not old_guard() and h.sid not in stand._capture_successors
         assert sum(item['event'] == 'barge_in'
-                   for item in h.app.bounded_s2s.metrics.events) == 1
+                   for item in h.app.bounded_s2s.metrics.events) == 0

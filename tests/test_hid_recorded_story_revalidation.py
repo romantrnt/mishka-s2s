@@ -8,10 +8,24 @@ from test_dialogue_json_lifecycle import catalogue
 from test_pickup_owner_page_two import phone, lease, enabled, stale
 from test_personal_story_service import engine as story_backend_fixture
 
-def deny(event,args):
-    if event in ('socket.connect','socket.getaddrinfo','socket.sendto','socket.bind','subprocess.Popen','os.system'):
-        raise PermissionError("offline synthetic test")
-sys.addaudithook(deny)
+
+@pytest.fixture(scope="module", autouse=True)
+def offline_only():
+    # Python audit hooks cannot be removed. Keep worker threads offline
+    # for these tests without blocking the next module's loopback checks.
+    active = True
+
+    def deny(event, args):
+        if active and event in ('socket.connect', 'socket.getaddrinfo', 'socket.sendto',
+                                'socket.bind', 'subprocess.Popen', 'os.system'):
+            raise PermissionError("offline synthetic test")
+
+    sys.addaudithook(deny)
+    try:
+        yield
+    finally:
+        active = False
+
 
 async def enter(h,tap,advance,events,registry):
     h.app.canonical_runtime.stories = registry

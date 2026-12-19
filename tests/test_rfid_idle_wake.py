@@ -7,7 +7,7 @@ import pytest_asyncio
 
 from test_max_fresh_ready import Harness
 from test_rfid_active_visit import activity_guest
-from app.foundation.lighting import BUTTON_FILL_ELEMENTS
+from app.foundation.lighting import BUTTON_FILL_ELEMENTS, COMPENSATION_ELEMENTS
 
 
 @pytest_asyncio.fixture
@@ -52,7 +52,8 @@ async def test_accepted_card_wakes_a_parked_guest_with_a_new_120_second_deadline
     assert state.display_name == "Карточноеимя" and state.identity_ready_deadline is None
     assert state.handset == ("down" if down else "up")
     if down:
-        assert {k for k,v in h.led.output.snapshot().items() if v} == {"1","14","16"}
+        expected = set(BUTTON_FILL_ELEMENTS.values()) | set(COMPENSATION_ELEMENTS.values())
+        assert {int(k) for k, v in h.led.output.snapshot().items() if v} == expected
     else:
         assert all(h.led.output.snapshot()[str(element)] for element in BUTTON_FILL_ELEMENTS.values())
     assert all(f"button_{button}" in state.expected_inputs for button in range(1, 8))

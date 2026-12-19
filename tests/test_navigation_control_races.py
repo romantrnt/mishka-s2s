@@ -235,6 +235,7 @@ async def test_hangup_overtakes_a_blocked_return_cue_after_authored_cancel():
     state = h.app.canonical_runtime.sessions[h.sid]
     state.mode = h.app.sessions.get(h.sid).current_node = "root_menu"
     state.active_audio_id = state.playback_lease = None
+    state.root_menu_entered = True  # A return cue follows a previously entered Home.
     preparing, release_preparation = asyncio.Event(), asyncio.Event()
     cue_started, release_cue = asyncio.Event(), asyncio.Event()
     original = h.app.bounded_s2s.response_validator.validate_trusted

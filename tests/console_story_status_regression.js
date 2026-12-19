@@ -20,6 +20,7 @@ for (const confirmed of [false, true]) {
  assert.strictEqual(fields['story-playback'].textContent,confirmed?'paused · resume available':'paused · checkpoint pending');
 }
 context.interactionActive=()=>true;
+vm.runInContext(source.slice(source.indexOf('function storyTopicQuestion('),source.indexOf('function buttonGuide(')),context);
 vm.runInContext(source.slice(source.indexOf('function interactionGuide('), source.indexOf('function enqueuePCM(')),context);
 const unknown={session:{node:'story_paused'},canonical_state:{expected_inputs:['button_7','handset_down']}};
 assert(context.interactionGuide(unknown,{})[1].includes('Место в сказке ещё не подтверждено'));
@@ -49,7 +50,7 @@ for (const node of ['game_menu','fixed_story_menu','personal_story_theme','sched
  assert.doesNotMatch(hint,/удерживай/);
 }
 for (const game of ['free_lights','quiz','repeat_pattern','odd_one_out','word_game','catch_light','find_pair','press_together']) {
- const hint=context.interactionGuide({session:{node:'game_active'},canonical_state:{active_game_id:game,game_audio_stage:'playing'}},{})[1];
+ const hint=context.interactionGuide({session:{node:'game_active'},canonical_state:{active_game_id:game,game_audio_stage:'playing',game_seven_action:game==='quiz'?'play':'hold'}},{})[1];
  assert.match(hint,/удерживай стрелочку, пока не загорятся все кнопки/,'active games keep their hold-to-exit behavior');
  if(game==='quiz')assert.match(hint,/Для ответа 7 коротко нажми и отпусти/,'quiz short 7 remains an answer');
 }

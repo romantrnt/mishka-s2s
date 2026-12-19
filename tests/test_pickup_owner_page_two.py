@@ -234,11 +234,11 @@ async def test_home_five_and_seven_remain_local(tmp_path, card, button):
     async with phone(tmp_path, card=card) as (h, tap, edge, advance, events):
         await tap(button)
         if button == 5:
-            assert h.state.mode == "wellbeing_check" and enabled(h) == [1, 7]
-            assert h.stand.operator.snapshot()["alert"] is None
+            assert h.state.mode == "wellbeing_check" and enabled(h) == [7]
+            assert h.stand.operator.snapshot()["alert"]["kind"] == "help_button"
             await tap(7)
-            assert h.state.mode == "safety_stop"
-            assert h.stand.operator.snapshot()["alert"]["kind"] == "help_requested"
+            assert h.state.mode == "root_menu"
+            assert h.stand.operator.snapshot()["alert"] is None
         else:
             assert h.state.mode == "schedule_weather"
             assert h.stand.operator.snapshot()["alert"] is None

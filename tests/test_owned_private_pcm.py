@@ -144,7 +144,7 @@ async def test_duplex_private_capture_keeps_prompt_phase_owner_until_listening_c
         stand.application.sessions.get=lambda sid:record
         state=stand.application.canonical_runtime.sessions[HANDLE.session_id]
         state.mode='personal_welcome_listen'
-        stand.native_echo=SimpleNamespace(ready=True)
+        stand.native_echo=SimpleNamespace(ready=True, close=lambda: None)
         stand._headless_audio_queue=asyncio.Queue()
         owner=stand._headless_frame_owner()
         assert stand._headless_audio_accepting() and owner[1]()
@@ -260,7 +260,7 @@ async def test_failed_private_prompt_revokes_old_frames_but_preserves_fresh_dupl
         stand._headless_audio_queue=asyncio.Queue()
         state=stand.application.canonical_runtime.sessions[HANDLE.session_id]
         state.mode='personal_welcome_listen'
-        stand.native_echo=SimpleNamespace(ready=True)
+        stand.native_echo=SimpleNamespace(ready=True, close=lambda: None)
         owner=stand._headless_frame_owner()
         assert stand._headless_audio_accepting()
         state.audio_status='failed'

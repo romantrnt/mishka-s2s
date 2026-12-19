@@ -28,11 +28,22 @@ async def choose_quiet(h, kind):
     await h.key(item['slot'])
     assert h.state.pending_tool == kind
     assert h.stand.panel_snapshot()['canonical_state']['pending_information_kind'] == kind
-    assert not h.app._active_audio and not h.app.bounded_s2s.tts.texts
+    assert h.state.active_audio_id == 'RINGTONE' and not h.app.bounded_s2s.tts.texts
 
 
 async def enable(h):
     return await h.control('enable_audio', {**h.scope(), 'state_version': h.state.state_version})
+
+
+async def pickup(h, join):
+    if join == 'sound':
+        assert (await enable(h))['reason'] == 'panel_audio_unavailable'
+        assert h.state.handset == 'down' and not h.app.sessions.get('stand').handset_up
+        assert h.state.active_audio_id == 'RINGTONE' and not h.app.bounded_s2s.tts.texts
+    await h.simulator.action({'action': 'handset', 'state': 'up'})
+    assert h.state.handset == 'up' and h.app.sessions.get('stand').handset_up
+    assert h.state.active_audio_id == 'WELCOME_RING'
+    await h.done()
 
 
 def capture_pcm(h):
@@ -46,10 +57,10 @@ def capture_pcm(h):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('kind', ['date', 'card_doctors'])
+@pytest.mark.parametrize('kind', ['date', 'schedule'])
 @pytest.mark.parametrize('join', ['sound', 'lift'])
 async def test_quiet_day_choice_resumes_exact_typed_answer_without_menu_substitution(tmp_path, monkeypatch, kind, join):
-    h = PanelStand(tmp_path, identity=kind == 'card_doctors')
+    h = PanelStand(tmp_path, identity=kind == 'schedule')
     rendered = []
     original = TypedInfoRenderer.render
     async def render(self, selected, **kwargs):
@@ -62,12 +73,7 @@ async def test_quiet_day_choice_resumes_exact_typed_answer_without_menu_substitu
         assert not rendered and not played
         public = json.dumps(h.stand.panel_snapshot(), ensure_ascii=False)
         assert NAME not in public and 'card_doctor_names' not in public
-        if join == 'sound':
-            await enable(h)
-            assert h.state.handset == 'down' and not h.app.sessions.get('stand').handset_up
-        else:
-            await h.simulator.action({'action': 'handset', 'state': 'up'})
-            assert h.state.handset == 'up' and h.app.sessions.get('stand').handset_up
+        await pickup(h, join)
         expected = 'TYPED_' + kind.upper()
         assert h.state.mode == 'schedule_weather' and h.state.pending_tool is None
         assert h.stand.panel_snapshot()['canonical_state'].get('pending_information_kind') is None
@@ -80,7 +86,8 @@ async def test_quiet_day_choice_resumes_exact_typed_answer_without_menu_substitu
         if kind == 'date':
             assert texts[0].startswith('Сегодня ') and texts[0].endswith('года.')
         else:
-            assert NAME in texts[0] and 'Точного плана, времени и кабинета у меня нет' in texts[0]
+            from app.foundation.canonical_services import SCHEDULE_MISSING_TEXT
+            assert texts[0] == SCHEDULE_MISSING_TEXT
         assert NAME not in json.dumps(h.stand.panel_snapshot(), ensure_ascii=False)
     finally:
         await h.close()
@@ -96,7 +103,7 @@ async def test_quiet_weather_button_resumes_configured_adapter_only_after_audio_
         calls.append(request)
         assert request.method == 'GET' and request.url.host == 'api.weather.yandex.ru'
         assert request.url.path == '/v2/forecast'
-        assert dict(request.url.params) == {'lat': '1.25', 'lon': '-2.5', 'lang': 'ru_RU', 'limit': '1', 'hours': 'false'}
+        assert dict(request.url.params) == {'lat': '1.25', 'lon': '-2.5', 'lang': 'ru_RU', 'limit': '2', 'hours': 'true'}
         assert request.headers['X-Yandex-Weather-Key'] == 'synthetic-quiet-key'
         assert request.content == b''
         return httpx.Response(200, json=weather_payload())
@@ -110,15 +117,10 @@ async def test_quiet_weather_button_resumes_configured_adapter_only_after_audio_
     try:
         await choose_quiet(h, 'weather')
         assert not calls and not rendered and not played
-        if join == 'sound':
-            await enable(h)
-            assert h.state.handset == 'down'
-        else:
-            await h.simulator.action({'action': 'handset', 'state': 'up'})
-            assert h.state.handset == 'up'
+        await pickup(h, join)
         assert len(calls) == 1 and rendered == [('weather', 'configured_point')]
         assert h.state.mode == 'schedule_weather' and h.state.pending_tool is None
-        assert h.state.interaction_route == 'panel'
+        assert h.state.interaction_route == 'handset'
         assert h.stand.panel_snapshot()['canonical_state'].get('pending_information_kind') is None
         assert h.state.active_audio_id == 'TYPED_WEATHER'
         assert h.app._active_audio['stand']['content_id'] == 'TYPED_WEATHER'
@@ -132,7 +134,7 @@ async def test_quiet_weather_button_resumes_configured_adapter_only_after_audio_
 
 
 @pytest.mark.asyncio
-async def test_quiet_unsupported_place_revokes_previous_local_weather_selection(tmp_path, monkeypatch):
+async def test_quiet_injected_place_cannot_replace_the_onhook_selection(tmp_path, monkeypatch):
     h = PanelStand(tmp_path)
     h.app.schedule_weather = ProductionScheduleWeatherService(YandexWeatherProvider('synthetic-quiet-key', 1.25, -2.5))
     calls = []
@@ -141,8 +143,11 @@ async def test_quiet_unsupported_place_revokes_previous_local_weather_selection(
     try:
         await choose_quiet(h, 'weather')
         await h.stand.inject('text', {'text': 'Какая погода в Синтетикограде?'})
-        assert h.state.mode == 'schedule_weather' and h.state.pending_tool is None
-        assert h.stand.panel_snapshot()['canonical_state'].get('pending_information_kind') is None
+        assert h.state.mode == 'schedule_weather' and h.state.pending_tool == 'weather'
+        assert h.stand.panel_snapshot()['canonical_state']['pending_information_kind'] == 'weather'
+        assert not calls and not played
+        await h.key(7)
+        assert h.state.mode == 'root_menu' and h.state.pending_tool is None
         assert not calls and not played and not h.app.bounded_s2s.tts.texts
         await enable(h)
         assert not calls
@@ -158,7 +163,7 @@ async def test_back_clears_pending_private_day_choice_before_audio_enable(tmp_pa
     h = PanelStand(tmp_path, identity=True)
     played = capture_pcm(h)
     try:
-        await choose_quiet(h, 'card_doctors')
+        await choose_quiet(h, 'schedule')
         await h.key(7)
         assert h.state.mode == 'root_menu' and h.state.pending_tool is None
         assert h.stand.panel_snapshot()['canonical_state'].get('pending_information_kind') is None
@@ -175,7 +180,7 @@ async def test_fresh_max_context_and_next_guest_cannot_replay_old_private_choice
     h = PanelStand(tmp_path, identity=True)
     played = capture_pcm(h)
     try:
-        await choose_quiet(h, 'card_doctors')
+        await choose_quiet(h, 'schedule')
         old_scope = {**h.scope(), 'state_version': h.state.state_version}
         old_request = h.state.identity_request_id
         h.client.value = doctor_card(['NEW SYNTHETIC SPECIALIST'])

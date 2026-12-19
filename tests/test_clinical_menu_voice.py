@@ -92,7 +92,7 @@ async def test_played_segments_have_exact_lights_and_stale_cues_are_inert(button
             assert audio.samples
             cue(buttons)
             assert {int(i) for i,v in output.snapshot().items() if v} == {
-                e for b in buttons for e in BUTTON_ELEMENTS[b]}
+                e for b in buttons if b != 7 for e in BUTTON_ELEMENTS[b]}  # Printed Back has no narration flash.
         await h.complete()
         assert h.state.active_audio_id == 'PHRASE_009'
         frame = output.snapshot()

@@ -66,7 +66,7 @@ async def test_independent_device_failures_release_session_and_report_exact_reso
     assert not app._active_audio and not app._welcome_timers and not app._session_reset_waiters
     assert not app.canonical_runtime.sessions
     assert app.led.exhibition_effects.effect == 'idle'
-    dark = next(x for x in result['outputs'] if x.get('type') == 'standby_dark_started')
+    dark = next(x for x in result['outputs'] if x.get('type') == 'standby_started')
     assert dark['resolution'] == ('lighting_cleanup_failed' if lighting_failure else 'canonical_lighting_dark')
     if not lighting_failure:
         assert set(output.snapshot().values()) == {0}

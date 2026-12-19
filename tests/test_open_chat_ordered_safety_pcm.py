@@ -160,8 +160,18 @@ async def test_delayed_qualified_native_urgent_survives_newer_speech_and_spoken_
             assert h.state.handset == "up"
         finally:
             release.set()
-            await asyncio.wait_for(completions(h), 4.)
+            try:
+                await asyncio.wait_for(completions(h), 4.)
+            except asyncio.CancelledError as exc:
+                # A safety stop can interrupt the newer ordinary turn while
+                # gather is observing it. Only that audio-owner cancellation
+                # is expected. Still wait for the alert and all cleanup.
+                from app.foundation.s2s import _AUDIO_OWNER_CANCELLED
+                if asyncio.current_task().cancelling() or exc.args != (_AUDIO_OWNER_CANCELLED,):
+                    raise
+                await asyncio.wait_for(completions(h), 4.)
         op = monitor.snapshot()
+        assert not h.app._audio_completions.get(h.sid)
         assert h.state.mode == "safety_stop" and op["alert"]["kind"] == "urgent_safety"
         assert len([e for e in op["items"] if e["kind"] == "alert_opened"]) == 1
 

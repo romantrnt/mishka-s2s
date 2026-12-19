@@ -53,7 +53,7 @@ async def test_minimum_dialogue_length_preserves_authored_menu_audio(tmp_path):
     stand.application = h.app
     manager = RuntimeSettingsControl(stand)
     try:
-        assert len(page.spoken_text) == 203
+        assert len(page.spoken_text) > 160  # Longer than the dialogue limit applied below.
         assert await render(h, page) is not None
         result = await save(manager, {"dialogue.max_response_chars": 160})
         row = next(item for item in result["parameters"] if item["key"] == "dialogue.max_response_chars")

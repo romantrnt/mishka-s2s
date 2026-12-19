@@ -147,7 +147,7 @@ async def test_queued_ack_is_not_admission_and_revoked_queued_press_cannot_reapp
     finally: release.set();await h.close()
 
 @pytest.mark.asyncio
-async def test_actual_ws_ready_seven_disconnect_cancels_then_short_fresh_seven_stays_in_game():
+async def test_actual_ws_last_pending_seven_disconnect_cancels_then_short_fresh_seven_stays_in_game():
     h=await setup()
     try:
         s=h.app.canonical_runtime.sessions[h.sid];s.age_band='6-7'
@@ -161,9 +161,9 @@ async def test_actual_ws_ready_seven_disconnect_cancels_then_short_fresh_seven_s
         await done(h);await done(h)
         assert s.mode=='game_active' and s.game_audio_stage=='playing'
         await button(h,old,7,'press','old-seven')
-        for _ in range(7):
+        for _ in range(6):
             clock[0]=h.app._game_timer_scopes[h.sid][-1];await h.app.flush_game_timers()
-        assert s.game_engine_state.seven_exit_phase=='ready'
+        assert s.game_engine_state.seven_exit_phase=='progress' and s.game_engine_state.seven_exit_step == 6
         old.messages.put_nowait(None);await asyncio.wait_for(task,3)
         assert s.mode=='game_active' and s.game_engine_state.seven_exit_phase=='idle'
         fresh,_=await h.connect()

@@ -6,12 +6,13 @@ import pytest
 from app.foundation.canonical_services import TypedInfoRenderer, weather_request_scope
 from app.foundation.schedule_weather import ProductionScheduleWeatherService, ScheduleWeatherProviderError
 from test_weather_named_locality import service
+from clinical_weather_fixtures import isolated_reserve
 
 
 @pytest.mark.asyncio
 async def test_spoken_day_menu_has_exactly_the_three_requested_topics_and_back():
     result = await TypedInfoRenderer(None, None, None).render("menu")
-    assert result == {"kind": "menu", "text": "Один — расписание. Два — дата. Три — погода. Семь — назад."}
+    assert result == {"kind": "menu", "text": "Один — расписание. Два — дата. Три — погода. Чтобы вернуться, нажми стрелочку."}
 
 
 @pytest.mark.asyncio
@@ -64,10 +65,10 @@ async def test_missing_dated_schedule_and_unconfigured_weather_remain_unavailabl
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("profile,expected", [
-    (None, "Твоё расписание: сначала приложи браслет."),
-    ({}, "Твоё расписание: точного плана на сегодня у меня пока нет."),
+    (None, "Пока не могу сказать, что у тебя по расписанию."),
+    ({}, "Я пока не вижу расписания на сегодня. Можно спросить взрослого рядом."),
     ({"card_doctor_names": ["Синтетический врач"], "card_doctors_source": "data14.v1",
-      "card_visit_date": "2026-11-30"}, "Твоё расписание: точного плана на сегодня у меня пока нет."),
+      "card_visit_date": "2026-11-30"}, "Я пока не вижу расписания на сегодня. Можно спросить взрослого рядом."),
 ])
 async def test_schedule_overview_handles_guest_and_partial_card_without_inventing_appointments(profile, expected):
     renderer = TypedInfoRenderer(ProductionScheduleWeatherService(), profile, None)

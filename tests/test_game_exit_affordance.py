@@ -38,23 +38,18 @@ async def test_game_exit_requires_hold_and_returns_to_game_menu(handset_up,slot)
     try:
         active_handset_up = handset_up
         entry=await h.start(slot,voice=handset_up)
+        if not handset_up:
+            assert entry['reason']=='game_started'
+            assert h.state.mode=='game_active' and h.state.handset=='down'
+            assert h.sid not in h.app._active_audio
         if not handset_up and slot in {4,5}:
-            # A disabled choice cannot start until a new press after lifting.
-            assert entry['reason']=='handset_action_unavailable'
-            assert h.state.mode=='game_menu' and h.state.game_engine_state is None
-            assert h.state.pending_game_id is None
-            assert (await h.send('HandsetLifted'))['reason']=='voice_open_activity'
-            assert (await h.press(slot))['reason']=='game_started'
-            assert h.app._active_audio[h.sid]['content_id']=='PHRASE_020'
-            await h.terminal()
-            assert h.app._active_audio[h.sid]['content_id']=='GAME_PROMPT'
-            await h.terminal()
-            assert h.state.game_audio_stage=='playing'
-            assert h.state.handset=='up' and h.state.mode=='game_active'
-            assert h.state.game_return_mode == 'game_menu'
-            active_handset_up = True
-        short=await h.press(7)
-        assert short['reason']=='game_exit_pending'
+            assert h.state.game_engine_state.short_back_to_menu
+            assert (await h.press(7))['reason']=='game_exit_pending'
+            assert h.state.mode=='root_menu' and h.state.game_engine_state is None
+            assert h.sid not in h.app._active_audio
+            await h.start(slot,voice=False)
+        else:
+            assert (await h.press(7))['reason']=='game_exit_pending'
         assert h.state.mode=='game_active'
         await h.send('ButtonPressed',{'button_id':7})
         h.state.game_engine_state = h.state.game_engine_state.__class__(
@@ -67,7 +62,7 @@ async def test_game_exit_requires_hold_and_returns_to_game_menu(handset_up,slot)
         if not active_handset_up:
             assert h.sid not in h.app._active_audio
         assert {'audio_stop','capture_close','game_exit'} <= {e['type'] for e in exited['outputs']}
-        assert (await h.press(5))['reason'] in {'help_priority', 'game_started'}
+        assert (await h.press(5))['reason'] == ('game_started' if active_handset_up else 'button_unassigned')
     finally:await h.close()
 
 

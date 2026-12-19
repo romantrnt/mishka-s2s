@@ -418,23 +418,42 @@ async def test_youngest_recovery_is_short_and_names_the_button_exit():
 
 
 @pytest.mark.asyncio
-async def test_success_then_two_grouped_failures_and_hangup_during_recovery():
+async def test_success_then_two_grouped_failures_and_hangup_during_recovery(tmp_path):
     from test_contextual_game_flow import Model
-    h = await dialogue()
+    from test_panel_session_actions import PanelStand
+
+    h = PanelStand(tmp_path)
+    game_voice(h)
     try:
+        await h.control('start')
+        await h.key(6)
+        first = dict(h.app._active_audio['stand'])
+        assert first['content_id'] == 'RINGTONE'
+        await h.key(6)
+        assert h.state.playback_lease == first['playback_lease']
+        await h.key(7)
+        assert h.state.pending_mode is None and 'stand' not in h.app._active_audio
+        await h.key(6)
+        assert h.state.pending_mode == 'bear_dialogue' and h.state.active_audio_id == 'RINGTONE'
+        assert h.state.playback_lease != first['playback_lease']
+        await h.simulator.action({'action': 'handset', 'state': 'up'})
+        assert h.state.active_audio_id == 'WELCOME_RING'
+        await h.done()
+        assert h.state.mode == 'bear_dialogue' and h.state.active_audio_id == 'DIALOGUE_INTRO'
+        await h.done()
         h.app.bounded_s2s.llm = Model('<say>Можно нарисовать пушистого кота.</say>')
-        result = await h.send('SpeechReceived', text='Что можно нарисовать?')
-        assert any(item.get('resolution') == 'bounded_dialogue_completed' for item in result['outputs'])
+        result = await h.stand.inject('text', {'text': 'Что можно нарисовать?'})
+        assert result['reason'] == 'dialogue_turn' and h.state.dialogue_recovery_count == 0
         calls = failing_provider(h)
-        await h.send('SpeechReceived', text='Я люблю рисовать')
+        await h.stand.inject('text', {'text': 'Я люблю рисовать'})
         assert h.state.active_audio_id == 'PHRASE_104'
-        await h.complete()
-        await h.send('SpeechReceived', text='А ещё люблю лепить')
+        await h.done()
+        await h.stand.inject('text', {'text': 'А ещё люблю лепить'})
         assert len(calls) == 2 and h.state.active_audio_id == 'DIALOGUE_RECOVERY'
-        old = dict(h.app._active_audio[h.sid])
-        await h.send('HandsetPlaced')
-        await h.send('AudioCompleted', {**old, 'response_id': old['content_id']})
-        assert h.sid not in h.app._active_audio
-        assert h.sid not in h.app.canonical_runtime.sessions
+        old = dict(h.app._active_audio['stand'])
+        await h.simulator.action({'action': 'handset', 'state': 'down'})
+        await h.done(old)
+        assert not h.app._active_audio and h.state is None
+        assert h.stand.operator.snapshot()['alert'] is None
     finally:
         await h.close()

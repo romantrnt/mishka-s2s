@@ -40,19 +40,13 @@ async def story(app, paused):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('paused', [False, True])
-@pytest.mark.parametrize('answer', ['button', 'voice'])
-async def test_help_yes_after_playing_or_paused_personal_story_keeps_safety_owner(paused, answer):
+@pytest.mark.parametrize('request_text', ['Мишка, мне нужна помощь', 'Позови взрослого'])
+async def test_explicit_help_during_playing_or_paused_personal_story_keeps_safety_owner(paused, request_text):
     app = await start_app()
     try:
         old = await story(app, paused)
-        await send(app, 'ButtonPressed', {'button_id': 5})
-        await complete(app)
+        result = await send(app, 'SpeechReceived', text=request_text)
         state = app.canonical_runtime.sessions['story-test']
-        assert state.mode == 'wellbeing_check'
-        if answer == 'button':
-            result = await send(app, 'ButtonPressed', {'button_id': 7})
-        else:
-            result = await send(app, 'SpeechReceived', text='Да')
         assert result['reason'] == 'help_requested'
         assert state.mode == 'safety_stop' and state.safety_severity == 'concern'
         assert state.active_audio_id == 'PHRASE_091'
@@ -67,20 +61,18 @@ async def test_help_yes_after_playing_or_paused_personal_story_keeps_safety_owne
 
 
 @pytest.mark.asyncio
-async def test_personal_story_help_no_then_yes_uses_current_fear_question():
+async def test_stale_story_controls_after_help_never_dismiss_the_request():
     app = await start_app()
     try:
         await story(app, True)
-        await send(app, 'ButtonPressed', {'button_id': 5})
-        await complete(app)
-        await send(app, 'ButtonReleased', {'button_id': 1})
-        await send(app, 'ButtonPressed', {'button_id': 1})
+        await send(app, 'SpeechReceived', text='Мне нужна помощь')
         state = app.canonical_runtime.sessions['story-test']
-        assert state.mode == 'wellbeing_check' and state.support_question_kind == 'fear'
-        await complete(app)
-        result = await send(app, 'ButtonPressed', {'button_id': 7})
-        assert result['reason'] == 'help_requested' and state.mode == 'safety_stop'
-        assert state.active_audio_id == 'PHRASE_091'
+        assert state.mode == 'safety_stop'
+        lease = state.playback_lease
+        for button in (1, 6, 7):
+            await send(app, 'ButtonReleased', {'button_id': button})
+            assert state.mode == 'safety_stop' and state.playback_lease == lease
+        assert not app._personal_stories
     finally:
         await app.shutdown_identity()
 

@@ -140,7 +140,7 @@ async def test_fresh_answer_and_accepted_interruption_still_advance_once(boundar
 @pytest.mark.parametrize('boundary', ['failed_retry', 'stale_callback', 'duplicate', 'new_round',
                                     'wrong_answer', 'profile', 'handset', 'capture_gap'])
 async def test_completion_receipt_never_grants_a_replaced_or_faulted_question(boundary):
-    async with game_capture() as (h, stand, _, results, _, _):
+    async with game_capture() as (h, stand, recognized, results, _, _):
         owner = stand._headless_frame_owner()[1]
         lease = dict(h.app._active_audio[h.sid])
         await frames(stand, .0078125, 4)
@@ -182,7 +182,11 @@ async def test_completion_receipt_never_grants_a_replaced_or_faulted_question(bo
             await frames(stand, .25, 12)
             await frames(stand, 0., 18)
             await completions(h)
-            assert h.state.game_engine_state.round == 0 and not results
+            # Fresh PCM can still answer. The pre-roll from the previous
+            # profile must never reach the recognizer with the new answer.
+            assert len(recognized) == 1 and .0078125 not in recognized[0]
+            assert recognized[0][:6144] == (.25,) * 6144
+            assert h.state.game_engine_state.round == 1 and results == ['game_progress']
             return
         elif boundary == 'handset':
             h.seq = max(h.seq, h.app.sessions.get(h.sid).last_sequence)

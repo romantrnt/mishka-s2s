@@ -159,7 +159,8 @@ async def _vertical_rfid_session(venue) -> None:
     stand = HardwareIntegrationStand(settings, monotonic_now=lambda: clock[0], background_scheduler=False)
     app = stand.application
     client = _FakeMaxClient()
-    boundary = MaxJsonBoundary(app, client, session_id="stand")
+    wall = datetime.now(timezone.utc)
+    boundary = MaxJsonBoundary(app, client, session_id="stand", now=lambda: wall)
     boundary.start(background=False)
     try:
         def check_standby():
@@ -187,7 +188,7 @@ async def _vertical_rfid_session(venue) -> None:
         assert app.led.exhibition_effects.wave_phase == "rfid_accepted"
 
         # 4. Duplicate tap of the SAME wristband -> suppressed, does not re-auth
-        client.card = _make_card("Алиса", 5)
+        # A new expiry is a different grant. Replay the exact same valid card.
         client.events.append({"kind": "patient_ready"})
         res_dup = await boundary.step()
         assert res_dup["auth_status"] == "duplicate_suppressed"
@@ -222,11 +223,13 @@ async def _vertical_rfid_session(venue) -> None:
             await app.receive_async(Event("SilentHoldTick", "stand", 12 + step, 1002.0 + step * 0.2, "test", {"step": step + 1, "generation": gen}, monotonic_timestamp=clock[0]))
         assert app.canonical_runtime.sessions["stand"].silent_mode is True
         assert app.canonical_runtime.sessions["stand"].mode == "menu_ready"
-        # Down-handset root menu: voice buttons 2..6 must NOT be lit
+        # Clinical preserves the full on-hook chooser, including invitations.
         led_snap = app.led.output.snapshot()
-        for voice_btn in (2, 3, 4, 5, 6):
-            for el in BUTTON_DIGIT_ELEMENTS[voice_btn]:
-                assert led_snap[str(el)] == 0
+        if venue == "clinical":
+            assert all(led_snap[str(el)] == 1 for el in BUTTON_FILL_ELEMENTS.values())
+            assert all(led_snap[str(el)] == 0 for el in INDICATOR_ELEMENTS)
+        else:
+            assert all(not led_snap[str(el)] for b in (2, 3, 4, 5, 6) for el in BUTTON_DIGIT_ELEMENTS[b])
 
         # Enter game_menu on-hook -> lift handset -> ringtone + buttons revive
         await app.receive_async(Event("ButtonPressed", "stand", 30, 1005.0, "test", {"button_id": 1}, monotonic_timestamp=12.0))

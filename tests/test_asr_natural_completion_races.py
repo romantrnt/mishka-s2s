@@ -258,6 +258,8 @@ async def test_tutorial_phrase_008_does_not_issue_a_root_answer_receipt():
         await complete(h, stand)
         await h.send('ExhibitionOnboardingComplete')
         assert h.state.mode == 'exhibition_menu_tutorial_buttons'
+        assert h.state.active_audio_id == 'SECTION_ROOT'
+        await complete(h, stand)
         assert h.state.active_audio_id == 'PHRASE_008'
         owner = stand._headless_frame_owner()[1]
         await complete(h, stand)

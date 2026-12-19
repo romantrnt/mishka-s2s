@@ -410,7 +410,7 @@ function snapshotFences(){
  vm.runInContext(source.slice(start,end),context);
  vm.runInContext(source.slice(source.indexOf('function interactionGuide('),source.indexOf('function enqueuePCM(')),context);
  const snapshot=(epoch,cursor,up,version=0)=>({
-  session:{state:up?'ACTIVE':'ENDED',handset_up:up,node:up?'root_menu':'session_closed'},
+  session:{state:up?'ACTIVE':'ENDED',handset_up:up,node:up?'root_menu':'session_closed',enabled_buttons:[]},
   simulator:{epoch,journal_cursor:cursor,session:{session_id:'stand',context_generation:0,state_version:version},microphone:{eligible:up},admission:{input_ready:true,connected:true},devices:{handset:{state:up?'up':'down'},buttons:[],lighting:{},rfid:{},audio:{}},fault:{}},
   commands:[],latencies:[],results:[],errors:[],events:[],raw_frames:[],lighting:{},
  });
@@ -457,6 +457,8 @@ function snapshotFences(){
  vm.runInContext(source.slice(source.indexOf('window.MishkaConsole =')),context);
  vm.runInContext(phone,context);
  assert.strictEqual(typeof context.window.mishkaPhoneConnection,'function');
+ context.buttonRefs=new Map();
+ vm.runInContext(source.slice(source.indexOf('function clearDiagnosticKeyNames('),source.indexOf('function renderButtons(')),context);
  const connectStart=source.indexOf('function connect()'),connectEnd=source.indexOf('async function fetchWithTimeout(',connectStart);
  Object.assign(context,{wsButtonSockets:new Map(),wsButtonAcks:new Map(),wsButtonRequest:0});
  vm.runInContext(source.slice(source.indexOf('function rejectButtonAcks('),source.indexOf('function postAdmissionAvailable(')),context);
@@ -616,7 +618,7 @@ function menuCopy(){
  const hint='Выбери нужную кнопку 1–7. Ждать конца подсказки не нужно.';
  const nodes=['exhibition_menu_tutorial_intro','exhibition_menu_tutorial_prompt','exhibition_menu_tutorial_buttons','exhibition_menu_wave','exhibition_menu_repeat_prompt','exhibition_menu_repeat_listen','exhibition_menu_replay_buttons'];
  nodes.forEach((node,index)=>{
-  const state=snapshot(13,index,true);state.session.node=node;state.simulator.session.node=node;context.render(state);
+  const state=snapshot(13,index,true);state.session.node=node;state.simulator.session.node=node;state.canonical_state={mode:node};context.render(state);
   const expected=(node==='exhibition_menu_repeat_listen'?'Скажите «да» или «нет». ':'')+hint;
   assert.strictEqual(fields['phone-instruction'].textContent,expected,'tutorial fallback follows '+node);
   assert.strictEqual(fields['guide-text'].textContent,expected,'console guide follows '+node);
@@ -624,7 +626,7 @@ function menuCopy(){
   assert.strictEqual(fields['phone-instruction'].textContent,expected,'single-tap guidance stays visible with the active transcript');
   assert.strictEqual(fields['phone-prompt'].textContent,'Текущая записанная реплика','the existing transcript panel retains the recorded speech');
  });
- const ready=snapshot(13,20,true);ready.session.node='menu_ready';ready.simulator.session.node='menu_ready';context.render(ready);
+ const ready=snapshot(13,20,true);ready.session.node='menu_ready';ready.simulator.session.node='menu_ready';ready.canonical_state={mode:'menu_ready'};context.render(ready);
  assert.strictEqual(fields['phone-instruction'].textContent,'Выберите кнопку на лапе');
  assert.strictEqual(fields['guide-text'].textContent,'Выберите действие кнопкой 1–7.');
 }
@@ -634,7 +636,7 @@ function gameGuidance(){
  let cursor=0;
  const show=(id,stage='playing',phase='playing',substate='')=>{
   const state=snapshot(13,++cursor,true);state.session.node=state.simulator.session.node='game_active';
-  state.canonical_state={mode:'game_active',active_game_id:id,game_audio_stage:stage,game_phase:phase,substate};
+  state.canonical_state={mode:'game_active',active_game_id:id,game_audio_stage:stage,game_phase:phase,substate,game_seven_action:id==='quiz' && phase==='playing' && stage==='playing'?'play':'hold'};
   context.render(state);return state;
  };
  const check=pattern=>{
@@ -645,7 +647,7 @@ function gameGuidance(){
   show(id,'starting');check(/Дослушай Мишку/);
   show(id,'prompt');check(/Дослушай Мишку/);
   show(id,'playing','instruction');check(/Дослушай Мишку/);
-  show(id,'playing','playing','game_exit_confirmation');check(/6 — продолжить; чтобы закончить, удерживай стрелочку; 5 — помощь/);
+  show(id,'playing','playing','game_exit_confirmation');check(/6 — продолжить игру. 7 — закончить игру./);
  }
  show('catch_light');check(/Нажми светящуюся кнопку/);
  show('find_pair');check(/две светящиеся кнопки по очереди/);
@@ -684,7 +686,7 @@ async function onboardingGuidance(){
  vm.runInContext(phone.slice(phone.indexOf('function mountPhone')),context);
  let cursor=0;
  const show=(node,up=true)=>{
-  const state=snapshot(13,++cursor,up);state.session.node=node;state.simulator.session.node=node;
+  const state=snapshot(13,++cursor,up);state.session.node=node;state.simulator.session.node=node;state.canonical_state={mode:node};
   if(node==='wellbeing_check')state.canonical_state={...state.canonical_state,mode:node,support_question:'listen'};
   context.render(state);return state;
  };
@@ -754,7 +756,7 @@ async function onboardingGuidance(){
  show('wellbeing_check');assertHint('Расскажи, чем тебе помочь. Чтобы вернуться в меню, нажми стрелочку.');
  show('personal_story_generating');assertHint('Мишка готовит сказку. Подожди немного. Если ждать не хочется, нажми стрелочку для выхода.');
  show('personal_story_playing');assertHint('Слушай сказку. 6 — пауза; чтобы выйти из сказки, нажми стрелочку.');
- const pendingStory=show('story_paused');pendingStory.canonical_state={personal_story_checkpoint_pending:true};context.render(pendingStory);
+ const pendingStory=show('story_paused');pendingStory.canonical_state={mode:'story_paused',personal_story_checkpoint_pending:true};context.render(pendingStory);
  assertHint('Сохраняем место в сказке. Подожди немного. Если продолжить не получилось, нажми стрелочку и выбери новую сказку.');
  show('safety_stop');assertHint('Позови взрослого рядом. Положи трубку, чтобы завершить разговор.');
  const dialogueOff='Включи микрофон и поговори с Мишкой. Можно написать в «Инструментах». Чтобы вернуться в меню, нажми стрелочку.';

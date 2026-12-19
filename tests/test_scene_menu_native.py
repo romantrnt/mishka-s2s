@@ -145,7 +145,7 @@ async def test_menu_capture_phase_and_delayed_frame_ownership(response, mode, ol
 async def test_native_duplex_menu_capture_keeps_current_frames_and_rejects_old_phase(response, mode):
     stand = await setup()
     stand.hardware_mode = "physical"
-    stand.native_echo = SimpleNamespace(ready=True)
+    stand.native_echo = SimpleNamespace(ready=True, close=lambda: None)
     original_get = stand.application.sessions.get
     state = stand.application.canonical_runtime.sessions[HANDLE.session_id]
     record = SimpleNamespace(handset_up=True, current_node=mode)

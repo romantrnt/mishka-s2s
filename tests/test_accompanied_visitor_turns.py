@@ -101,12 +101,12 @@ async def test_background_does_not_use_a_turn_or_hide_the_next_request(where, by
                     st.age_years, st.display_name, st.voice_retry_count,
                     tuple(st.dialogue_memory.bounded_turns))
         before = snapshot()
-        audio = h.state.active_audio_id
+        audio = h.state.active_audio_id, h.state.playback_lease
         result = await say(h, s, bystander)
         assert result["pcm"] and result["updates"] == ["speech_addressed_elsewhere"]
         assert snapshot() == before
-        # Chat interrupt may already have consumed a lease before decoding.
-        assert h.state.active_audio_id == (None if where == "chat" else audio)
+        # A decoded bystander must leave even a playing chat intro intact.
+        assert (h.state.active_audio_id, h.state.playback_lease) == audio
         follow = await say(h, s, PLEAS[0])
         assert follow["updates"] == ["help_requested"]
         assert h.state.mode == "safety_stop"
