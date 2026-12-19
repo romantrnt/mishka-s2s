@@ -19,7 +19,7 @@ MISHKA 是一款带有七个按钮、灯光和俄语语音的儿童电话。孩�
 - 聊天和“说一说或问一问”，支持语音导航和返回菜单。
 - 摘机时提供五种语音或灯光游戏，挂机时提供另一组无声游戏。
 - 播放经过目录校验的故事录音。
-- 每次使用提供五个预先编写的故事情节，也可以根据孩子提出的主题生成故事。
+- 每次使用提供五个预先编写的故事情节。自定义主题需单独验证后才能启用。
 - “我的一天”：提供已有的信息、日期和天气，不编造缺失的信息。
 - 支持访客使用，也可接收外部 Max 客户端提供的 JSON 资料进行个性化处理。
 
@@ -37,11 +37,11 @@ python3 -m http.server 4173 --bind 127.0.0.1
 
 ## 启动
 
-已完成配置的设备：
+`mishka-clinical` 分支请先阅读 [Clinical 操作指南](docs/clinical-baseline-ru.md)。在已配置的设备上先检查配置。以下命令不会启动服务。由一个 Windows 计划任务负责启动。
 
 ```bash
-cd ~/mishka
-./start.sh
+cd ~/mishka-clinical
+.venv/bin/python deploy/clinical/boot.py plan
 ```
 
 需要 Python 3.12、独立的 `.venv`、与 GPU 匹配的 `torch==2.8.0` / `torchaudio==2.8.0`、[requirements.txt](requirements.txt) 中的依赖、本地模型，以及配置好的私有 `.env`。新检出的代码可按以下步骤建立环境：
@@ -50,7 +50,7 @@ cd ~/mishka
 python3.12 -m venv .venv
 # 先安装与 GPU 匹配的 torch/torchaudio。
 .venv/bin/python -m pip install -r requirements.txt
-cp .env.example .env
+cp -n .env.example .env
 chmod 600 .env
 ```
 

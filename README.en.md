@@ -24,7 +24,7 @@ working installation. It does not test its microphone, RFID, or physical lights.
 - Conversation and a “Tell or ask” section, with voice navigation and a return to the menu.
 - Five voice/light games with the handset lifted, plus a separate set of silent games on hook.
 - Narrated story recordings from a verified catalog.
-- Five prepared authored plots per visit and a generated story based on the child's topic.
+- Five authored plots per visit. Custom topics require separate release approval.
 - “My day”: available information, date, and weather; missing facts stay unknown.
 - Guest visits or personalization from the external Max client's ready-made JSON profile.
 
@@ -46,11 +46,11 @@ Open the [local model](http://127.0.0.1:4173/docs/phone/).
 
 ## Run
 
-On a provisioned installation:
+On `mishka-clinical` start with the [Clinical runbook](docs/clinical-baseline-ru.md). Check the provisioned site profile without starting a process. A single Windows task owns startup.
 
 ```bash
-cd ~/mishka
-./start.sh
+cd ~/mishka-clinical
+.venv/bin/python deploy/clinical/boot.py plan
 ```
 
 Requirements: Python 3.12, a local `.venv`, GPU-compatible `torch==2.8.0` /
@@ -61,7 +61,7 @@ configured private `.env`. For a new checkout:
 python3.12 -m venv .venv
 # Install the torch/torchaudio pair suitable for your GPU first.
 .venv/bin/python -m pip install -r requirements.txt
-cp .env.example .env
+cp -n .env.example .env
 chmod 600 .env
 ```
 

@@ -1,5 +1,9 @@
 # Запуск из Windows
 
+Для ветки `mishka-clinical` см. [порядок запуска и приёмки](clinical-baseline-ru.md). В последнем подтверждённом запуске использовалась задача `MISHKA-Clinical-Boot`. Файл ниже перезапускает другой каталог. Для Clinical его не запускают.
+
+## Прежняя установка Mishka
+
 Единый файл — `scripts/mishka-autostart.cmd`. Он заменяет пару
 `mishka-autostart.cmd` / `mishka-autostart.py` из папки Романа в Google Drive
 (исходники оттуда сохранены для сравнения). Дополнительный Python в Windows

@@ -4,7 +4,7 @@
 
 - Continue the task's existing branch. Preserve unrelated edits; do not create extra feature branches unless explicitly requested.
 - Deployment and publication to `main` require a direct user request. Never force-push, rewrite history, or delete existing branches/tags.
-- Read [operations](docs/OPERATIONS.md) before changing launch or deployment. The only working server root is `/home/server/mishka`, WSL Ubuntu-24.04, user `server`. Use its canonical `start.sh` and one owner.
+- Read [operations](docs/OPERATIONS.md) before changing launch or deployment. For this branch use the [Clinical runbook](docs/clinical-baseline-ru.md) and the one scheduled Clinical owner. The WSL account owns `~/mishka-clinical`. Legacy Mishka and Expo launch commands target different installations.
 - Do not stop or change a stand during an active visit. Never stop, recreate or delete RunPod pod `fihihgl91rnwu4` as part of this project.
 - Preserve verified restore copies and external dependencies. Do not launch `/home/server/mishka-stable`; restore it to the original path in a guarded idle window. Never polish the stable copy.
 

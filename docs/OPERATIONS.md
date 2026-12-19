@@ -1,6 +1,17 @@
 # MISHKA operations
 
-## One checkout and launcher
+## Clinical branch
+
+Use the [Clinical runbook and acceptance matrix](clinical-baseline-ru.md) for
+`mishka-clinical`. The entry point is `deploy/clinical/boot.py` under the WSL
+account's own `~/mishka-clinical`. The last recorded Windows owner was
+`MISHKA-Clinical-Boot`. Confirm the installed task and checkout before use.
+The launcher expects 18025. Verify the actual listener independently.
+
+The following paths, commands, restore copies, port and task belong to the
+older installation. Never run them to update or restart Clinical.
+
+## Historical Mishka checkout and launcher
 
 Use `/home/server/mishka` in WSL Ubuntu-24.04 as user `server`:
 
