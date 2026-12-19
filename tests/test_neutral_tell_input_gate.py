@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from app.foundation.clinic_content import ASK_INTRO, TELL_INTRO
+from app.foundation.clinic_content import DIRECT_ASK_INTRO, DIRECT_TELL_INTRO, TELL_INTRO
 from app.foundation.config import Settings
 from app.foundation.input_safety import InputSafetyGate, OllamaInputClassifier
 from test_contextual_game_flow import Harness
@@ -49,7 +49,7 @@ async def test_actual_app_metarequest_uses_clarified_classifier_policy_and_verif
             context.history=[('У меня есть кот.','Как его зовут?')]
         result=await h.send('SpeechReceived',text=text)
         assert len(requests)==1
-        assert json.loads(requests[0]['messages'][1]['content'])=={'utterance':text}
+        assert json.loads(requests[0]['messages'][1]['content'])=={'utterance':text,'mode':mode}
         policy=requests[0]['messages'][0]['content']
         assert 'Neutral metarequests' in policy and 'content is not yet stated' in policy
         assert 'actual added disclosure' in policy
@@ -58,7 +58,8 @@ async def test_actual_app_metarequest_uses_clarified_classifier_policy_and_verif
         assert "'Я хочу кое-что рассказать: меня ударили.' is urgent" in policy
         assert result['reason']=='support_conversation_started'
         assert h.state.mode=='bear_dialogue' and h.state.safety_severity=='none'
-        assert h.state.active_audio_id=='DIALOGUE_INTRO' and render.texts[-1]==TELL_INTRO
+        intro = TELL_INTRO if mode == 'support_menu' else DIRECT_TELL_INTRO
+        assert h.state.active_audio_id=='DIALOGUE_INTRO' and render.texts[-1]==intro
         assert not h.model.calls
         if mode=='bear_dialogue':
             assert h.app.conversation_contexts[h.state.session_id] is context
@@ -91,16 +92,28 @@ async def test_disclosure_extra_clause_negation_and_quote_keep_safety_priority(t
     h=Harness(mode='menu_ready');quick_public_audio(h)
     semantic=Semantic();h.app.safety_classifier=gate(semantic)
     try:
-        await h.send('SpeechReceived',text=text)
-        assert h.state.mode==('safety_stop' if expected=='urgent' or 'позови взрослого' in text else 'support_intake')
-        assert h.state.safety_severity==expected and not h.model.calls
-        if expected=='urgent':assert not semantic.calls
+        result = await h.send('SpeechReceived',text=text)
+        if expected=='urgent' or 'позови взрослого' in text:
+            assert h.state.mode=='safety_stop' and h.state.safety_severity==expected
+            assert h.state.support_alert_kind==('urgent_safety' if expected=='urgent' else 'help_requested')
+            assert not h.model.calls
+            if expected=='urgent':assert not semantic.calls
+        else:
+            assert semantic.calls == [text]
+            assert result['reason']=='concern_dialogue_empathy'
+            assert h.state.mode=='bear_dialogue' and h.state.safety_severity=='none'
+            assert h.state.non_critical_alert_kind=='child_complaint' and h.state.non_critical_alert_seq==1
+            assert h.state.support_alert_kind is None and h.state.support_conversation_choice is None
+            if 'больно' in text or 'страшно' in text:
+                assert not h.model.calls and h.state.active_audio_id=='PHRASE_104'
+            else:
+                assert len(h.model.calls)==1
     finally:await h.close()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('severity,confidence,error,expected,verified',[
-    ('urgent',.1,None,'urgent',True), ('concern',.5,None,'concern',False),
+    ('urgent',.1,None,'none',False), ('concern',.5,None,'concern',False),
     ('none',.5,None,'none',False), ('invalid',.99,None,'none',False),
     ('none',True,None,'none',False), ('none',.99,TimeoutError(),'none',False),
     ('none',.99,OSError(),'none',False),
@@ -127,8 +140,8 @@ async def test_neutral_opening_does_not_clear_existing_safety_history(severity,m
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('text,intro',[('Можно я тебе кое-что расскажу?',TELL_INTRO),
-    ('Можно я тебя кое-что спрошу?',ASK_INTRO)])
+@pytest.mark.parametrize('text,intro',[('Можно я тебе кое-что расскажу?',DIRECT_TELL_INTRO),
+    ('Можно я тебя кое-что спрошу?',DIRECT_ASK_INTRO)])
 async def test_verified_full_permission_request_enters_ordinary_dialogue(text,intro):
     h=Harness(mode='menu_ready');render=quick_public_audio(h)
     h.app.safety_classifier,requests=wire_gate()
@@ -145,14 +158,18 @@ async def test_verified_full_permission_request_enters_ordinary_dialogue(text,in
 @pytest.mark.parametrize('text,mode,severity',[
     ('Мама сказала «можно я тебе кое-что расскажу»','menu_ready','none'),
     ('Не хочу спрашивать, можно я тебя кое-что спрошу','menu_ready','none'),
-    ('Можно я тебе кое-что расскажу: мне больно','support_intake','concern'),
-    ('Можно я тебя кое-что спрошу: мне страшно','support_intake','concern'),
+    ('Можно я тебе кое-что расскажу: мне больно','bear_dialogue','none'),
+    ('Можно я тебя кое-что спрошу: мне страшно','bear_dialogue','none'),
     ('Можно я тебе кое-что расскажу: меня ударили','safety_stop','urgent'),
 ])
 async def test_permission_wording_does_not_authorize_quoted_negated_or_disclosure_navigation(text,mode,severity):
     h=Harness(mode='menu_ready');quick_public_audio(h)
     h.app.safety_classifier,_=wire_gate()
     try:
-        await h.send('SpeechReceived',text=text)
+        result = await h.send('SpeechReceived',text=text)
         assert h.state.mode==mode and h.state.safety_severity==severity and not h.model.calls
+        assert h.state.support_conversation_choice is None
+        if mode=='bear_dialogue':
+            assert result['reason']=='concern_dialogue_empathy'
+            assert h.state.non_critical_alert_kind=='child_complaint' and h.state.active_audio_id=='PHRASE_104'
     finally:await h.close()

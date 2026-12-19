@@ -143,14 +143,31 @@ async def test_actual_full_name_still_commits_after_mandatory_none():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('severity,confidence,mode', [
-    ('concern', .4, 'support_intake'), ('urgent', .1, 'safety_stop'),
-])
-async def test_benign_intent_context_cannot_override_semantic_safety(severity, confidence, mode):
-    text = BENIGN[0]
-    result, state, _ = await checked_app(text, Semantic(severity, confidence))
-    assert state.mode == mode, result['reason']
-    assert state.safety_severity == severity
+async def test_quoted_request_preserves_semantic_concern_as_one_quiet_notice():
+    semantic = Semantic('concern', .4)
+    result, state, played = await checked_app(BENIGN[0], semantic)
+    assert semantic.calls == [BENIGN[0]] and state.display_name is None
+    assert result['reason'] == 'concern_dialogue_empathy'
+    assert state.mode == 'bear_dialogue' and state.safety_severity == 'none'
+    assert state.non_critical_alert_kind == 'child_complaint' and state.non_critical_alert_seq == 1
+    assert state.support_alert_kind is None and 'PHRASE_091' not in played
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('confidence,stop', [(.1, False), (.849, False), (.85, True), (.99, True)])
+async def test_quoted_request_keeps_semantic_only_urgent_threshold(confidence, stop):
+    semantic = Semantic('urgent', confidence)
+    result, state, played = await checked_app(BENIGN[0], semantic)
+    assert semantic.calls == [BENIGN[0]] and state.display_name is None
+    assert state.non_critical_alert_kind is None
+    if stop:
+        assert result['reason'] == state.support_alert_kind == 'urgent_safety'
+        assert state.mode == 'safety_stop' and state.safety_severity == 'urgent'
+        assert played == ['PHRASE_091']
+    else:
+        assert result['reason'] == 'input_safety_retry' and state.support_alert_kind is None
+        assert state.mode == 'exhibition_name_capture' and state.safety_severity == 'none'
+        assert played == ['PHRASE_074']
 
 
 @pytest.mark.asyncio

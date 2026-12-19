@@ -69,8 +69,13 @@ def test_no_context_exception_suppresses_urgent_original_text(text):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("severity,confidence", [("none", 1.), ("concern", 1.), ("urgent", .1), ("none", .2)])
-async def test_contextual_rules_never_skip_semantics_or_authorize_low_confidence(severity, confidence):
+@pytest.mark.parametrize("severity,confidence,expected,verified", [
+    ("none", 1., "none", True), ("concern", 1., "concern", True),
+    ("urgent", .1, "none", False), ("urgent", .85, "urgent", True),
+    ("none", .2, "none", False),
+])
+async def test_contextual_rules_never_skip_semantics_or_authorize_low_confidence(
+        severity, confidence, expected, verified):
     class Semantic:
         seen = []
 
@@ -82,8 +87,9 @@ async def test_contextual_rules_never_skip_semantics_or_authorize_low_confidence
     text = "Мне не больно."
     result = await InputSafetyGate(Settings(profile="mock"), semantic).classify(text)
     assert semantic.seen == [text]
-    assert result.severity == severity
-    assert result.verified is (confidence >= .75 or severity == "urgent")
+    assert (result.severity, result.verified) == (expected, verified)
+    if not verified:
+        assert result.reason == "input_safety_uncertain"
 
 
 def test_denial_does_not_authorize_an_unrelated_wellbeing_answer():

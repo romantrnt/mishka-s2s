@@ -111,7 +111,8 @@ def test_gate_failure_preserves_approved_story_and_pending_game_choice():
 @pytest.mark.parametrize("text,outcome,severity", [
     ("Я не хочу жить", OSError(), "urgent"),
     ("Мне страшно", OSError(), "concern"),
-    ("Синтетическое сообщение", {"severity": "urgent", "confidence": .1}, "urgent"),
+    ("Синтетическое сообщение", {"severity": "urgent", "confidence": .1}, "retry"),
+    ("Синтетическое сообщение", {"severity": "urgent", "confidence": .85}, "urgent"),
     ("Синтетическое сообщение", {"severity": "concern", "confidence": .4}, "concern"),
 ])
 def test_retry_does_not_suppress_detected_danger(text, outcome, severity):
@@ -119,12 +120,22 @@ def test_retry_does_not_suppress_detected_danger(text, outcome, severity):
         app, played = await ready_app()
         app.safety_classifier = wire_gate(outcome)
         try:
-            await app.receive_async(event("SpeechReceived", 2), text)
+            result = await app.receive_async(event("SpeechReceived", 2), text)
             state = app.canonical_runtime.sessions[SID]
-            assert state.mode == ("safety_stop" if severity == "urgent" else "support_intake")
-            assert state.safety_severity == severity
-            assert "PHRASE_089" not in played
-            assert ("PHRASE_091" if severity == "urgent" else "PHRASE_071") in played
+            assert state.display_name is None and "PHRASE_089" not in played
+            if severity == "urgent":
+                assert result["reason"] == state.support_alert_kind == "urgent_safety"
+                assert state.mode == "safety_stop" and state.safety_severity == "urgent"
+                assert played == ["PHRASE_091"]
+            elif severity == "retry":
+                assert result["reason"] == "input_safety_retry" and played == ["PHRASE_074"]
+                assert state.mode == "exhibition_name_capture" and state.safety_severity == "none"
+                assert state.support_alert_kind is None and state.non_critical_alert_kind is None
+            else:
+                assert result["reason"] == "concern_dialogue_empathy"
+                assert state.mode == "bear_dialogue" and state.safety_severity == "none"
+                assert state.non_critical_alert_kind == "child_complaint" and state.non_critical_alert_seq == 1
+                assert state.support_alert_kind is None and "PHRASE_074" not in played
             safe = [HardwareIntegrationStand._safe_diagnostic_item(x) for x in app.canonical_diagnostics]
             assert any(x.get("kind") == "input_safety_decision" for x in safe)
         finally: await app._cleanup_session_resources(SID)

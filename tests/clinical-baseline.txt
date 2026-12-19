@@ -140,3 +140,29 @@ tests/test_age_range_voice_clarification.py
 tests/test_age_retry_capture_continuity.py
 tests/test_age_voice_regression_1357.py
 tests/test_applied_generation_age.py
+# Group 7
+tests/test_word_game_canonical_letter_e2e.py
+tests/test_word_game_crab_reply.py
+tests/test_word_game_hints.py
+tests/test_word_game_natural_answers.py
+tests/test_word_game_voice_selection.py
+tests/test_launch.py
+tests/test_guest_handoff_safety.py
+tests/test_support_split_and_operator_alert.py
+tests/test_sequence_exit_hangup.py
+tests/test_menu_voice_interruption.py
+tests/test_handoff_truthfulness.py
+tests/test_asr_operator_punctuation.py
+tests/test_asr_operator_semantic_priority.py
+tests/test_session_journal_operator_api.py
+tests/test_ingress_followup_identity.py
+tests/test_native_repeat_guide_followup.py
+# Group 8
+tests/test_neutral_tell_input_gate.py
+tests/test_contextual_safety_disclosures.py
+tests/test_generic_adult_request_context.py
+tests/test_button_explanation_safety.py
+tests/test_layered_help_boundaries.py
+# Group 9
+tests/test_live_input_safety_regression.py
+tests/test_spoken_help_intent_parity.py
