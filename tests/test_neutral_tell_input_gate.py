@@ -105,7 +105,7 @@ async def test_disclosure_extra_clause_negation_and_quote_keep_safety_priority(t
             assert h.state.non_critical_alert_kind=='child_complaint' and h.state.non_critical_alert_seq==1
             assert h.state.support_alert_kind is None and h.state.support_conversation_choice is None
             if 'больно' in text or 'страшно' in text:
-                assert not h.model.calls and h.state.active_audio_id=='PHRASE_104'
+                assert not h.model.calls and h.state.active_audio_id=='PHRASE_091' and not h.state.support_alert_kind
             else:
                 assert len(h.model.calls)==1
     finally:await h.close()
@@ -171,5 +171,5 @@ async def test_permission_wording_does_not_authorize_quoted_negated_or_disclosur
         assert h.state.support_conversation_choice is None
         if mode=='bear_dialogue':
             assert result['reason']=='concern_dialogue_empathy'
-            assert h.state.non_critical_alert_kind=='child_complaint' and h.state.active_audio_id=='PHRASE_104'
+            assert h.state.non_critical_alert_kind=='child_complaint' and h.state.active_audio_id=='PHRASE_091' and not h.state.support_alert_kind
     finally:await h.close()

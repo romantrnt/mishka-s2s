@@ -1,12 +1,23 @@
 """Real menu-to-game held-key ownership, not seeded engine state."""
 import pytest
 from test_scene_menu_runtime import Harness
+from app.foundation.game_content import build_deck
 from app.foundation.game_engine import start, advance, current_challenge
+
+
+def seed_for_answer(band, button):
+    # The mixed quiz order can change. Keep the real deck and require the
+    # inherited key to be the correct answer, not just an available option.
+    for seed in range(256):
+        question = build_deck("quiz", band, seed=seed)[0]
+        if question.display == "digits" and question.answer == button:
+            return seed
+    pytest.fail(f"No numeric opening question for answer {button} in band {band}")
 
 
 async def select_quiz(h):
     assert h.state.scene_menu_descriptor['items'][1]['id'] == 'quiz'
-    h.state.game_entry_seed = 16  # quiz-4-5-06 offers the inherited button six.
+    h.state.game_entry_seed = seed_for_answer(h.state.age_band, 6)
     result = await h.button(2)
     assert result['reason'] == 'game_started'
     assert h.state.game_engine_state.held == (2, 6)
@@ -80,7 +91,7 @@ def test_inherited_hold_has_no_elapsed_duration_until_fresh_press():
 
 
 @pytest.mark.asyncio
-async def test_held_key_survives_game_exit_root_and_second_game_entry():
+async def test_held_key_survives_game_exit_to_chooser_and_second_game_entry():
     h = Harness('3-5')
     clock = [100.]
     h.app.monotonic_now = lambda: clock[0]
@@ -92,7 +103,9 @@ async def test_held_key_survives_game_exit_root_and_second_game_entry():
         clock[0] += 6.
         assert (await h.release(7))['reason'] == 'game_exited_by_long_button'
         assert h.state.mode == 'game_menu'
-        assert h.state.game_engine_state is None and h.app._active_audio[h.sid]["content_id"] == "MENU_GAME"
+        assert h.state.game_engine_state is None and h.state.scene_menu_phase == "orienting"
+        assert h.app._active_audio[h.sid]["content_id"] == "SECTION_GAME"
+        assert h.render.texts[-1] == "Ты в меню игр."
         assert 6 in h.state.accepted_buttons_down
         await select_quiz(h)
         assert (await h.button(6))['reason'] != 'game_progress'
@@ -103,3 +116,40 @@ async def test_held_key_survives_game_exit_root_and_second_game_entry():
         assert (await h.button(6))['reason'] == 'game_progress'
     finally:
         await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("button", [5, 6, 7])
+async def test_quiz_answers_through_hid_do_not_leak_menu_actions(tmp_path, button):
+    from app.foundation.lighting import BUTTON_DIGIT_ELEMENTS
+    from test_pickup_owner_page_two import phone, enabled
+
+    async with phone(tmp_path) as (h, tap, edge, advance, events):
+        wire = h.app.led.output.adapter.transport
+        await edge(0, False)
+        await h.done()
+        await tap(1)
+        assert h.state.mode == "game_menu" and enabled(h) == [1, 2, 3, 4, 5, 7]
+        assert BUTTON_DIGIT_ELEMENTS[7][1] not in wire.snapshot()
+        h.state.game_entry_seed = seed_for_answer(h.state.age_band, button)
+        if button == 6:
+            await edge(6, True)  # Skip narration, keep the key down into the game.
+        await tap(2)
+        assert h.state.active_game_id == "quiz" and h.state.active_audio_id == "PHRASE_020"
+        await h.done()
+        assert h.state.active_audio_id == "GAME_PROMPT"
+        await h.done()
+        await advance(.2)
+        question = current_challenge(h.state.game_engine_state)
+        assert question.answer == button and question.display == "digits"
+        assert wire.snapshot() == {BUTTON_DIGIT_ELEMENTS[b][1] for b, _ in question.options}
+        if button == 6:
+            assert h.state.game_engine_state.held == (6,)
+            await edge(6, False)
+            await advance(.07)
+            assert not h.state.game_engine_state.held and h.state.game_engine_state.round == 0
+        await tap(button)
+        assert events.count("game_progress") == 1
+        assert h.state.mode == "game_active" and h.state.game_engine_state.round == 1
+        assert h.state.active_audio_id == "GAME_PROMPT"
+        assert not any(item["kind"] == "alert_opened" for item in h.stand.operator.snapshot()["items"])

@@ -115,7 +115,12 @@ async def test_named_story_receipt_contains_only_actual_accepted_text(tmp_path, 
             ready = await send(app, 'SpeechReceived', text='Придумай сказку про лес')
         assert ready['reason'] == 'personal_story_ready'
         owner = app._personal_stories['story-test']
-        expected = ' '.join(app.bounded_s2s.tts.calls[story_tts_start:])
+        calls = app.bounded_s2s.tts.calls[story_tts_start:]
+        if not authored:
+            # The preparation notice and the story own different output receipts.
+            assert calls[0] == 'Хорошо, придумаю сказку про лес.'
+            calls = calls[1:]
+        expected = ' '.join(calls)
         events = await journal_events(app, 'story-test')
         receipt_id = owner.journal_handle['response_id']
         outputs = [e for e in events if e['kind'] == 'output' and e.get('response_id') == receipt_id

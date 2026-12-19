@@ -416,8 +416,9 @@ async def test_new_quality_rubric_stays_out_of_trusted_unscoped_and_full_story_r
     from test_story_backend_context import contract, URL, MODEL, response
     requests=[]
     mini=OllamaMiniLLMValidator(URL,MODEL,story_backend_contract=await contract())
-    async def request(raw):
+    async def request(raw, *, story=False):
         payload=json.loads(raw)
+        assert story is (payload.get('truncate') is False)
         requests.append(payload)
         if 'quality' in payload['format']['properties']:
             return b'{"message":{"content":"{\\"quality\\":\\"valid\\",\\"decision\\":\\"allow\\",\\"confidence\\":0.99}"}}'
@@ -427,6 +428,8 @@ async def test_new_quality_rubric_stays_out_of_trusted_unscoped_and_full_story_r
     assert (await validator.validate_trusted('Выбери кнопку.')).allowed and not requests
     assert (await validator.validate('Я живу в лесу.')).allowed
     assert (await validator.validate_story('Лиса вернулась домой. '*30)).allowed
+    assert requests[1]['shift'] is False
+    assert json.loads(requests[1]['messages'][1]['content'])['candidate'] == 'Лиса вернулась домой. '*30
     base_policy=requests[0]['messages'][0]['content']
     assert requests[1]['messages'][0]['content']==base_policy
     assert 'проверка русской речи' not in base_policy

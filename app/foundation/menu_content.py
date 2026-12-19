@@ -46,6 +46,7 @@ GAME_ALIASES = {
     'free_lights': (
         'живой свет', 'живые огоньки', 'свободный свет', 'огоньки', 'огонечки', 'огонек',
         'игра с огоньками', 'игру с огоньками', 'в игру с огоньками', 'цветные огоньки',
+        'игра со светом', 'игру со светом', 'в игру со светом',
     ),
     'quiz': ('вопросы мишки', 'вопросики', 'квиз', 'квизы', 'квизик', 'викторина', 'викторину', 'викторинку'),
     'repeat_pattern': ('повтори огоньки', 'повторять огоньки', 'повторение огоньков', 'повторялка', 'повтори свет', 'повтори за мной'),
@@ -123,6 +124,27 @@ _AMBIGUOUS_DIALOGUE_TOKENS = frozenset({'белка', 'белку', 'белке'
 _STORY_PLAY_CUE_RE = re.compile(r'\b(?:сказк\w*|истор\w*|послуш\w*|слуша\w*|расскаж\w*|почита\w*|включ\w*|постав\w*|запуст\w*)\b')
 _EXPLICIT_STORY_NOUN_RE = re.compile(r'\b(?:сказк\w*|истор\w*|послуш\w*|расскаж\w*|почита\w*)\b')
 
+_CHOICE_ASIDE = re.compile(
+    r'^(?:(?:мишка|здоровяк|пожалуйста)[, ]+)*(?:я )?(?:хочу |давай )?'
+    r'(?:включи|послушать|послушаем|поставь|расскажи|почитай|открой|запусти|'
+    r'поиграем|сыграем|поиграть|можно|хочу)(?: мне| нам)?'
+    r'(?P<aside>(?:,\s*|\s+)(?:пожалуйста|э{2,4}|эм+)(?:,\s*|\s+))(?=[а-яё«"])',
+    re.I)
+
+
+def mask_choice_aside(text: str, scene: str) -> str:
+    """Keep offsets into the original request, including its literal evidence."""
+    match = _CHOICE_ASIDE.match(text)
+    if not match:
+        return text
+    start, end = match.span('aside')
+    if _NEGATIVE_OR_OPINION.search(text[end:].casefold().replace('ё', 'е')):
+        return text
+    masked = text[:start] + ' ' * (end - start) + text[end:]
+    # Never join the first half of a longer statement before clause splitting.
+    return masked if _EXACT_CHOICES[scene].fullmatch(_choice_text(masked)) else text
+
+
 def _choice_text(text):
     value = ' '.join(str(text or '').casefold().replace('ё', 'е').split()).strip(' .!?…,«»"')
     return value
@@ -149,6 +171,26 @@ _CHOICE_PREFIX = (
     r'(?:мне |нам )?'
     r'(?:(?:в |про |о |об )?(?:сказку |историю |игру ))?'
 )
+
+
+def _exact_choices(aliases):
+    alternatives = '|'.join(re.escape(_choice_text(alias)) for alias in aliases)
+    return re.compile(_CHOICE_PREFIX + r'[«"]?(?:' + alternatives + r')[»"]?(?:,? пожалуйста)?')
+
+
+_EXACT_CHOICES = {
+    'fixed_story_menu': _exact_choices(alias for title, names in STORY_TITLES.values()
+                                       for alias in (title, *names)),
+    'game_menu': _exact_choices(alias for names in GAME_ALIASES.values() for alias in names),
+}
+
+
+def direct_activity_command(value: str) -> bool:
+    """Only a complete command can coexist with a distinct personal plea."""
+    if not re.match(r'(?:включи|поставь|запусти|почитай|открой|хочу послушать|хочу поиграть)\b', value):
+        return False
+    return any(pattern.fullmatch(_choice_text(mask_choice_aside(value, scene)))
+               for scene, pattern in _EXACT_CHOICES.items())
 
 
 def _edit_distance_within(a: str, b: str, limit: int) -> bool:
@@ -337,6 +379,9 @@ def catalogue_choice(text, scene, band, *, stories=None, game_specs=(), descript
         if (re.match(r'^["\'«“]', str(text or '').strip())
                 or re.search(r'\b(?:сказал[аи]?|говорил[аи]?|спросил[аи]?|прочитал[аи]?|цитировал[аи]?|написал[аи]?)\b', value)):
             return None
+    # An ASR comma around a polite aside must not split the verb from
+    # its title. Apply only to exact titles, never to numbers or fuzzy guesses.
+    exact = _choice_text(mask_choice_aside(cleaned, scene)) if scene in {'fixed_story_menu', 'game_menu'} else cleaned
     prefix = _CHOICE_PREFIX
     number = catalogue_slot(text, descriptor)
     if number is not None:
@@ -348,7 +393,7 @@ def catalogue_choice(text, scene, band, *, stories=None, game_specs=(), descript
         choices = tuple((item['id'], item['title']) for item in descriptor.get('items', ()))
     for item_id, title in choices:
         aliases = [title] if blocked else _catalogue_aliases(item_id, title, scene)
-        if any(re.fullmatch(prefix+r'[«"]?'+re.escape(_choice_text(alias))+r'[»"]?(?:,? пожалуйста)?', cleaned) for alias in aliases):
+        if any(re.fullmatch(prefix+r'[«"]?'+re.escape(_choice_text(alias))+r'[»"]?(?:,? пожалуйста)?', exact) for alias in aliases):
             matches.append(item_id)
     if len(matches) == 1:
         return matches[0]

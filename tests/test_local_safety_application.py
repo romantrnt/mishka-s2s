@@ -217,11 +217,12 @@ async def test_sync_cleanup_fault_does_not_skip_other_local_resources(harness, r
 
 
 @pytest.mark.asyncio
-async def test_concern_uses_support_recording_without_entering_local_stop(harness):
+async def test_bare_fear_uses_owned_clarification_without_entering_local_stop(harness):
     app, sid, send, played, _ = harness
     result = await send("SpeechReceived", text="мне страшно")
-    assert result["canonical_state"]["mode"] == "support_intake"
-    assert played == ["PHRASE_071"]
+    assert result["canonical_state"]["mode"] == "bear_dialogue"
+    assert result["canonical_state"]["non_critical_alert_kind"] == "ambiguous_distress"
+    assert app._active_audio[sid]["content_id"] == "FEAR_CLARIFY" and not played
     assert not any(item.get("type") in {"adult_handoff_offer", "adult_handoff_request"} for item in result["outputs"])
 
 
@@ -335,7 +336,7 @@ async def test_native_stop_does_not_close_stream_installed_during_old_io():
 
 
 @pytest.mark.asyncio
-async def test_late_cleanup_cannot_stop_concern_recording_in_same_revision(harness):
+async def test_late_cleanup_cannot_stop_fear_clarification_in_same_revision(harness):
     app, sid, send, played, _ = harness
     app.audio_cleanup_timeout_seconds = .005
     release = asyncio.Event()
@@ -350,13 +351,14 @@ async def test_late_cleanup_cannot_stop_concern_recording_in_same_revision(harne
     engine.active_tasks[sid] = old
     try:
         result = await send("SpeechReceived", text="мне страшно")
-        assert result["reason"] == "concern_support" and played == ["PHRASE_071"]
+        assert result["reason"] == "ambiguous_fear_clarify" and not played
+        assert app._active_audio[sid]["content_id"] == "FEAR_CLARIFY"
         new_lease = dict(app._active_audio[sid])
-        engine.playback.played.append("CONCERN_071")
+        engine.playback.played.append("FEAR_CLARIFY")
         release.set()
         await asyncio.wait_for(old, 1)
         await asyncio.sleep(.02)
-        assert engine.playback.played == ["CONCERN_071"]
+        assert engine.playback.played == ["FEAR_CLARIFY"]
         assert app._active_audio[sid] == new_lease
     finally:
         release.set()

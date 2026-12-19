@@ -494,22 +494,24 @@ async def test_repeated_natural_word_games_keep_caller_and_private_journal_cache
         h.render.synthesize_audio_stream = native
         h.app.bounded_s2s.playback = SoundDevicePlaybackController()
     try:
+        h.app._dialogue_journal = SessionJournal(root=tmp_path / 'synthetic-journal', mode='session')
         caller, history, turns, _ = await h.launch('word_game')
-        h.app._dialogue_journal = SessionJournal(root=tmp_path / 'synthetic-journal', enabled=True)
         cache = CachedTTSProvider(h.render)
         h.app.bounded_s2s.tts = cache
         h.app.bounded_s2s.activity_request_gate, requests = classified('allow')
         for cycle in range(2):
             if cycle:
-                offered = await h.send('SpeechReceived', text='Поиграем в слова')
-                assert offered['reason'] == 'game_offered', offered
+                started = await h.send('SpeechReceived', text='Поиграем в слова')
+                assert started['reason'] == 'game_started' and h.state.active_game_id == 'word_game'
+                assert h.state.active_audio_id == 'PHRASE_020'
                 history.append(('Поиграем в слова', ''))
-                await h.terminal(); await h.key(1); await h.terminal()
+                await h.terminal()
+                assert h.state.active_audio_id == 'GAME_PROMPT'
                 caller = h.app._game_callers[h.sid]['context']
                 assert caller.history == history and caller.turns == turns
             await h.terminal()
             assert h.state.mode == 'game_active'
-            journal_before = deepcopy(h.app._dialogue_journal._sessions)
+            offset = len(h.app._journal_snapshot(h.sid)["events"])
             cache_before = deepcopy(cache.cache)
             limit = h.app._canonical_audio_context(h.sid).max_turns
             band = {'3-5': '4-5', '5-7': '6-7'}.get(h.state.age_band, h.state.age_band)
@@ -525,7 +527,14 @@ async def test_repeated_natural_word_games_keep_caller_and_private_journal_cache
             assert h.state.mode == 'bear_dialogue' and h.state.dialogue_memory.last_game['completed_rounds'] == limit
             assert h.app.conversation_contexts[h.sid] is caller
             assert caller.history == history and caller.turns == turns
-            assert h.app._dialogue_journal._sessions == journal_before and cache.cache == cache_before
+            assert cache.cache == cache_before
+            events = h.app._journal_snapshot(h.sid)["events"][offset:]
+            game = [e for e in events if e["kind"] == "game"]
+            assert [e["answer"] for e in game if e["phase"] == "answer"] == list(WORD_GAME_WORDS[band][:limit])
+            assert [e["result"] for e in game if e["phase"] == "result"] == ["accepted"] * limit
+            assert [e["round"] for e in game if e["phase"] in ("completed", "cancelled")] == [limit]
+            assert game[-1]["phase"] == "completed"
+            assert not (tmp_path / "synthetic-journal").exists()
             assert QUESTION not in h.render.texts and h.sid not in h.app._active_audio
             assert not any(value['type'] == 'audio_stop' for value in h.messages)
             if route == 'native_tts':

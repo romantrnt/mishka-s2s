@@ -18,9 +18,11 @@ def menu_at(phase):
     def complete():
         return send("AudioCompleted", {"response_id": state.active_audio_id,
                                       "playback_lease": state.playback_lease})
+    if phase == "orienting":
+        state.scene_menu_seen.append("game_menu")
     send("ButtonPressed", {"button_id": 1})
     send("ButtonReleased", {"button_id": 1})
-    for _ in range({"invite": 0, "narrating": 1, "repeat_prompt": 2, "repeat_listen": 3}[phase]):
+    for _ in range({"orienting": 0, "narrating": 0, "repeat_prompt": 1, "repeat_listen": 2}[phase]):
         complete()
     assert state.scene_menu_phase == phase
     # Authored question quiz-6-7-08 has a real button-one answer option.
@@ -28,7 +30,7 @@ def menu_at(phase):
     return runtime, state, send, complete
 
 
-@pytest.mark.parametrize("phase", ["invite", "narrating", "repeat_prompt", "repeat_listen"])
+@pytest.mark.parametrize("phase", ["orienting", "narrating", "repeat_prompt", "repeat_listen"])
 def test_single_quiz_choice_interrupts_menu_and_starts_exactly_once(phase):
     runtime, state, send, complete = menu_at(phase)
     old_audio, old_lease = state.active_audio_id, state.playback_lease
@@ -55,7 +57,7 @@ def test_single_quiz_choice_interrupts_menu_and_starts_exactly_once(phase):
 
 
 def test_held_entry_key_cannot_become_a_fresh_direct_game_choice():
-    runtime, state, send, complete = menu_at("invite")
+    runtime, state, send, complete = menu_at("orienting")
     state.scene_menu_held.append(2)
     result = send("ButtonPressed", {"button_id": 2})
     assert result["reason"] == "scene_menu_release_required"
@@ -65,7 +67,7 @@ def test_held_entry_key_cannot_become_a_fresh_direct_game_choice():
 
 
 def test_invalid_game_slot_still_only_skips_menu_voice():
-    runtime, state, send, complete = menu_at("invite")
+    runtime, state, send, complete = menu_at("orienting")
     result = send("ButtonPressed", {"button_id": 6})
     assert result["reason"] == "scene_menu_skipped"
     assert state.mode == "game_menu" and state.scene_menu_phase == "ready"

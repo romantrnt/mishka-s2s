@@ -32,8 +32,11 @@ async def young_guest(app):
     await send('HandsetLifted')
     clock[0] = 15.
     await app.flush_welcome_timers()
-    for _ in range(3):
-        await done()
+    state = app.canonical_runtime.sessions[sid]
+    assert state.active_audio_id == 'PHRASE_099'
+    await done()
+    assert state.mode == 'exhibition_name_capture' and 'speech' in state.expected_inputs
+    assert sid not in app._active_audio
     await send('SpeechReceived', text='Меня зовут Аня')
     await done()
     assert app.canonical_runtime.sessions[sid].mode == 'exhibition_age_selection'
@@ -41,11 +44,11 @@ async def young_guest(app):
     await key(2)
     await done()
     await send('ExhibitionOnboardingComplete', {'token':app.sessions.get(sid).cancellation_token})
-    await key(6)  # Accepted tutorial skip, then a fresh conversation entry.
-    await key(6)
-    assert app.canonical_runtime.sessions[sid].mode == 'bear_dialogue'
-    if app.canonical_runtime.sessions[sid].active_audio_id:
-        await done()
+    assert state.active_audio_id == 'SECTION_ROOT'
+    await key(6)  # One press selects the conversation even during the menu.
+    assert state.mode == 'bear_dialogue' and state.active_audio_id == 'DIALOGUE_INTRO'
+    await done()
+    assert state.audio_open and 'speech' in state.expected_inputs
     return sid, send
 
 
@@ -73,8 +76,8 @@ async def test_actual_guest_effective_prompt_keeps_age_cap_and_mandatory_semanti
         prompt = model.calls[0][0]['content']
         final = prompt.split('NON_NEGOTIABLE_RUNTIME_OUTPUT:',1)[1]
         assert 'Choose exactly ONE output form' in final
-        assert 'YOUNG_SPEECH: one complete thought in one Russian sentence' in final
-        assert 'aim for 3-6 words' in final and 'at most 8 words total' in final
+        assert 'YOUNG_SPEECH: usually one complete Russian sentence' in final
+        assert 'only for clarification or one concrete next step' in final and 'at most 8 words total' in final
         assert 'plus at most the allowlisted' not in final
         failures = [event.get('reason') for event in app.bounded_s2s.metrics.events
                     if event.get('event') == 'validation_failure']
@@ -105,7 +108,7 @@ async def test_effective_mode_format_matches_unchanged_parser_authority(mode, re
     context = ConversationContext('prompt-mode','canonical_product',mode,('__all__',),('diagnosis',),4,120,2,
         profile=ProfileContext(age=2,age_band='1-3'))
     try:
-        result = await engine.run_text_turn('Хочу поиграть, что предложишь?',context)
+        result = await engine.run_text_turn('Что мы можем сделать вместе?',context)
         prompt = model.calls[0][0]['content']
         final = prompt.split('NON_NEGOTIABLE_RUNTIME_OUTPUT:',1)[1]
         assert ('Choose exactly ONE output form' in final) == (mode == 'bear_dialogue')

@@ -10,7 +10,8 @@ from dataclasses import dataclass, field
 
 from .game_engine import IMMERSIVE_GAME_SPECS
 from .voice_controls import discussion_requested
-from .menu_content import GAME_ALIASES, STORY_TITLES, catalogue_choice, strip_self_correction as _strip_self_correction, _NEGATIVE_OR_OPINION
+from .menu_content import (GAME_ALIASES, STORY_TITLES, catalogue_choice, mask_choice_aside,
+                           strip_self_correction as _strip_self_correction, _NEGATIVE_OR_OPINION)
 
 
 _QUOTED = re.compile(r'''«[^»]*»|“[^”]*”|„[^“]*“|"[^"]*"|'[^']*' ''', re.X)
@@ -246,7 +247,17 @@ def _current_request_outside_quotes(text):
 def current_request_evidence(text, action):
     if discussion_requested(text):
         return []
-    masked = _QUOTED.sub(lambda match: " " * len(match.group()), text)
+    # A final withdrawal also cancels the generic catalogue fallback.
+    # Do not let an earlier clause override the child's last word.
+    last = re.split(r"[,;.!?…]+", text.rstrip(" ,;.!?…"))[-1].strip()
+    if last != text and (initiative_declined(last) or re.fullmatch(
+            r"(?:отмена|отмени|(?:я )?передумал[аи]?|(?:так )?(?:сказал[аи]?|говорил[аи]?) \w+)", last, re.I)):
+        return []
+    # Ignore only the parenthetical pause in a direct choice. Slice the
+    # original text below so the classifier still sees the whole utterance.
+    scene = {"offer_game": "game_menu", "play_story": "fixed_story_menu"}.get(action)
+    source = mask_choice_aside(text, scene) if scene else text
+    masked = _QUOTED.sub(lambda match: " " * len(match.group()), source)
     heads = list(_own_request_heads(masked))
     if not heads:
         from .voice_controls import command_text

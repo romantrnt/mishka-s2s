@@ -4434,6 +4434,15 @@ class CanonicalRuntime(SceneMenuMixin):
             if state.mode not in {"bear_dialogue", "support_intake"} or not state.interaction_open:
                 return self._decision(state, [], "dialogue_fallback_ignored")
             reason = str(event.payload.get("reason") or "provider_or_validation_failure")
+            # A current complaint can be admitted by input safety and then
+            # deliberately withheld from the language model. A prior notice
+            # alone cannot redirect an unrelated failure on a later turn.
+            if (event.payload.get("complaint_turn") is True and reason == "safety_signal"
+                    and state.mode == "bear_dialogue" and state.non_critical_alert_kind == "child_complaint"):
+                state.dialogue_recovery_count = 0
+                state.state_version += 1
+                return self._decision(state, [{"type": "audio_stop"}, {"type": "capture_close"},
+                    {"type": "speak", "phrase_id": "PHRASE_091"}], "complaint_guidance", clear_audio=True)
             leaving = reason in {"bounded_limit", "dialogue_exit"}
             if not leaving and is_information_dialogue(state.mode, state.safety_severity):
                 return self._dialogue_recovery(state, reason)
@@ -4736,7 +4745,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 return self._decision(state, [{'type': 'capture_open'},
                     {'type': 'lighting_preset', 'preset': 'CONCERN'}],
                     'concern_audio_failed' if failed else 'concern_audio_finished', clear_audio=True)
-            if (response_id in {'PHRASE_104', 'PHRASE_074', 'DIALOGUE_RECOVERY'}
+            if (response_id in {'PHRASE_104', 'PHRASE_074', 'DIALOGUE_RECOVERY', 'PHRASE_091'}
                     and is_information_dialogue(state.mode, state.safety_severity)):
                 if (state.active_audio_id != response_id or not state.playback_lease
                         or event.payload.get('playback_lease') != state.playback_lease):

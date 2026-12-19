@@ -4963,6 +4963,10 @@ class BoundedConversationEngine:
                 if _declared_topic(text):
                     output_format += (" Тема уже названа. Сразу дай одну интересную деталь по теме "
                                       "или задай один вопрос о ней. Не повторяй предложение поговорить. ")
+                elif opening_topic:
+                    output_format += (" Если вопрос относится к OPENING_TOPIC_DATA, ответь о ней. "
+                                      "Если просит рассказать самому, начни с одной живой детали. "
+                                      "Не проси снова назвать тему и не предлагай меню. ")
                 if cue := discussion_cue(text, opening_topic):
                     output_format += ' Для текущего разговора: ' + cue + ' '
             if rephrase:

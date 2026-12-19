@@ -5,6 +5,7 @@ import pytest
 from app.foundation.canonical_contract import CanonicalEvent, CanonicalRuntime
 from app.foundation.clinic_content import CHAT_OPEN
 from test_panel_session_actions import PanelStand
+from test_browser_private_pcm import Socket, drain
 
 
 @pytest.mark.asyncio
@@ -81,12 +82,26 @@ async def test_panel_story_playing_paused_and_dialogue_survive_handset_lift(tmp_
         # Handset-down button 2 opens silent fixed_story_menu with no queued speech.
         assert (await h.key(2))["reason"] == "fixed_story_menu_opened"
         assert h.state.mode == "fixed_story_menu" and h.state.pending_mode is None
+        assert not h.app._active_audio
+        # The shared panel fixture stubs single-buffer audio. Segmented menu
+        # audio needs an actual owner binding before its first frame.
+        writer = Socket()
+        assert await h.stand.hub.connect(writer)
+        h.app.audio._private_available = h.stand._browser_private_pcm_available
         lifted_story = await h.simulator.action({"action": "handset", "state": "up"})
         assert lifted_story["reason"] == "panel_handset_lifted"
         assert h.state.mode == "fixed_story_menu"
-        await h.done()  # drain WELCOME_RING
-        await h.done()  # drain MENU_FIXED_STORY / prompt if any
-        await h.key(1)
+        assert h.state.active_audio_id == "WELCOME_RING"
+        assert (await h.done())["reason"] == "pickup_ring_finished"
+        await drain(h.stand)
+        frames = [item for item in writer.messages if item["type"] == "audio_pcm_output"]
+        assert frames and frames[0]["first"] and frames[-1]["final"]
+        assert " ".join(h.app.bounded_s2s.tts.texts) == h.state.scene_menu_descriptor["spoken_text"]
+        assert h.state.active_audio_id == "MENU_FIXED_STORY"
+        assert all(item["playback"]["playback_lease"] == h.state.playback_lease for item in frames)
+        assert (await h.done())["reason"] == "scene_menu_repeat_question"
+        assert h.state.active_audio_id == "PHRASE_009"
+        assert (await h.key(1))["reason"] == "fixed_story_started"
         assert h.state.mode == "fixed_story_playing"
         story_audio = dict(h.app._active_audio["stand"])
         async def pause_at_known_position():
@@ -107,7 +122,11 @@ async def test_panel_story_playing_paused_and_dialogue_survive_handset_lift(tmp_
         while h.state.mode == "story_resume_announcement":
             await h.done()
         assert h.state.mode == "fixed_story_playing"
-        assert h.app._active_audio["stand"]["content_id"] == story_audio["content_id"]
+        resumed = dict(h.app._active_audio["stand"])
+        assert resumed["content_id"] == story_audio["content_id"]
+        assert resumed["playback_lease"] != story_audio["playback_lease"]
+        await h.done(story_audio)  # A late pre-pause completion cannot finish the resumed file.
+        assert h.state.mode == "fixed_story_playing" and h.app._active_audio["stand"] == resumed
 
         # Exit story -> fixed_story_choice_wave, then place handset down -> clean reset
         await h.key(7)

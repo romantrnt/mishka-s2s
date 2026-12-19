@@ -5283,7 +5283,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                             "stage": "dialogue_response", "reaction": "safe_fallback"}, visit=journal_visit)
                     fallback = await self._receive_canonical_event(self._internal_followup(
                         event, "DialogueFallback",
-                        "bounded_dialogue", {"reason": fallback_reason},
+                        "bounded_dialogue", {"reason": fallback_reason,
+                            "complaint_turn": decision["reason"] == "concern_dialogue_empathy"},
                         "dialogue-fallback",
                     ), dialogue_fallback_authorized=True)
                     if not still_current():

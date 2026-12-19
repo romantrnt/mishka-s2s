@@ -21,7 +21,7 @@ def test_exhibition_menu_existing_use_cases_pass_application_and_graph():
         app, _, _, _ = build_application(settings=Settings(profile="mock", runtime_mode="exhibition"))
         for button, target, preset in (
             (1, "game_menu", "GAME_MENU"),
-            (4, "support_intake", "SUPPORT"),
+            (4, "support_menu", "SUPPORT"),
             (5, "wellbeing_check", "HELP"),
             (2, "fixed_story_menu", "STORY_MENU"),
             (6, "bear_dialogue", "BEAR_DIALOGUE"),
@@ -38,6 +38,12 @@ def test_exhibition_menu_existing_use_cases_pass_application_and_graph():
                        and effect.get("button_number") == button
                        and effect.get("target_state") == target
                        for effect in result["outputs"])
+            if target == "support_menu":
+                chooser = result["canonical_state"]["scene_menu_descriptor"]
+                assert [item["id"] for item in chooser["items"]] == ["clinic", "tell", "ask"]
+                assert chooser["buttons"] == [1, 2, 3, 7]
+                assert any(e["type"] == "scene_menu_page" and e["descriptor"] == chooser
+                           for e in result["outputs"])
             if target in {"game_menu", "fixed_story_menu", "personal_story_theme", "schedule_weather"}:
                 page = result["canonical_state"]["scene_menu_descriptor"]
                 assert any(effect.get("type") == "scene_menu_page"
@@ -62,7 +68,7 @@ def test_exhibition_menu_support_waits_for_handset_without_starting_voice():
         ))
         assert result["reason"] == "handset_required"
         assert result["state"]["mode"] == "awaiting_handset"
-        assert result["state"]["pending_mode"] == "support_intake"
+        assert result["state"]["pending_mode"] == "support_menu"
         assert not any(e.get("type") in {"capture_open", "speak", "play_asset"} for e in result["effects"])
     asyncio.run(run())
 
@@ -195,9 +201,16 @@ def test_game_pending_exit_keeps_help_priority_and_hangup_cleanup():
             help_sid, mode="game_active", handset="up", game_target=1,
         )
         await app.receive_async(_event("ButtonPressed", help_sid, 1, {"button_id": 7}))
-        helped = await app.receive_async(_event("ButtonPressed", help_sid, 2, {"button_id": 5}))
-        assert helped["reason"] == "help_priority"
-        assert helped["canonical_state"]["mode"] == "wellbeing_check"
+        # Five opens help only at Home. An explicit plea still preempts the exit.
+        incidental = await app.receive_async(_event("ButtonPressed", help_sid, 2, {"button_id": 5}))
+        assert incidental["reason"] == "game_ignored"
+        assert incidental["canonical_state"]["mode"] == "game_active"
+        assert incidental["canonical_state"]["substate"] == "game_exit_confirmation"
+        assert not incidental["canonical_state"].get("support_alert")
+        helped = await app.receive_async(_event("SpeechReceived", help_sid, 3), "Позови взрослого")
+        assert helped["reason"] == "help_requested"
+        assert helped["canonical_state"]["mode"] == "safety_stop"
+        assert app.canonical_runtime.sessions[help_sid].support_alert_kind == "help_requested"
         assert helped["canonical_state"]["game_success_streak"] == 0
 
         down_sid = "game-pending-hangup"
@@ -231,20 +244,24 @@ def test_submenu_exit_seven_is_digit_only_and_game_menu_turns_off_six():
         assert PICTOGRAM_ELEMENTS[7] not in preset, preset_name
 
 
-def test_scene_menu_page_lights_exit_seven_as_digit_only():
+def test_game_menu_keeps_printed_back_arrow_active_without_a_numeric_answer():
     async def run():
         app, _, _, _ = build_application(settings=Settings(profile="mock", runtime_mode="exhibition"))
         sid = "submenu-digit-7"
         from app.foundation.canonical_contract import CanonicalState
         from app.foundation.lighting import BUTTON_DIGIT_ELEMENTS, BUTTON_FILL_ELEMENTS, PICTOGRAM_ELEMENTS
         app.canonical_runtime.sessions[sid] = CanonicalState(sid, mode="menu_ready", handset="up")
-        await app.receive_async(_event("ButtonPressed", sid, 1, {"button_id": 1}))
+        selected = await app.receive_async(_event("ButtonPressed", sid, 1, {"button_id": 1}))
+        assert selected["canonical_state"]["scene_menu_descriptor"]["buttons"] == [1, 2, 3, 4, 5, 7]
         snapshot = app.led.output.snapshot()
-        assert snapshot[str(BUTTON_DIGIT_ELEMENTS[7][1])] == 1
+        assert snapshot[str(BUTTON_DIGIT_ELEMENTS[7][1])] == 0
         assert snapshot[str(BUTTON_FILL_ELEMENTS[7])] == 0
         assert snapshot[str(PICTOGRAM_ELEMENTS[7])] == 0
         assert snapshot[str(BUTTON_FILL_ELEMENTS[6])] == 0
         for b in range(1, 6):
             assert snapshot[str(BUTTON_FILL_ELEMENTS[b])] == 1
             assert snapshot[str(BUTTON_DIGIT_ELEMENTS[b][1])] == 1
+        await app.receive_async(_event("ButtonReleased", sid, 2, {"button_id": 1}))
+        back = await app.receive_async(_event("ButtonPressed", sid, 3, {"button_id": 7}))
+        assert back["canonical_state"]["mode"] == "root_menu"
     asyncio.run(run())

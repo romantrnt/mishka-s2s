@@ -1,4 +1,4 @@
-"""Opening a chooser is short; an explicit listing owns the full catalogue."""
+"""First entry lists the choices. Re-entry orients, explicit repeat lists them again."""
 import copy
 
 import pytest
@@ -22,6 +22,18 @@ async def test_exact_open_command_queues_only_short_owned_orientation_then_expli
     render=quick_public_audio(h)
     h.app.canonical_runtime.stories=tiny_stories(tmp_path)
     try:
+        opened=await h.send('SpeechReceived',text=command)
+        assert opened['reason']=='voice_open_activity' and h.state.mode==scene
+        assert h.state.active_audio_id == full and h.state.scene_menu_phase == 'narrating'
+        assert render.texts == [h.state.scene_menu_descriptor['spoken_text']]
+        await h.done()
+        assert h.state.active_audio_id == 'PHRASE_009'
+        await h.send('SpeechReceived', text='Назад')
+        assert h.state.mode == mode
+        if h.state.active_audio_id:
+            await h.done()
+        render.texts.clear()
+        h.clock += 1
         opened=await h.send('SpeechReceived',text=command)
         assert opened['reason']=='voice_open_activity' and h.state.mode==scene
         assert h.state.active_audio_id==section
@@ -65,7 +77,9 @@ async def test_non_request_cannot_open_or_narrate_a_catalogue(mode,target,text):
     h.app.bounded_s2s.activity_request_gate=ActivityRequestGate(DeniedRequests())
     try:
         result=await h.send('SpeechReceived',text=text)
-        assert h.state.mode==mode
+        expected = 'bear_dialogue' if text == 'Мне нравятся игры' else mode
+        assert h.state.mode == expected and h.state.active_game_id is None
+        assert not h.state.pending_game_offer and not h.app._game_callers
         assert not any(e.get('type')=='narrate_scene_menu' for e in result.get('outputs',()))
         assert h.state.active_audio_id not in {'SECTION_GAME','SECTION_FIXED_STORY','MENU_GAME','MENU_FIXED_STORY'}
     finally:

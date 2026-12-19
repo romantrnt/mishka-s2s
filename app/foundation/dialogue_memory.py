@@ -49,6 +49,31 @@ def visit_interest(text: str) -> str | None:
     return topic
 
 
+def _follows_opening_topic(value):
+    """Only resolve a missing subject. Never infer an action or a new interest."""
+    if not value or len(value) > 120:
+        return False
+    value = re.sub(r'^(?:а|ну|и|вот),? ', '', value)
+    if re.search(r'\b(?:нет|теперь|другом|другое|забудь|лучше|потом|стоп|хватит|вместо|насчет)\b', value):
+        return False
+    if re.search(r'\bэто (?:за |так(?:ое|ая|ой|ие) |про |не )', value):
+        return False  # «Что это за игра ...?» names a new subject.
+    # Negating a property in a question is not a refusal to discuss it.
+    if re.search(r'\bне\b', value):
+        return bool(re.fullmatch(
+            r'(?:(?:почему|зачем|как) )?(?:он|она|оно|они) не '
+            r'(?!(?:хочет|хотят|про|о|об)\b)[а-я]+(?:ет|ют|ут|ат|ят|ит)(?: [а-я]+){0,2}', value))
+    return bool(re.fullmatch(
+        r'(?:да|ага|хочу|давай)(?: еще| подробнее)?|'
+        r'(?:(?:ты|давай ты)(?: сам)? )?расскажи(?: мне)?(?: сам)?'
+        r'(?: еще| подробнее| что[ -]нибудь(?: интересное)?| побольше| про них(?: сам)?)?|'
+        r'что (?:ты )?(?:об этом|о них|про них) знаешь|'
+        r'(?:что|как) (?:там|в нем|в ней) (?:делать|можно (?:с?делать|построить)|играть)|'
+        r'(?:(?:кто|что|как|где|почему|зачем|когда|сколько|какие|чем|расскажи|про|о|об|у|в|мне) ){0,4}'
+        r'(?:он|она|оно|они|его|ее|их|них|нем|ней|него|нее|ему|ей|им|ними|это)(?: [а-я]+){0,6}|'
+        r'что едят|где живут|какие бывают|почему|зачем|как', value))
+
+
 class DialogueMemoryMixin:
     def _opening_subject(self, sid, state, reason, verified_text, *, reset,
                          event_type=None, event_payload=None, effects=()):
@@ -105,13 +130,7 @@ class DialogueMemoryMixin:
                 # A new subject replaces the invitation even when it has no
                 # approved public label. Its raw text stays in the user turn.
                 return opening_subject(verified_text) if _declared_topic(verified_text) else pending[3]
-            value = command_text(verified_text) or ''
-            if re.fullmatch(
-                    r'(?:(?:а|ну|и|вот),? )?(?:(?:да|ага|хочу|давай|расскажи)(?: еще| подробнее)?|'
-                    r'(?:(?:кто|что|как|где|почему|зачем|когда|сколько|какие|чем|расскажи|про|о|об|у|в|мне) ){0,4}'
-                    r'(?:он|она|оно|они|его|ее|их|них|нем|ней|него|нее|ему|ей|им|ними|это)(?: [а-я]+){0,6}|'
-                    r'(?:что едят|где живут|какие бывают|почему|зачем|как))', value) and not re.search(
-                    r'\b(?:не|нет|теперь|другом|другое|забудь|лучше|потом|стоп|хватит|вместо|насчет)\b', value):
+            if _follows_opening_topic(command_text(verified_text)):
                 return previous[1]
         return None
 

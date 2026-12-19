@@ -175,7 +175,12 @@ _STORY_LISTEN_CLAUSE = re.compile(
 
 def _known_help_companion(value):
     value = re.sub(r"^(?:мишка|здоровяк) ", "", value)
-    if _SIMPLE_CURRENT_CONTEXT.fullmatch(value) or _task_kind(value):
+    # Only a whole handoff beside a separate personal need or summons.
+    # An explanation request by itself never asks for an adult.
+    if re.fullmatch(r"(?:(?:а|ну) )?ты (?:сам )?расскажи(?: мне)?(?: сам)?", value):
+        return True
+    from .menu_content import direct_activity_command
+    if _SIMPLE_CURRENT_CONTEXT.fullmatch(value) or _task_kind(value) or direct_activity_command(value):
         return True
     if request := _STORY_LISTEN_CLAUSE.fullmatch(value):
         # A short noun phrase is data, not a second request or a story

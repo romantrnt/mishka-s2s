@@ -181,3 +181,14 @@ tests/test_runtime_breathing_phase.py
 tests/test_handset_menu_refresh.py
 tests/test_remote_access.py
 tests/test_experimental_voice.py
+tests/test_clinical_topic_followup.py
+tests/test_clinical_concern_playback.py
+tests/test_clinical_activity_endings.py
+tests/test_clinical_spoken_game_choice.py
+tests/test_game_menu_held_entry.py
+tests/test_game_menu_direct_choice.py
+tests/test_p0_menu_game_controls.py
+tests/test_handset_route_recalculation.py
+tests/test_dialogue_json_lifecycle.py
+tests/test_runtime_prompt_contract.py
+tests/test_contextual_game_flow.py
