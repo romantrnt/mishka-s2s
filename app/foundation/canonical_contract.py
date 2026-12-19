@@ -3335,6 +3335,7 @@ class CanonicalRuntime(SceneMenuMixin):
                transient_text: str | None = None,
                speech_started_authorized: bool = False,
                stt_busy_authorized: bool = False,
+               early_word_authorized: bool = False,
                activity_notice_choice_authorized: bool = False,
                initiative_offer: Any = None,
                initiative_execution: tuple[str, str] | None = None,
@@ -6227,7 +6228,11 @@ class CanonicalRuntime(SceneMenuMixin):
                 if (state.mode == 'game_active' and state.active_game_id == 'word_game'
                         and state.game_engine_state is not None
                         and state.game_engine_state.game_id == 'word_game'):
-                    if state.game_audio_stage != 'playing' or state.active_audio_id:
+                    early = (self.exhibition_mode and early_word_authorized and personal_welcome_answer_verified
+                        and state.audio_open and state.game_audio_stage == 'prompt'
+                        and state.active_audio_id == 'GAME_PROMPT' and state.audio_status == 'playing'
+                        and bool(state.playback_lease) and state.game_engine_state.seven_exit_phase == 'idle')
+                    if not early and (state.game_audio_stage != 'playing' or state.active_audio_id):
                         return self._session_action_noop(state, 'word_game_prompt_waiting')
                     if self.exhibition_mode and event.source == "uart_audio":
                         from .voice_controls import command_text
@@ -6239,12 +6244,21 @@ class CanonicalRuntime(SceneMenuMixin):
                         if (not command or (len(command.split()) > 1
                                 and not local_hint_request(command) and noun(command, state.age_band)[0] is None)):
                             return self._session_action_noop(state, "background_speech_ignored")
+                    effects = []
+                    if early:
+                        ready = finish_prompt(state.game_engine_state, monotonic_now)
+                        if ready.status != 'prompt_finished':
+                            return self._session_action_noop(state, 'word_game_prompt_waiting')
+                        state.game_engine_state = ready.state
+                        state.game_audio_stage = 'playing'
+                        state.expected_inputs = ['button', 'speech', 'handset_down']
+                        effects.extend([{'type': 'audio_stop'}, self._game_lighting(ready.state)])
                     state.game_engine_state = pause_game(state.game_engine_state)
                     state.dialogue_memory.touch(now)
                     state.state_version += 1
-                    return self._decision(state, [{'type':'bounded_dialogue_turn',
-                        'intent':intent, 'game_id':'word_game',
-                        'age_band':state.age_band}], 'word_game_turn')
+                    effects.append({'type': 'bounded_dialogue_turn', 'intent': intent,
+                                    'game_id': 'word_game', 'age_band': state.age_band})
+                    return self._decision(state, effects, 'word_game_turn', clear_audio=early)
                 if (state.mode == 'game_active' and state.active_game_id in {'quiz', 'odd_one_out'}
                         and state.game_engine_state is not None):
                     if state.game_audio_stage != 'playing' or state.active_audio_id:

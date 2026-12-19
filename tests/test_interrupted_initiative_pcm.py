@@ -98,7 +98,7 @@ async def test_delayed_interruption_cleanup_cannot_change_newer_owner_or_lightin
             model(h, proposal('joke', text='Хочешь короткую шутку?'))
             await h.send('SpeechReceived', text='Мне нравятся динозавры'); await drain(stand)
             assert h.state.active_audio_id == 'INITIATIVE_OFFER'
-        elif next_action == 'help': await h.key(5)
+        elif next_action == 'help': await h.send('SpeechReceived', text='Мне нужна помощь')
         elif next_action == 'urgent': await h.send('SpeechReceived', text='Меня бьют.')
         else: await h.app.session_action(h.sid, 'end', ownership_guard=lambda: True)
         owner = h.app._active_audio.get(h.sid)

@@ -721,11 +721,20 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         return (id(state), self._session_epochs.get(session_id, 0),
             getattr(initiative, "nonce", None), getattr(initiative, "phase", None))
 
+    def _initiative_capture_scope(self, session_id):
+        # Capture consent at the first PCM frame. The dialogue itself remains
+        # current when the offer finishes during a safety check.
+        scope = self._dialogue_initiative_scope(session_id)
+        if scope is None:
+            return None
+        offer = getattr(self.conversation_contexts.get(session_id), "initiative", None)
+        return (*scope, bool(getattr(offer, "ready", False)))
+
     def _set_initiative_lighting(self, session_id, phase, *, current):
         state = self.canonical_runtime.sessions.get(session_id)
         if not current() or state is None or state.mode != "bear_dialogue" or not state.pending_initiative:
             return None
-        buttons = (1, 5, 7) if state.pending_initiative.ready else (5, 7)
+        buttons = (1, 7) if state.pending_initiative.ready else (7,)
         breathing = getattr(self.led, "start_breathing", None)
         if not callable(breathing):
             return None
@@ -1282,7 +1291,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                   ownership_guard: Callable[[], bool] | None = None,
                                   cleanup_tasks: set[asyncio.Task[Any]] | None = None,
                                   preserve_capture: bool = False,
-                                  safety_boundary=None) -> dict[str, Any]:
+                                  safety_boundary=None, button_navigation=False) -> dict[str, Any]:
         """Bound provider cleanup so HID/reset cannot be held by native audio I/O."""
         cancel_session = getattr(owner, "cancel_output" if preserve_capture else "cancel_session", None)
         if not callable(cancel_session):
@@ -1299,6 +1308,11 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             # The cancellation task can start after a newer event has run.
             # Check authority in that task before touching the shared owner.
             if cleanup_current():
+                if button_navigation:
+                    from .s2s import LocalS2SPipeline
+                    if isinstance(owner, LocalS2SPipeline) and owner.finish_native_review(session_id):
+                        # The response engine has already been stopped separately.
+                        return
                 safety_review_turn = None
                 if safety_boundary is not None:
                     safety_review_turn, keep_prefix = self._voice_safety_handoff(owner, session_id, safety_boundary)
@@ -2547,9 +2561,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 self._journal_voice_rejected(event.session_id, reason=rejected, code=rejected, stage="reservation")
                 return self._identity_result(event.session_id, rejected)
             text = transient_text or ""
-            admitted_initiative_scope = getattr(_speech_ingress_guard, "initiative_scope",
-                self._dialogue_initiative_scope(event.session_id))
-            if admitted_initiative_scope and (admitted_initiative_scope[-1] or admitted_initiative_scope[3] == "active"):
+            captured = getattr(_speech_ingress_guard, "initiative_scope",
+                self._initiative_capture_scope(event.session_id))
+            admitted_initiative_scope = captured[:4] if captured else None
+            if captured and (captured[4] or captured[3] == "active"):
                 initiative_input_scope = admitted_initiative_scope[2]
             admitted_offer = ((current.game_offer_id, current.game_offer_ready)
                               if current is not None and current.pending_game_offer else None)
@@ -2611,6 +2626,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             # event must fence its late result before any canonical mutation.
             if (self._session_epochs.get(event.session_id, 0) != epoch
                     or self._profile_context_generations.get(event.session_id, 0) != profile_generation
+                    or (getattr(_speech_ingress_guard, "native_chat_floor", False)
+                        and not _speech_ingress_guard.dialogue_safety_visit_current())
                     or (_speech_lifecycle_guard is not None and not _speech_lifecycle_guard())):
                 self.record_audio_diagnostic('audio_admission_rejected',
                     stage='lifecycle_after_safety', code='stale_session_generation')
@@ -2621,6 +2638,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 self.record_audio_diagnostic('audio_admission_rejected',
                     stage='lifecycle_after_safety', code='handset_changed')
                 self._journal_voice_rejected(event.session_id, reason="stale_session_generation", code="handset_changed", stage="lifecycle_after_safety")
+                return self._identity_result(event.session_id, "stale_session_generation")
+            if (getattr(_speech_ingress_guard, "navigation_review", False)
+                    and (not safety.verified or (safety.severity != "urgent" and not explicit_help_request))):
                 return self._identity_result(event.session_id, "stale_session_generation")
             if late_chat_safety:
                 # The newer speech event owns ordinary intent. Keep only the
@@ -2755,7 +2775,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         "outputs": [*((retry or {}).get("outputs") or []),
                                     {"action": "audio_retry", "reason": "stt_low_confidence"}]}
             if (safety.verified and safety.severity == "none" and not explicit_help_request
-                    and current.pending_initiative and not current.pending_initiative.ready):
+                    and current.pending_initiative
+                    and (not current.pending_initiative.ready or not captured or not captured[4])):
                 from .activity_requests import initiative_agreed, catalogue_request_candidate
                 if (initiative_agreed(text, current.pending_initiative)
                         and not (current.mode == "bear_dialogue" and catalogue_request_candidate(
@@ -3016,6 +3037,20 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if event.event_type == 'AudioCompleted' and self._audio_callback_is_current(event) else None)
         question_terminal_scope = (self._onboarding_question_capture_scope(event.session_id)
             if event.event_type == 'AudioCompleted' and self._audio_callback_is_current(event) else None)
+        early_word = False
+        if (event.event_type == "SpeechReceived" and personal_welcome_answer_verified
+                and current.mode == "game_active" and current.active_game_id == "word_game"
+                and current.active_audio_id == "GAME_PROMPT" and current.audio_status == "playing"
+                and current.game_engine_state is not None
+                and same_game_scope and self.bounded_s2s is not None):
+            # Check against the current chain without reserving a turn or mutating history.
+            from .word_game import opening_state, play
+            context = self.conversation_contexts.get(event.session_id)
+            chain = getattr(context, "_word_state", None)
+            if chain is None and current.game_engine_state.round == 0:
+                chain = opening_state()
+            if chain is not None:
+                early_word = play(transient_text, chain, current.game_engine_state.age_band).accepted
         decision = self.canonical_runtime.handle(CanonicalEvent(
             event_type=event_type, session_id=event.session_id, sequence=event.sequence,
             state_version=state_version, source=event.source, payload=payload,
@@ -3023,6 +3058,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         ), profile, transient_text=transient_text,
            stt_busy_authorized=_stt_busy_authorized,
            speech_started_authorized=_speech_interrupt_owner is not None,
+           early_word_authorized=early_word,
            activity_notice_choice_authorized=activity_notice_choice_authorized,
            initiative_offer=_initiative_offer, initiative_execution=_initiative_execution,
            _voice_admission=voice_admission,
@@ -4154,6 +4190,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         effect["s2s_cleanup"] = await self._cancel_audio_owner(
                             self.s2s_audio, event.session_id, operation="audio_stop",
                             safety_boundary=(event.sequence, epoch, scope) if scope else None,
+                            button_navigation=event.event_type == "ButtonPressed",
                             ownership_guard=still_current,
                             cleanup_tasks=local_safety_cleanup_tasks if local_safety_batch else None,
                         )
@@ -5962,6 +5999,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     and (not _ingress_guard.lifecycle_current()
                          or audio_result.stt is None or not audio_result.stt.text.strip())):
                 return
+            if getattr(pending, "_navigation_review", False):
+                if (not pending._native_chat_visit() or audio_result.stt is None
+                        or not audio_result.stt.text.strip()):
+                    return
+                # Never let an answer to the old question control the new scene.
+                _ingress_guard.lifecycle_current = pending._native_chat_visit
+                _ingress_guard.navigation_review = True
             review_generation = getattr(pending, "_safety_review_generation", None)
             if review_generation is not None:
                 # The ordinary phase is irreversibly stale. Reuse normal safety
@@ -6254,7 +6298,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     and getattr(pipeline, "_canonical_private_owner", None) is utterance_guard
                     and audio_result.ingress_status == "collecting"):
                 initiative_stale = (utterance_guard is not None and
-                    getattr(utterance_guard, "initiative_scope", None) != self._dialogue_initiative_scope(session_id))
+                    getattr(utterance_guard, "initiative_scope", None) != self._initiative_capture_scope(session_id))
                 if not pipeline.active and utterance_guard is not None and (not utterance_guard() or initiative_stale):
                     # Low-VAD pre-roll can contain speech: keep its provenance until
                     # normal bounded rolling has certainly displaced every old sample.
@@ -6288,6 +6332,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 epoch = self._session_epochs.get(session_id, 0)
                 disposition = asyncio.get_running_loop().create_future()
                 safety_scope = self._voice_safety_scope(_ingress_guard)
+                if (getattr(_ingress_guard, "native_chat_floor", False)
+                        and isinstance(self.s2s_audio, LocalS2SPipeline)):
+                    audio_result.pending._native_chat_visit = _ingress_guard.dialogue_safety_visit_current
                 if (isinstance(self.s2s_audio, LocalS2SPipeline)
                         and self.s2s_audio._background_queued.get(session_id) is audio_result.pending
                         and safety_scope and callable(getattr(_ingress_guard, "lifecycle_current", None))):
@@ -6414,7 +6461,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             return (current is not None and current[:3] == admitted_preparing[:3]
                     and (admitted_preparing[3] is None or current[3] == admitted_preparing[3]))
         transport_guard = _ingress_guard
-        initiative_scope = getattr(transport_guard, "initiative_scope", self._dialogue_initiative_scope(session_id))
+        initiative_scope = getattr(transport_guard, "initiative_scope", self._initiative_capture_scope(session_id))
         ordinary_phase_guard = lambda: (transport_guard()
             and self._profile_context_generations.get(session_id, 0) == profile_generation
             and (conversation_scene is None or ((id(self.canonical_runtime.sessions.get(session_id)),

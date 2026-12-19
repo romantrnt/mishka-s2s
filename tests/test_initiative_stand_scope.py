@@ -8,7 +8,7 @@ async def test_queued_physical_pcm_cannot_adopt_a_later_dialogue_proposal(monkey
     stand, _ = await active_stand(monkeypatch)
     app, sid = stand.application, stand.active_session_id
     scope = [id(app.canonical_runtime.sessions[sid]), 0, None, None, False]
-    app._dialogue_initiative_scope = lambda current_sid: tuple(scope) if current_sid == sid else None
+    app._initiative_capture_scope = lambda current_sid: tuple(scope) if current_sid == sid else None
     try:
         old = stand._headless_frame_owner()
         assert old[1]()
@@ -39,7 +39,7 @@ async def test_browser_upload_guard_preserves_the_current_proposal_scope(monkeyp
     stand, _ = await active_stand(monkeypatch)
     app, sid = stand.application, stand.active_session_id
     scope = [id(app.canonical_runtime.sessions[sid]), 0, 'current', 'offer', True]
-    app._dialogue_initiative_scope = lambda current_sid: tuple(scope) if current_sid == sid else None
+    app._initiative_capture_scope = lambda current_sid: tuple(scope) if current_sid == sid else None
     try:
         guard = stand._audio_owner_guard(sid)
         assert guard() and guard.initiative_scope == tuple(scope)
@@ -127,7 +127,7 @@ async def test_owned_offer_physical_style_output_epoch_and_capture_boundaries(mo
         assert h.state.active_audio_id == 'INITIATIVE_OFFER'
         assert not stand._headless_audio_accepting()
         assert not h.state.pending_initiative.ready
-        assert 5 in stand.panel_snapshot()['session']['enabled_buttons']
+        assert stand.panel_snapshot()['session']['enabled_buttons'] == [7]
         denied = stand._headless_frame_owner()
         before = stand._headless_audio_queue.qsize()
         stand._enqueue_headless_audio_frame((.5,) * 512, denied)
@@ -135,7 +135,9 @@ async def test_owned_offer_physical_style_output_epoch_and_capture_boundaries(mo
         if boundary == 'help_while_capture_closed':
             result = await stand.inject('button', {'button_id': 5, 'state': 'pressed'}, h.sid)
             await stand.inject('button_released', {'button_id': 5, 'state': 'released'}, h.sid)
-            assert not result.get('error') and h.state.pending_initiative is None
+            assert h.state.active_audio_id == 'INITIATIVE_OFFER' and h.state.pending_initiative
+            await h.send('SpeechReceived', text='Мне нужна помощь')
+            assert h.state.mode == 'safety_stop' and h.state.pending_initiative is None
             assert h.state.active_audio_id != 'INITIATIVE_OFFER'
             assert not recognized and len(h.model.calls) == 1
             return
@@ -143,7 +145,7 @@ async def test_owned_offer_physical_style_output_epoch_and_capture_boundaries(mo
         await asyncio.gather(*tuple(stand._response_audio_tasks))
         await asyncio.sleep(HEADLESS_OUTPUT_TAIL_S + .02)
         assert h.state.pending_initiative.ready and stand._headless_audio_accepting()
-        assert set(stand.panel_snapshot()['session']['enabled_buttons']) == {1, 5, 7}
+        assert set(stand.panel_snapshot()['session']['enabled_buttons']) == {1, 7}
         assert old[1].lifecycle_current() and not old[1]() and not denied[1]()
         stand._headless_audio_queue.put_nowait(None)
         await stand._headless_audio_worker()

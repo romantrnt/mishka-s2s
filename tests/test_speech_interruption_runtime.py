@@ -11,10 +11,15 @@ from test_game_audio_reminder_race import SILENCE
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('split_upload', [False, True])
-async def test_early_reply_after_aist_preserves_all_pcm_and_commits_exactly_one_word_turn(split_upload):
+@pytest.mark.parametrize('history, suggestion, reply, lemma', [
+    (('кот', 'тигр'), 'Абрикос', 'Самолёт', 'самолет'),
+    (('кот', 'тигр', 'река', 'акула', 'арбуз', 'зубр'), 'Аист', 'Теплотрассы', 'теплотрасса'),
+])
+async def test_early_reply_after_category_rotation_preserves_all_pcm_and_commits_exactly_one_word_turn(
+        split_upload, history, suggestion, reply, lemma):
     h, render = await start()
     sid = h.state.session_id
-    previous = rules.WordState(('кот', 'тигр', 'акула'), 'р')
+    previous = rules.WordState(history, 'р')
     context = h.app._bounded_dialogue_context(sid, game_id='word_game')
     context._word_state = previous
     started, release = asyncio.Event(), asyncio.Event()
@@ -33,7 +38,7 @@ async def test_early_reply_after_aist_preserves_all_pcm_and_commits_exactly_one_
     class Recognizer:
         async def transcribe(self, audio, cancelled):
             captured.append(audio)
-            return STTResult('Теплотрассы', .99, 1.)
+            return STTResult(reply, .99, 1.)
 
     h.app.bounded_s2s.playback = Playback()
     h.app.s2s_audio.vad = EnergyVADAdapter()
@@ -44,26 +49,27 @@ async def test_early_reply_after_aist_preserves_all_pcm_and_commits_exactly_one_
         async with asyncio.timeout(2):
             while context._word_state.pending is None:
                 await asyncio.sleep(0)
-        assert 'Аист' in render.texts[0] and not old.done()
+        assert suggestion in render.texts[0] and not old.done()
         speech = (.23,) * (512 * 12)
         h.seq += 1
         if split_upload:
             onset = await asyncio.wait_for(h.app.receive_audio_async(sid, speech, h.seq), 3)
-            assert onset['barge_in'] and onset['reason'] == 'collecting'
+            assert not onset['barge_in'] and onset['reason'] == 'collecting'
             h.seq += 1
             result = await asyncio.wait_for(h.app.receive_audio_async(sid, SILENCE, h.seq), 3)
         else:
             result = await asyncio.wait_for(h.app.receive_audio_async(sid, speech + SILENCE, h.seq), 3)
-            assert result['barge_in']
+            assert not result['barge_in']
+        assert old.done() or old.cancelling(), result['reason']
         await asyncio.gather(old, return_exceptions=True)
         assert result['reason'] == 'word_game_turn_finished'
         assert len(captured) == 1 and captured[0].samples == speech + SILENCE
         current = h.app.conversation_contexts[sid]
         assert current.turns == h.state.game_engine_state.round == 1
-        assert current._word_state.used.count('теплотрасса') == 1
-        assert current._word_state.used.count('аист') == 1
+        assert current._word_state.used.count(lemma) == 1
+        assert current._word_state.used.count(suggestion.lower()) == 1
         assert current._word_state.pending is None
-        assert sum(e['event'] == 'barge_in' for e in h.app.bounded_s2s.metrics.events) == 1
+        assert sum(e['event'] == 'barge_in' for e in h.app.bounded_s2s.metrics.events) == 0
     finally:
         release.set()
         await asyncio.gather(old, return_exceptions=True)
@@ -81,15 +87,15 @@ async def test_owned_word_prompt_can_yield_to_one_answer_and_late_completion_is_
         assert h.state.audio_status == 'playing' and h.state.game_audio_stage == 'prompt'
         class Recognizer:
             async def transcribe(self, audio, cancelled):
-                return STTResult('Кот', .99, 1.)
+                return STTResult('Тигр', .99, 1.)
         h.app.s2s_audio.vad = EnergyVADAdapter()
         h.app.s2s_audio.recognizer = Recognizer()
         h.sequence += 1
         reply = await h.app.receive_audio_async(h.state.session_id, (.23,) * 6144 + SILENCE, h.sequence)
-        assert reply['reason'] == 'word_game_turn_finished' and reply['barge_in']
+        assert reply['reason'] == 'word_game_turn_finished' and not reply['barge_in']
         assert h.state.game_engine_state.round == 1
         context = h.app.conversation_contexts[h.state.session_id]
-        assert context._word_state.used.count('кот') == 1 and context.turns == 1
+        assert context._word_state.used[:2] == ('кот', 'тигр') and context.turns == 1
         before = (h.state.mode, h.state.state_version, h.state.game_engine_state)
         await h.send('AudioCompleted', {**old, 'response_id': old['content_id']})
         assert before == (h.state.mode, h.state.state_version, h.state.game_engine_state)
@@ -165,4 +171,34 @@ async def test_bear_dialogue_vad_onset_does_not_barge_in_during_thinking_but_int
         llm_release.set()
         playback_release.set()
         await asyncio.gather(turn_task, return_exceptions=True)
+        await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('word, confidence, hold', [
+    ('Кот', .99, False), ('Лиса', .99, False), ('Тигр', .05, False), ('Тигр', .99, True),
+])
+async def test_unqualified_early_word_cannot_claim_the_question(word, confidence, hold):
+    from test_immersive_game_runtime import GameRuntime
+    h = GameRuntime('6-7')
+    try:
+        await h.start(5)
+        sid = h.state.session_id
+        old = dict(h.app._active_audio[sid])
+        await h.send('AudioStarted', {**old, 'response_id': old['content_id']})
+        if hold:
+            await h.send('ButtonPressed', {'button_id': 7})
+            assert h.state.game_engine_state.seven_exit_phase == 'pending'
+
+        class Recognizer:
+            async def transcribe(self, audio, cancelled):
+                return STTResult(word, confidence, 1.)
+
+        h.app.s2s_audio.vad = EnergyVADAdapter()
+        h.app.s2s_audio.recognizer = Recognizer()
+        h.sequence += 1
+        await h.app.receive_audio_async(sid, (.23,) * 6144 + SILENCE, h.sequence)
+        assert h.state.game_engine_state.round == 0
+        assert h.state.playback_lease == old['playback_lease']
+    finally:
         await h.close()

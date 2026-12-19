@@ -1577,7 +1577,7 @@ class HardwareIntegrationStand:
                         and getattr(self.application.canonical_runtime.sessions.get(sid), "handset", None) == "up"
                         and bool(record and record.handset_up))))
         # Keep lifecycle authority separate: stale consent must not hide urgent speech.
-        scope = getattr(self.application, "_dialogue_initiative_scope", lambda _sid: None)
+        scope = getattr(self.application, "_initiative_capture_scope", lambda _sid: None)
         current.initiative_scope = scope(sid)
         current.lifecycle_current = current
         if getattr(state, 'mode', None) == 'game_active':
@@ -2657,7 +2657,9 @@ class HardwareIntegrationStand:
             scope = getattr(self.application, "_dialogue_initiative_scope", lambda _sid: None)(handle.session_id)
             return bool(state.mode == "bear_dialogue" and state.safety_severity == "none"
                         and offer is not None and not offer.ready and scope
-                        and scope[2:] == (offer.nonce, "offer", False)
+                        and scope[2:] == (offer.nonce, "offer")
+                        and getattr(self.application.conversation_contexts.get(handle.session_id),
+                                    "initiative", None) is offer
                         and "button_1" not in state.expected_inputs)
         if handle.response_id == "DIALOGUE_RECOVERY":
             return state.mode in {"bear_dialogue", "support_intake"} and state.safety_severity == "none"

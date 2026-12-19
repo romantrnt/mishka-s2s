@@ -194,7 +194,7 @@ def real_stand_for(h):
         background_scheduler=False)
     original = stand.application, stand.active_session_id
     stand.application, stand.active_session_id = h.app, h.sid
-    stand.native_echo = SimpleNamespace(ready=True)
+    stand.native_echo = SimpleNamespace(ready=True, close=lambda: None)
     return stand, original
 
 
@@ -413,5 +413,28 @@ async def test_youngest_recovery_is_short_and_names_the_button_exit():
         await h.complete()
         await h.button(7)
         assert h.state.mode == 'root_menu'
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+async def test_success_then_two_grouped_failures_and_hangup_during_recovery():
+    from test_contextual_game_flow import Model
+    h = await dialogue()
+    try:
+        h.app.bounded_s2s.llm = Model('<say>Можно нарисовать пушистого кота.</say>')
+        result = await h.send('SpeechReceived', text='Что можно нарисовать?')
+        assert any(item.get('resolution') == 'bounded_dialogue_completed' for item in result['outputs'])
+        calls = failing_provider(h)
+        await h.send('SpeechReceived', text='Я люблю рисовать')
+        assert h.state.active_audio_id == 'PHRASE_104'
+        await h.complete()
+        await h.send('SpeechReceived', text='А ещё люблю лепить')
+        assert len(calls) == 2 and h.state.active_audio_id == 'DIALOGUE_RECOVERY'
+        old = dict(h.app._active_audio[h.sid])
+        await h.send('HandsetPlaced')
+        await h.send('AudioCompleted', {**old, 'response_id': old['content_id']})
+        assert h.sid not in h.app._active_audio
+        assert h.sid not in h.app.canonical_runtime.sessions
     finally:
         await h.close()

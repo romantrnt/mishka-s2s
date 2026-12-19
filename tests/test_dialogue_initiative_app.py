@@ -117,7 +117,7 @@ async def test_current_proposal_clears_on_real_controls_and_old_pcm_cannot_rearm
         model(h,proposal());await h.send('SpeechReceived',text='Мне нравится лес')
         owner=dict(h.app._active_audio[h.sid]);await h.terminal()
         if ending=='decline':await h.key(7)
-        elif ending=='help':await h.key(5)
+        elif ending=='help':await h.send('SpeechReceived',text='Мне нужна помощь')
         elif ending=='end':await h.app.session_action(h.sid,'end',ownership_guard=lambda:True)
         else:await h.send('HandsetPlaced')
         assert h.state.pending_initiative is None

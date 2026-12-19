@@ -4304,10 +4304,12 @@ class LocalS2SPipeline:
                 task = asyncio.current_task()
                 review = getattr(task, "_safety_review_generation", None)
                 decode_generation = generation if review is None else review
+                navigation = getattr(task, "_navigation_review", False)
                 if (queue.get(session_id) is not task
                         or self.generations.get(session_id, 0) != decode_generation
-                        or (terminal_queue and not _native_chat_capture_current())
-                        or (review is None and self.ingress.get(session_id) is not pipeline)
+                        or (navigation and not task._native_chat_visit())
+                        or (not navigation and terminal_queue and not _native_chat_capture_current())
+                        or (not navigation and review is None and self.ingress.get(session_id) is not pipeline)
                         or (review is not None and (review != generation + 1
                             or turn_handler is None or not task._safety_review_owner[2]()))):
                     raise asyncio.CancelledError
@@ -4384,6 +4386,23 @@ class LocalS2SPipeline:
                 # resists its earlier barge-in cancellation.
                 await asyncio.shield(pending)
         await self._cancel_conversation_owner(session_id, conversation, scope, current)
+
+    def finish_native_review(self, session_id: str) -> bool:
+        """Retire raw PCM but finish safety review of already admitted chat windows."""
+        # A long utterance can have an active decode, a queued continuation
+        # and its terminal fragment. Never grant this exception to a mixed queue.
+        tasks = [task for queue in (self.pending_tasks, self._background_queued,
+                                    self._native_chat_tail_queued)
+                 if (task := queue.get(session_id)) is not None and not task.done()]
+        if not tasks or not all(getattr(task, "_native_chat_visit", lambda: False)() for task in tasks):
+            return False
+        pipeline = self.ingress.pop(session_id, None)
+        if pipeline is not None:
+            pipeline.close_capture()
+        # Keep ordering, deadlines and cancellation on hook/profile/device changes.
+        for task in tasks:
+            task._navigation_review = True
+        return True
 
     def close_capture(self, session_id: str, *, expected_ingress=None, safety_review_turn=None) -> None:
         """Revoke captured PCM synchronously before provider cleanup can yield."""

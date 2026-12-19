@@ -78,7 +78,7 @@ async def test_delayed_first_sentence_can_only_deliver_late_verified_safety(old_
         assert updates.count("dialogue_turn") <= 1 and "dialogue_wait_for_child" not in updates
 
 
-@pytest.mark.parametrize("boundary", ["same_visit", "aec_reset", "hangup"])
+@pytest.mark.parametrize("boundary", ["same_visit", "aec_reset", "hangup", "back", "back_reset"])
 async def test_three_over_cap_windows_leave_space_for_exact_terminal_urgent_tail(boundary):
     async with opened(output=False) as (h, stand):
         monitor = _attach_monitor(h)
@@ -102,7 +102,11 @@ async def test_three_over_cap_windows_leave_space_for_exact_terminal_urgent_tail
             await speech(stand, 23, .40)
             await frames(stand, 0., 30)
             assert len(calls) == 1
-            if boundary == "aec_reset":
+            if boundary in {"back", "back_reset"}:
+                from clinical_menu_guide_helpers import key
+                await key(h, stand, 7)
+                assert h.state.mode in {"root_menu", "menu_ready"}
+            if boundary in {"aec_reset", "back_reset"}:
                 stand.native_echo.resets += 1
             if boundary == "hangup":
                 sync_sequence(h, stand)
@@ -111,7 +115,7 @@ async def test_three_over_cap_windows_leave_space_for_exact_terminal_urgent_tail
             release.set()
             await asyncio.wait_for(completions(h), 4.)
         output = monitor.snapshot()
-        if boundary == "same_visit":
+        if boundary in {"same_visit", "back"}:
             assert len(calls) == 3 and calls[2][1] == .40
             assert all(length <= 240000 for length, _ in calls)
             assert (output["alert"] or {}).get("kind") == "urgent_safety"
@@ -208,3 +212,54 @@ async def test_late_native_urgent_survives_real_back_and_second_menu_key_without
         assert routed == ["asr", "safety"]
         assert h.state.mode == "safety_stop" and op["alert"]["kind"] == "urgent_safety"
         assert len([e for e in op["items"] if e["kind"] == "alert_opened"]) == 1
+
+
+@pytest.mark.parametrize("delay_at", ["asr", "safety"])
+@pytest.mark.parametrize("boundary", ["aec_reset", "hangup", "ordinary", "help"])
+async def test_navigation_keeps_only_same_visit_alerts(delay_at, boundary):
+    from clinical_menu_guide_helpers import key
+    async with opened() as (h, stand):
+        monitor = _attach_monitor(h)
+        entered, release = asyncio.Event(), asyncio.Event()
+        words = {"ordinary": "Мишка, расскажи сказку",
+                 "help": "Мне нужна помощь"}.get(boundary, "Мне трудно дышать")
+        original = h.app.safety_classifier.classify
+
+        class Recognizer:
+            async def transcribe(self, chunk, cancelled):
+                if delay_at == "asr":
+                    entered.set()
+                    await release.wait()
+                return STTResult(words, .99, 0.)
+
+        async def classify(text, **kwargs):
+            if delay_at == "safety":
+                entered.set()
+                await release.wait()
+            return await original(text, **kwargs)
+
+        h.app.s2s_audio.recognizer = Recognizer()
+        h.app.safety_classifier.classify = classify
+        try:
+            await speech(stand, 12)
+            await frames(stand, 0., 25)
+            await asyncio.wait_for(entered.wait(), 2.)
+            await key(h, stand, 7)
+            await key(h, stand, 1)
+            assert h.state.mode == "game_menu"
+            if boundary == "aec_reset":
+                stand.native_echo.resets += 1
+            elif boundary == "hangup":
+                sync_sequence(h, stand)
+                await h.send("HandsetPlaced")
+        finally:
+            release.set()
+            await asyncio.wait_for(completions(h), 4.)
+        opened_alerts = [e for e in monitor.snapshot()["items"] if e["kind"] == "alert_opened"]
+        if boundary == "help":
+            assert len(opened_alerts) == 1
+            assert monitor.snapshot()["alert"]["kind"] == "help_requested"
+        else:
+            assert not opened_alerts
+            if boundary != "hangup":
+                assert h.state.mode == "game_menu"
