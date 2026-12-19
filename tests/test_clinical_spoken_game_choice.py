@@ -1,7 +1,11 @@
 """Synthetic HID and PCM through the stand. ASR and the model are in-memory fixtures."""
+import asyncio
+
 import pytest
 
+from app.foundation.game_content import build_deck
 from app.foundation.game_engine import current_challenge
+from app.foundation.s2s import AudioChunk
 from test_conversation_catalogue_gateway import track_bound_requests
 from test_dialogue_initiatives import wire as proposal
 from test_dialogue_json_contract import wire
@@ -70,6 +74,42 @@ async def test_current_spoken_game_choice(tmp_path, monkeypatch, first_turn, rep
             await advance(1.)
         assert not starts and not h.state.active_game_id
         spoken.clear()
+        if game == "quiz":
+            # Exercise a numeric question from the mixed deck through the real menu.
+            h.state.game_entry_seed = next(seed for seed in range(4096)
+                if build_deck("quiz", h.state.age_band, seed=seed)[0].id == "quiz-4-5-24")
+
+        # Prewarming can synthesize text that never reaches the handset. Mark
+        # each synthetic segment and collect only PCM consumed by the player.
+        delivered = []
+        markers = {}
+        synthesize = h.app.bounded_s2s.tts.synthesize
+        play = h.stand.playback.play_stream
+
+        async def marked(text, token, cancelled):
+            await synthesize(text, token, cancelled)
+            sample = (len(markers) + 1) / 64
+            markers[sample] = text
+            return AudioChunk((sample, -sample), 24000, token)
+
+        recording = None
+        if game in {"free_lights", "repeat_pattern"}:
+            phrase = "PHRASE_037" if game == "free_lights" else "PHRASE_040"
+            recording = await h.app._to_24k_chunk(h.app._load_game_asset(phrase, 0), 0, lambda: True)
+
+        async def observe(chunks, **kwargs):
+            async def consume():
+                async for part in chunks:
+                    if recording and part.samples == recording.samples:
+                        delivered.append(phrase)
+                    else:
+                        delivered.append(markers[part.samples[0]])
+                    yield part
+            return await play(consume(), **kwargs)
+
+        if game:
+            monkeypatch.setattr(h.app.bounded_s2s.tts, "synthesize", marked)
+            monkeypatch.setattr(h.stand.playback, "play_stream", observe)
         result = await pcm(h, reply, .99)
         if game is None:
             assert not starts and not h.state.active_game_id and not h.state.pending_initiative
@@ -84,15 +124,28 @@ async def test_current_spoken_game_choice(tmp_path, monkeypatch, first_turn, rep
         assert h.state.active_game_id == game and h.state.game_return_mode == "bear_dialogue"
         assert h.state.pending_game_offer is None and h.state.pending_initiative is None
         assert h.state.active_audio_id == "PHRASE_020"
+        previous = set(h.stand._response_audio_tasks)
         await h.done()
         assert h.state.active_audio_id == "GAME_PROMPT"
-        await h.done()
+        # Completion itself may stop the stream during final cleanup.
+        finished, pending = await asyncio.wait(h.stand._response_audio_tasks - previous, timeout=5)
+        assert not pending
+        for task in finished:
+            if not task.cancelled():
+                task.result()
+        assert h.state.substate == "game_prompt_finished", delivered
         if game == "quiz":
-            assert current_challenge(h.state.game_engine_state).prompt in spoken
+            question = current_challenge(h.state.game_engine_state)
+            assert question.id == "quiz-4-5-24"
+            assert delivered == [
+                "Нажимай нужный цвет или цифру. А если захочешь выйти, удерживай стрелочку, пока не загорятся все кнопки.",
+                question.prompt,
+            ]
         else:
-            instruction = ("Нажимай кнопки и смотри, как расходится свет." if game == "free_lights"
-                           else "Посмотри на огоньки. Потом повтори их порядок.")
-            assert instruction in spoken
+            assert delivered == [phrase, "А если захочешь выйти, удерживай стрелочку, пока не загорятся все кнопки."]
+        # The non-streaming warmup must not generate a different set of rules
+        # or duplicate a recording already approved in the voice manifest.
+        assert spoken == [text for text in delivered if not text.startswith("PHRASE_")]
         assert len(requests) == int(first_turn != "Хочу поиграть")
         await tap(7, duration=1.8)
         assert h.state.mode == "bear_dialogue" and h.state.active_audio_id == "DIALOGUE_RETURN"

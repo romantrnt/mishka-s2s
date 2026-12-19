@@ -277,6 +277,11 @@ class SceneMenuMixin:
         action = page.action_for(button)
         return action[1] if action and action[0] == 'select' else None
 
+    @staticmethod
+    def _recording_slots_changed(state, page):
+        previous = getattr(state, '_recording_slots', ())
+        return bool(previous) and previous != tuple((item.slot, item.id) for item in page.items)
+
     def _prepare_scene_menu(self, state, effects, reason, *, listing_requested=False):
         if (state.scene_menu_active in SCENE_AUDIO and
                 (state.mode != state.scene_menu_active or reason in {
@@ -293,7 +298,11 @@ class SceneMenuMixin:
                 if any(e.get('pattern') == 'story_choice_wave' for e in effects):
                     page = self._menu_page(replace(state, mode='fixed_story_menu'))
                     state.scene_menu_descriptor = page.as_dict()
-                    state.expected_inputs = [f'button_{item.slot}' for item in page.items] + [
+                    if self._recording_slots_changed(state, page):
+                        # Do not assign an old number to a different recording
+                        # during the short choice animation before the new list.
+                        state.scene_menu_descriptor.update(items=[], buttons=[7])
+                    state.expected_inputs = [f"button_{item['slot']}" for item in state.scene_menu_descriptor['items']] + [
                         'button_7', 'handset_down', 'story_choice_wave_complete']
             else:
                 state.scene_menu_descriptor = {}
@@ -378,6 +387,19 @@ class SceneMenuMixin:
                 or (state.mode in {'personal_story_theme','schedule_weather'}
                     and state.scene_menu_phase=='ready' and page.items)):
             state.expected_inputs.append('speech')
+        if state.mode == 'fixed_story_menu':
+            if reason in {'fixed_story_playback_failed', 'story_choice_wave_complete', 'story_choice_prompt_failed'}:
+                if self._recording_slots_changed(state, page):
+                    listing_requested = True
+                    state.scene_menu_refresh_required = bool(page.items)
+                elif reason == 'fixed_story_playback_failed':
+                    # Never offer another title when the verified page has none.
+                    if len(page.items) > 1:
+                        effects.append({'type': 'speak', 'phrase_id': 'PHRASE_067'})
+                    else:
+                        listing_requested = True
+            if reason == 'scene_menu_refresh' and state.scene_menu_refresh_required:
+                listing_requested = True
         should_prompt = (
             listing_requested
             or entering
@@ -388,7 +410,8 @@ class SceneMenuMixin:
             }
             or (reason == 'scene_menu_refresh' and not already_seen)
         )
-        if (state.audio_open and getattr(self,'menu_voice_capable',False)
+        if (state.audio_open and (listing_requested or reason != 'story_choice_prompt_failed')
+                and getattr(self,'menu_voice_capable',False)
                 and not any(e.get('type') in {'speak', 'play_asset', 'play_fixed_story', 'resume_fixed_story',
                     'play_placeholder', 'story_audio_resume', 'speak_dynamic', 'support_question', 'support_response',
                     'play_private_welcome', 'typed_info_request', 'play_personal_story', 'narrate_scene_menu',
@@ -439,6 +462,9 @@ class SceneMenuMixin:
                     return self._session_action_noop(state, 'story_topic_unavailable')
                 state.scene_menu_answers[state.mode] = 'skipped'
                 return self._request_story_topic(state)
+        if (state.mode == 'fixed_story_menu' and state.scene_menu_refresh_required
+                and state.scene_menu_phase == 'narrating' and button != 7):
+            return self._session_action_noop(state, 'scene_menu_refresh_required')
         if state.scene_menu_phase in {'orienting','invite','narrating','repeat_prompt','repeat_listen'}:
             page = self._menu_page(state)
             action = page.action_for(button)
@@ -458,7 +484,7 @@ class SceneMenuMixin:
                 return self._decision(state,[{'type':'audio_stop'},{'type':'capture_close'}] +
                     ([{'type':'capture_open'}] if state.mode=='game_menu' else []),
                     'scene_menu_skipped',clear_audio=True)
-        if state.scene_menu_refresh_required and button in ((1,2,3,4,5) if state.mode == 'game_menu' else (1,2,3,4)):
+        if state.scene_menu_refresh_required and button in ((1,2,3,4,5) if state.mode in {'game_menu','fixed_story_menu'} else (1,2,3,4)):
             return self._decision(state,[{'type':'audio_stop'},{'type':'capture_close'}],
                                   'scene_menu_refresh',clear_audio=True)
         if button==6:
@@ -473,6 +499,16 @@ class SceneMenuMixin:
 
     def _scene_menu_audio(self,state,event,response_id):
         if state.mode not in SCENE_AUDIO:return None
+        if response_id == 'PHRASE_067' and state.mode == 'fixed_story_menu':
+            if (state.active_audio_id != response_id or not state.playback_lease
+                    or event.payload.get('playback_lease') != state.playback_lease):
+                return self._session_action_noop(state, 'scene_menu_stale_audio')
+            failed = event.event_type == 'AudioFailed'
+            state.audio_status = 'failed' if failed else 'finished'
+            state.audio_failure_code = str(event.payload.get('error_code') or 'audio_failed')[:80] if failed else None
+            state.state_version += 1
+            return self._decision(state, [{'type': 'capture_open'}],
+                'story_notice_failed' if failed else 'story_notice_finished', clear_audio=True)
         if response_id in SECTION_PCM_MODES:
             if (state.mode not in SECTION_PCM_MODES[response_id] or state.scene_menu_phase != 'orienting'
                     or state.active_audio_id != response_id or not state.playback_lease

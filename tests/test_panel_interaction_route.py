@@ -4,7 +4,8 @@ import pytest
 
 from app.foundation.domain import Event
 from app.foundation.events import EventValidationError, parse_event
-from test_contextual_game_flow import Model
+from test_contextual_game_flow import Model, WORD_GAME_WORDS
+from test_browser_private_pcm import Socket, drain
 from test_game_audio_reminder_race import DelayedRecognizer, SPEECH, SILENCE
 from test_panel_session_actions import PanelStand
 
@@ -67,10 +68,12 @@ async def test_word_game_natural_finish_restores_one_caller_after_handset_lift(t
             await h.done()
         assert h.state.active_game_id == "word_game" and h.state.game_audio_stage == "playing"
         caller = h.app._game_callers["stand"]["context"]
-        for word in ("Кот", "Лиса", "Слон", "Заяц", "Белка"):
+        limit = h.app._canonical_audio_context("stand").max_turns
+        for i, word in enumerate(WORD_GAME_WORDS["6-7"][:limit], 1):
             await h.stand.inject("text", {"text": word})
-            if h.state.mode == "bear_dialogue":
-                break
+            if i < limit:
+                assert h.state.game_engine_state.round == i
+        assert h.state.dialogue_memory.last_game["completed_rounds"] == limit
         assert h.state.mode == "bear_dialogue" and not h.app._game_callers
         assert h.app.conversation_contexts["stand"] is caller
         assert h.state.handset == "up" and h.state.interaction_route == "panel"
@@ -87,8 +90,15 @@ async def test_fixed_story_menu_selection_and_back_use_current_owned_media_after
         await h.control("start")
         await h.menu()
         await h.simulator.action({"action": "handset", "state": "up"})
+        writer = Socket()
+        assert await h.stand.hub.connect(writer)
+        h.app.audio._private_available = h.stand._browser_private_pcm_available
         await h.key(2)
+        await drain(h.stand)
         old = dict(h.app._active_audio["stand"])
+        frames = [message for message in writer.messages if message["type"] == "audio_pcm_output"]
+        assert frames[0]["first"] and frames[-1]["final"]
+        assert all(frame["playback"]["playback_lease"] == old["playback_lease"] for frame in frames)
         selected = h.state.scene_menu_descriptor["items"][0]
         await h.key(selected["slot"])
         assert h.state.mode == "fixed_story_playing" and h.state.active_story_id == selected["id"]

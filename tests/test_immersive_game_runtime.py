@@ -81,7 +81,8 @@ async def test_odd_original_list_is_real_pcm_and_one_terminal_opens_answers():
         handle, audio = await h.start(4)
         assert handle.response_id == "GAME_PROMPT" and audio.samples
         assert h.state.game_audio_stage == "prompt"
-        assert "Что из этого лишнее?" in texts[-1] and 'зажми семёрку' in texts[-1] and 'скажу отпускать' in texts[-1]
+        assert "Что из этого лишнее?" in texts[-1]
+        assert texts[-1].endswith("А если захочешь выйти, удерживай стрелочку, пока не загорятся все кнопки.")
         assert all(c in texts[-1] for c in
             ("Красный:", "Оранжевый:", "Жёлтый:", "Зелёный:", "Голубой:"))
         cue_owner = h.app._game_prompt_cues[h.state.session_id]
@@ -196,9 +197,11 @@ async def test_word_game_context_retains_own_turns_and_drops_on_exit():
         await h.start(5)
         await h.complete()
         word = h.app._bounded_dialogue_context(h.state.session_id, game_id="word_game")
-        assert "Не требуй букв" in word.system_prompt
-        word.history.append(("кот", "собака"))
-        assert h.app._bounded_dialogue_context(h.state.session_id, game_id="word_game").history == word.history
+        assert "на последнюю букву" in word.system_prompt and word._word_state.required == "т"
+        await h.send("SpeechReceived", text="Трактор")
+        word = h.app.conversation_contexts[h.state.session_id]
+        assert word.turns == 1 and word.history[-1][0] == "Трактор"
+        assert h.app._bounded_dialogue_context(h.state.session_id, game_id="word_game") is word
         ordinary = h.app._bounded_dialogue_context(h.state.session_id)
         assert ordinary.history == [] and not getattr(ordinary, "_game_id", None)
         h.app._bounded_dialogue_context(h.state.session_id, game_id="word_game")
@@ -335,8 +338,15 @@ async def test_word_game_runs_actual_bounded_text_path_with_own_history():
         effect = next(e for e in result["outputs"] if e.get("type") == "bounded_dialogue_turn")
         assert effect["response_policy"] == "bounded_validated_dialogue"
         context = h.app.conversation_contexts[h.state.session_id]
-        assert context._game_id == "word_game" and context.turns == 1
-        assert context.history[0][0] == "Кот"
+        # Кот is the bear's opening word. A repeat cannot spend the child's turn.
+        assert result["reason"] == "word_game_retry_finished"
+        assert context._game_id == "word_game" and context.turns == 0
+        assert context.history[0][0] == "Кот" and context._word_state.required == "т"
+        result = await h.send("SpeechReceived", text="Трактор")
+        assert result["reason"] == "word_game_turn_finished"
+        context = h.app.conversation_contexts[h.state.session_id]
+        assert context.turns == 1 and [entry[0] for entry in context.history] == ["Кот", "Трактор"]
+        assert context._word_state.required == "с"
         assert "последнюю букву" in context.system_prompt
     finally:
         await h.close()
@@ -346,6 +356,10 @@ async def test_word_game_runs_actual_bounded_text_path_with_own_history():
 async def test_physical_capture_admits_ready_game_menu_and_between_game_audio():
     from test_owned_private_pcm import setup, HANDLE
     stand = await setup()
+    # The mock otherwise uses duplex admission. Exercise the physical
+    # half-duplex guard with no native echo frontend or actual devices.
+    stand.hardware_mode = "physical"
+    assert not stand._native_duplex_ready()
     original = stand.application.sessions.get
     record = SimpleNamespace(handset_up=True,current_node="game_menu")
     stand.application.sessions.get = lambda sid:record
@@ -424,10 +438,10 @@ async def test_game_exit_safety_await_allows_same_run_buttons_and_fences_new_own
         await h.complete()
         _, guard = stand._headless_frame_owner()
         original = h.app.safety_classifier.classify
-        async def delayed(text):
+        async def delayed(text, **context):
             entered.set()
             await release.wait()
-            return await original(text)
+            return await original(text, **context)
         h.app.safety_classifier.classify = delayed
         pending = asyncio.create_task(game_voice(h,"не хочу играть",guard))
         await asyncio.wait_for(entered.wait(), 1.)

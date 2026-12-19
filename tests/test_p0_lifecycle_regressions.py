@@ -5,6 +5,7 @@ import asyncio
 from app.foundation.canonical_contract import CanonicalEvent, CanonicalRuntime
 from app.foundation.config import Settings
 from app.foundation.domain import Event
+from app.foundation.s2s import AudioTurnResult, STTResult
 from app.foundation.stand import build_application
 
 
@@ -30,41 +31,54 @@ def test_urgent_local_stop_ignores_later_speech_until_handset_down():
     result = send("HandsetPlaced", 6)
     assert result["reset_session"] is True
     assert result["state"]["mode"] == "idle" and result["state"]["handset"] == "down"
-    assert any(e["type"] == "lighting_dark" for e in result["effects"])
-
+    assert any(e["type"] == "standby_started" for e in result["effects"])
+    assert result["state"]["safety_severity"] == "none"
 
 
 def test_hangup_during_provider_cancel_cannot_emit_old_audio_or_raise():
-    class DelayedCancel:
-        def __init__(self):
-            self.entered = asyncio.Event()
-            self.release = asyncio.Event()
-            self.calls = 0
-
-        async def cancel_session(self, _sid):
-            self.calls += 1
-            if self.calls == 1:
-                self.entered.set()
-                await self.release.wait()
-
     async def run():
-        app, _, _, _ = build_application(settings=Settings(profile="mock", runtime_mode="clinical"))
+        app, *_ = build_application(settings=Settings(profile="mock", runtime_mode="clinical"),
+                                    background_scheduler=False)
         sid = "hung-cancel"
-        await app.receive_async(_event("HandsetLifted", sid, 1))
-        delayed = DelayedCancel()
-        app.bounded_s2s = delayed
-        old = asyncio.create_task(app.receive_async(_event(
-            "ButtonPressed", sid, 2, {"button_id": 5}, "button",
-        )))
-        await asyncio.wait_for(delayed.entered.wait(), 1)
-        down = await asyncio.wait_for(app.receive_async(_event("HandsetPlaced", sid, 3, source="handset")), 2)
-        count_after_down = len(app.audio.commands)
-        delayed.release.set()
-        old_result = await asyncio.wait_for(old, 2)
-        assert down["reason"] == "handset_down"
-        assert old_result["reason"] == "stale_session_generation"
-        assert len(app.audio.commands) == count_after_down
-        assert app.canonical_runtime.sessions[sid].handset == "down"
+        entered, release = asyncio.Event(), asyncio.Event()
+        original = app.bounded_s2s.cancel_session
+        allowed = []
+
+        async def delayed(session_id, *, ownership_guard=None):
+            if not entered.is_set():
+                entered.set()
+                await release.wait()
+                allowed.append(ownership_guard())
+            await original(session_id, ownership_guard=ownership_guard)
+
+        try:
+            await app.receive_async(_event("HandsetLifted", sid, 1))
+            # The welcome has no help key. Enter conversation and interrupt
+            # its opening with Back to exercise a real provider cancellation.
+            await app.receive_async(_event("ButtonPressed", sid, 2, {"button_id": 6}, "button"))
+            await app.receive_async(_event("ButtonReleased", sid, 3, {"button_id": 6}, "button"))
+            assert app._active_audio[sid]["content_id"] == "DIALOGUE_INTRO"
+            app.bounded_s2s.cancel_session = delayed
+            old = asyncio.create_task(app.receive_async(_event(
+                "ButtonPressed", sid, 4, {"button_id": 7}, "button",
+            )))
+            await asyncio.wait_for(entered.wait(), 1)
+            down = await asyncio.wait_for(app.receive_async(_event("HandsetPlaced", sid, 5, source="handset")), 2)
+            assert down["reason"] == "handset_down" and sid not in app._active_audio
+            assert app.canonical_runtime.sessions[sid].handset == "down"
+            assert not old.done()
+            lifted = await app.receive_async(_event("HandsetLifted", sid, 6, source="handset"))
+            assert lifted["reason"] == "resume_offer"
+            current = dict(app._active_audio[sid])
+            count = len(app.audio.commands)
+            release.set()
+            old_result = await asyncio.wait_for(old, 2)
+            assert old_result["reason"] == "stale_session_generation"
+            assert allowed == [False]
+            assert len(app.audio.commands) == count and app._active_audio[sid] == current
+        finally:
+            release.set()
+            await app._cleanup_session_resources(sid)
 
     asyncio.run(run())
 
@@ -76,7 +90,7 @@ def test_prior_audio_callback_does_not_cancel_new_playback_watchdog():
         await app.receive_async(_event("HandsetLifted", sid, 1))
         app._register_audio_lease(sid, "PHRASE_001", 0, "play-a", "lease-a")
         old = dict(app._active_audio[sid])
-        async def transition(_event, _text=None, *, _story_checkpoint_guard=None):
+        async def transition(_event, _text=None, **_guards):
             app._register_audio_lease(sid, "PHRASE_001", 0, "play-b", "lease-b")
             return {"reason": "new_playback", "outputs": []}
         app._receive_canonical_event = transition
@@ -85,12 +99,13 @@ def test_prior_audio_callback_does_not_cancel_new_playback_watchdog():
             "generation": old["generation"], "playback_lease": old["playback_lease"],
         }))
         assert app._active_audio[sid]["playback_id"] == "play-b"
-        assert not app._audio_timeout_tasks[sid].cancelled()
+        await asyncio.sleep(0)
+        assert not app._audio_timeout_tasks[sid].done()
         assert not app._audio_callback_is_current(_event("AudioCompleted", sid, 3, {
             "response_id": old["content_id"], "token": old["token"],
             "generation": old["generation"], "playback_lease": old["playback_lease"],
         }))
-        app._invalidate_audio_lease(sid)
+        await app._cleanup_session_resources(sid)
 
     asyncio.run(run())
 
@@ -98,25 +113,22 @@ def test_prior_audio_callback_does_not_cancel_new_playback_watchdog():
 def test_repeated_phrase_has_distinct_playback_lease_without_version_change():
     runtime = CanonicalRuntime()
     sid = "repeat-identity"
-    first = runtime.handle(CanonicalEvent(
-        "AnonymousStart", sid, 1, 0, "test", {}, "start", 1.0,
-    ))
+    runtime.handle(CanonicalEvent("AnonymousStart", sid, 1, 0, "test", {}, "start", 1.0))
     state = runtime.sessions[sid]
     state.mode = "wellbeing_check"
     state.handset = "up"
+    # A physical repeat increments state_version. Isolate the stronger
+    # invariant here: identical renders within one revision still differ.
     version = state.state_version
-    a = runtime.handle(CanonicalEvent(
-        "ButtonPressed", sid, 2, version, "test", {"button_id": 5}, "press-a", 1.0,
-    ))
-    runtime.handle(CanonicalEvent(
-        "ButtonReleased", sid, 3, a["state"]["state_version"], "test", {"button_id": 5}, "release-a", 1.0,
-    ))
-    b = runtime.handle(CanonicalEvent(
-        "ButtonPressed", sid, 4, a["state"]["state_version"], "test", {"button_id": 5}, "press-b", 1.0,
-    ))
-    a_audio = next(e for e in a["effects"] if e["type"] == "support_question")
-    b_audio = next(e for e in b["effects"] if e["type"] == "support_question")
-    assert a_audio["playback_lease"] != b_audio["playback_lease"]
+
+    def render():
+        result = runtime._decision(state, runtime._help_entry(state), "wellbeing_repeat", clear_audio=True)
+        return next(e for e in result["effects"] if e["type"] == "dialogue_prompt")
+
+    a, b = render(), render()
+    assert state.state_version == version
+    assert a["content_id"] == b["content_id"] == "HELP_INTRO"
+    assert a["playback_lease"] != b["playback_lease"] == state.playback_lease
 
 
 def test_local_safety_can_end_without_nonexistent_adult_acknowledgement():
@@ -131,7 +143,10 @@ def test_local_safety_can_end_without_nonexistent_adult_acknowledgement():
         assert result["reset_session"] is True
         assert result["state"]["mode"] != "safety_stop"
         assert result["state"]["safety_severity"] == "none"
-        assert any(e["type"] == "lighting_dark" for e in result["effects"])
+        down = ending == "HandsetPlaced"
+        assert result["state"]["handset"] == ("down" if down else "up")
+        expected = "standby_started" if down else "lighting_dark"
+        assert any(e["type"] == expected for e in result["effects"])
 
 
 
@@ -144,7 +159,7 @@ def test_late_stt_result_after_hangup_cannot_recreate_session():
         async def feed_audio(self, *_args, **_kwargs):
             self.entered.set()
             await self.release.wait()
-            return object()
+            return AudioTurnResult("speech_end", stt=STTResult("Позови взрослого", .99, 1.))
 
         async def cancel_session(self, _sid):
             return None

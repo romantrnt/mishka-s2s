@@ -81,14 +81,18 @@ async def test_game_return_and_story_cancel_keep_heard_menu_memory(tmp_path):
         assert h.state.mode == 'fixed_story_playing'
         assert 'fixed_story_menu' not in h.state.scene_menu_seen
 
-        # Cancel story -> back to fixed_story_menu -> still unheard, so plays MENU_FIXED_STORY.
+        # Intentional selection counts as a visit. Ask for the list explicitly on return.
         await h.button(7); await h.release(7)
         assert h.state.mode == 'fixed_story_choice_wave'
         await h.send('StoryChoiceWaveComplete')
         assert h.state.mode == 'fixed_story_menu'
+        assert h.state.active_audio_id == 'SECTION_FIXED_STORY'
+        await h.complete()
+        await h.send('SpeechReceived', text='Какие есть сказки?')
         assert h.state.active_audio_id == 'MENU_FIXED_STORY'
-        await h.complete(); await h.complete()
-        await h.send('SpeechReceived', text='Нет')
+        assert h.render.texts[-1] == h.state.scene_menu_descriptor['spoken_text']
+        await h.complete()
+        assert h.state.scene_menu_phase == 'ready' and not h.state.active_audio_id
         assert 'fixed_story_menu' in h.state.scene_menu_seen
 
         # Re-enter by voice -> short SECTION_FIXED_STORY only.

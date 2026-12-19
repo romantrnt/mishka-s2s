@@ -56,13 +56,22 @@ def test_bounded_dialogue_reuses_committed_history_and_retains_on_clinical_hangu
 
 
 def test_bounded_engine_turn_and_whole_conversation_limits():
+    # A repeated greeting is rejected independently of the turn budget.
+    exchanges = (
+        ("Что делает ветер?", "Ветер качает ветки."),
+        ("Что любят кошки?", "Кошки любят спать."),
+        ("Что делает собака?", "Собака играет с мячом."),
+        ("Где живут рыбы?", "Рыбы плавают в воде."),
+        ("Когда тает снег?", "Снег тает весной."),
+    )
+
     class CountingLLM:
         def __init__(self):
             self.calls = 0
 
         async def stream(self, messages, request_id, cancelled):
             self.calls += 1
-            yield "<say>Привет.</say>"
+            yield f"<say>{exchanges[self.calls - 1][1]}</say>"
 
     async def run():
         llm = CountingLLM()
@@ -75,9 +84,10 @@ def test_bounded_engine_turn_and_whole_conversation_limits():
             "limit", "canonical_product", "bear_dialogue", ("__all__",),
             ("diagnosis",), 5, 120, 2,
         )
-        for _ in range(5):
-            result = await engine.run_text_turn("привет", context)
-            assert result.fallback_reason is None
+        for index, (question, answer) in enumerate(exchanges, 1):
+            result = await engine.run_text_turn(question, context)
+            assert result.fallback_reason is None and result.chunks == (answer,)
+            assert context.turns == index
         sixth = await engine.run_text_turn("ещё", context)
         assert sixth.fallback_reason == "bounded_limit"
         assert llm.calls == 5
@@ -212,32 +222,38 @@ def test_mid_turn_limit_keeps_dialogue_with_approved_recorded_recovery():
 
 
 def test_voice_story_actions_pass_application_graph_and_keep_unrelated_blocked():
+    from test_story_announcement_failure import playing
+
     async def run():
-        app, _, _, _ = build_application(settings=Settings(profile="mock", runtime_mode="clinical"))
-        for sid, mode, intent, expected in (
-            ("voice-pause", "fixed_story_playing", "pause", "story_pause_requested"),
-            ("voice-stop", "story_speech_analysis", "stop", "story_stopped"),
-            ("voice-resume", "story_paused", "resume", "story_resume_requested"),
-        ):
-            await app.receive_async(event("HandsetLifted", sid, 1))
-            state = app.canonical_runtime.sessions[sid]
-            state.mode = mode
-            state.handset = "up"
-            state.active_story_id = "fixed_aibolit_v1"
-            state.expected_inputs = ["speech", "handset_down"]
-            sequence = 2
-            if mode == "story_paused":
-                checkpoint = await app.receive_async(event("StoryPositionUpdated", sid, sequence,
-                    {"story_id": state.active_story_id, "offset_ms": 700}, source="audio_pause"))
-                assert checkpoint["reason"] == "story_checkpoint_updated" and state.story_checkpoint_confirmed
-                sequence += 1
-            result = await app.receive_async(
-                event("VoiceIntentReady", sid, sequence, {"intent": intent}),
-                transient_text=intent,
-            )
-            assert result["reason"] == expected
-            assert result["reason"] != "transition_rejected"
-            await app.receive_async(event("HandsetPlaced", sid, sequence + 1))
+        # Select a verified story via 2 → 1. The pause port supplies a real
+        # checkpoint for this lease, unlike a hand-written playing state.
+        h = await playing("recorded")
+        try:
+            first = dict(h.app._active_audio[h.sid])
+            paused = await h.send("VoiceIntentReady", {"intent": "pause"}, text="Пауза")
+            assert paused["reason"] == "story_pause_requested"
+            assert h.state.active_audio_id == "PHRASE_062" and h.state.story_checkpoint_confirmed
+            await h.complete()
+            assert h.state.mode == "story_paused"
+            resumed = await h.send("VoiceIntentReady", {"intent": "resume"}, text="Продолжи")
+            assert resumed["reason"] == "story_resume_requested"
+            assert h.state.active_audio_id == "PHRASE_064"
+            await h.complete()
+            current = h.app._active_audio[h.sid]
+            assert h.state.mode == "fixed_story_playing" and current["content_id"] == first["content_id"]
+            assert current["playback_lease"] != first["playback_lease"]
+            assert any(e["type"] == "story_audio_resume" and e["offset_ms"] == 250
+                       for e in h.app.last_canonical_effects)
+
+            # The ordinary route ignores background speech. Exercise the
+            # analysis edge separately, with the real playback still owned.
+            h.state.mode = "story_speech_analysis"
+            stopped = await h.send("VoiceIntentReady", {"intent": "stop"}, text="Останови сказку")
+            assert stopped["reason"] == "story_stopped" and h.state.mode == "fixed_story_choice_wave"
+            assert h.state.active_audio_id == "PHRASE_066"
+            await h.send("HandsetPlaced")
+        finally:
+            await h.close()
 
     asyncio.run(run())
 

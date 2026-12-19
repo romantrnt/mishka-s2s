@@ -3703,6 +3703,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                              exception_type=type(exc).__name__, session_id=event.session_id)
                 self._invalidate_audio_lease(event.session_id, "failed")
                 audio_failure = {"response_id": response_id, "token": record.cancellation_token,
+                                 "playback_lease": effect.get("playback_lease"),
                                  "error_code": "audio_dispatch_failed"}
                 return False
             _set_audio_effect_status(effect, asset_status=asset_status, queued=True)
@@ -5524,6 +5525,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         # when its predecessor also failed; never retry the same audio ID.
         next_audio_failure = audio_failure is not None and (
             decision.get("reason"), audio_failure.get("response_id")) in {
+                ("fixed_story_playback_failed", "PHRASE_067"),
+                ("fixed_story_playback_failed", "MENU_FIXED_STORY"),
+                ("story_choice_prompt_failed", "MENU_FIXED_STORY"),
+                ("fixed_story_playback_failed", "DIALOGUE_RETURN"),
                 ("dialogue_goodbye_fallback", "PHRASE_012"),
                 ("dialogue_goodbye_failed", "SECTION_ROOT"),
                 ("root_menu_listing_started", "PHRASE_008"),
@@ -5543,12 +5548,12 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             failure_effects = list(failure.get("outputs") or [])
             failure["outputs"] = [dict(item) for item in effects] + failure_effects
             self.last_canonical_effects = [dict(item) for item in failure["outputs"]]
-            if (audio_failure.get("response_id") == "DIALOGUE_INTRO"
-                    and failure.get("reason") == "dialogue_prompt_finished"
+            if (failure.get("reason") == "dialogue_prompt_finished"
+                    and any(item.get("type") == "capture_open" for item in failure_effects)
                     and self._session_epochs.get(event.session_id, 0) == epoch
                     and self.canonical_runtime.sessions.get(event.session_id) is state_owner
                     and state_owner.state_version == failure.get("canonical_state", {}).get("state_version")
-                    and (state_owner.mode == "bear_dialogue" or is_information_dialogue(state_owner.mode, state_owner.safety_severity))
+                    and is_information_dialogue(state_owner.mode, state_owner.safety_severity)
                     and state_owner.active_audio_id is None):
                 # Internal dispatch failure is already terminal; it bypasses
                 # receive_async's ordinary AudioFailed lighting callback.
@@ -5751,7 +5756,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             return result
         if event.event_type in {"AudioCompleted", "AudioFailed"}:
             state_after_audio = self.canonical_runtime.sessions.get(event.session_id)
-            if state_after_audio is not None and (state_after_audio.mode == "bear_dialogue"
+            if state_after_audio is not None and state_after_audio.active_audio_id is None and (state_after_audio.mode == "bear_dialogue"
                     or (state_after_audio.mode == "support_intake"
                         and is_information_dialogue(state_after_audio.mode, state_after_audio.safety_severity)
                         and result.get("reason") in {"dialogue_prompt_finished", "typed_information_finished"})

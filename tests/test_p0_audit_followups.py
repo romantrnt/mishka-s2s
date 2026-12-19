@@ -77,8 +77,7 @@ def test_real_bounded_provider_fallback_still_emits_approved_phrase():
 
     asyncio.run(run())
 
-def test_story_menu_transition_lights_digit_channels_and_only_resume_stop_fills():
-    from app.foundation.canonical_services import LED_PRESETS
+def test_story_menu_lights_current_choices_and_preserves_printed_back_arrow():
     from app.foundation.lighting import BUTTON_DIGIT_ELEMENTS, BUTTON_FILL_ELEMENTS
 
     async def run():
@@ -95,11 +94,16 @@ def test_story_menu_transition_lights_digit_channels_and_only_resume_stop_fills(
         page = result["canonical_state"]["scene_menu_descriptor"]
         assert page["scene"] == "fixed_story_menu"
         assert page["buttons"] == [1, 2, 3, 4, 5, 7]
-        expected = {element for button in range(1, 6) for element in BUTTON_ELEMENTS[button]} | {0}
+        # Seven is a printed arrow, not a numeric story choice.
+        expected = {element for button in range(1, 6) for element in BUTTON_ELEMENTS[button]}
         frame = app.led.output.state.elements
         assert {element for element, value in frame.items() if value} == expected
         for button in range(1, 8):
-            assert frame[BUTTON_DIGIT_ELEMENTS[button][1]] == int(button in page["buttons"])
+            assert frame[BUTTON_DIGIT_ELEMENTS[button][1]] == int(button <= 5)
+            assert frame[BUTTON_FILL_ELEMENTS[button]] == int(button <= 5)
+        await app.receive_async(Event("ButtonReleased", sid, 2, 1.1, "test", {"button_id": 2}, "release", .1))
+        back = await app.receive_async(Event("ButtonPressed", sid, 3, 1.2, "test", {"button_id": 7}, "back", .2))
+        assert back["canonical_state"]["mode"] == "root_menu"
 
     asyncio.run(run())
 

@@ -13,7 +13,7 @@ import wave
 from .domain import PlaybackHandle
 from .lighting import BUTTON_DIGIT_ELEMENTS, BUTTON_FILL_ELEMENTS, LIGHTING_ELEMENT_IDS, PICTOGRAM_ELEMENTS, LightingCommand
 from .private_welcome import valid_pcm
-from .word_game import INTRO_WORDS, INTRO_CHAIN, introduction
+from .word_game import INTRO_WORDS, INTRO_CHAIN
 
 GAME_PCM_IDS = frozenset({"GAME_PROMPT", "GAME_HINT"})
 _GAME_CONTENT_VERSION = "game_v2"
@@ -605,47 +605,13 @@ class GamePresentationMixin:
         await self._cancel_and_wait_game_prewarm(session_id)
 
     def _schedule_game_prompt_prewarm(self, session_id: str, state) -> None:
-        from .game_engine import current_challenge, hold_exit_policy
-        from .canonical_contract import IMMERSIVE_GAME_SPECS, SHORT_GAME_BACK_HINT, game_answer_buttons
         self._cancel_game_prewarm(session_id)
         engine_state = getattr(state, "game_engine_state", None)
         if engine_state is None or not getattr(state, "interaction_open", False):
             return
-        challenge = current_challenge(engine_state)
-        spec = next((item for item in IMMERSIVE_GAME_SPECS if item.game_id == engine_state.game_id), None)
-        if spec is None:
-            return
-        word_prompt = introduction(state.age_band, opening=engine_state.round == 0)
-        prompt = (challenge.prompt if challenge else {
-            "free_lights": "Нажимай кнопки и смотри, как расходится свет.",
-            "repeat_pattern": "Посмотри на огоньки. Потом повтори их порядок.",
-            "word_game": word_prompt,
-        }.get(engine_state.game_id, "Выбери ответ."))
-        allowed = set(game_answer_buttons(engine_state))
-        rules_intro = (
-            "Я назову варианты. Выбери ответ кнопкой. Чтобы выйти, удерживай стрелочку."
-            if engine_state.game_id == "quiz" and not getattr(state, "quiz_rules_spoken", False)
-            else None
-        )
-        exit_hint = (
-            None if engine_state.game_id == "quiz" else
-            ("Чтобы выйти, удерживай стрелочку, пока не загорятся все кнопки." if hold_exit_policy(engine_state)
-             else "Чтобы выйти, удерживай стрелочку.")
-            if engine_state.round == 0 else None
-        )
-        if exit_hint and engine_state.short_back_to_menu:
-            exit_hint = SHORT_GAME_BACK_HINT
-        effect = {
-            "game_id": engine_state.game_id,
-            "prompt": prompt,
-            "rules_intro": rules_intro,
-            "options": [item for item in challenge.options if item[0] in allowed] if challenge else [],
-            "is_hint": False,
-            "phrase_id": (challenge.phrase_id if challenge else spec.instruction_phrase_id
-                          if engine_state.game_id in {"free_lights", "repeat_pattern"} else None),
-            "answer_buttons": list(allowed),
-            "exit_hint": exit_hint,
-        }
+        effect = self.canonical_runtime.describe_game_prompt(state)
+        # Match the dispatcher's recorded-asset key. Only warm synthesized segments.
+        effect["phrase_asset_id"] = effect.pop("phrase_id")
         segments = self._game_prompt_segments(effect)
         run_id = getattr(engine_state, "run_id", None)
         epoch = self._session_epochs.get(session_id, 0)

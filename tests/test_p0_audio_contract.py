@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import asyncio
-from types import MethodType, SimpleNamespace
+import wave
+from types import SimpleNamespace
+
+import pytest
 
 from app.foundation.canonical_contract import CanonicalEvent, CanonicalRuntime, CanonicalState, FixedStoryManifest
 from app.foundation.config import Settings
-from app.foundation.stand import HardwareIntegrationStand, HeadlessAudioOutput, UARTAudioOutput
+from app.foundation.domain import Event, PlaybackHandle
+from app.foundation.s2s import PCMPlaybackResult
+from app.foundation.stand import HardwareIntegrationStand, HeadlessAudioOutput
 
 
 def test_failed_playback_requires_actual_stop():
@@ -76,72 +81,196 @@ def test_headless_adapter_forwards_immutable_handle_to_physical_task():
     assert observed == [("PHRASE_001", "voice/PHRASE_001.wav", 2, 500, handle)]
 
 
-def test_physical_completion_uses_original_handle_after_new_playback(tmp_path):
-    import io
-    import struct
-    import wave
+@pytest.fixture
+def clip(tmp_path):
+    path = tmp_path / "short.wav"
+    with wave.open(str(path), "wb") as target:
+        target.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        target.writeframes(b"\x64\x00" * 320)
+    return str(path)
 
-    from app.foundation.stand import HardwareIntegrationStand
 
-    wav = tmp_path / "short.wav"
-    with wave.open(str(wav), "wb") as target:
-        target.setnchannels(1)
-        target.setsampwidth(2)
-        target.setframerate(16000)
-        target.writeframes(struct.pack("<h", 100))
+class RecordedOutput:
+    """Only the output device is synthetic. WAV reads and callback routing are real."""
+    def __init__(self, *, failed=False):
+        self.entered, self.release = asyncio.Event(), asyncio.Event()
+        self.failed = failed
+        self.played = []
 
-    entered, release = asyncio.Event(), asyncio.Event()
-    callbacks = []
+    async def play_recorded_pcm(self, audio, current, *, start_position_samples):
+        assert current()
+        self.played.append(audio)
+        self.entered.set()
+        await self.release.wait()
+        if self.failed:
+            raise RuntimeError("synthetic output failure")
+        return PCMPlaybackResult(start_position_samples, len(audio.samples), True, True)
 
-    class Playback:
-        active_token = 0
-        last_playback_completed = True
 
-        async def play(self, _audio):
-            entered.set()
-            await release.wait()
+async def recorded_stand(output, *, physical):
+    settings = Settings(profile="mock", runtime_mode="clinical", hardware_mode="simulator",
+                        headless_turn_taking=True)
+    stand = HardwareIntegrationStand(settings, background_scheduler=False)
+    stand.active_session_id = "sid"
+    app = stand.application
+    await app.receive_async(Event("HandsetLifted", "sid", 1, 1.0, "test", {}, "lift", 0.0))
+    state = app.canonical_runtime.sessions["sid"]
+    app._cancel_welcome_timer("sid")
+    app.sessions.get("sid").current_node = state.mode = "bear_dialogue"
+    assert state.interaction_open
+    stand.playback = output
+    if physical:
+        stand.hardware_mode = "physical"
+    observed = []
+    original = app.receive_async
 
-    class Application:
-        _active_audio = {"sid": {"playback_lease": "new-lease", "generation": 9}}
+    async def receive(event):
+        result = await original(event)
+        if event.source == "physical_audio":
+            observed.append((event, result))
+        return result
 
-        def _mark_audio_effect_lifecycle(self, *_args, **_kwargs):
-            return None
+    app.receive_async = receive
+    return stand, observed, original
 
-        def record_audio_diagnostic(self, *_args, **_kwargs):
-            return None
 
-        async def receive_async(self, event):
-            callbacks.append(event)
+def own_repeated_recording(app, identity):
+    sid = "sid"
+    state = app.canonical_runtime.sessions[sid]
+    token = app.sessions.get(sid).cancellation_token
+    state.active_audio_id = "PHRASE_104"
+    state.playback_lease = "lease-" + identity
+    app._register_audio_lease(sid, state.active_audio_id, token, "play-" + identity, state.playback_lease)
+    return PlaybackHandle(sid, app._session_epochs.get(sid, 0), "play-" + identity,
+                          state.playback_lease, state.active_audio_id, token)
 
-    async def offload(call):
-        return call()
 
-    stand = SimpleNamespace(
-        playback=Playback(), application=Application(), stories={},
-        commands=[], errors=[], _audio_event_sequence=0,
-        _offload_audio=offload, _collect_events=lambda: None,
-    )
-    stand._physical_output_faulted = MethodType(
-        HardwareIntegrationStand._physical_output_faulted, stand,
-    )
-    old = SimpleNamespace(
-        session_id="sid", generation=3, playback_id="old-play",
-        playback_lease="old-lease", response_id="PHRASE_001", token=2,
-    )
+@pytest.mark.asyncio
+@pytest.mark.parametrize("physical", [False, True])
+@pytest.mark.parametrize("failed", [False, True])
+async def test_physical_completion_uses_original_handle_after_new_playback(clip, physical, failed):
+    output = RecordedOutput(failed=failed)
+    stand, observed, _ = await recorded_stand(output, physical=physical)
+    app = stand.application
+    old = own_repeated_recording(app, "A")
+    task = asyncio.create_task(stand._play_asset_audio("sid", old.response_id, clip, old.token, handle=old))
+    try:
+        await asyncio.wait_for(output.entered.wait(), 2)
+        app._session_epochs["sid"] = old.generation + 1
+        new = own_repeated_recording(app, "B")
+        owner = dict(app._active_audio["sid"])
+        watchdog = app._audio_timeout_tasks["sid"]
+        output.release.set()
+        await asyncio.wait_for(task, 2)
+        assert len(output.played) == 1
+        if physical:
+            # The physical guard drops stale output before it reaches the application.
+            assert not observed and not stand.errors
+        else:
+            # A late legacy callback still carries its own handle and is rejected.
+            (event, result), = observed
+            assert event.event_type == ("AudioFailed" if failed else "AudioCompleted")
+            assert event.payload["playback_lease"] == old.playback_lease
+            assert event.payload["generation"] == old.generation
+            assert event.payload["playback_id"] == old.playback_id
+            assert result["reason"] == "stale_audio_callback"
+        assert app._active_audio["sid"] == owner
+        assert app.canonical_runtime.sessions["sid"].playback_lease == new.playback_lease
+        assert app._audio_timeout_tasks["sid"] is watchdog and not watchdog.done()
+    finally:
+        output.release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        stand.hardware_mode = "simulator"
+        await stand.aclose()
 
-    async def run():
-        task = asyncio.create_task(HardwareIntegrationStand._play_asset_audio(
-            stand, "sid", "PHRASE_001", str(wav), 2, 0, old,
-        ))
-        await asyncio.wait_for(entered.wait(), 1)
-        release.set()
-        await asyncio.wait_for(task, 1)
-        assert len(callbacks) == 1
-        assert callbacks[0].payload["playback_lease"] == "old-lease"
-        assert callbacks[0].payload["generation"] == 3
-        assert callbacks[0].payload["playback_id"] == "old-play"
 
-    asyncio.run(run())
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late_failure", [False, True])
+async def test_cancelled_recording_cannot_unmute_or_close_its_successor(monkeypatch, clip, late_failure):
+    """A cancelled PortAudio call still owns its stream until the native write returns."""
+    import sys
+    import threading
+    from importlib.machinery import ModuleSpec
+    from app.foundation.stand import HEADLESS_OUTPUT_TAIL_S, _HeadlessTurnTakingPlaybackController
+
+    loop = asyncio.get_running_loop()
+    entered = [asyncio.Event(), asyncio.Event()]
+    release = [threading.Event(), threading.Event()]
+    streams = []
+
+    class Stream:
+        def __init__(self, **kwargs):
+            self.index = len(streams)
+            self.aborted = self.closed = self.drained = False
+            streams.append(self)
+
+        def start(self):
+            pass
+
+        def write(self, data):
+            loop.call_soon_threadsafe(entered[self.index].set)
+            if not release[self.index].wait(5):
+                raise TimeoutError()
+            if self.index == 0 and late_failure:
+                raise OSError("old write failed")
+
+        def abort(self):
+            self.aborted = True
+
+        def stop(self):
+            self.drained = True
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setitem(sys.modules, "sounddevice", SimpleNamespace(
+        __spec__=ModuleSpec("sounddevice", loader=None), OutputStream=Stream,
+        query_devices=lambda *_: {"max_output_channels": 1}))
+    stand, observed, _ = await recorded_stand(None, physical=True)
+    app = stand.application
+    queued = asyncio.Event()
+
+    def started(sid):
+        owner = stand._headless_output_started(sid)
+        if len(stand._headless_output_owners) == 2:
+            queued.set()
+        return owner
+
+    stand.playback = _HeadlessTurnTakingPlaybackController(None, started, stand._headless_output_finished)
+    app.bounded_s2s.playback = stand.playback
+    tasks = []
+    try:
+        for index, identity in enumerate(("A", "B")):
+            handle = own_repeated_recording(app, identity)
+            stand._headless_asset_play(handle.response_id, clip, handle.token, handle=handle)
+            task, = stand._response_audio_tasks
+            tasks.append(task)
+            if index:
+                await asyncio.wait_for(queued.wait(), 2)
+                assert len(streams) == 1 and not streams[0].closed
+                release[0].set()
+            await asyncio.wait_for(entered[index].wait(), 2)
+            assert not stand._headless_audio_accepting()
+        assert streams[0].aborted and streams[0].closed
+        assert not streams[1].closed and not observed
+        assert app._active_audio["sid"]["playback_id"] == "play-B"
+        assert not app._audio_timeout_tasks["sid"].done()
+        release[1].set()
+        await asyncio.wait_for(tasks[-1], 2)
+        assert tasks[0].cancelled()
+        assert streams[1].drained and streams[1].closed and not streams[1].aborted
+        (event, result), = observed
+        assert event.payload["playback_id"] == "play-B"
+        assert result["reason"] == "dialogue_recovery_finished"
+        assert not stand._headless_output_owners and not stand._headless_audio_accepting()
+        await asyncio.sleep(HEADLESS_OUTPUT_TAIL_S + .02)
+        assert stand._headless_audio_accepting()
+    finally:
+        for signal in release:
+            signal.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        stand.hardware_mode = "simulator"
+        await stand.aclose()
 
 
 def test_story_pause_saves_physical_checkpoint_in_canonical_state():
@@ -236,80 +365,36 @@ def test_story_resume_uses_new_owned_playback_and_remaining_duration():
     asyncio.run(run())
 
 
-def test_two_real_physical_callbacks_reach_canonical_with_distinct_execution_ids(tmp_path):
-    import struct
-    import wave
-    from app.foundation.domain import Event, PlaybackHandle
-    from app.foundation.stand import build_application
-
-    wav = tmp_path / "clip.wav"
-    with wave.open(str(wav), "wb") as target:
-        target.setnchannels(1)
-        target.setsampwidth(2)
-        target.setframerate(16000)
-        target.writeframes(struct.pack("<h", 100))
-
-    class Playback:
-        active_token = 0
-        last_playback_completed = True
-
-        async def play(self, _audio):
-            return None
-
-    async def offload(call):
-        return call()
-
-    async def run():
-        app, _, _, _ = build_application(settings=Settings(profile="mock", runtime_mode="clinical"))
-        sid = "real-physical-repeat"
-        await app.receive_async(Event("HandsetLifted", sid, 1, 1.0, "test", {}, "lift", 0.0))
-        state = app.canonical_runtime.sessions[sid]
-        state.mode = "wellbeing_check"
-        state.handset = "up"
-        observed = []
-        original_receive = app.receive_async
-
-        async def receive(event):
-            result = await original_receive(event)
-            if event.source == "physical_audio":
-                observed.append((event, result))
-            return result
-
-        app.receive_async = receive
-        fake_stand = SimpleNamespace(
-            playback=Playback(), application=app, stories={},
-            commands=[], errors=[], _audio_event_sequence=0,
-            _offload_audio=offload, _collect_events=lambda: None,
-        )
-        fake_stand._physical_output_faulted = MethodType(
-            HardwareIntegrationStand._physical_output_faulted, fake_stand,
-        )
-        token = app.sessions.get(sid).cancellation_token
-        handles = [
-            PlaybackHandle(sid, app._session_epochs.get(sid, 0), "play-A", "lease-A", "PHRASE_084", token),
-            PlaybackHandle(sid, app._session_epochs.get(sid, 0), "play-B", "lease-B", "PHRASE_084", token),
-        ]
-        for handle in handles:
-            state.active_audio_id = "PHRASE_084"
-            state.playback_lease = handle.playback_lease
-            app._register_audio_lease(sid, "PHRASE_084", token, handle.playback_id, handle.playback_lease)
-            await HardwareIntegrationStand._play_asset_audio(
-                fake_stand, sid, "PHRASE_084", str(wav), token, 0, handle,
-            )
-        assert len(observed) == 2
-        assert observed[0][1]["reason"] != "idempotent_duplicate"
-        assert observed[1][1]["reason"] != "idempotent_duplicate"
+async def check_repeated_callbacks(clip, *, failed):
+    output = RecordedOutput(failed=failed)
+    output.release.set()
+    stand, observed, receive = await recorded_stand(output, physical=True)
+    app = stand.application
+    try:
+        for index, identity in enumerate(("A", "B"), 1):
+            handle = own_repeated_recording(app, identity)
+            if index == 2:
+                late = await receive(observed[0][0])
+                assert late["reason"] == "stale_audio_callback"
+                assert app._active_audio["sid"]["playback_lease"] == handle.playback_lease
+            await stand._play_asset_audio("sid", handle.response_id, clip, handle.token, handle=handle)
+            assert len(output.played) == len(observed) == index
+            event, result = observed[-1]
+            assert event.event_type == ("AudioFailed" if failed else "AudioCompleted")
+            assert event.payload["playback_id"] == handle.playback_id
+            assert event.payload["playback_lease"] == handle.playback_lease
+            assert result["reason"] == ("dialogue_recovery_failed" if failed else "dialogue_recovery_finished")
+            assert app.canonical_runtime.sessions["sid"].audio_open
+            assert "sid" not in app._active_audio
         assert observed[0][0].correlation_id != observed[1][0].correlation_id
-        assert observed[0][0].payload["playback_id"] == "play-A"
-        assert observed[1][0].payload["playback_id"] == "play-B"
-        state.active_audio_id = "PHRASE_084"
-        state.playback_lease = "lease-B"
-        app._register_audio_lease(sid, "PHRASE_084", token, "play-B", "lease-B")
-        late_a = await original_receive(observed[0][0])
-        assert late_a["reason"] == "stale_audio_callback"
-        app._invalidate_audio_lease(sid)
+    finally:
+        stand.hardware_mode = "simulator"
+        await stand.aclose()
 
-    asyncio.run(run())
+
+@pytest.mark.asyncio
+async def test_two_real_physical_callbacks_reach_canonical_with_distinct_execution_ids(clip):
+    await check_repeated_callbacks(clip, failed=False)
 
 
 def test_late_lifecycle_for_repeated_phrase_cannot_mark_new_effect():
@@ -540,68 +625,9 @@ def test_repeated_watchdog_failures_use_playback_execution_correlation():
     asyncio.run(run())
 
 
-def test_two_physical_failures_for_repeated_phrase_have_distinct_canonical_ids(tmp_path):
-    import struct
-    import wave
-    from app.foundation.domain import Event, PlaybackHandle
-    from app.foundation.stand import build_application
-
-    wav = tmp_path / "clip.wav"
-    with wave.open(str(wav), "wb") as target:
-        target.setnchannels(1)
-        target.setsampwidth(2)
-        target.setframerate(16000)
-        target.writeframes(struct.pack("<h", 100))
-
-    class FailingPlayback:
-        active_token = 0
-
-        async def play(self, _audio):
-            raise RuntimeError("fake output failed")
-
-    async def offload(call):
-        return call()
-
-    async def run():
-        app, _, _, _ = build_application(settings=Settings(profile="mock", runtime_mode="clinical"))
-        sid = "physical-repeat-failed"
-        await app.receive_async(Event("HandsetLifted", sid, 1, 1.0, "test", {}, "lift", 0.0))
-        state = app.canonical_runtime.sessions[sid]
-        state.mode = "wellbeing_check"
-        state.handset = "up"
-        observed = []
-        original_receive = app.receive_async
-
-        async def receive(event):
-            result = await original_receive(event)
-            if event.source == "physical_audio":
-                observed.append((event, result))
-            return result
-
-        app.receive_async = receive
-        fake_stand = SimpleNamespace(
-            playback=FailingPlayback(), application=app, stories={},
-            commands=[], errors=[], _audio_event_sequence=0,
-            _offload_audio=offload, _collect_events=lambda: None,
-        )
-        fake_stand._physical_output_faulted = MethodType(
-            HardwareIntegrationStand._physical_output_faulted, fake_stand,
-        )
-        for identity in ("A", "B"):
-            lease = "lease-" + identity
-            state.active_audio_id = "PHRASE_084"
-            state.playback_lease = lease
-            app._register_audio_lease(sid, "PHRASE_084", 0, "play-" + identity, lease)
-            handle = PlaybackHandle(sid, 0, "play-" + identity, lease, "PHRASE_084", 0)
-            await HardwareIntegrationStand._play_asset_audio(
-                fake_stand, sid, "PHRASE_084", str(wav), 0, 0, handle,
-            )
-        assert len(observed) == 2
-        assert observed[0][0].correlation_id != observed[1][0].correlation_id
-        assert observed[0][1]["reason"] != "idempotent_duplicate"
-        assert observed[1][1]["reason"] != "idempotent_duplicate"
-
-    asyncio.run(run())
+@pytest.mark.asyncio
+async def test_two_physical_failures_for_repeated_phrase_have_distinct_canonical_ids(clip):
+    await check_repeated_callbacks(clip, failed=True)
 
 
 def test_browser_pause_effect_retains_only_paused_story_execution_until_checkpoint():

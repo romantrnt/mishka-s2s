@@ -237,6 +237,9 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
         return target == "root_menu"
     if event_type == "AudioCompleted" and current == "story_resume_announcement" and target == "personal_story_playing":
         return True
+    if (event_type == 'AudioFailed' and current in {'fixed_story_playing', 'story_speech_analysis', 'fixed_story_choice_wave'}
+            and target == 'fixed_story_menu' and safety_level == 'none'):
+        return True
     if event_type == 'AudioFailed' and current == 'fixed_story_playing' and target == 'story_paused':
         return True
     if event_type == 'AudioFailed' and current in {'story_pause_announcement', 'story_resume_announcement'}:

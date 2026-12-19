@@ -62,6 +62,11 @@ async def test_active_silent_handset_lift_plays_single_welcome_ring_without_onbo
             game_run_id = h.state.game_engine_state.run_id
             game_seq = h.state.game_engine_state.last_sequence
         assert not h.app._active_audio
+        if scene == "game_menu":
+            from test_browser_private_pcm import Socket, drain
+            writer = Socket()
+            assert await h.stand.hub.connect(writer)
+            h.app.audio._private_available = h.stand._browser_private_pcm_available
         lifted = await h.simulator.action({'action': 'handset', 'state': 'up'})
         assert lifted['reason'] == 'panel_handset_lifted'
         assert h.state.mode == scene and h.state.handset == 'up' and h.state.audio_open
@@ -71,6 +76,12 @@ async def test_active_silent_handset_lift_plays_single_welcome_ring_without_onbo
         assert dup['reason'] == 'handset_already_lifted'
         assert h.app._active_audio['stand'] == ring
         await h.done()
+        if scene == "game_menu":
+            await drain(h.stand)
+            frames = [item for item in writer.messages if item["type"] == "audio_pcm_output"]
+            assert frames and frames[0]["first"] and frames[-1]["final"]
+            assert all(item["playback"]["playback_lease"] == h.state.playback_lease for item in frames)
+            assert " ".join(h.app.bounded_s2s.tts.texts) == h.state.scene_menu_descriptor["spoken_text"]
         assert h.state.mode == scene
         if expected_after is not None:
             assert h.app._active_audio['stand']['content_id'] == expected_after

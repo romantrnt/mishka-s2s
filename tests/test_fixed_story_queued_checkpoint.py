@@ -11,7 +11,7 @@ from app.foundation.s2s import SoundDevicePlaybackController
 from app.foundation.stand import HardwareIntegrationStand, HeadlessAudioOutput
 
 @pytest.mark.asyncio
-async def test_fixed_story_queued_pause_uses_request_offset_not_previous_owner(monkeypatch):
+async def test_fixed_story_queued_pause_uses_request_offset_not_previous_owner(monkeypatch, tmp_path):
     stand = HardwareIntegrationStand(Settings(profile="mock", runtime_mode="clinical"), background_scheduler=False)
     app, sid = stand.application, stand.active_session_id
     seq = 0
@@ -22,6 +22,8 @@ async def test_fixed_story_queued_pause_uses_request_offset_not_previous_owner(m
     await send("HandsetLifted")
     state = app.canonical_runtime.sessions[sid]
     story = "fixed_aibolit_v1"
+    from story_catalogue_fixtures import tiny_stories
+    app.canonical_runtime.stories = tiny_stories(tmp_path)
     assert app.canonical_runtime.stories.get_verified(story)
     state.mode, state.substate, state.handset = "fixed_story_playing", "story_playing", "up"
     state.active_story_id = state.active_audio_id = story
@@ -67,6 +69,8 @@ async def test_fixed_story_queued_pause_uses_request_offset_not_previous_owner(m
         if response == story:
             stand._headless_asset_play(response, asset, token, offset, handle)
     output.on_asset_play = dispatch
+    announcements = []
+    output.on_pcm_play = lambda handle, audio: announcements.append(handle.response_id)
     output.on_pause = stand._pause_story_playback
     output.on_cancel = lambda token: stand._cancel_response_audio()
     app.audio = output
@@ -75,7 +79,7 @@ async def test_fixed_story_queued_pause_uses_request_offset_not_previous_owner(m
         return await send("AudioCompleted", {**owner, "response_id": phrase})
     try:
         app._play_owned_audio(sid, story, "synthetic.wav", 1,
-            {"playback_lease": state.playback_lease}, offset_ms=200)
+            {"playback_lease": state.playback_lease}, offset_ms=50)
         await asyncio.sleep(0)
         assert writes == []
         pause = asyncio.create_task(send("ButtonPressed", {"button_id": 6}))
@@ -90,9 +94,10 @@ async def test_fixed_story_queued_pause_uses_request_offset_not_previous_owner(m
         release.set()
         result = await asyncio.wait_for(pause, 2)
         assert result["reason"] == "story_pause_requested"
-        assert result["reason"] == "story_pause_requested"
+        assert announcements == ["PHRASE_062"]
+        assert state.story_checkpoint_confirmed
         assert writes == []
-        assert state.dialogue_memory.story_checkpoint == {"story_id": story, "offset_ms": 200}
+        assert state.dialogue_memory.story_checkpoint == {"story_id": story, "offset_ms": 50}
     finally:
         release.set()
         if playback._play_lock.locked(): playback._play_lock.release()

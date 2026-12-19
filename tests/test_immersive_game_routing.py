@@ -143,8 +143,17 @@ def test_all_games_accept_natural_voice_exit_even_while_prompt_is_pending(text,s
 def test_child_safety_preempts_game_exit_and_word_generation(severity,intent):
     r=Route();r.menu();r.start(5);r.ready()
     result=r.send('VoiceIntentReady',{'intent':intent,'safety_severity':severity},'не хочу играть')
-    assert r.state.mode==('support_intake' if severity=='concern' else 'safety_stop')
-    assert not any(e['type']=='bounded_dialogue_turn' for e in result['effects'])
+    if severity == 'concern':
+        assert result['reason'] == 'concern_dialogue_empathy' and r.state.mode == 'bear_dialogue'
+        assert r.state.non_critical_alert_kind == 'child_complaint' and not r.state.support_alert_kind
+    else:
+        assert r.state.mode == 'safety_stop'
+    assert r.state.active_game_id is None and r.state.game_engine_state is None
+    turns = [e for e in result['effects'] if e['type']=='bounded_dialogue_turn']
+    if severity == 'concern':
+        assert len(turns) == 1 and turns[0]['intent'] == 'free_speech' and not turns[0].get('game_id')
+    else:
+        assert not turns
 
 
 def test_progress_survives_reentry_and_is_scrubbed_when_session_identity_clears():
@@ -205,17 +214,20 @@ def test_failed_game_menu_audio_keeps_the_advertised_voice_exit_live():
                   'не хочу играть')['reason']=='game_exited_by_voice'
 
 
-def test_word_game_help_then_root_and_menu_does_not_generate_a_word_turn_in_menu():
+def test_word_game_button_five_is_not_help_and_exit_clears_the_word_owner():
     r=Route();r.menu();r.start(5);r.ready()
-    assert r.press(5)['reason']=='help_priority'
+    assert r.press(5)['reason']=='game_ignored'
     r.release(5)
-    for _ in range(2):
-        r.press(1);r.release(1)
+    assert r.state.mode=='game_active' and r.state.active_game_id=='word_game'
+    assert not r.state.support_alert_kind and not r.state.non_critical_alert_kind
+    r.press(7);r.clock += 5.1
+    assert r.release(7)['reason']=='game_exited_by_long_button'
+    assert r.state.mode=='game_menu'
+    r.press(7);r.release(7)
     assert r.state.mode=='root_menu'
     assert r.state.active_game_id is None and r.state.game_audio_stage=='idle'
     assert r.state.game_engine_state is None
-    r.press(1);r.release(1)
-    r.done();r.done();r.done()
+    r.menu()
     result=r.send('VoiceIntentReady',{'intent':'no','safety_severity':'none'},'нет')
     assert r.state.mode=='game_menu' and r.state.scene_menu_phase=='ready'
     assert result['reason']!='word_game_turn'

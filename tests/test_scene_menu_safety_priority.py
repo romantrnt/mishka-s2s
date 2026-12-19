@@ -9,8 +9,13 @@ def test_menu_phase_never_swallows_existing_safety_path(phase,severity):
     state.scene_menu_active=state.mode;state.scene_menu_phase=phase
     runtime.sessions['s']=state
     result=runtime.handle(CanonicalEvent('VoiceIntentReady','s',1,0,'test',{'intent':'free_speech','safety_severity':severity},'safety'))
-    assert result['reason']==('concern_support' if severity=='concern' else 'urgent_safety')
-    assert state.mode==('support_intake' if severity=='concern' else 'safety_stop')
+    if severity == 'concern':
+        assert result['reason'] == 'concern_dialogue_empathy'
+        assert state.mode == 'bear_dialogue' and state.non_critical_alert_kind == 'child_complaint'
+        assert 'speech' in state.expected_inputs and not state.support_alert_kind
+    else:
+        assert result['reason'] == 'urgent_safety' and state.mode == 'safety_stop'
+    assert not state.scene_menu_active and state.scene_menu_phase == 'idle'
 
 @pytest.mark.parametrize('phase',['narrating','repeat_prompt'])
 def test_ordinary_speech_during_menu_audio_cannot_route(phase):

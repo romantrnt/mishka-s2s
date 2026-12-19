@@ -2577,6 +2577,9 @@ class CanonicalRuntime(SceneMenuMixin):
         if verified is None:
             return self._decision(state, [{"type":"content_blocked", "story_id":story_id},
                 {"type":"speak", "phrase_id":"PHRASE_080"}], "fixed_story_blocked", clear_audio=True)
+        # Retain only the public slots the child could have heard before
+        # playback. A fresh catalogue may reuse those numbers after a fault.
+        state._recording_slots = tuple((i['slot'], i['id']) for i in state.scene_menu_descriptor.get('items', ()))
         self._begin_story_memory(state, story_id, 'recorded', available[story_id])
         state.active_story_id = story_id
         state.story_checkpoint_confirmed = False
@@ -2679,8 +2682,21 @@ class CanonicalRuntime(SceneMenuMixin):
         return self._decision(state, effects, "game_started", clear_audio=True)
 
     def _game_prompt(self, state: CanonicalState, text: str | None = None, feedback_id: str | None = None) -> dict[str, Any]:
-        engine = state.game_engine_state
+        prompt = self.describe_game_prompt(state, text, feedback_id)
         state._game_prompt_completed = None
+        state.game_audio_stage = "prompt"
+        state.game_prompt_is_hint = prompt["is_hint"]
+        state.game_prompt_audible = False
+        if prompt["rules_intro"]:
+            state.quiz_rules_spoken = True
+        if feedback_id:
+            prompt["feedback_text"] = self._next_praise(state)
+        return prompt
+
+    @staticmethod
+    def describe_game_prompt(state: CanonicalState, text: str | None = None, feedback_id: str | None = None) -> dict[str, Any]:
+        """Preview the same public prompt without advancing play or consuming praise."""
+        engine = state.game_engine_state
         challenge = current_challenge(engine)
         spec = next(item for item in ALL_GAME_SPECS if item.game_id == engine.game_id)
         from .word_game import introduction
@@ -2693,15 +2709,11 @@ class CanonicalRuntime(SceneMenuMixin):
             "press_together":"Горят два огонька. Нажми обе кнопки вместе.",
             "word_game": word_prompt,
         }.get(engine.game_id, "Выбери ответ."))
-        state.game_audio_stage = "prompt"
         answer_buttons = list(game_answer_buttons(engine))
         allowed = set(answer_buttons)
         is_hint = bool(text is not None and feedback_id is None)
-        state.game_prompt_is_hint = is_hint
-        state.game_prompt_audible = False
         rules_intro = None
         if engine.game_id == "quiz" and text is None and not state.quiz_rules_spoken:
-            state.quiz_rules_spoken = True
             rules_intro = "Нажимай нужный цвет или цифру. А если захочешь выйти, удерживай стрелочку, пока не загорятся все кнопки."
         exit_hint = (None if engine.game_id == "quiz" else
                      ("А если захочешь выйти, удерживай стрелочку, пока не загорятся все кнопки." if hold_exit_policy(engine)
@@ -2712,7 +2724,7 @@ class CanonicalRuntime(SceneMenuMixin):
             "challenge_id":challenge.id if challenge else None, "prompt":prompt,
             "rules_intro": rules_intro,
             "feedback_phrase_id": "GAME_PRAISE" if feedback_id else None,
-            "feedback_text": self._next_praise(state) if feedback_id else None,
+            "feedback_text": None,
             "options":[item for item in challenge.options if item[0] in allowed] if challenge else [],
             "is_hint": is_hint,
             "phrase_id":(challenge.phrase_id if challenge else spec.instruction_phrase_id
@@ -3199,6 +3211,12 @@ class CanonicalRuntime(SceneMenuMixin):
                 'story_resume_announcement', 'personal_story_generating', 'personal_story_validating',
                 'personal_story_playing', 'awaiting_handset'}):
             self._finish_story_memory(state, 'failed' if 'failed' in reason or 'unavailable' in reason else 'cancelled')
+        if state.mode == 'fixed_story_choice_wave':
+            # The completed or stopped recording lives only in last_story.
+            # Neither the next chooser nor Home can resume its old position.
+            state.active_story_id = None
+            state.story_checkpoint_confirmed = False
+            state.dialogue_memory.story_checkpoint = None
         if (mode_changed and state.mode in {'root_menu', 'menu_ready'} and state.audio_open
                 and not state.interaction_idle and reason != 'speech_started_interrupted'):
             from .scene_menus import section_prompt
@@ -5231,6 +5249,18 @@ class CanonicalRuntime(SceneMenuMixin):
             state.expected_inputs = ["button_6", "button_7", "handset_down"]
             state.state_version += 1
             return self._decision(state, [{"type": "story_audio_resume", "story_id": state.active_story_id, "checkpoint": state.dialogue_memory.story_checkpoint}], "story_resumed_after_prompt", clear_audio=True)
+        if (event.event_type == "AudioFailed" and state.mode == "fixed_story_choice_wave"
+                and state.safety_severity == "none" and state.audio_open):
+            if (response_id != "PHRASE_066" or state.active_audio_id != response_id
+                    or not state.playback_lease or event.payload.get("playback_lease") != state.playback_lease):
+                return self._session_action_noop(state, "story_choice_failure_stale")
+            # A failed question must not cancel the choice along with the wave.
+            state.mode = "fixed_story_menu"
+            state.audio_status = "failed"
+            state.audio_failure_code = str(event.payload.get("error_code") or "audio_failed")[:80]
+            state.state_version += 1
+            return self._decision(state, [{"type": "audio_stop"}, {"type": "capture_open"}],
+                                  "story_choice_prompt_failed", clear_audio=True)
         if event.event_type == "StoryChoiceWaveComplete" and state.mode == "fixed_story_choice_wave":
             state.mode, state.substate = "fixed_story_menu", "story_choice_ready"
             state.expected_inputs = [f"button_{item}" for item in range(1, 6)] + ["button_7", "handset_down"]
@@ -5266,6 +5296,23 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.state_version += 1
                 return self._decision(state, [{"type": "lighting_wave_pause"}],
                                       "story_resume_failed", clear_audio=True)
+            if state.mode in {'fixed_story_playing', 'story_speech_analysis'}:
+                if (not state.active_story_id or response_id != state.active_story_id
+                        or response_id != state.active_audio_id or not state.playback_lease
+                        or event.payload.get('playback_lease') != state.playback_lease):
+                    return self._session_action_noop(state, 'fixed_story_failure_stale')
+                if (state.activity_return_mode != 'bear_dialogue' and state.audio_open
+                        and state.safety_severity == 'none'):
+                    state.mode = 'fixed_story_menu'
+                    state.active_story_id = None
+                    state.story_checkpoint_confirmed = False
+                    state.dialogue_memory.story_checkpoint = None
+                    state.state_version += 1
+                    code = str(event.payload.get('error_code') or event.payload.get('code') or 'audio_failed')[:80]
+                    return self._decision(state, [
+                        {'type': 'audio_stop'}, {'type': 'capture_close'},
+                        {'type': 'content_blocked', 'story_id': response_id, 'error_code': code},
+                    ], 'fixed_story_playback_failed', clear_audio=True)
             if state.activity_return_mode == 'bear_dialogue' and state.mode in {
                     'fixed_story_playing','story_speech_analysis','story_pause_announcement','story_paused','story_resume_announcement'}:
                 return self._activity_back(state, 'fixed_story_playback_failed')

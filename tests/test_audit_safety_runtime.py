@@ -75,18 +75,18 @@ def test_each_output_gate_sees_prior_closed_blocks(allow):
             return ValidationDecision("allow" if allow else "block", allow, "test", 1., "test")
     async def run():
         playback = MockPlaybackController()
-        engine = BoundedConversationEngine(MockLLMProvider(tokens=["<say>Привет.</say><say>Поиграем?</say>"]),
+        engine = BoundedConversationEngine(MockLLMProvider(tokens=["<say>Я живу в лесу.</say><say>Там растут ели.</say>"]),
             MockTTSProvider(), RVCProvider(), playback, settings=Settings(profile="mock"))
         gate = Gate(); engine.response_validator = AsyncResponseValidator(gate)
-        result = await engine.run_text_turn("привет", context())
+        result = await engine.run_text_turn("Где ты живёшь?", context())
         # Legacy speech waits for the full action set before validating or playback.
-        assert gate.calls == ["Привет. Поиграем?"]
+        assert gate.calls == ["Я живу в лесу. Там растут ели."]
         assert len(gate.requirements) == 1
         assert isinstance(gate.requirements[0], SpokenResponseRequirement)
         assert gate.requirements[0].mode == "bear_dialogue"
         assert result.return_to_scenario is not allow
         if allow:
-            assert " ".join(result.chunks) == "Привет. Поиграем?"
+            assert " ".join(result.chunks) == "Я живу в лесу. Там растут ели."
             assert playback.played
         else:
             assert not playback.played
@@ -413,9 +413,19 @@ def test_owned_audio_dispatch_failure_is_terminal_even_during_completion(kind):
                 assert not app._active_audio and not app._audio_timeout_tasks
                 return
             assert calls and calls[0].playback_lease
-            assert result["reason"] == ("exhibition_name_question_failed" if kind == "onboarding" else "audio_failed_safe_stop")
             if kind == "onboarding":
+                assert result["reason"] == "exhibition_name_question_failed"
                 assert state.mode == "exhibition_name_capture"
+            elif kind == "story":
+                assert result["reason"] == "story_notice_failed"
+                assert [c.response_id for c in calls] == ["fixed_aibolit_v1", "PHRASE_067"]
+                assert state.mode == "fixed_story_menu" and state.active_story_id is None
+                assert "button_7" in state.expected_inputs and "button_6" not in state.expected_inputs
+            else:
+                assert result["reason"] == "story_resume_failed"
+                assert state.mode == "story_paused" and state.story_checkpoint_confirmed
+                assert state.dialogue_memory.story_checkpoint["offset_ms"] == 700
+                assert {"button_6", "button_7"} <= set(state.expected_inputs)
             assert state.audio_status == "failed" and state.active_audio_id is None
             assert not app._active_audio and not app._audio_timeout_tasks
             assert any(effect.get("resolution") == "audio_dispatch_failed" for effect in result["outputs"])
