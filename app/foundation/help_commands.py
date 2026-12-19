@@ -218,6 +218,11 @@ def help_intent(command, mode):
         # This is also the name of the open section. Do not confirm the
         # prompt with its own caption. Other scenes retain their direct call.
         return "wellbeing_clarify"
+    # Only an uninterrupted fictional qualifier belongs to the same clause.
+    # A separate summons or urgent disclosure keeps its existing priority.
+    if re.fullmatch(rf"{_DIRECT_SUMMON.pattern} мне (?:нужна помощь|помощь нужна) "
+                    r"в (?:сказке|истории|книжке)", command):
+        return "free_speech"
     tail = _FINAL_ADDRESS.fullmatch(value)
     if _direct_help(value) or (tail and _direct_help(tail["body"])):
         return "help_request"

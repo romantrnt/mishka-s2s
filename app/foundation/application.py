@@ -2716,6 +2716,11 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     and (named_other_address(text) or (
                         current.mode not in {"bear_dialogue", "exhibition_menu_wave"}
                         and addressed_elsewhere(text)))):
+                # A turn directed elsewhere breaks a native two-turn wake.
+                pending = getattr(current, "_repeat_guide_call", None)
+                if pending and pending[0] == self._repeat_guide_capture_scope(
+                        event.session_id, current, _speech_ingress_guard):
+                    current._repeat_guide_call = None
                 self.record_audio_diagnostic("audio_admission_rejected", stage="background_asr",
                                              code="speech_addressed_elsewhere")
                 return self._identity_result(event.session_id, "speech_addressed_elsewhere")

@@ -57,7 +57,9 @@ async def test_repeat_followup_revokes_on_changed_scope(boundary):
         if boundary == 'expiry':
             h.clock[0] += 8.01
         elif boundary == 'staff':
-            await say(h,stand,B)
+            heard = await say(h,stand,B)
+            assert heard['pcm'] and 'speech_addressed_elsewhere' in heard['updates']
+            assert h.state.mode == 'exhibition_menu_repeat_prompt'
         elif boundary == 'profile':
             h.app._profile_context_generations[h.sid] = h.app._profile_context_generations.get(h.sid,0)+1
         elif boundary == 'capture':

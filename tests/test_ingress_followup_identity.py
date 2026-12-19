@@ -42,7 +42,7 @@ async def test_actual_stand_text_parser_has_no_correlation_and_finishes_four_wor
         return await original(event, *args, **kwargs)
     app.receive_async = observe
     try:
-        for index, text in enumerate(('Кот', 'Лиса', 'Заяц', 'Белка'), 1):
+        for index, text in enumerate(('Тигр', 'Сок', 'Арбуз', 'Карандаш'), 1):
             result = await h.stand.inject('text', {'text': text}, 'stand')
             assert result['reason'] == ('word_game_finished' if index == 4 else 'word_game_turn_finished')
             if index < 4:
@@ -53,7 +53,7 @@ async def test_actual_stand_text_parser_has_no_correlation_and_finishes_four_wor
         assert len(admitted) == 4
         assert all(event.source == 'uart_pty' and not event.correlation_id for event in admitted)
         assert len({event.sequence for event in admitted}) == 4
-        replay = await original(admitted[-1], 'Белка')
+        replay = await original(admitted[-1], 'Карандаш')
         assert replay['reason'] == 'stale_sequence' and not model.calls
     finally:
         await h.stand.aclose()
@@ -117,7 +117,7 @@ async def test_internal_sources_order_high_then_low_distinct_original_sources(fl
     try:
         if flow == 'word':
             await h.launch('word_game')
-            for index, (source, sequence, text) in enumerate((('physical-mic', 1000, 'Кот'), ('panel-text', 1, 'Лиса')), 1):
+            for index, (source, sequence, text) in enumerate((('physical-mic', 1000, 'Тигр'), ('panel-text', 1, 'Сок')), 1):
                 result = await fresh(source, sequence, text)
                 assert result['reason'] == 'word_game_turn_finished'
                 assert h.state.game_engine_state.round == index

@@ -101,6 +101,8 @@ async def test_call(route,text):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('route',routes)
 @pytest.mark.parametrize('text',[
+    'Позови взрослого мне нужна помощь в сказке',
+    'Позови врача мне нужна помощь в истории',
     'Помоги выбрать сказку',
     'Помоги найти кнопку',
     'Помоги вспомнить слово',

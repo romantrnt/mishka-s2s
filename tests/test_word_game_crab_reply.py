@@ -13,7 +13,10 @@ ANIMAL_TURN = rules.WordState(('кот', 'трактор', 'рысь', 'сыр',
 def test_crab_reply_keeps_its_lemma_and_letter_within_the_young_speech_budget(band):
     state = ANIMAL_TURN
     turn = rules.play('Я назову сахар.', state, band)
-    assert turn.accepted and turn.text == 'Речной рак, твоё слово на букву К.'
+    # Expo added praise. Clinical keeps it in one short sentence for 1-3.
+    expected = ('Получилось, Речной рак, тебе на букву К.' if band == '1-3'
+                else 'Получилось! Речной рак, твоё слово на букву К.')
+    assert turn.accepted and turn.text == expected
     assert len(turn.text.split()) <= 8 and turn.text.count('.') == 1
     assert turn.state.used == (*state.used, 'сахар', 'рак')
     assert turn.state.required == 'к'
@@ -38,7 +41,7 @@ async def test_actual_app_commits_the_same_crab_lemma_after_its_validated_speech
             assert render.texts == ['Спасибо, мы вернулись к разговору.']
             return
         assert result['reason'] == 'word_game_turn_finished'
-        assert render.texts == ['Речной рак, твоё слово на букву К.']
+        assert render.texts == ['Получилось! Речной рак, твоё слово на букву К.']
         current = h.app.conversation_contexts[h.state.session_id]
         assert current._word_state.used == (*ANIMAL_TURN.used, 'сахар', 'рак')
         assert current._word_state.required == 'к' and current.turns == 4

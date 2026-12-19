@@ -49,7 +49,10 @@ async def test_pending_sequence_exit_is_revoked_by_clinical_hangup(sequence_game
     assert state.mode=='game_active' and state.game_engine_state.seven_exit_phase=='progress'
     await tick()
     assert state.mode=='root_menu' and state.game_engine_state is None
-    assert {k for k,v in app.led.output.snapshot().items() if v} == {"1","14","16"}
+    # The current Home frame has seven fills and two compensation channels.
+    home = dict(app.led.output.snapshot())
+    assert {int(k) for k,v in home.items() if v} == {1,3,5,6,9,10,13,14,16}
     assert (await send('ButtonReleased',7))['reason']=='button_edge_ack'
     assert state.mode=='root_menu' and state.game_engine_state is None
+    assert dict(app.led.output.snapshot()) == home
     assert 'sequence' not in app._game_timer_scopes and 'sequence' not in app._active_audio
