@@ -20,11 +20,13 @@ async def hear(h, text, *, weak=False):
     return result['reason']
 
 
-async def setup(monkeypatch, tmp_path, band='4-5'):
+async def setup(monkeypatch, tmp_path, band='4-5', *, warmup=True):
     requests = wire(monkeypatch, '{"type":"say","text":"Давай узнаем вместе!"}')
     h = Harness(mode='root_menu', band=band)
     install(h)
     h.app.canonical_runtime.stories = catalogue(tmp_path)
+    if not warmup:
+        return h, requests
     await h.key(6)
     await h.done()
     await h.key(7)

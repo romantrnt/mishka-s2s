@@ -267,3 +267,28 @@ def test_activity_subject_never_consumes_an_explicit_request_for_staff(text):
     from app.foundation.canonical_services import classify_intent
     for mode in ("wellbeing_check", "bear_dialogue", "root_menu", "game_active"):
         assert classify_intent(text, mode=mode) == "help_request"
+
+
+@pytest.mark.asyncio
+async def test_new_story_help_and_repeat_match_closed_custom_slot(tmp_path):
+    h = MenuStand(tmp_path)
+    try:
+        h.app.canonical_runtime.personal_story_individual_capable = False
+        await h.key(5)
+        await h.done()
+        await h.stand.inject("text", {"text": "Помоги мне выбрать новую сказку"})
+        prompts = []
+        for attempt in range(2):
+            if attempt:
+                await h.key(5)
+            assert h.state.active_audio_id == "HELP_NEW_STORY"
+            prompts.append(h.app.bounded_s2s.tts.texts[-1])
+            await h.done()
+        await h.key(7)
+        await h.key(3)
+        assert h.state.mode == "personal_story_theme"
+        assert h.state.scene_menu_descriptor["buttons"] == [1, 2, 3, 4, 5, 7]
+        assert not h.stand.operator.snapshot()["alert"]
+        assert prompts == ["Нажми стрелочку, потом три. Там можно выбрать сказку."] * 2
+    finally:
+        await h.close()

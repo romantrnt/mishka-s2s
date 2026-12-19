@@ -3,6 +3,7 @@ import time
 import pytest
 
 from app.foundation.canonical_contract import CanonicalEvent, CanonicalRuntime
+from app.foundation.clinic_content import CHAT_OPEN
 from test_panel_session_actions import PanelStand
 
 
@@ -219,7 +220,7 @@ def test_silent_panel_help_and_day_remain_visible_while_dialogue_is_disabled(but
         assert state.mode == "bear_dialogue"
         assert any(e["type"] == "capture_open" for e in ring_done["effects"])
         assert any(e["type"] == "dialogue_prompt" and e["content_id"] == "DIALOGUE_INTRO"
-                   and e["text"] == "Поговорим о животных или о путешествиях?" for e in ring_done["effects"])
+                   and e["text"] in CHAT_OPEN for e in ring_done["effects"])
         assert state.pending_mode is None
     else:
         assert lifted["reason"] == "panel_handset_lifted"

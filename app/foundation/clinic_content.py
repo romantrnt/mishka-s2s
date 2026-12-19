@@ -1,5 +1,6 @@
 """Public clinic guidance, separate from private schedule and visitor facts."""
 import re
+from random import choice
 
 from .public_chat_topics import PUBLIC_TOPIC_INTROS, spoken_topic_opening
 
@@ -17,49 +18,75 @@ DIRECT_TELL_INTRO = 'Я слушаю. Что хочешь мне рассказ�
 DIRECT_ASK_INTRO = 'Что хочешь у меня спросить?'
 STORY_PAUSE_GUIDE = 'Шесть — продолжить. Чтобы закончить, нажми стрелочку.'
 # Only fixed public speech can enter the native intro stream.
-_CHAT_YOUNG = 'Поговорим про котёнка?'
-_CHAT_MIDDLE = 'Поговорим про зверей или про машины?'
-_CHAT_OLDER = 'Поболтаем про космос или про океан?'
-_CHAT_GENERAL = 'Поговорим о животных или о путешествиях?'
-_CHAT_RESUME = 'Я слушаю. Можем продолжить.'
+CHAT_YOUNG = (
+    'Что тебе нравится?', 'Я тут. Я слушаю.', 'Во что ты любишь играть?',
+    'Что ты любишь?', 'Давай поболтаем!', 'Расскажешь мне что-нибудь?',
+)
+CHAT_OPEN = (
+    'О чём поболтаем?', 'Что тебе интересно?', 'Что ты любишь делать?',
+    'Я слушаю. С чего начнём?', 'Что тебя сегодня удивило?',
+    'Про что тебе рассказать?', 'Хочешь мне что-нибудь рассказать?',
+    'Что тебе хочется узнать?', 'О чём ты сейчас думаешь?',
+)
+CHAT_REENTER = (
+    'Я здесь. Слушаю тебя.', 'Я тут. Можно не торопиться.',
+    'Я на связи. О чём поговорим?', 'Хочешь поговорить? Я тут.',
+    'Давай поболтаем. Я слушаю.',
+)
+CHAT_RESUME = (
+    'Я слушаю. Можем продолжить.', 'Продолжим наш разговор?',
+    'Я снова с тобой. Слушаю.', 'Вернулись к разговору.',
+    'Давай продолжим. Я здесь.',
+)
+_CHAT_INVITATIONS = frozenset((*CHAT_YOUNG, *CHAT_OPEN, *CHAT_REENTER))
 _CHAT_TOPIC = 'Что хочешь об этом узнать?'
 _CHAT_CLARIFY_TOPIC = 'Расскажешь, что это такое?'
 _CHAT_PRIVATE_TOPIC = 'Личное можно не рассказывать. О чём ещё поговорим?'
-FREE_CHAT_INTROS = frozenset({_CHAT_YOUNG, _CHAT_MIDDLE, _CHAT_OLDER, _CHAT_GENERAL, _CHAT_RESUME,
+FREE_CHAT_INTROS = frozenset({*_CHAT_INVITATIONS, *CHAT_RESUME,
                               _CHAT_TOPIC, _CHAT_CLARIFY_TOPIC, _CHAT_PRIVATE_TOPIC, *PUBLIC_TOPIC_INTROS})
 
 
 def opening_cue(intro, request=None):
     """Only the fixed public invitation; declared topics use voice_controls.opening_subject."""
-    return intro if intro in {_CHAT_YOUNG, _CHAT_MIDDLE, _CHAT_OLDER, _CHAT_GENERAL} else None
+    return intro if intro in _CHAT_INVITATIONS else None
 
 
-def free_chat_intro(state, request=None):
-    if re.search(r'\b(?:о|об|про)\s+\w', request or '', re.I):
-        from .voice_controls import opening_subject, restricted_opening_subject
-        label = opening_subject(request)
-        if not label:
-            return _CHAT_PRIVATE_TOPIC if restricted_opening_subject(request) else _CHAT_CLARIFY_TOPIC
-        return spoken_topic_opening(label) or _CHAT_TOPIC
-    memory = state.dialogue_memory
-    if (memory.named_interest or memory.story_context_notes
-            or any(isinstance(t, dict) and 'intent' in t for t in memory.bounded_turns)):
-        return _CHAT_RESUME
-    age = state.age_years
-    if age is None or age > 7:
-        return _CHAT_GENERAL
-    if age <= 3:
-        return _CHAT_YOUNG
-    return _CHAT_MIDDLE if age <= 5 else _CHAT_OLDER
+def declared_topic_intro(request, *, unknown=_CHAT_CLARIFY_TOPIC):
+    """The only spoken names here are reviewed public labels."""
+    from .voice_controls import opening_subject, restricted_opening_subject
+    label = opening_subject(request)
+    if not label:
+        return _CHAT_PRIVATE_TOPIC if restricted_opening_subject(request) else unknown
+    return spoken_topic_opening(label) or _CHAT_TOPIC
+
+
+class ChatInvitations:
+    """Per phone, remember only recent public lines. Never store a topic or identity."""
+
+    def __init__(self):
+        self._recent = {}
+
+    def select(self, state, request=None):
+        if re.search(r'\b(?:о|об|про)\s+\w', request or '', re.I):
+            return declared_topic_intro(request)
+        memory = state.dialogue_memory
+        if (memory.named_interest or memory.story_context_notes
+                or any(isinstance(t, dict) and 'intent' in t for t in memory.bounded_turns)):
+            lines = CHAT_RESUME
+        elif memory.chat_invited:
+            lines = CHAT_REENTER
+        elif state.age_years is not None and state.age_years <= 3:
+            lines = CHAT_YOUNG
+        else:
+            lines = CHAT_OPEN
+        recent = self._recent.get(lines, ())
+        line = choice([item for item in lines if item not in recent])
+        self._recent[lines] = (*recent, line)[-min(4, len(lines) - 1):]
+        return line
 
 
 def free_chat_hint(state):
-    intro = free_chat_intro(state)
-    if intro == _CHAT_RESUME:
-        return 'Можно не спешить.'
-    if intro == _CHAT_YOUNG:
-        return 'Можно и помолчать.'
-    return 'Можно и про другое. Я слушаю.'
+    return 'Можно и помолчать.' if state.age_years is not None and state.age_years <= 3 else 'Можно не спешить.'
 
 
 DEFAULT_DIALOGUE_INTRO = 'Я с радостью поговорю с тобой! Чтобы вернуться в меню, нажми стрелочку.'

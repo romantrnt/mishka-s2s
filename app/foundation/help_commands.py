@@ -10,7 +10,7 @@ HELP_PROMPTS = {
     "clarify": ("HELP_CLARIFY", "Можешь рассказать, что тебя волнует. Стрелочка вернёт тебя в меню."),
     "games": ("HELP_GAMES", "Нажми стрелочку. А потом один. Там игры."),
     "stories": ("HELP_STORIES", "Нажми стрелочку. А потом два. Там сказки."),
-    "new_story": ("HELP_NEW_STORY", "Нажми стрелочку. А потом три. Там можно придумать свою сказку."),
+    "new_story": ("HELP_NEW_STORY", "Нажми стрелочку, потом три. Там можно выбрать сказку."),
     "controls": ("HELP_CONTROLS", "Нажми стрелочку, чтобы вернуться в главное меню."),
 }
 HELP_AUDIO = {key: text for key, text in HELP_PROMPTS.values()}

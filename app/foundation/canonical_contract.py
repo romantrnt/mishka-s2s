@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 from zoneinfo import ZoneInfo
 from .help_commands import HELP_AUDIO, HELP_PROMPTS, owns_prompt
-from .clinic_content import DEFAULT_DIALOGUE_INTRO, free_chat_intro, free_chat_hint, DEFAULT_DIALOGUE_RETURN, STORY_PAUSE_GUIDE
+from .clinic_content import DEFAULT_DIALOGUE_INTRO, ChatInvitations, free_chat_hint, DEFAULT_DIALOGUE_RETURN, STORY_PAUSE_GUIDE
 
 from .game_engine import GameState, AVAILABLE_GAME_SPECS, EXIT_RECOGNITION_S, start as start_game, advance as advance_game, desired_buttons, pause as pause_game, arm_wait, next_deadline, timer_step, begin_demonstration, IMMERSIVE_GAME_SPECS, ONHOOK_GAME_SPECS, ALL_GAME_SPECS, current_challenge, game_answer_buttons, finish_prompt, hold_exit_policy, cancel_exit_gesture
 from .age_policy import age_details, policy_for, policy_for_band
@@ -245,6 +245,7 @@ class DialogueMemory:
     last_game: dict[str, Any] | None = field(default=None, repr=False)
     last_story: dict[str, Any] | None = field(default=None, repr=False)
     greeting_exchanged: bool = field(default=False, repr=False)
+    chat_invited: bool = field(default=False, repr=False)
     story_context_notes: list[str] = field(default_factory=list, repr=False)
     creative_context_opt_out: bool = field(default=False, repr=False)
     declined_motif_keys: set[str] = field(default_factory=set, repr=False)
@@ -274,6 +275,7 @@ class DialogueMemory:
         self.named_interest = None
         self.opening_subject = None
         self.greeting_exchanged = False
+        self.chat_invited = False
         self.last_valid_interaction_at = self.expires_at = None
 
 
@@ -1477,7 +1479,10 @@ def _introduced_age(value: str, name: str) -> int | float | None:
     if len(text) > 120:
         return None
     # Compare the literal after matching; never put a visitor's name into a cached regex.
-    declaration = r"меня зовут ([^\s,;.!?…]+)"
+    # The name has already passed the confidence and identity gates. A greeting
+    # can precede the two facts, but no arbitrary lead-in, quote or extra clause.
+    text = re.sub(r"^(?:(?:привет|здравствуй|здравствуйте|мишка|здоровяк|эм+|э+|м+)[ ,!….]+){1,3}", "", text)
+    declaration = r"(?:меня зовут|я) ([^\s,;.!?…]+)"
     join = r"(?:[,;.] ?| )(?:(?:а|и) )?"
     pair = re.fullmatch(
         rf"(?:{declaration}{join}({_OWN_AGE_VALUE})|({_OWN_AGE_VALUE}){join}{declaration})", text)
@@ -1606,6 +1611,7 @@ from .scene_menus import SceneMenuMixin
 class CanonicalRuntime(SceneMenuMixin):
     """In-memory state machine with stale-event, effect and RAM-TTL guarantees."""
     def __init__(self, *, now: Callable[[], float] = _utc_now, monotonic_now: Callable[[], float] = time.monotonic, stories: FixedStoryManifest | None = None, allow_development_placeholders: bool = False, exhibition_mode: bool = False, optional_identity: bool = False) -> None:
+        self.chat_invitations = ChatInvitations()
         self._button_ingress = ContextVar('canonical_button_ingress', default=None)
         self._button_gesture_counter = 0
         self.now, self.monotonic_now, self.stories, self.sessions = now, monotonic_now, stories, {}
@@ -2021,7 +2027,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 return self._decision(state, [
                     {"type": "lighting_preset", "preset": "BEAR_DIALOGUE"},
                     {"type": "capture_open"},
-                    self._dialogue_prompt("DIALOGUE_INTRO", free_chat_intro(state)),
+                    self._dialogue_prompt("DIALOGUE_INTRO", self.chat_invitations.select(state)),
                 ], "voice_open_pending_activity", clear_audio=True)
             if pending == "wellbeing_check":
                 return self._decision(state, [
@@ -2433,7 +2439,7 @@ class CanonicalRuntime(SceneMenuMixin):
         if state.mode == 'bear_dialogue':
             state.dialogue_memory.touch(self.now())
             effects.extend([{'type': 'capture_open'}, self._dialogue_prompt(
-                'DIALOGUE_INTRO', free_chat_intro(state, text))])
+                'DIALOGUE_INTRO', self.chat_invitations.select(state, text))])
         elif state.mode == 'support_intake':
             effects.extend(self._support_entry_effects(state))
         elif state.mode == 'wellbeing_check':
@@ -3341,6 +3347,17 @@ class CanonicalRuntime(SceneMenuMixin):
                 state._last_button_transition_id = getattr(state, "_pre_button_id", None)
                 state._last_button_transition_version = state.state_version
                 state._last_button_transition_physical_scope = getattr(state, "_pre_button_physical_scope", None)
+                # Back and My Day share key 7. Only arm the repeat guard on
+                # arrival at Home, never between nested menus or on another key.
+                if (state._last_button_transition_id == 7 and state.mode in {"root_menu", "menu_ready"}
+                        and reason in {"handset_wait_cancelled", "support_menu_back", "activity_back",
+                                       "game_menu_back", "story_menu_back", "personal_story_back",
+                                       "personal_story_cancelled", "info_back", "game_exit_confirmed",
+                                       "game_exited_by_button"}):
+                    state.root_menu_back_guard_until = state._last_button_transition_monotonic + 0.65
+                    if state.interaction_open and not state.interaction_idle and state.safety_severity == "none":
+                        state.expected_inputs = [f"button_{i}" for i in range(1, 8)]
+                        state.expected_inputs.extend(["speech", "handset_down"] if state.audio_open else ["handset_up"])
                 state._physical_menu_failure_version = None
             state._pre_button_physical_scope = None
         if (reason in {'scene_menu_audio_failed', 'scene_menu_orientation_failed'}
@@ -3995,7 +4012,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 if pending == "bear_dialogue":
                     state.substate = "dialogue_started"
                     state.dialogue_memory.touch(now)
-                    effects.append(self._dialogue_prompt("DIALOGUE_INTRO", free_chat_intro(state)))
+                    effects.append(self._dialogue_prompt("DIALOGUE_INTRO", self.chat_invitations.select(state)))
                 elif pending == "support_intake":
                     effects = [{"type": "lighting_preset", "preset": "SUPPORT"}] + self._support_entry_effects(state)
                 return self._decision(state, effects, "panel_audio_pending_started", clear_audio=True)
@@ -5632,7 +5649,7 @@ class CanonicalRuntime(SceneMenuMixin):
                         {"type": "lighting_preset", "preset": "BEAR_DIALOGUE"},
                     ] + menu_cancel_effects + [
                         {"type": "capture_open"},
-                        self._dialogue_prompt("DIALOGUE_INTRO", free_chat_intro(state)),
+                        self._dialogue_prompt("DIALOGUE_INTRO", self.chat_invitations.select(state)),
                     ], "bear_dialogue_started", clear_audio=True)
             if state.mode == "session_closed":
                 return self._decision(state, [], "session_closed")
@@ -5727,21 +5744,18 @@ class CanonicalRuntime(SceneMenuMixin):
             if state.mode in {"fixed_story_menu", "fixed_story_choice_wave"} and button == 7:
                 if state.activity_return_mode == 'bear_dialogue':
                     return self._activity_back(state, 'story_menu_back')
-                state.root_menu_back_guard_until = monotonic_now + 0.65
                 state.mode, state.state_version = "root_menu", state.state_version + 1
                 return self._decision(state, [{"type": "audio_stop"},
                     {"type": "lighting_preset", "preset": "ROOT_MENU"}], "story_menu_back", clear_audio=True)
             if state.mode == "game_menu" and button == 7:
                 if state.activity_return_mode == 'bear_dialogue':
                     return self._activity_back(state, 'game_menu_back')
-                state.root_menu_back_guard_until = monotonic_now + 0.65
                 state.mode, state.state_version = "root_menu", state.state_version + 1
                 return self._decision(state, [{"type": "lighting_preset", "preset": "ROOT_MENU"}], "game_menu_back")
             if state.mode in {"support_intake", "bear_dialogue", "personal_story_generating",
                               "personal_story_validating", "personal_story_playing"} and button == 7:
                 if state.mode != "bear_dialogue" and state.activity_return_mode == "bear_dialogue" and state.interaction_open:
                     return self._activity_back(state, "activity_back")
-                state.root_menu_back_guard_until = monotonic_now + 0.65
                 state.mode, state.state_version = "root_menu", state.state_version + 1
                 return self._decision(state, [{"type": "audio_stop"}, {"type": "capture_close"}, {"type": "lighting_preset", "preset": "ROOT_MENU"}], "activity_back")
             if state.mode == 'support_menu':
@@ -5786,7 +5800,7 @@ class CanonicalRuntime(SceneMenuMixin):
                     state.dialogue_memory.touch(now)
                     effects.extend([
                         {"type": "capture_open"},
-                        self._dialogue_prompt("DIALOGUE_INTRO", free_chat_intro(state)),
+                        self._dialogue_prompt("DIALOGUE_INTRO", self.chat_invitations.select(state)),
                     ])
                     return self._decision(state, effects, "bear_dialogue_started", clear_audio=True)
                 return self._decision(state, effects, "button_mode")
@@ -5795,7 +5809,6 @@ class CanonicalRuntime(SceneMenuMixin):
                 if button == 7:
                     if state.activity_return_mode == "bear_dialogue" and state.interaction_open:
                         return self._activity_back(state, "personal_story_cancelled")
-                    state.root_menu_back_guard_until = monotonic_now + 0.65
                     state.mode, state.state_version = "root_menu", state.state_version + 1
                     return self._decision(state, [{"type": "lighting_preset", "preset": "ROOT_MENU"}], "personal_story_cancelled")
                 if theme is not None:
@@ -5861,7 +5874,6 @@ class CanonicalRuntime(SceneMenuMixin):
                 if action == "back":
                     if state.activity_return_mode == "bear_dialogue" and state.interaction_open:
                         return self._activity_back(state, "info_back")
-                    state.root_menu_back_guard_until = monotonic_now + 0.65
                     state.mode, state.state_version = "root_menu", state.state_version + 1
                     return self._decision(state, [{"type": "audio_stop"}, {"type": "capture_close"},
                         {"type": "lighting_preset", "preset": "ROOT_MENU"}], "info_back", clear_audio=True)

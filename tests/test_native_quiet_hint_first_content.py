@@ -20,7 +20,7 @@ pytestmark = pytest.mark.asyncio
 ASK = "На ракете можно полететь к Сатурну?"
 ADDRESSED = "Мишка, почему небо синее?"
 REPLY = "До Сатурна лететь долго. У него красивые кольца."
-HINT_WORDS = {"Можно и помолчать.", "Можно не спешить.", "Можно и про другое. Я слушаю."}
+HINT_WORDS = {"Можно и помолчать.", "Можно не спешить."}
 
 
 @asynccontextmanager
@@ -196,7 +196,7 @@ async def test_first_actual_content_attempt_keeps_existing_overlap_and_help(tmp_
 async def test_unplayed_hint_does_not_respond_to_competing_speaker_or_backchannel(tmp_path, monkeypatch, words):
     async with physical_cue(tmp_path, monkeypatch, hold_tts=True) as c:
         lease = c.h.state.playback_lease
-        c.asr.answer = "Можно и про другое. Я слушаю." if words == "same_hint" else words
+        c.asr.answer = "Можно не спешить." if words == "same_hint" else words
         await utterance(c)
         await decoded(c.h, 1, c.calls, c.reasons)
         assert c.reasons[0] in {"chat_overlap_ignored", "speech_addressed_elsewhere"}

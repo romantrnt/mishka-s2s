@@ -9,14 +9,15 @@ from test_home_mixed_help_confidence import pcm
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('band,age,words,invite',[
- ('1-3',2,'Да','Поговорим про котёнка?'),
- ('4-5',5,'Первое','Поговорим про зверей или про машины?'),
- ('6-7',7,'Второе','Поболтаем про космос или про океан?'),
- ('3-5',None,'Да','Поговорим о животных или о путешествиях?')])
+ ('1-3',2,'Да','Что тебе нравится?'),
+ ('4-5',5,'Первое','О чём поболтаем?'),
+ ('6-7',7,'Второе','О чём поболтаем?'),
+ ('3-5',None,'Да','О чём поболтаем?')])
 @pytest.mark.parametrize('entry',['button','quiet'])
 async def test_completed_invitation_one_request(monkeypatch,tmp_path,band,age,words,invite,entry):
- h,requests=await setup(monkeypatch,tmp_path,band if band!='3-5' else '4-5')
+ h,requests=await setup(monkeypatch,tmp_path,band if band!='3-5' else '4-5',warmup=False)
  try:
+  monkeypatch.setattr('app.foundation.clinic_content.choice',lambda lines: lines[0])
   h.state.age_years=age;h.state.age_band=band
   if entry=='quiet':
    h.app.canonical_runtime.exhibition_mode=True
@@ -38,8 +39,7 @@ async def test_completed_invitation_one_request(monkeypatch,tmp_path,band,age,wo
   prompt=requests[0]['messages'][0]['content']
   assert prompt.count('OPENING_TOPIC_DATA=')==1 and 'CHAT_OPENING_DATA=' not in prompt
   assert 'OPENING_TOPIC_DATA='+json.dumps(invite,ensure_ascii=False) in prompt
-  assert '«Первое» и «второе» относятся к порядку вариантов.' in prompt
-  assert 'При двух вариантах простое «да» не выбирает один из них.' in prompt
+  assert 'Это открытое приглашение.' in prompt and 'порядку вариантов' not in prompt
   assert memory.opening_subject is None
   assert 'OPENING_TOPIC_DATA=' not in h.app.conversation_contexts[h.state.session_id].system_prompt
   # A replayed completion cannot seed the consumed invitation a second time.

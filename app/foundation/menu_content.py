@@ -482,10 +482,10 @@ def build_menu_page(scene: str, band: str, page: int = 0, *,
     parts = [f"{_BUTTON_WORDS[item.slot].capitalize()} — {item.title}." for item in items]
     if not items:
         parts.append("Сейчас здесь нет доступных вариантов.")
-    if scene == "game_menu":
-        parts.append("Скажи своими словами, во что хочешь играть, или откажись.")
-    elif scene == "fixed_story_menu":
-        parts.append("Назови сказку своими словами.")
+    if items and scene == "game_menu":
+        parts.append("Нажми кнопку или назови игру.")
+    elif items and scene == "fixed_story_menu":
+        parts.append("Нажми кнопку или назови сказку.")
     elif scene == "personal_story_theme":
         if custom:
             parts.append("Шесть — своя сказка.")

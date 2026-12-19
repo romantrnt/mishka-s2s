@@ -12,6 +12,11 @@ pytestmark = pytest.mark.asyncio
 
 @pytest.mark.parametrize("text,name,age", [
     ("Меня зовут Лёша, мне пять лет.", "Лёша", 5),
+    ("Мишка, меня зовут Лёша, мне пять лет", "Лёша", 5),
+    ("Привет, меня зовут Лена, мне пять лет", "Лена", 5),
+    ("Эм, меня зовут Андрюша, мне 6 лет", "Андрюша", 6),
+    ("Я Андрюша, мне пять лет", "Андрюша", 5),
+    ("Мишка, привет! Мне пять лет, меня зовут Лёша.", "Лёша", 5),
     ("Мне четыре года и меня зовут Андрюша", "Андрюша", 4),
     ("Меня зовут Соня мне 6 лет", "Соня", 6),
     ("Мне семь лет, а меня зовут Али-Муса", "Али-Муса", 7),
@@ -116,3 +121,19 @@ async def test_another_source_cannot_inherit_the_recognizers_confidence():
         assert h.state.display_name == "Соня"
         assert h.state.active_audio_id == "PHRASE_108"
         assert h.state.reported_age is h.state.age_years is None
+
+@pytest.mark.parametrize("text", [
+    "Привет, я Андрюша, а брату пять лет",
+    "Я Лена, мне пять лет?",
+    "Мишка, мне вроде пять лет, меня зовут Лёша",
+    "Эм, меня зовут Соня, мне пять или шесть лет",
+    "Мишка, меня зовут Лёша, мне пять лет назад подарили мяч",
+    "Она сказала: «Я Лена, мне пять лет»",
+])
+async def test_greeting_does_not_authorize_uncertain_age(text):
+    async with name_capture(hint=False) as (h, stand, _):
+        bind(h, stand)
+        await h.complete()
+        await post_aec_reply(h, stand, text)
+        assert h.state.reported_age is h.state.age_years is None
+        assert h.state.active_audio_id != "AGE_ACCEPTED"

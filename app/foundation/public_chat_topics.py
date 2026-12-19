@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import re
 
+from .word_game import ANIMALS, FOOD, OBJECTS
+
 
 # Extend the existing word-game vocabulary for *discussion*, not play.
 # Still require a known noun and reject ambiguous personal/geographic parses.
@@ -99,7 +101,13 @@ def public_title(topic: str) -> str | None:
 
 # The first audible turn may name only a title already admitted by the existing
 # registry. These are finite, authored questions; model guidance is not speech.
+# Build the same finite set used by the public subject classifier. Only
+# canonical nouns from the catalogue may be spoken, never an ASR substring.
+PUBLIC_NOUNS = frozenset((*ANIMALS, *OBJECTS, *FOOD, *CHAT_NOUNS)) - {'рак', 'телефон', 'игла'}
 _OPENING_LINES = {
+    **{label: f"{label.capitalize()}! Что хочешь узнать?" for label in PUBLIC_NOUNS | {
+        'капибара', 'игры', 'игрушки', 'сказки', 'истории', 'космос', 'океан', 'машины',
+        'машинки', 'звери', 'животные', 'игра в слова', 'новая сказка', 'игры и сказки'}},
     **{title: f"{title}! Кто тебе нравится?" for title in _CARTOONS},
     **{title: f"{title}! Что тебе нравится в этой игре?" for title in _GAMES},
     **{title: f"{title[:1].upper() + title[1:]}! Что тебе нравится?" for title in _PLAY},

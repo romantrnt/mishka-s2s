@@ -87,12 +87,15 @@ class DialogueMemoryMixin:
             payload = event_payload or {}
             if (reason == 'dialogue_prompt_finished' and payload.get('response_id') == 'DIALOGUE_INTRO'
                     and payload.get('playback_lease') == pending[1]):
+                memory.chat_invited = True
                 memory.opening_subject = (owner, (pending[0], pending[1], True, pending[3]))
             return None
         if pending and (event_type == 'AudioFailed' or (event_type == 'SpeechStarted' and not pending[2])):
             memory.opening_subject = None
             return None
-        if not verified_text:
+        # Yielding the floor is not an answer. Keep only the visitor's
+        # verified topic, under the same visit and profile ownership above.
+        if not verified_text or (reason == 'dialogue_wait_for_child' and previous and isinstance(previous[1], str)):
             return None
         memory.opening_subject = None
         if previous and previous[0] == owner and reason == 'dialogue_turn':
@@ -307,6 +310,7 @@ class DialogueMemoryMixin:
             payload = event_payload or {}
             if greeting_reset:
                 state.dialogue_memory.greeting_exchanged = False
+                state.dialogue_memory.chat_invited = False
                 state.dialogue_memory.named_interest = None
                 current = self.conversation_contexts.get(session_id)
                 if current is not None:

@@ -10,7 +10,13 @@ from test_dialogue_entry_feedback import hardware_lighting
 from test_owned_menu_native_stream import setup, close
 
 
-INTRO = 'Поговорим о животных или о путешествиях?'
+INTRO = 'О чём поболтаем?'
+
+
+@pytest.fixture(autouse=True)
+def fixed_public_line(monkeypatch):
+    # Pin selection only in this transport suite, including the altered-text test.
+    monkeypatch.setattr('app.foundation.clinic_content.choice', lambda lines: lines[0])
 
 
 def validation_calls(h):
@@ -90,13 +96,19 @@ async def test_cancel_resistant_intro_cannot_emit_late_frames_or_replace_new_own
     try:
         await h.button(6)
         await asyncio.wait_for(sink.first.wait(), 1.)
+        intro_jobs = set(h.app._owned_text_jobs)
+        assert len(intro_jobs) == 1
         if boundary == 'back':
             await h.button(7)
         else:
             await h.send('HandsetPlaced')
         fresh = dict(h.app._active_audio.get(h.sid) or {})
         await asyncio.wait_for(native.cancel_seen.wait(), 1.)
-        assert len(h.app._owned_text_jobs) == 1 and len(sink.frames) == 1
+        assert intro_jobs <= h.app._owned_text_jobs
+        # Back now owns a root prompt while the cancelled intro is draining.
+        if boundary == 'back':
+            assert fresh['content_id'] in {'SECTION_ROOT', 'PHRASE_008'}
+        assert len(sink.frames) == 1 and sink.frames[0][0].response_id == 'DIALOGUE_INTRO'
         native.release.set()
         await asyncio.wait_for(sink.finished.wait(), 1.)
         if h.app._owned_text_jobs:
@@ -251,7 +263,9 @@ async def test_intro_owned_failure_clears_lease_without_replay_and_keeps_button_
         assert 'button_7' in h.state.expected_inputs
         assert 'SYNTHETIC' not in repr(h.app.last_canonical_effects)
         await h.button(7)
-        assert h.state.mode == 'root_menu' and not h.app._active_audio
+        assert h.state.mode == 'root_menu'
+        assert h.app._active_audio[h.sid]['content_id'] in {'SECTION_ROOT', 'PHRASE_008'}
+        assert h.state.active_audio_id == h.app._active_audio[h.sid]['content_id']
     finally:
         await close(h, native, sink)
 
@@ -260,14 +274,15 @@ async def test_intro_owned_failure_clears_lease_without_replay_and_keeps_button_
 async def test_new_synthetic_profile_revokes_intro_before_cancel_resistant_late_pcm(tmp_path):
     from test_panel_session_actions import PanelStand
     from test_card_doctors_profile import doctor_card
-    h, native, cache, sink = setup(PanelStand(tmp_path, identity=True))
+    from test_home_mixed_help_request import start
+    h = PanelStand(tmp_path, identity=True)
+    # Only an actual off-hook event grants the handset in this simulator.
+    await start(h, True)
+    h, native, cache, sink = setup(h)
     native.resist = True
     played = []
     h.app.audio.play_pcm_owned = lambda handle, audio: played.append(handle)
     try:
-        await h.ready()
-        await h.control('start')
-        await h.control('enable_audio', {**h.scope(), 'state_version': h.state.state_version})
         await h.key(6)
         await asyncio.wait_for(sink.first.wait(), 1.)
         old_state = h.state

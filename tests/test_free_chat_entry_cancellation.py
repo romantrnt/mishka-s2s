@@ -13,7 +13,7 @@ async def test_late_render(change):
   await h.button(6);await h.release(6);await h.complete()
   orig=h.render.synthesize
   async def slow(text,*args,**kwargs):
-   if 'Можно и про другое' in text:
+   if 'Можно не спешить' in text:
     entered.set()
     try:await release.wait()
     except asyncio.CancelledError:pass

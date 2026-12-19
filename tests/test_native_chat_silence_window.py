@@ -212,7 +212,7 @@ async def test_native_exit_cancels_even_a_slow_queued_hint_before_playback(tmp_p
             return original(handle, pcm)
 
         async def held(text, *args, **kwargs):
-            if text in {"Можно и помолчать.", "Можно не спешить.", "Можно и про другое. Я слушаю."}:
+            if text in {"Можно и помолчать.", "Можно не спешить."}:
                 entered.set()
                 await unblock.wait()
             return await synth(text, *args, **kwargs)

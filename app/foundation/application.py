@@ -3433,6 +3433,15 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 takes_ownership=takes_ownership, exhibition_reset=exhibition_reset,
                 event_payload=event.payload,
             )
+        # A fresh menu selection supersedes the root recording before the next
+        # render. Close only its journal entry; do not cancel incoming speech.
+        if (takes_ownership and event.event_type == 'ButtonPressed' and previous_state is not None
+                and previous_state.mode in {'root_menu', 'menu_ready'} and next_owner is not None
+                and next_owner.mode not in {'root_menu', 'menu_ready'}
+                and previous_state.active_audio_id in {'SECTION_ROOT', 'PHRASE_008'}):
+            prior = self._active_audio.get(event.session_id)
+            if prior and prior.get('playback_lease') == previous_state.playback_lease:
+                self._journal_audio_state(self._journal_audio_for_lease(event.session_id, prior), 'cancelled')
         opening_subject = None
         if takes_ownership and next_owner is not None:
             opening_subject = self._opening_subject(
@@ -5027,8 +5036,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                             else:
                                 turn_context.system_prompt += (
                                     'Это завершённое приглашение Мишки, не слова собеседника и не согласие. '
-                                    '«Первое» и «второе» относятся к порядку вариантов. '
-                                    'При двух вариантах простое «да» не выбирает один из них. '
+                                    'Это открытое приглашение. Не приписывай собеседнику выбор или интерес. '
                                     'Если названа другая тема, следуй ей. Не выводи место жительства из темы.\n')
                         def reserve_initiative(nonce):
                             initiative = getattr(live_context, "initiative", None)

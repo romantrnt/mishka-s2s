@@ -173,6 +173,27 @@ def social_reply(request, response):
     return None
 
 
+def topic_echo_reply(request, response):
+    """Repair only a complete restatement, even after a greeting in this visit."""
+    from .voice_controls import _declared_topic, opening_subject
+    topic = _declared_topic(request)
+    if not topic:
+        return None
+    # Compare complete topic requests, allowing a short acknowledgement.
+    # Additional facts, questions, negations or reported speech must survive.
+    rest = re.sub(r"^(?:да|ага|здорово|конечно|ладно|ого|ух|хорошо|о|отлично|интересно|"
+                  r"точно|привет|ура|супер|класс|хм|ну|ух ты|вау)[,.!… ]+", "", response.strip(), flags=re.I)
+    repeated = _declared_topic(rest)
+    if not repeated:
+        return None
+    if repeated != topic:
+        label = opening_subject(request)
+        if not label or label != opening_subject(rest):
+            return None
+    from .clinic_content import declared_topic_intro
+    return declared_topic_intro(request, unknown="Я слушаю. Что хочешь об этом рассказать?")
+
+
 def opening_reply(request, response, name=None, *, greeted=False):
     """Only a bare social turn and a whole stock follow-up. Never edit substantive speech."""
     if any(mark in request for mark in '«»"“”'):

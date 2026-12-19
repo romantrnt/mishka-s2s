@@ -4859,7 +4859,7 @@ class BoundedConversationEngine:
                 and not return_allowed):
             response_contract = replace(response_contract, catalogue=False, speech_only=True, allow_return=False)
         from .system_prompt import (conversation_style, unclear_reference, empty_agreement, ungrounded_address,
-                                    simpler_reply_requested, unhelpful_rephrase, opening_reply, social_reply)
+                                    simpler_reply_requested, unhelpful_rephrase, opening_reply, social_reply, topic_echo_reply)
         history = self._bound_history(context.history)
         rephrase = (initiative_semantics and not current_inline and not inline_kind
                     and not game_offer_repair and simpler_reply_requested(text, history))
@@ -4959,6 +4959,10 @@ class BoundedConversationEngine:
             output_format += conversation_style(context.profile.age_band, ceiling_only=ceiling_only)
             if context.node_id == 'bear_dialogue' and not context.guided_conversation:
                 from .public_chat_topics import discussion_cue
+                from .voice_controls import _declared_topic
+                if _declared_topic(text):
+                    output_format += (" Тема уже названа. Сразу дай одну интересную деталь по теме "
+                                      "или задай один вопрос о ней. Не повторяй предложение поговорить. ")
                 if cue := discussion_cue(text, opening_topic):
                     output_format += ' Для текущего разговора: ' + cue + ' '
             if rephrase:
@@ -5438,6 +5442,8 @@ class BoundedConversationEngine:
                         and not previous_initiative and not initiative_output and not inline_kind
                         and not game_offer_repair and all(a.value == "led" for a in actions)):
                     opening = social_reply(text, raw_spoken)
+                    if not opening and context.node_id == "bear_dialogue":
+                        opening = topic_echo_reply(text, raw_spoken)
                     if not opening and not history:
                         opening = opening_reply(text, raw_spoken, context.profile.display_name,
                                                 greeted=context.greeting_exchanged)

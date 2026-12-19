@@ -63,14 +63,14 @@ _CHAT_LABELS = {
 
 
 def _public_subject(noun):
-    from .public_chat_topics import CHAT_NOUNS, public_title
+    from .public_chat_topics import PUBLIC_NOUNS, public_title
     if title := public_title(noun):
         return title
     if noun in _CHAT_LABELS:
         return _CHAT_LABELS[noun]
     if not re.fullmatch(r'[а-я]{2,24}', noun):
         return None
-    from .word_game import ANIMALS, OBJECTS, FOOD, _morphology
+    from .word_game import _morphology
     morph = _morphology()
     if morph is None:
         return None
@@ -78,7 +78,7 @@ def _public_subject(noun):
     if any({'Name', 'Surn', 'Patr', 'Geox', 'Orgn', 'Abbr'} & set(p.tag.grammemes) for p in parses):
         return None
     words = {p.normal_form for p in parses if p.tag.POS == 'NOUN'}
-    known = words.intersection((*ANIMALS, *OBJECTS, *FOOD, *CHAT_NOUNS)) - {'рак', 'телефон', 'игла'}
+    known = words.intersection(PUBLIC_NOUNS)
     return next(iter(known)) if len(known) == 1 else None
 
 
@@ -210,19 +210,33 @@ def addressed_question_repeat(text):
         r"|я не расслышал[а]? (?:вопрос|задание))(?: пожалуйста)?", value))
 
 
+_WAIT_VERB = r'(?:погоди|погодь|подожди|постой)'
+_FINISH_THOUGHT = r'я (?:еще )?не (?:договорил[а]?|закончил[а]?|досказал[а]?)'
+
+
 def dialogue_hold_floor(text):
-    """One present turn-sharing request, never a quote or a safety substitute."""
-    if len(str(text or "")) > 120:
+    """Only a complete request for the floor. Never consume an actual follow-up."""
+    if len(str(text or "")) > 120 or not command_text(text):
         return False
-    value = command_text(text)
+    # ASR can put a full stop inside a single breath or hyphenate a repetition.
+    # Strip punctuation only after the quote and reported-speech veto.
+    spoken = spoken_turn(text)
+    value = command_text(spoken)
     if not value:
         return False
-    suffix = re.search(r'[, ]+(?:мишка|здоровяк)$', value)
-    if suffix:
-        value = value[:suffix.start()].strip()
-    return bool(re.fullmatch(
-        r'(?:погоди|погодь|подожди|постой)(?:[ ,]+(?:я )?(?:еще думаю|думаю|сейчас скажу))?'
-        r'|(?:секундочку|минутку)[ ,]+я (?:еще )?думаю', value))
+    value = re.sub(r' (?:мишка|здоровяк)$', '', value)
+    if re.fullmatch(
+            rf'{_WAIT_VERB}(?:[ ‑-]{_WAIT_VERB}){{0,2}}'
+            r'(?: (?:мишка|здоровяк))?(?: (?:пожалуйста|секундочку|минутку|немного|чуть[ ‑-]чуть))?'
+            rf'(?: (?:(?:я )?(?:еще думаю|думаю|сейчас скажу)|{_FINISH_THOUGHT}))?'
+            r'|(?:секундочку|минутку) я (?:еще )?думаю', value):
+        return True
+    # Without a wait verb the same words can be a personal account, or a
+    # request directed to another person. Require an explicit vocative.
+    addressed = re.search(r'\b(?:мишка|здоровяк)\b', spoken)
+    return bool(addressed and re.fullmatch(
+        rf'{_FINISH_THOUGHT}|(?:дай|можно) я (?:сначала )?(?:договорю|скажу|доскажу)'
+        r'|дай (?:мне )?(?:договорить|досказать)|не перебивай(?: меня)?', value))
 
 
 _POSTPOSED_WAIT_ADDRESS = re.compile(
@@ -345,7 +359,12 @@ def resumed_public_chat_reply(text, finished_prompt):
         r"|(?:о|об|про|на|в) [а-я0-9-]+(?: [а-я0-9-]+){0,4}",
         value)
     from difflib import SequenceMatcher
-    return bool(reply and words != prompt
+    # A complete discussion request may have a multiword subject outside
+    # the public naming dictionary. Admit it as a turn, never as an action.
+    topic = _declared_topic(text)
+    explicit_topic = (topic and not _PAST_OR_NEG_RE.search(topic) and not _DESIRE_CUE_RE.search(topic)
+                      and re.fullmatch(r"[а-яa-z-]+(?: [а-яa-z-]+){0,4}", topic))
+    return bool((reply or explicit_topic) and words != prompt
         and SequenceMatcher(a=words, b=prompt, autojunk=False).ratio() < .75)
 
 
@@ -519,7 +538,7 @@ def dialogue_farewell(text: str) -> bool:
 
 
 def explicit_call_with_plea(text):
-    """The remaining *entire* turn must be a farewell, wake or addressed control question.
+    """The remaining *entire* turn must be a farewell, wake, floor request or addressed control question.
 
     This cannot grant navigation and cannot match a quote, a negation,
     an example, a past event or a request for help using a control.
@@ -533,8 +552,14 @@ def explicit_call_with_plea(text):
         other = summon_companion(value)
         if not other:
             return False
-    if _FAREWELL.fullmatch(other) or explicit_attention(other):
+    if _FAREWELL.fullmatch(other) or explicit_attention(other) or dialogue_hold_floor(other):
         return True
+    if pair and pair["before"]:
+        # The vocative between two complete requests can belong to either.
+        # Recheck the floor request with the actual intervening word.
+        address = re.match(rf" {_TURN_ADDRESS} ", value[pair.end("before"):])
+        if address and dialogue_hold_floor(other + address[0]):
+            return True
     # After a question about an actual button, a bare "помоги мне"
     # can ask for guidance. Do not turn the question itself into proof
     # that the child needs a person; a separate personal need still wins.

@@ -1,4 +1,5 @@
 from test_contextual_game_flow import Harness
+from app.foundation.clinic_content import CHAT_YOUNG, CHAT_OPEN
 from test_scene_menu_runtime import Render
 from test_game_audio_reminder_race import SPEECH,SILENCE
 from app.foundation.s2s import MockSpeechRecognizer,TurnResult
@@ -29,7 +30,7 @@ async def test_delay(band,delay,late):
     await h.done()
   out('timing',band=band,events=events,words=r.texts)
   assert events==[delay,delay+late]
-  assert r.texts[0]=={'1-3':'Поговорим про котёнка?', '4-5':'Поговорим про зверей или про машины?', '6-7':'Поболтаем про космос или про океан?'}[band]
+  assert r.texts[0] in (CHAT_YOUNG if band=='1-3' else CHAT_OPEN)
   assert len(set(r.texts))==3 and not h.model.calls and 'button_7' in h.state.expected_inputs
  finally:await h.close()
 

@@ -167,6 +167,10 @@ tests/test_layered_help_boundaries.py
 tests/test_live_input_safety_regression.py
 tests/test_spoken_help_intent_parity.py
 # Group 10
+tests/test_clinical_chat_entry.py
+tests/test_clinical_speech_floor.py
+tests/test_clinical_activity_flow.py
+tests/test_clinical_menu_options.py
 tests/test_clinical_topic_routing.py
 tests/test_clinical_introduction_context.py
 tests/test_clinical_introduction_combined.py
