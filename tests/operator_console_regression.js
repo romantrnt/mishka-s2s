@@ -17,6 +17,8 @@ const text=node=>node.textContent+' '+node.children.map(text).join(' ');
 (async()=>{
  await flush();
  assert.strictEqual(get('operator-alert').dataset.active,'true');
+ assert.strictEqual(get('operator-alert-badge').hidden,false);
+ assert.strictEqual(get('operator-alert-badge').textContent,'СРОЧНЫЙ СИГНАЛ');
  assert(text(get('operator-timeline')).includes('Нажата кнопка 7'));
  assert(text(get('operator-timeline')).includes('Доставка и помощь не подтверждены'));
  assert.strictEqual(get('operator-connection').textContent,'На связи');
@@ -33,6 +35,10 @@ const text=node=>node.textContent+' '+node.children.map(text).join(' ');
  status=200;response=payload(4,null);response.items=[{cursor:4,at:1700000003,kind:'alert_ended',data:{kind:'help_requested',adult_acknowledged:false}}];
  await get('operator-refresh').listeners.click();await flush();
  assert.strictEqual(get('operator-alert').dataset.active,'false');
+ assert.strictEqual(get('operator-alert-badge').hidden,true);
+ // The shared badge style has an explicit display and overrides the browser's hidden default.
+ assert.match(fs.readFileSync('app/foundation/console/operator.css','utf8'),
+              /\.operator-alert\s+\.badge\[hidden\]\s*\{\s*display:\s*none\s*;/);
  assert.strictEqual(get('operator-alert').dataset.stale,'false');
  assert(text(get('operator-timeline')).includes('Подтверждения помощи взрослого нет'));
  assert(requests.at(-1).url.includes('after=3'));

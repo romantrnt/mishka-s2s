@@ -18,6 +18,7 @@
 .operator-alert[data-level="non_critical"] { border-color: var(--warn); border-left-width: 6px; background: #fff8e8; }
 .operator-alert[data-stale="true"] { border-color: var(--warn); }
 .operator-alert-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.operator-alert .badge[hidden] { display: none; }
 .operator-alert h2 { font-size: 15px; font-weight: 700; margin: 0; }
 .operator-alert[data-active="false"]:not([data-level="non_critical"]) h2 { font-size: 14px; font-weight: 600; }
 .operator-alert-text { margin: 4px 0 0; max-width: 85ch; font-size: 13px; }
