@@ -6275,16 +6275,29 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         disposition for task in self._audio_completions.get(session_id, ())
                         if (disposition := getattr(task, "_canonical_disposition", None)) is not None)
                 if kwargs["expo_voice_policy"] == "background":
-                    if cur_st is not None and cur_st.mode == "game_active" and cur_st.active_game_id == "word_game":
-                        # The pipeline calls this only after admitting a complete utterance
-                        # for STT. Defer the ordinary hint, never a key or exit gesture.
+                    if cur_st is not None and cur_st.mode == "game_active":
+                        # Every game can receive an exit or urgent request. Only a
+                        # complete utterance admitted to STT can defer the hint.
+                        # The timer still owns key holds and demonstration steps.
                         def admitted():
                             nonlocal audio_wait
                             audio_wait = waits.enter_context(self._game_audio_wait(
                                 session_id, pipeline, utterance_guard, decoding=True))
                             if _on_ingress_end is not None:
                                 _on_ingress_end()
+                        def queued_decode():
+                            # A queued turn's own recognition timeout starts here.
+                            # Never renew an expired wait or an older question.
+                            now = self.monotonic_now()
+                            if (audio_wait is not None and now < audio_wait["deadline"]
+                                    and self._game_audio_waits.get(audio_wait["token"]) is audio_wait
+                                    and audio_wait["owner"] == self._game_speech_check_owner(session_id)
+                                    and utterance_guard()):
+                                audio_wait["deadline"] = now + self.s2s_audio.config.stt_timeout_s
+                                self._sync_game_timer(session_id)
+
                         kwargs["_on_ingress_end"] = admitted
+                        kwargs["_on_queued_decode"] = queued_decode
             post_prompt = bool(pipeline is not None and pipeline.active and not playback_active
                 and getattr(utterance_guard, "chat_playback_overlap", False)
                 and getattr(utterance_guard, "dialogue_finished_prompt", lambda: None)())

@@ -8,7 +8,7 @@ from test_contextual_game_flow import Harness
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('game,text,target', [('word_game', 'Кот', 'game_active'), ('quiz', 'Хватит играть', 'bear_dialogue')])
+@pytest.mark.parametrize('game,text,target', [('word_game', 'Тигр', 'game_active'), ('quiz', 'Хватит играть', 'bear_dialogue')])
 async def test_input_admitted_before_hint_is_not_replaced_during_safety_check(game, text, target):
     h = Harness()
     entered, release = asyncio.Event(), asyncio.Event()

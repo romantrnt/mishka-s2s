@@ -4207,7 +4207,7 @@ class LocalS2SPipeline:
 
         task.add_done_callback(forget)
 
-    async def feed_audio(self, session_id: str, samples: tuple[float, ...], context: ConversationContext, *, wait_for_turn: bool = True, turn_handler=None, _speech_started=None, _on_ingress_end=None, playback_active: bool = False, expo_voice_policy: str | None = None, _background_predecessors=(), _native_chat_floor=False, _native_chat_capture_current=None) -> AudioTurnResult:
+    async def feed_audio(self, session_id: str, samples: tuple[float, ...], context: ConversationContext, *, wait_for_turn: bool = True, turn_handler=None, _speech_started=None, _on_ingress_end=None, playback_active: bool = False, expo_voice_policy: str | None = None, _background_predecessors=(), _native_chat_floor=False, _native_chat_capture_current=None, _on_queued_decode=None) -> AudioTurnResult:
         generation = self.generations.get(session_id, 0)
         self.conversation.metrics.begin_voice_turn(session_id, generation_id=generation)
         self.conversation.metrics.mark_voice(session_id, "ingress", generation_id=generation)
@@ -4315,6 +4315,8 @@ class LocalS2SPipeline:
                     raise asyncio.CancelledError
                 queue.pop(session_id)
                 self._remember_pending(session_id, task)
+                if _on_queued_decode is not None:
+                    _on_queued_decode()
                 return await self._recognize_turn(session_id, audio, context, decode_generation,
                                                   status, barge_in, turn_handler)
 
