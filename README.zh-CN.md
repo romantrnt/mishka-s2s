@@ -35,6 +35,12 @@ python3 -m http.server 4173 --bind 127.0.0.1
 
 然后打开[本地模型](http://127.0.0.1:4173/docs/phone/)。
 
+## Clinical 状态
+
+`mishka-clinical` 分支包含第一阶段的本地候选版本。[Clinical 验证矩阵与操作说明](docs/clinical-baseline-ru.md)及[十组测试](tests/clinical-baseline.txt)使用模拟硬件和服务，覆盖访客与刷卡进入、语音、按键、灯光、游戏、故事及求助流程。
+
+上次确认的安装版本为 `742507a`，时间为莫斯科时间 2026 年 12 月 19 日 03:39。当前电话运行的版本尚未核实。验收前需要核对运行进程、实测设备并由操作员观察控制台。自编故事菜单中的第 6 项仍需单独授权。
+
 ## 启动
 
 `mishka-clinical` 分支请先阅读 [Clinical 操作指南](docs/clinical-baseline-ru.md)。在已配置的设备上先检查配置。以下命令不会启动服务。由一个 Windows 计划任务负责启动。
@@ -56,7 +62,9 @@ chmod 600 .env
 
 启动前需配置操作员令牌、模型路径和实际设备参数。[模板](.env.example)不能直接覆盖运行中设备的配置。当前语音链路使用 Shtorm VoxCPM2-RU、C21 `continuation_only` 配方、Whisper `large-v3-turbo` 和 Ollama `qwen3:14b`，RVC 关闭。输入、模型输出和上下文操作均须经过验证。环境、硬件和恢复说明见 [OPERATIONS](docs/OPERATIONS.md)，语音配置见 [experimental-voice](docs/experimental-voice.md)。
 
-端口来自 `.env`，模板默认值为 `8000`。`/console` 是电话界面，`/console/operator` 是操作员控制台；控制操作需要身份验证。`/ready` 表示软件已就绪，不代表听筒音质通过验证。启动器只允许一个实例，并且不会修改 ALSA mixer。
+通用模板使用端口 `8000` 和配置 `production_candidate`。Clinical 需要现场专用配置和端口 `18025`。保留已安装的 `.env`，并核实运行进程实际监听的地址。
+
+`/console` 是电话界面，`/console/operator` 是操作员控制台。控制操作需要身份验证。`/ready` 表示软件已就绪，不代表听筒音质通过验证。启动器只允许一个实例，并且不会修改 ALSA mixer。
 
 ## 文档与检查
 

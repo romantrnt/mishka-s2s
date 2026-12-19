@@ -44,6 +44,12 @@ python3 -m http.server 4173 --bind 127.0.0.1
 
 Open the [local model](http://127.0.0.1:4173/docs/phone/).
 
+## Clinical status
+
+The `mishka-clinical` branch contains a local phase 1 candidate. The [Clinical matrix and instructions](docs/clinical-baseline-ru.md) and [ten test groups](tests/clinical-baseline.txt) cover guest and card entry, speech, controls, lighting, activities and help with simulated hardware and services.
+
+The last verified installation was `742507a` on 19 December 2026 at 03:39 Moscow time. The current phone revision is unconfirmed. Acceptance requires checking the running process, exercising the device and observing the operator console. Custom topic 6 in the authored story menu remains gated.
+
 ## Run
 
 On `mishka-clinical` start with the [Clinical runbook](docs/clinical-baseline-ru.md). Check the provisioned site profile without starting a process. A single Windows task owns startup.
@@ -73,7 +79,9 @@ model-output, and contextual-action validation are mandatory. See
 [OPERATIONS](docs/OPERATIONS.md) for provisioning, hardware, and recovery, and
 [experimental-voice](docs/experimental-voice.md) for the voice setup.
 
-The port comes from `.env` (`8000` in the template). `/console` is the phone
+The generic template uses port `8000` and profile `production_candidate`. Clinical requires a site profile and port `18025`. Preserve the installed `.env` and verify the actual listening address against the running process.
+
+`/console` is the phone
 interface; `/console/operator` is the operator console. Control requires
 authentication. `/ready` reports software readiness, not receiver sound quality.
 The launcher enforces one owner and does not change the ALSA mixer.
