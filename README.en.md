@@ -46,7 +46,7 @@ Open the [local model](http://127.0.0.1:4173/docs/phone/).
 
 ## Clinical status
 
-The `mishka-clinical` branch contains a local phase 1 candidate. The [Clinical matrix and instructions](docs/clinical-baseline-ru.md) and [ten test groups](tests/clinical-baseline.txt) cover guest and card entry, speech, controls, lighting, activities and help with simulated hardware and services.
+The [phase 2 candidate](docs/clinical-product-ru.md) on `mishka-clinical` builds on `c4587ba`. It updates guest introductions, conversation topics, help priority, silent story controls and console status. The [listening kit](docs/clinical-voice-quality.md) uses the existing VoxCPM RU / C21 voice. The [Clinical matrix and instructions](docs/clinical-baseline-ru.md) and [eleven test groups](tests/clinical-baseline.txt) cover guest and card entry, speech, controls, lighting, activities and help with simulated hardware and services.
 
 The last verified installation was `742507a` on 19 December 2026 at 03:39 Moscow time. The current phone revision is unconfirmed. Acceptance requires checking the running process, exercising the device and observing the operator console. Custom topic 6 in the authored story menu remains gated.
 

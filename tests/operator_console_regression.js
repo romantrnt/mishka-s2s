@@ -32,9 +32,11 @@ const text=node=>node.textContent+' '+node.children.map(text).join(' ');
  assert.strictEqual(get('operator-alert').dataset.stale,'true');
  assert.strictEqual(get('operator-alert').dataset.active,'true','disconnect must not claim resolution');
  assert(text(get('operator-error')).includes('Нет доступа'));
+ assert.match(get('operator-health-title').textContent,/устарели/);
  status=200;response=payload(4,null);response.items=[{cursor:4,at:1700000003,kind:'alert_ended',data:{kind:'help_requested',adult_acknowledged:false}}];
  await get('operator-refresh').listeners.click();await flush();
  assert.strictEqual(get('operator-alert').dataset.active,'false');
+ assert.strictEqual(get('operator-health-title').textContent,'Состояние компонентов');
  assert.strictEqual(get('operator-alert-badge').hidden,true);
  // The shared badge style has an explicit display and overrides the browser's hidden default.
  assert.match(fs.readFileSync('app/foundation/console/operator.css','utf8'),
@@ -65,5 +67,25 @@ const text=node=>node.textContent+' '+node.children.map(text).join(' ');
  await get('operator-refresh').listeners.click();await flush();
  assert.strictEqual(get('operator-primary-state').textContent,'Сессия активна');
  assert(get('operator-alert-title').textContent.includes('Подойдите к ребёнку'));
+ const urgentTitle=get('operator-alert-title').textContent;
+ for(const incomplete of [undefined,{kind:'unrecognized'}]) {
+  response=payload(8,null);
+  if(incomplete)response.alert=incomplete;else delete response.alert;
+  await get('operator-refresh').listeners.click();await flush();
+  assert.strictEqual(get('operator-alert').dataset.stale,'true');
+  assert.strictEqual(get('operator-alert-title').textContent,urgentTitle);
+  assert.strictEqual(get('operator-alert-badge').hidden,false);
+ }
+ response={...payload(8),mode:'idle',health:{hardware_mode:'physical'}};
+ await get('operator-refresh').listeners.click();await flush();
+ assert.strictEqual(get('operator-primary-state').textContent,'Нет данных об устройстве');
+ assert.strictEqual(get('operator-alert').dataset.stale,'false');
+ response={...response,health:{hardware_mode:'physical',phone_connected:true,runtime:'DEGRADED'}};
+ await get('operator-refresh').listeners.click();await flush();
+ assert.strictEqual(get('operator-primary-state').textContent,'Проверьте готовность');
+ status=503;await get('operator-refresh').listeners.click();await flush();
+ assert.strictEqual(get('operator-primary-state').textContent,'Нет связи');
+ assert.strictEqual(get('operator-alert-title').textContent,'Нет свежих данных о сигналах');
+ assert.strictEqual(get('operator-handset-state').textContent,'Положение трубки неизвестно');
 console.log('operator console: private read-only polling, filters, offline stale alert, resolution, restart gap and page-cache return passed');
 })().catch(error=>{console.error(error);process.exitCode=1;});

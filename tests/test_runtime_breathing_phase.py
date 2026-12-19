@@ -18,13 +18,14 @@ def test_default_breathing_matches_explicit_default_bytes_and_timings():
     original, configured = engine(), engine()
     original.start_breathing(now=0.)
     configured.start_breathing(now=0., phase_duration_ms=1000)
+    # Emit one complete rise. A preparatory clear would cause a visible flash.
+    assert configured.output.batches == [all_elements(1, 1000)]
     for now in (.999, 1., 1.999, 2., 5.):
         assert original.advance(now) == configured.advance(now)
     assert original.output.batches == configured.output.batches
     assert [command.to_wire() for command in original.output.commands] == [
         command.to_wire() for command in configured.output.commands]
-    assert configured.output.batches[0] == all_elements(0)
-    assert configured.output.batches[1] == all_elements(1, 1000)
+    assert configured.output.batches[1] == all_elements(0, 1000)
 
 
 @pytest.mark.parametrize('duration', [500, 1800, 3000])
@@ -78,8 +79,10 @@ def test_handset_required_keeps_invitation_cycle_and_special_transitions():
     for now in (.649, .65, 1.899, 2.099, 2.1, 2.75):
         assert original.advance(now) == configured.advance(now)
     assert original.output.batches == configured.output.batches
-    assert configured.output.batches[1][1] == LightingCommand(1, 1, 5000)
-    assert configured.output.batches[2][1] == LightingCommand(1, 0, 1250)
+    assert [batch[1] for batch in configured.output.batches] == [
+        LightingCommand(1, 1, 5000), LightingCommand(1, 0, 1250),
+        LightingCommand(1, 1, 5000), LightingCommand(1, 0, 1250),
+    ]
 
 
 def test_profile_ready_after_custom_breathing_keeps_fixed_wave_and_phase():
@@ -196,3 +199,26 @@ def test_invalid_final_breathing_duration_cannot_replace_game_owner(method):
             getattr(led, method)(4, now=.1, final_breathing_elements=(1,),
                 final_breathing_phase_duration_ms=value)
         assert led.snapshot() == snapshot
+
+
+def test_optional_element_error_cannot_stop_the_breathing_owner_or_leak_to_another_effect():
+    led = engine()
+    led.start_breathing(now=0., elements=(2, 7), phase='handset_required')
+    calls = []
+
+    def unavailable():
+        calls.append(True)
+        raise RuntimeError('synthetic')
+
+    led.watch_breathing_element(2, unavailable)
+    led.advance(.2, force=True)
+    assert not calls
+    led.advance(2.2)
+    assert len(calls) == 1 and led.last_error['detail'] == 'breathing_gate'
+    assert led.output.batches[-1][2] == LightingCommand(2, 0, 0)
+    assert led.output.batches[-1][7] == LightingCommand(7, 1, 5000)
+    led.cancel_effects()
+    led.start_breathing(now=3., elements=(2,), phase='handset_required')
+    led.advance(5.2)
+    assert len(calls) == 1
+    assert led.output.batches[-1][2] == LightingCommand(2, 1, 5000)

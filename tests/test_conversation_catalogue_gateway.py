@@ -10,7 +10,6 @@ from test_game_audio_reminder_race import SPEECH, SILENCE
 from test_game_audio_reminder_race import DelayedRecognizer
 from app.foundation.s2s import ResponseTagParser
 from app.foundation.domain import Event
-from app.foundation.scene_menus import SECTION_TEXTS
 from test_scene_menu_runtime import Render
 from story_catalogue_fixtures import tiny_stories
 
@@ -278,7 +277,7 @@ def test_catalogue_action_parser_stays_closed(action):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('catalogue,target', [('games', 'game_menu'), ('stories', 'fixed_story_menu')])
-async def test_bound_general_request_opens_short_owned_catalogue_without_main_model(catalogue, target):
+async def test_bound_general_request_narrates_one_owned_catalogue_without_main_model(catalogue, target):
     h = Harness()
     render=quick_public_audio(h)
     requests=track_bound_requests(h)
@@ -289,11 +288,11 @@ async def test_bound_general_request_opens_short_owned_catalogue_without_main_mo
         assert not h.model.calls and h.app._game_callers
         assert requests==[(text,'open_catalog',catalogue)]
         assert h.state.scene_menu_descriptor['items']
-        section='SECTION_GAME' if catalogue=='games' else 'SECTION_FIXED_STORY'
-        assert h.state.active_audio_id==section and h.state.scene_menu_phase=='orienting'
-        assert render.texts==[SECTION_TEXTS[section]]
-        assert h.app._active_audio[h.state.session_id]['content_id']==section
-        assert not any(e.get('type')=='narrate_scene_menu' for e in result['outputs'])
+        menu='MENU_GAME' if catalogue=='games' else 'MENU_FIXED_STORY'
+        assert h.state.active_audio_id==menu and h.state.scene_menu_phase=='narrating'
+        assert render.texts==[h.state.scene_menu_descriptor['spoken_text']]
+        assert h.app._active_audio[h.state.session_id]['content_id']==menu
+        assert sum(e.get('type')=='narrate_scene_menu' for e in result['outputs'])==1
     finally:
         await h.close()
 
@@ -601,7 +600,7 @@ async def test_vad_capture_and_semantic_owner_survive_only_catalogue_narration_b
         stand.application = h.app
         stand.active_session_id = h.state.session_id
         await h.send('SpeechReceived',text='Мишка, открой меню сказок')
-        assert h.state.active_audio_id=='SECTION_FIXED_STORY' and stand._headless_audio_accepting()
+        assert h.state.active_audio_id=='MENU_FIXED_STORY' and stand._headless_audio_accepting()
         await h.done()
         await h.send('SpeechReceived',text='Какие тут сказки?')
         assert h.state.active_audio_id=='MENU_FIXED_STORY' and h.state.scene_menu_phase=='narrating'

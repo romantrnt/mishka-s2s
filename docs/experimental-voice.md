@@ -1,6 +1,7 @@
 # Experimental trained voice adapters
 
-The current garage primary is the pinned `vox555` route with RVC off. Other
+Clinical uses VoxCPM RU / C21 (`shtorm_ru`) with RVC off. The older
+`vox555` instructions below are historical. See [the paired listening procedure](clinical-voice-quality.md). Other
 trained routes are optional and must be explicitly configured; they are not
 automatic fallbacks. This module does not edit the operator configuration or
 install/download models. A successful CPU protocol test is not
@@ -304,8 +305,8 @@ A complete sample write does not prove gap-free playback or listening approval.
 The private `routes.shtorm_ru` manifest may explicitly set
 `"conditioning_mode": "continuation_only"` for the verified continuation path. Omitting it
 preserves the existing paired reference+prompt behavior. Continuation requires
-the verified prompt WAV and transcript; it retains the existing reference-only
-path for prepared requests with fewer than eight alphanumeric characters.
+the verified prompt WAV and transcript. The current `continuation_for_all_lengths_v2`
+policy also applies to short names.
 Other routes reject this setting. The application rejects unknown or malformed
 continuation identities with `conditioning_recipe_calibration_required`, including
 voice conversion being enabled; it never falls back to RMS normalization for them.
@@ -314,7 +315,9 @@ On 2026-12-03 Roman approved the connected full-menu and story listening samples
 for continuation recipe
 `8770ad9ba44dc4e5538acbae7a5c23405558bdb74ea86b1eb91375e2437b0847`
 with the same C21 model, adapter and reference pins listed above and the same
-constant float32 −4.5 dB coefficient. The gain allowlist requires this exact recipe,
+constant float32 −4.5 dB coefficient. That recipe hash is historical.
+The current gain allowlist requires recipe
+`9f7efcb119fd2258c9dcaf64316d8a8eeabd0aa96e76204b4012f03f31c3636f`,
 its `continuation_only` label, all three artifact pins, configuration readiness,
 matching `shtorm_ru` routes and voice conversion off. The legacy combined recipe
 remains accepted unchanged. Listening approval of these samples does not establish

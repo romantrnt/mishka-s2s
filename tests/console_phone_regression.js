@@ -471,8 +471,15 @@ function snapshotFences(){
  context.ws.onmessage({data:JSON.stringify({type:'stand_state',state:snapshot(9,25,true)})});
  assert.strictEqual(context.suppressPhoneAudio,false,'new connection restores PCM from current handset-up snapshot without requiring relift');
  assert.strictEqual(context.window.MishkaConsole.media().inputReady,true,'accepted same-epoch snapshot enables this connection');
+ assert.strictEqual(fields['phone-handset-badge'].textContent,'Трубка поднята');
  const oldSocket=context.ws;
- context.ws.onclose();context.connect();context.ws.onopen();
+ context.ws.onclose();
+ assert.strictEqual(fields['phone-mode-badge'].textContent,'Режим неизвестен');
+ assert.strictEqual(fields['phone-shortcuts'].hidden,true);
+ assert.strictEqual(fields['phone-prompt'].textContent,'Нет свежих данных.');
+ assert.strictEqual(fields['phone-handset-badge'].textContent,'Трубка: нет данных');
+ context.connect();context.ws.onopen();
+ assert.strictEqual(fields['phone-handset-badge'].textContent,'Трубка: нет данных');
  assert.strictEqual(context.window.MishkaConsole.media().inputReady,false,'open socket waits for its own accepted state');
  assert.strictEqual(fields['phone-text'].disabled,true);assert.strictEqual(fields['phone-microphone'].disabled,true);
  assert.strictEqual(fields['phone-handset'].disabled,false,'cleanup remains available while snapshot is pending');

@@ -3,7 +3,7 @@ import json
 import pytest
 
 from app.foundation.canonical_services import classify_intent
-from app.foundation.scene_menus import SECTION_TEXTS
+from app.foundation.clinic_content import DIRECT_ASK_INTRO
 from test_activity_conversation_context import flow
 from test_activity_request_gate import classified
 from test_game_audio_reminder_race import SPEECH, SILENCE
@@ -200,9 +200,9 @@ async def test_child_pcm_stt_request_opens_the_actual_requested_activity(text, m
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('request_text,mode', [('Мой день', 'schedule_weather'),
-                                             ('Хочу спросить', 'support_intake')])
+                                             ('Хочу спросить', 'bear_dialogue')])
 @pytest.mark.parametrize('back', ['voice', 'button'])
-async def test_cross_chooser_day_and_safe_support_return_to_the_same_caller(request_text, mode, back):
+async def test_cross_chooser_day_returns_to_caller_and_direct_question_resumes_it(request_text, mode, back):
     h = flow('<say>У кота мягкая шерсть.</say>', '<say>У облаков разные формы.</say>')
     h.app.bounded_s2s.activity_request_gate, _ = classified()
     try:
@@ -213,19 +213,32 @@ async def test_cross_chooser_day_and_safe_support_return_to_the_same_caller(requ
         assert caller.history[:len(history)] == history
         history = list(caller.history)
         await h.send('SpeechReceived', text=request_text)
-        assert h.state.mode == mode and h.state.activity_return_mode == 'bear_dialogue'
-        assert h.app._game_callers[h.state.session_id]['context'] is caller
-        if mode == 'support_intake':
+        assert h.state.mode == mode
+        if mode == 'bear_dialogue':
+            # Direct questions resume conversation. They never open safety intake.
+            assert h.state.support_conversation_choice == 'ask'
+            assert h.voice.texts[-1] == DIRECT_ASK_INTRO
+            assert not h.app._game_callers and h.state.activity_return_mode is None
+            assert h.app.conversation_contexts[h.state.session_id] is caller
             await h.send('SpeechReceived', text='Расскажи про облака')
             support = h.app.conversation_contexts[h.state.session_id]
-            assert support is not caller and support.history[-1][0] == 'Расскажи про облака'
-            assert caller.history == history
+            assert support.history[:-1] == history
+            assert support.history[-1][0] == 'Расскажи про облака'
+            assert support.guided_conversation
+        else:
+            assert h.state.activity_return_mode == 'bear_dialogue'
+            assert h.app._game_callers[h.state.session_id]['context'] is caller
         if back == 'voice':
             await h.send('SpeechReceived', text='Назад')
         else:
             await h.key(7)
-        assert h.state.mode == 'bear_dialogue' and not h.app._game_callers
-        assert h.app.conversation_contexts[h.state.session_id] is caller
+        assert not h.app._game_callers
+        if mode == 'bear_dialogue':
+            assert h.state.mode == 'root_menu' and h.state.support_conversation_choice is None
+            assert h.state.session_id not in h.app.conversation_contexts
+        else:
+            assert h.state.mode == 'bear_dialogue'
+            assert h.app.conversation_contexts[h.state.session_id] is caller
         assert caller.history == history
     finally:
         await h.close()
@@ -242,7 +255,11 @@ async def test_cross_chooser_caller_is_never_restored_after_a_revoking_boundary(
         await h.send('SpeechReceived', text='Хочу поиграть')
         caller = h.app._game_callers[h.state.session_id]['context']
         await h.send('SpeechReceived', text=request_text)
-        assert h.app._game_callers[h.state.session_id]['context'] is caller
+        if request_text == 'Хочу спросить':
+            assert h.state.support_conversation_choice == 'ask'
+            assert not h.app._game_callers and h.app.conversation_contexts[h.state.session_id] is caller
+        else:
+            assert h.app._game_callers[h.state.session_id]['context'] is caller
         if boundary == 'safety':
             await h.send('SpeechReceived', text='Пожар!')
             assert h.state.mode == 'safety_stop' and h.state.safety_severity == 'urgent'
@@ -258,7 +275,7 @@ async def test_cross_chooser_caller_is_never_restored_after_a_revoking_boundary(
 
 
 @pytest.mark.asyncio
-async def test_first_typed_support_answer_has_its_own_memory_and_never_mutates_the_caller():
+async def test_direct_typed_question_uses_visit_memory_until_back():
     h = flow('<say>У кота мягкая шерсть.</say>')
     h.app.bounded_s2s.activity_request_gate, _ = classified()
     try:
@@ -267,18 +284,17 @@ async def test_first_typed_support_answer_has_its_own_memory_and_never_mutates_t
         caller = h.app._game_callers[h.state.session_id]['context']
         history = list(caller.history)
         await h.send('SpeechReceived', text='Хочу спросить')
-        assert h.state.session_id not in h.app.conversation_contexts
-        assert 'вернуться назад' in h.voice.texts[-1]
+        assert not h.app._game_callers and h.state.support_conversation_choice == 'ask'
+        assert h.app.conversation_contexts[h.state.session_id] is caller
+        assert h.voice.texts[-1] == DIRECT_ASK_INTRO
         await h.send('SpeechReceived', text='Какое сегодня число?')
-        support = h.app.conversation_contexts[h.state.session_id]
-        assert support is not caller and 'date' in support._approved_information
-        assert not getattr(caller, '_approved_information', {})
+        assert 'date' in caller._approved_information
         await h.done()
-        assert support.history[-1][0] == 'Какое сегодня число?' and caller.history == history
+        assert caller.history[:-1] == history
+        assert caller.history[-1][0] == 'Какое сегодня число?'
         await h.send('SpeechReceived', text='Назад')
-        assert h.state.mode == 'bear_dialogue'
-        assert h.app.conversation_contexts[h.state.session_id] is caller and caller.history == history
-        assert not getattr(caller, '_approved_information', {})
+        assert h.state.mode == 'root_menu' and h.state.support_conversation_choice is None
+        assert not h.app._game_callers and h.state.session_id not in h.app.conversation_contexts
     finally:
         await h.close()
 
@@ -305,7 +321,11 @@ async def test_actual_max_profile_clear_revokes_a_cross_chooser_caller(request_t
         await say('Хочу поиграть')
         caller = h.app._game_callers[h.boundary.session_id]['context']
         await say(request_text)
-        assert h.app._game_callers[h.boundary.session_id]['context'] is caller
+        if request_text == 'Хочу спросить':
+            assert h.state.support_conversation_choice == 'ask'
+            assert not h.app._game_callers and h.app.conversation_contexts[h.boundary.session_id] is caller
+        else:
+            assert h.app._game_callers[h.boundary.session_id]['context'] is caller
         h.client.events.append({'kind': 'clear', 'reason_code': 'session_expired'})
         result = await h.boundary.step()
         assert result['reason'] == 'profile_cleared' and h.state.profile_ref is None

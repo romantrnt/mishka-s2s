@@ -39,7 +39,11 @@ async def test_actual_name_slot_does_not_confirm_or_store_non_declaration(text):
     try:
         await h.name(); await h.complete()
         result = await speech(h, 'recognized_pcm', text)
-        assert result['reason'] == 'exhibition_name_unrecognized'
+        if text == 'Он сказал: меня зовут Рома.':
+            assert result['reason'] == 'speech_addressed_elsewhere'
+            assert h.state.mode == 'exhibition_name_capture' and h.state.active_audio_id is None
+        else:
+            assert result['reason'] == 'exhibition_name_unrecognized'
         assert h.state.display_name is None and h.state.pending_name is None
         assert not h.state.onboarding_name_collected and not h.state.dialogue_memory.bounded_turns
         assert not any(part.startswith('Я верно услышал:') for part in h.render.texts)

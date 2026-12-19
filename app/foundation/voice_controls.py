@@ -87,11 +87,21 @@ def _declared_topic(text):
     value = command_text(text)
     if not value or len(value) > 120:
         return None
+    value = _normalize_colloquial(value)
+    short = re.fullmatch(r'(?:(?:а|ну),? )?давай(?:те)? про (.+)', value)
+    if short:
+        # «Давай про белочку» already selects a recording by its exact alias.
+        # The explicit «поговорим про белочку» below still means conversation.
+        from .menu_content import STORY_TITLES
+        name = re.sub(r'^(?:сказку|историю) (?:про )?', '', short[1])
+        if any(name in aliases or 'про ' + name in aliases for _, aliases in STORY_TITLES.values()):
+            return None
+        return short[1]
     match = re.fullmatch(
         r'(?:(?:а|ну) )?(?:(?:давай(?:те)? )?(?:поговорим|поболтаем|пообщаемся)|'
         r'(?:(?:я )?(?:хочу|бы хотел[а]?|хотел[а]? бы)|можно)(?: с тобой)? '
         r'(?:поговорить|поболтать|пообщаться))'
-        r'(?: с тобой| с мишкой)? (?:о|об|про) (.+)', _normalize_colloquial(value))
+        r'(?: с тобой| с мишкой)? (?:о|об|про) (.+)', value)
     return match[1] if match else None
 
 
@@ -137,6 +147,13 @@ def opening_subject(text):
         noun = _public_subject(story[1])
         return 'сказка: ' + noun if noun else None
     return _public_subject(topic)
+
+
+def discussion_requested(text):
+    """A complete topic request cannot authorize launching a game or story."""
+    if not re.search(r'\b(?:про|об?)\b', text, re.I):
+        return False
+    return bool(_category_is_a_topic(text) or opening_subject(text))
 
 
 def _general_activity_intent(value: str) -> str | None:
@@ -659,7 +676,7 @@ def navigation_intent(text, *, mode=None, descriptor=None):
         if mode in ROOT_MODES and re.fullmatch(r'(?:меню|(?:вернись |верни меня |открой |покажи )?(?:главное )?меню|в (?:главное )?меню)', value):
             return 'return_to_menu'
         # Talking about an activity does not request its catalogue. Exact controls above still win.
-        if mode in ROOT_MODES | MENU_MODES and (opening_subject(text) or _category_is_a_topic(text)):
+        if mode in ROOT_MODES | MENU_MODES and discussion_requested(text):
             return 'open_bear_dialogue'
         from .activity_requests import _StoryCatalogueView, current_request_evidence
         from .game_engine import IMMERSIVE_GAME_SPECS

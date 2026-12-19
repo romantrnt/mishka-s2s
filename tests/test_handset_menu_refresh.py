@@ -7,6 +7,13 @@ from app.foundation.lighting import BUTTON_DIGIT_ELEMENTS, BUTTON_FILL_ELEMENTS
 from test_panel_session_actions import PanelStand
 
 
+def buffered_stand(tmp_path, *, identity=False):
+    # PanelStand captures complete synthetic PCM, without a browser stream.
+    h = PanelStand(tmp_path, identity=identity)
+    h.app.audio._private_stream_play = None
+    return h
+
+
 async def silent_entry(h, *, identity=False, use_start=False):
     if identity:
         await h.ready()
@@ -35,12 +42,12 @@ def chooser_lights(buttons):
 @pytest.mark.parametrize("root_button,mode,up_buttons,section", [
     (1, "game_menu", [1, 2, 3, 4, 5, 7], "MENU_GAME"),
     (2, "fixed_story_menu", [1, 2, 3, 4, 5, 7], "MENU_FIXED_STORY"),
-    (3, "personal_story_theme", [1, 2, 3, 4, 5, 6, 7], "MENU_STORY_THEMES"),
+    (3, "personal_story_theme", [1, 2, 3, 4, 5, 7], "MENU_STORY_THEMES"),
     (7, "schedule_weather", [1, 2, 3, 7], "MENU_DAY"),
 ])
 async def test_pickup_without_selection_relights_the_current_chooser_and_hangup_clears_it(
         tmp_path, identity, root_button, mode, up_buttons, section):
-    h = PanelStand(tmp_path, identity=identity)
+    h = buffered_stand(tmp_path, identity=identity)
     try:
         await silent_entry(h, identity=identity)
         visit = (h.state.session_id, h.state.identity_request_id, h.state.profile_status)
@@ -107,7 +114,7 @@ async def test_pickup_without_selection_relights_the_current_chooser_and_hangup_
 @pytest.mark.asyncio
 @pytest.mark.parametrize("root_button", [2, 3, 7])
 async def test_start_button_and_fast_back_during_pickup_section_do_not_revive_old_menu_lights(tmp_path, root_button):
-    h = PanelStand(tmp_path)
+    h = buffered_stand(tmp_path)
     try:
         await silent_entry(h, use_start=True)
         await h.key(root_button)
@@ -120,11 +127,17 @@ async def test_start_button_and_fast_back_during_pickup_section_do_not_revive_ol
         await h.key(7)  # Child changes their mind during the first full menu narration.
         assert h.state.mode == "root_menu"
         current = dict(h.app._active_audio["stand"])
-        assert current["content_id"] == "PHRASE_008"
+        assert current["content_id"] == "SECTION_ROOT"
+        # The root title owns no numbered cues. Its measured listing starts next.
+        assert h.state.root_listing_pending and not actual_lit(h)
+        await h.done(old)
+        assert h.app._active_audio["stand"] == current and not actual_lit(h)
+        await h.done(current)
+        assert h.state.active_audio_id == "PHRASE_008"
+        await h.done()
         root_frame = h.app.led.output.snapshot()
         assert all(root_frame[str(element)] for element in BUTTON_FILL_ELEMENTS.values())
         await h.done(old)
-        assert h.app._active_audio["stand"] == current
         assert h.app.led.output.snapshot() == root_frame
         if root_button == 7:
             # Preserve the existing back7 bounce guard; it is outside this fix.
@@ -148,7 +161,7 @@ async def test_start_button_and_fast_back_during_pickup_section_do_not_revive_ol
 @pytest.mark.parametrize("root_button,mode", [(None, "menu_ready"), (5, "wellbeing_check")])
 async def test_pickup_in_root_or_local_help_keeps_its_controls_and_hangup_clears_them(
         tmp_path, identity, root_button, mode):
-    h = PanelStand(tmp_path, identity=identity)
+    h = buffered_stand(tmp_path, identity=identity)
     try:
         await silent_entry(h, identity=identity)
         if root_button is not None:
@@ -167,7 +180,7 @@ async def test_pickup_in_root_or_local_help_keeps_its_controls_and_hangup_clears
         assert h.app._active_audio["stand"]["content_id"] == "WELCOME_RING"
         await h.done()
         if root_button is None:
-            assert h.app._active_audio["stand"]["content_id"] == "PHRASE_008"
+            assert h.app._active_audio["stand"]["content_id"] == "SECTION_ROOT"
         assert h.app._active_audio
         old = dict(h.app._active_audio["stand"])
         await h.simulator.action({"action": "handset", "state": "down"})
@@ -182,7 +195,7 @@ async def test_pickup_in_root_or_local_help_keeps_its_controls_and_hangup_clears
 @pytest.mark.parametrize("root_button,mode", [(4, "support_menu"), (6, "bear_dialogue")])
 async def test_pickup_for_ask_or_talk_replaces_only_its_invitation_and_hangup_revokes_old_audio(
         tmp_path, identity, root_button, mode):
-    h = PanelStand(tmp_path, identity=identity)
+    h = buffered_stand(tmp_path, identity=identity)
     try:
         await silent_entry(h, identity=identity)
         await h.key(root_button)

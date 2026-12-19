@@ -315,6 +315,7 @@ class ExhibitionLightingEngine:
         self._task: asyncio.Task[object] | None = None
         self._pwm_phase_origin: float | None = None
         self._breathing_elements: frozenset[int] = frozenset(LIGHTING_ELEMENT_IDS)
+        self._breathing_gate = None
         self._breathing_base_elements: frozenset[int] = frozenset()
         self._breathing_phase_ms = EXHIBITION_BREATHING_PHASE_MS
         self.breathing_phase = "breathing"
@@ -444,6 +445,7 @@ class ExhibitionLightingEngine:
 
     def _start_generation(self, effect: str, now: float) -> int:
         self._cancel_task()
+        self._breathing_gate = None
         invalidate = getattr(self.output, "invalidate_pending", None)
         if callable(invalidate):
             invalidate()
@@ -470,6 +472,11 @@ class ExhibitionLightingEngine:
         self._profile_stage_at = None
         return self.generation
 
+    def watch_breathing_element(self, element_id: int, available) -> None:
+        """Recheck one optional channel on phase boundaries of this effect only."""
+        if self.effect == "breathing":
+            self._breathing_gate = (_element_id(element_id), available)
+
     def start_breathing(
         self, *, now: float | None = None, elements: Sequence[int] | None = None,
         base_elements: Sequence[int] | None = None, phase: str = "breathing",
@@ -486,6 +493,7 @@ class ExhibitionLightingEngine:
         normalized_elements = frozenset(_element_id(int(element_id)) for element_id in (elements or LIGHTING_ELEMENT_IDS))
         normalized_base = frozenset(_element_id(int(element_id)) for element_id in (base_elements or ()))
         follow_fill = bool(follow_fill)
+        self._breathing_gate = None
         if self.effect == "breathing" and self.started_at_monotonic is not None:
             duration_changed = phase_duration_ms != self._breathing_phase_ms
             changed = (normalized_elements != self._breathing_elements
@@ -650,6 +658,7 @@ class ExhibitionLightingEngine:
 
     def cancel_effects(self, *, clear: bool = True) -> dict[str, object]:
         self._cancel_task()
+        self._breathing_gate = None
         invalidate = getattr(self.output, "invalidate_pending", None)
         if callable(invalidate):
             invalidate()
@@ -920,6 +929,19 @@ class ExhibitionLightingEngine:
             key = (phase, state)
             if not force and key == self.last_emit_key:
                 return None
+            if self._breathing_gate is not None and key != self.last_emit_key:
+                element, available = self._breathing_gate
+                try:
+                    enabled = available()
+                except Exception as exc:
+                    # Never lose a full breathing cycle to one optional element.
+                    self.last_error = {"exception_type": type(exc).__name__,
+                                       "detail": "breathing_gate", "generation": self.generation}
+                    enabled = False
+                if enabled:
+                    self._breathing_elements |= {element}
+                else:
+                    self._breathing_elements -= {element}
             self.last_emit_key = key
             return self._emit(
                 self._binary_commands(

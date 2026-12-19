@@ -4150,8 +4150,15 @@ class LocalS2SPipeline:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.config.stt_timeout_s
 
+        # A hook or profile change can retire the visit before asynchronous
+        # cleanup advances the decoder generation. Navigation within that same
+        # visit still leaves an admitted help request eligible for review.
+        decoder = asyncio.current_task()
+
         def cancelled():
-            return loop.time() >= deadline or self.generations.get(session_id, 0) != generation
+            visit_current = getattr(decoder, "_native_chat_visit", None)
+            return (loop.time() >= deadline or self.generations.get(session_id, 0) != generation
+                    or (visit_current is not None and not visit_current()))
 
         try:
             started=time.perf_counter()

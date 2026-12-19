@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#f5f6f5"><title>Телефон Мишки</title><link rel="icon" href="data:,">
-<link rel="stylesheet" href="/console/console.css?v=20261215-clinical">
-<link rel="stylesheet" href="/console/phone.css?v=20261216-current">
+<link rel="stylesheet" href="/console/console.css?v=20261219-status">
+<link rel="stylesheet" href="/console/phone.css?v=20261219-status">
 <link rel="stylesheet" href="/console/operator-settings.css?v=20261215-clinical">
 </head>
 <body data-phone="true">
@@ -33,7 +33,7 @@
   <section class="status-strip phone-status-strip" aria-label="Состояние телефона и доступность">
     <div class="status-strip-main">
       <span id="phone-connection" class="status-pill" role="status" data-live="false" data-state="offline">Подключение…</span>
-      <span id="phone-mode-badge" class="phone-meta-item">Режим: ожидание</span>
+      <span id="phone-mode-badge" class="phone-meta-item">Режим неизвестен</span>
       <span id="phone-handset-badge" class="phone-meta-item">Трубка: неизвестно</span>
     </div>
     <details class="phone-options">
@@ -62,7 +62,7 @@
           <button id="phone-skip-interview" type="button" hidden disabled>Сразу к занятиям</button>
         </div>
         <p id="phone-media-status" class="phone-media-status" role="status">Микрофон выключен</p>
-        <p class="phone-shortcuts" data-simulator-control>1–7 — кнопки на лапе <span aria-hidden="true">·</span> Пробел — трубка</p>
+        <p class="phone-shortcuts" id="phone-shortcuts" hidden data-simulator-control>1–7 — кнопки на лапе <span aria-hidden="true">·</span> Пробел — трубка</p>
         <p id="phone-context">Ожидание состояния устройства</p>
         <details class="phone-transcript"><summary>Что говорит Мишка</summary><p id="phone-prompt">Записанная реплика появится здесь. Текст личных ответов скрыт.</p></details>
       </div>
@@ -151,6 +151,6 @@
 
 <footer class="operator-footer">Панель управления телефоном и настройками. Геоданные: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a>.</footer>
 <script src="/console/console.js?v=20261216-topic"></script>
-<script type="module" src="/console/phone.js?v=20261216-current"></script>
+<script type="module" src="/console/phone.js?v=20261219-status"></script>
 <script src="/console/operator-settings.js?v=20261215-clinical" defer></script>
 </body></html>

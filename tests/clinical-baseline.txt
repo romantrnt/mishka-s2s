@@ -166,3 +166,14 @@ tests/test_layered_help_boundaries.py
 # Group 9
 tests/test_live_input_safety_regression.py
 tests/test_spoken_help_intent_parity.py
+# Group 10
+tests/test_clinical_topic_routing.py
+tests/test_clinical_introduction_context.py
+tests/test_clinical_introduction_combined.py
+tests/test_clinical_silent_story_menu.py
+tests/test_clinical_voice_quality.py
+tests/test_postposed_near_echo.py
+tests/test_runtime_breathing_phase.py
+tests/test_handset_menu_refresh.py
+tests/test_remote_access.py
+tests/test_experimental_voice.py

@@ -17,7 +17,7 @@ body[data-phone] button:focus-visible, body[data-phone] summary:focus-visible, b
 .phone-availability li[data-tone="bad"] { border-color: var(--bad); color: var(--bad); background: #fff4f1; }
 
 body[data-phone] .workbench { grid-template-columns: minmax(0,1fr); }
-.phone-control-panel { padding: 14px; }
+.phone-control-panel { padding: 16px; }
 .phone-experience { position: relative; min-width: 0; display: grid; grid-template-columns: minmax(280px, 1.05fr) minmax(0, 1fr); gap: 18px; align-items: center; }
 .phone-experience button, .phone-tools button { min-height: 44px; touch-action: manipulation; }
 
@@ -121,7 +121,7 @@ body[data-phone] .phone-primary:hover:not(:disabled) { background: #343a3a; }
 }
 .phone-choices li {
   display: flex; align-items: center; gap: 9px; line-height: 1.3; font-size: 15px;
-  overflow-wrap: anywhere; padding: 5px 6px; border-radius: 6px;
+  overflow-wrap: anywhere; padding: 5px 6px; border-radius: 2px;
   transition: background-color .16s ease-out;
 }
 .phone-choices b {
@@ -132,25 +132,15 @@ body[data-phone] .phone-primary:hover:not(:disabled) { background: #343a3a; }
 .phone-choices li[data-lit] { background: #fff3cd; box-shadow: inset 3px 0 #aa670b; }
 .phone-choices li[data-lit] b { color: white; background: #00616b; }
 .phone-conversation h1 { color: #12484c; }
-body[data-phone] .phone-main-actions button { border-radius: 8px; border-color: #778f90; }
+body[data-phone] .phone-main-actions button { border-radius: 2px; border-color: #778f90; }
 body[data-phone] .phone-main-actions .phone-primary { background: #00616b; }
 body[data-phone] .phone-main-actions button:focus-visible { outline-offset: 2px; }
-.phone-stage { background: radial-gradient(ellipse at 50% 33%,#fffefa,#eef7f3); border-radius: 12px; }
+.phone-stage { background: #f3f8f6; border: 0; border-radius: 2px; }
 @media (max-width: 680px) {
-  body[data-phone] .toolbar { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 4px 8px; padding: 6px 10px; }
-  body[data-phone] .brand-link,body[data-phone] .brand-banner { width: 100%; max-width: 232px; }
-  body[data-phone] .nav-tab { font-size: 12px; padding: 0 5px; }
-  body[data-phone] .toolbar-actions {
-    display: grid; grid-column: 1 / -1; grid-template-columns: auto minmax(0,1fr) auto auto; gap: 4px;
-  }
-  body[data-phone] .phone-mic-indicator { font-size: 12px; line-height: 1.17; padding: 0 3px; }
-  body[data-phone] .phone-mic-indicator::before { flex: none; }
-  body[data-phone] .toolbar-actions button { font-size: 13px; padding: 6px 9px; }
-  body[data-phone] .status-chip { font-size: 12px; padding: 3px 6px; }
-  body[data-phone] .phone-status-strip { padding: 5px 9px; gap: 0 8px; }
-  body[data-phone] .status-strip-main { gap: 4px 9px; }
+  .phone-mic-indicator { flex: 1 1 72px; min-width: 70px; font-size: 12px; line-height: 1.2; }
+  .phone-mic-indicator::before { flex: none; }
   .phone-options summary { padding: 7px 0; }
-  .phone-control-panel { padding: 9px; }
+  .phone-control-panel { padding: 12px; }
   .phone-experience { gap: 8px; }
   .phone-stage { height: clamp(240px,31svh,300px); }
   .phone-choices:not([hidden]) { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 2px 4px; }
@@ -158,7 +148,7 @@ body[data-phone] .phone-main-actions button:focus-visible { outline-offset: 2px;
   .phone-choices li:nth-child(odd):last-child { grid-column: 1 / -1; }
 }
 @media (max-width: 369px) {
-  body[data-phone] .toolbar-actions { grid-template-columns: auto 1fr; }
+  body[data-phone] .toolbar-actions { display: grid; grid-template-columns: auto 1fr; }
   body[data-phone] .toolbar-actions .logout-form { justify-self: end; }
 }
 @media (max-width: 359px) {

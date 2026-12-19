@@ -1,4 +1,4 @@
-"""Home-only proof with real simulator, VAD, fixture recognizer and local OperatorMonitor."""
+"""Home and topic-plus-plea routing with real simulator, VAD, fixture recognizer and local OperatorMonitor."""
 import asyncio
 import pytest
 from test_panel_session_actions import PanelStand
@@ -199,10 +199,48 @@ def test_two_home_modes(mode,phrase):
     assert classify_intent(phrase,mode=mode)=='help_request'
 
 
-@pytest.mark.parametrize('mode',['bear_dialogue','game_active','support_intake',
-                                 'fixed_story_menu','wellbeing_check','game_menu'])
-def test_scope(mode):
-    assert classify_intent(MIXED[0],mode=mode)!='help_request'
+@pytest.mark.parametrize('mode', ['support_intake', 'wellbeing_check'])
+def test_dedicated_intake_keeps_its_own_scope(mode):
+    assert classify_intent(MIXED[0], mode=mode) != 'help_request'
+
+
+@pytest.mark.parametrize('mode', ['bear_dialogue', 'game_active', 'fixed_story_menu', 'game_menu'])
+@pytest.mark.parametrize('phrase', BENIGN)
+def test_reports_and_instrumental_help_do_not_raise_alerts(mode, phrase):
+    assert classify_intent(phrase, mode=mode) != 'help_request'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('buttons,mode,phrase,call', [
+    ((6,), 'bear_dialogue', MIXED[0], True),
+    ((2,), 'fixed_story_menu', MIXED[0], True),
+    ((1,), 'game_menu', MIXED[0], True),
+    ((1, 1), 'game_active', MIXED[0], True),
+    ((1, 1), 'game_active', 'Мне нужна помощь с ответом', False),
+    ((1, 1), 'game_active', 'Давай поговорим про игры. Мне нужна помощь с выбором', False),
+    ((1, 1), 'game_active', 'Давай про игру Зюмбра. Мне нужна помощь в игре', False),
+])
+async def test_topic_and_personal_plea_have_separate_scope(tmp_path, buttons, mode, phrase, call):
+    h = PanelStand(tmp_path)
+    try:
+        await start(h, False)
+        for button in buttons:
+            await h.key(button)
+            for _ in range(8):
+                if not h.state.active_audio_id:
+                    break
+                await h.done()
+        assert h.state.mode == mode
+        calls, reason = await utter(h, phrase)
+        assert calls == 1
+        if call:
+            assert reason == 'help_requested'
+            check_request(h, 'help_requested')
+            assert events(h) == [('alert_opened', 'help_requested')]
+        else:
+            assert not events(h) and h.state.mode != 'safety_stop'
+    finally:
+        await h.close()
 
 
 @pytest.mark.asyncio

@@ -5,7 +5,7 @@ import pytest
 
 from app.foundation import word_game
 from app.foundation.canonical_contract import normalize_exhibition_name
-from test_guest_self_introduction import PHASES, name_capture, check_state, submit, utter
+from test_guest_self_introduction import PHASES, name_capture, check_declared_answer, check_state, submit, utter
 
 SCENARIOS = (
     ("Мне четыре годика и меня зовут Марк", "Марк"),
@@ -101,7 +101,7 @@ async def test_own_reply_and_other_callers(phase, idx):
     text, expected = SCENARIOS[idx]
     async with name_capture(hint=phase == "hint") as (h, stand, decoded):
         await submit(h, stand, decoded, phase, text, .94)
-        check_state(h, expected)
+        check_declared_answer(h, text, expected)
         if not (expected or "").startswith("!"):
             assert h.state.support_alert_kind is None
         if expected and not expected.startswith("!"):
@@ -124,7 +124,7 @@ async def test_personal_detail_keeps_confidence(phase, confidence, pair):
             await utter(h, stand, decoded, "Да")
             check_state(h, name)
         else:
-            check_state(h, name)
+            check_declared_answer(h, text, name)
 
 
 @pytest.mark.asyncio

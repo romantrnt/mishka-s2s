@@ -288,11 +288,17 @@ _HOME_HELP_PAIR = re.compile(
     rf"мне нужна помощь{_CLAUSE_BREAK}{_HOME_ACTIVITY})"
 )
 
-# The activity can also be a verified discussion topic. Never authorize
-# from an arbitrary prefix, a partial title or an instrumental question.
-_HOME_TOPIC_WITH_PLEA = re.compile(
+# Require a whole discussion frame beside the plea. A new title can be
+# discussed without storing it or treating reported words as a request.
+_TOPIC_WITH_PLEA = re.compile(
     rf"(?:(?P<before>.{{1,120}}?){_CLAUSE_BREAK}мне нужна помощь|"
     rf"мне нужна помощь{_CLAUSE_BREAK}(?P<after>.{{1,120}}))"
+)
+
+_TOPIC_NON_REQUEST = re.compile(
+    r"\b(?:если|где|когда|будто|понарошку|внутри|просит|просят|кричит|крикнул[аи]?|"
+    r"прокричал[аи]?|шепнул[аи]?|прошептал[аи]?|шепчет|цитат[а-я]*|"
+    r"(?:по|для|во?) (?:этой |моей )?(?:игре|игры|заданию|задания))\b"
 )
 
 
@@ -490,13 +496,14 @@ def classify_intent(text: str, *, mode=None, descriptor=None) -> str:
     command = command_text(text)
     if _FAREWELL_HELP_PAIR.fullmatch(command or "") or (command and explicit_call_with_plea(text)):
         return "help_request"
-    if mode in {"root_menu", "menu_ready"} and command:
-        if _HOME_HELP_PAIR.fullmatch(command):
+    if mode in {"root_menu", "menu_ready"} and command and _HOME_HELP_PAIR.fullmatch(command):
+        return "help_request"
+    if command and "мне нужна помощь" in command and (pair := _TOPIC_WITH_PLEA.fullmatch(command)):
+        from .voice_controls import CROSS_NAV_MODES, discussion_requested
+        topic = pair["before"] or pair["after"]
+        if (mode in CROSS_NAV_MODES | {"bear_dialogue"} and discussion_requested(topic)
+                and not _ADULT_NON_REQUEST.search(topic) and not _TOPIC_NON_REQUEST.search(topic)):
             return "help_request"
-        if "мне нужна помощь" in command and (pair := _HOME_TOPIC_WITH_PLEA.fullmatch(command)):
-            from .voice_controls import opening_subject
-            if opening_subject(pair["before"] or pair["after"]):
-                return "help_request"
     from .help_commands import help_intent
     if mode in {"exhibition_age_prompt", "exhibition_age_selection"} and command:
         # Answering "how old are you?" does not cancel a separate request

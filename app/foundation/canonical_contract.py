@@ -1450,9 +1450,57 @@ def normalize_exhibition_age(value: str, *, allow_extended: bool = False) -> int
     return years + .5 if half else years
 
 
-# Only the current age question can interpret a short answer despite ASR punctuation.
+# Only the open age question may separate a current answer from a second
+# number. Never project an age clause out of arbitrary speech or quotations.
+_AGE_QUANTITY = r"(?:[1-7]|один|одна|два|две|три|четыре|пять|шесть|семь)"
+_AGE_YEARS = r"(?:год|года|лет|годик|годика|годиков)"
+_AGE_VALUE = rf"{_AGE_QUANTITY}(?: с половин(?:ой|кой))?(?: {_AGE_YEARS})?"
+_OWN_AGE_VALUE = rf"мне (?:(?:сейчас|уже|исполнилось) ){{0,2}}{_AGE_VALUE}"
+_OTHER_AGE_VALUE = rf"(?:{_AGE_VALUE}|(?:[89]|[1-9][0-9]|восемь|девять|{'|'.join(_EXPO_AGE_TEENS)})(?: {_AGE_YEARS})?)"
+_AGE_DETAIL = (
+    rf"(?:(?:брату|сестре|другу|подруге) (?:уже )?{_OTHER_AGE_VALUE}|"
+    rf"у меня (?:есть )?{_AGE_QUANTITY} (?:игруш(?:ки|ек)|машин(?:ки|ок)|"
+    r"кот(?:а|ов)|кош(?:ки|ек)|собак[и]?|брат(?:а|ьев)|сестры|сест[её]р))"
+)
+_AGE_WITH_DETAIL = re.compile(
+    rf"(?:{_AGE_DETAIL} (?:а |и )?(?P<last>{_OWN_AGE_VALUE})|"
+    rf"(?P<first>{_OWN_AGE_VALUE}) (?:а |и )?{_AGE_DETAIL})"
+)
+_AGE_REPAIR = re.compile(
+    rf"{_OWN_AGE_VALUE} (?:ой )?(?:нет|точнее|вернее|то есть) (?:мне )?(?P<age>{_AGE_VALUE})"
+)
+
+
+def _introduced_age(value: str, name: str) -> int | float | None:
+    """Only two complete facts in this turn. Never retain a candidate for a later turn."""
+    text = " ".join(value.casefold().strip(" .!").split())
+    if len(text) > 120:
+        return None
+    # Compare the literal after matching; never put a visitor's name into a cached regex.
+    declaration = r"меня зовут ([^\s,;.!?…]+)"
+    join = r"(?:[,;.] ?| )(?:(?:а|и) )?"
+    pair = re.fullmatch(
+        rf"(?:{declaration}{join}({_OWN_AGE_VALUE})|({_OWN_AGE_VALUE}){join}{declaration})", text)
+    if not pair or (pair[1] or pair[4]) != name.casefold():
+        return None
+    age = pair[2] or pair[3]
+    return normalize_exhibition_age(age) if re.search(rf" {_AGE_YEARS}$", age) else None
+
+
 def _current_age_answer(value: str | None) -> int | float | None:
-    return normalize_exhibition_age((value or "").replace("?", " "), allow_extended=True)
+    raw = value or ""
+    direct = normalize_exhibition_age(raw.replace("?", " "), allow_extended=True)
+    if direct is not None or len(raw) > 120 or "?" in raw:
+        return direct
+    words = " ".join(re.sub(r"[,;.…]+", " ", raw.casefold()).strip(" .!").split())
+    if repair := _AGE_REPAIR.fullmatch(words):
+        return normalize_exhibition_age(repair["age"])
+    if detail := _AGE_WITH_DETAIL.fullmatch(words):
+        own = detail["first"] or detail["last"]
+        # A count of toys cannot supply an omitted unit for the visitor.
+        if re.search(rf" {_AGE_YEARS}$", own) or re.search(rf" {_AGE_YEARS} а мне ", words):
+            return normalize_exhibition_age(own)
+    return None
 
 
 _AGE_DOUBT = re.compile(
@@ -1682,7 +1730,8 @@ class CanonicalRuntime(SceneMenuMixin):
     def _exhibition_age_band(age_years: int) -> str:
         return "1-3" if age_years <= 3 else "4-5" if age_years <= 5 else "6-7"
 
-    def _select_exhibition_age(self, state: CanonicalState, age_years: int | float, *, source: str, now: float) -> dict[str, Any]:
+    def _select_exhibition_age(self, state: CanonicalState, age_years: int | float, *, source: str,
+                               now: float, acknowledge: bool = False) -> dict[str, Any]:
         reported_age = age_years
         extended = reported_age >= 8
         policy_years = min(7, int(reported_age))  # Existing content policy remains within 1–7.
@@ -1704,7 +1753,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 if extended else {"type": "lighting_select_button", "button": policy_years, "state": 1,
                                   "age_confirmation_frame": True},
             {"type": "dialogue_prompt", "content_id": "AGE_ACCEPTED"}
-                if not extended and reported_age != policy_years else self._guest_greeting_effect(state),
+                if not extended and (acknowledge or reported_age != policy_years) else self._guest_greeting_effect(state),
             {"type": "exhibition_onboarding_step", "step": "age_selected", "age_band": band, "source": source,
              **({} if extended else {"age": policy_years})},
         ], "exhibition_age_selected", clear_audio=True)
@@ -6475,6 +6524,19 @@ class CanonicalRuntime(SceneMenuMixin):
                     if state.name_confirmation_attempts >= 1:
                         return self._start_exhibition_age(state, "exhibition_name_skipped_to_age")
                     return self._confirm_exhibition_name(state, name, now)
+                if (personal_welcome_answer_verified and severity == state.safety_severity == "none"
+                        and intent in {"exhibition_name_verified", "free_speech"}
+                        and event.source == "uart_audio" and event.payload.get("_name_confident") is True
+                        and not event.payload.get("_chat_partial_audio") and not newer_name_input
+                        and not state.pending_name and not state.name_confirmation_attempts
+                        and not state.name_confirmation_return_to_age and state.profile_status == "anonymous"
+                        and state.reported_age is None and state.age_years is None):
+                    age = _introduced_age(transient_text or "", name)
+                    if age is not None:
+                        self._store_exhibition_name(state, name, now)
+                        state.age_clarification_issued = state.stt_busy_notified = False
+                        return self._select_exhibition_age(
+                            state, age, source="exhibition_voice", now=now, acknowledge=True)
                 return self._commit_exhibition_name(state, name, now)
             if state.mode == "support_intake" and not is_information_dialogue(state.mode, state.safety_severity):
                 state.state_version += 1

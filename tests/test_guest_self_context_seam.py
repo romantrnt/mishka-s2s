@@ -5,7 +5,7 @@ import pytest
 
 from app.foundation import word_game
 from app.foundation.canonical_contract import normalize_exhibition_name
-from test_guest_self_introduction import PHASES, name_capture, check_state, submit, utter
+from test_guest_self_introduction import PHASES, name_capture, check_declared_answer, check_state, submit, utter
 
 SCENARIOS = (
     ("Мне пять лет и меня зовут Полина", "Полина"),
@@ -135,7 +135,7 @@ async def test_whole_slot_with_companion(phase, idx):
     text, expected = SCENARIOS[idx]
     async with name_capture(hint=phase == "hint") as (h, stand, decoded):
         await submit(h, stand, decoded, phase, text, .94)
-        check_state(h, expected)
+        check_declared_answer(h, text, expected)
         if not (expected or "").startswith("!"):
             assert h.state.support_alert_kind is None
         if expected and not expected.startswith("!"):
@@ -164,7 +164,7 @@ async def test_restore_cue_does_not_upgrade_confidence(phase, confidence, pair):
             await utter(h, stand, decoded, "Да")
             check_state(h, name)
         else:
-            check_state(h, name)
+            check_declared_answer(h, text, name)
 
 
 @pytest.mark.asyncio

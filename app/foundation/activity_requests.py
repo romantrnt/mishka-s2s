@@ -9,6 +9,7 @@ import re
 from dataclasses import dataclass, field
 
 from .game_engine import IMMERSIVE_GAME_SPECS
+from .voice_controls import discussion_requested
 from .menu_content import GAME_ALIASES, STORY_TITLES, catalogue_choice, strip_self_correction as _strip_self_correction, _NEGATIVE_OR_OPINION
 
 
@@ -243,6 +244,8 @@ def _current_request_outside_quotes(text):
 
 
 def current_request_evidence(text, action):
+    if discussion_requested(text):
+        return []
     masked = _QUOTED.sub(lambda match: " " * len(match.group()), text)
     heads = list(_own_request_heads(masked))
     if not heads:
@@ -376,6 +379,11 @@ def named_story_candidate(text, context=None):
 
 def catalogue_request_candidate(text, context=None):
     """A clear category request is a candidate for the existing semantic gate."""
+    # «В эту игру» accepts a particular offer. It is not a fresh catalogue
+    # request that may bypass the offer's playback and input ownership checks.
+    offer = getattr(context, "initiative", None)
+    if offer and re.search(r"\bэту\b", text, re.I) and initiative_agreed(text, offer):
+        return None
     if not current_request_evidence(text, 'open_catalog'):
         return None
     from .voice_controls import navigation_intent
@@ -504,6 +512,8 @@ class ActivityRequestGate:
     async def authorize(self, text, action, context):
         target = activity_target(action, context)
         if target is None or self.classifier is None or _BARE_AGREEMENT.fullmatch(normalized_request(text)):
+            return None
+        if discussion_requested(text):
             return None
         if target[0] == 'new_stories' and not consistent_activity_evidence(text, action.value, target[0]):
             return None

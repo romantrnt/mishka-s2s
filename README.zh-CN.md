@@ -37,7 +37,7 @@ python3 -m http.server 4173 --bind 127.0.0.1
 
 ## Clinical 状态
 
-`mishka-clinical` 分支包含第一阶段的本地候选版本。[Clinical 验证矩阵与操作说明](docs/clinical-baseline-ru.md)及[十组测试](tests/clinical-baseline.txt)使用模拟硬件和服务，覆盖访客与刷卡进入、语音、按键、灯光、游戏、故事及求助流程。
+`mishka-clinical` 分支的[第二阶段候选版本](docs/clinical-product-ru.md)基于 `c4587ba`，更新了访客自我介绍、话题、求助优先级、静音故事菜单及两个面板的状态显示。[语音对比工具](docs/clinical-voice-quality.md)沿用 VoxCPM RU / C21。[Clinical 验证矩阵与操作说明](docs/clinical-baseline-ru.md)及[十一组测试](tests/clinical-baseline.txt)使用模拟硬件和服务，覆盖访客与刷卡进入、语音、按键、灯光、游戏、故事及求助流程。
 
 上次确认的安装版本为 `742507a`，时间为莫斯科时间 2026 年 12 月 19 日 03:39。当前电话运行的版本尚未核实。验收前需要核对运行进程、实测设备并由操作员观察控制台。自编故事菜单中的第 6 项仍需单独授权。
 

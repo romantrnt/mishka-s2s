@@ -221,6 +221,33 @@ def check_state(h, expected):
         assert s.dialogue_memory.bounded_turns == [{"kind": "name", "value": expected}]
 
 
+def check_declared_answer(h, text, expected):
+    # Exact fixtures only. A later "да" to a name never acknowledges an age.
+    age = {
+        "Мне пять лет и меня зовут Полина": 5,
+        "Мне пять лет, и меня зовут Полина": 5,
+        "Мне пять лет а меня зовут Полина": 5,
+        "Мне пять лет, а меня зовут Полина": 5,
+        "Мне пять лет меня зовут Полина": 5,
+        "Меня зовут Настя, мне пять лет": 5,
+        "Мне пять лет и меня зовут Раз": 5,
+        "Мне четыре годика и меня зовут Марк": 4,
+        "Мне уже пять годиков и меня зовут МухӀаммад": 5,
+        "Мне пять годиков, и меня зовут Али-Муса": 5,
+        "Мне четыре с половиной года, а меня зовут Лейла": 4.5,
+    }.get(text)
+    if age is None:
+        return check_state(h, expected)
+    s = h.state
+    assert s.display_name == expected and not s.pending_name and s.onboarding_name_collected
+    assert s.mode == "exhibition_age_complete" and s.active_audio_id == "AGE_ACCEPTED"
+    assert s.reported_age == age and s.age_years == int(age)
+    assert s.dialogue_memory.bounded_turns == [
+        {"kind": "name", "value": expected},
+        {"kind": "age_selection", "age": age, "age_band": "4-5", "source": "exhibition_voice"},
+    ]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("phase,index", [
     *(("idle", i) for i in range(len(CASES))),
@@ -230,7 +257,7 @@ async def test_real_name_slot(phase, index):
     text, expected = CASES[index]
     async with name_capture(hint=phase == "hint") as (h, stand, decoded):
         await submit(h, stand, decoded, phase, text, .94)
-        check_state(h, expected)
+        check_declared_answer(h, text, expected)
         if expected and not expected.startswith(("?", "!")) and text != expected:
             assert text not in json.dumps(h.state.snapshot(), ensure_ascii=False)
 

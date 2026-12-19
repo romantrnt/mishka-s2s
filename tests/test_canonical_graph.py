@@ -43,7 +43,18 @@ def test_tutorial_skip_and_handset_down_survive_stuck_audio_cleanup() -> None:
         async def cancel_session(self, _session_id: str) -> None:
             await asyncio.sleep(60)
 
+    class MenuAudio:
+        async def synthesize(self, text, token, cancelled):
+            from app.foundation.s2s import AudioChunk
+            await asyncio.sleep(0)
+            if cancelled():
+                raise asyncio.CancelledError
+            return AudioChunk((0.0, 0.1, 0.0, -0.1) * 600, 24_000, token)
+
     async def scenario() -> None:
+        # Time cleanup and the actual menu handoff independently of the CPU
+        # cost of generating six seconds of mock speech sample by sample.
+        app.bounded_s2s.tts = MenuAudio()
         app.audio_cleanup_timeout_seconds = 0.01
         app.bounded_s2s.cancel_session = HangingAudioOwner().cancel_session
         session_id = "stuck-audio-skip"
@@ -58,6 +69,7 @@ def test_tutorial_skip_and_handset_down_survive_stuck_audio_cleanup() -> None:
         )), 0.5)
         assert skipped["reason"] == "button_mode"
         assert skipped["state"] == "support_menu"
+        assert app._active_audio[session_id]["content_id"] == "MENU_SUPPORT"
         assert any(e.get('type') == 'exhibition_menu_selected' for e in skipped['outputs'])
         down = await asyncio.wait_for(app.receive_async(Event(
             "HandsetPlaced", session_id, 2, 0.1, "hid", {}, "down", 0.1,

@@ -348,12 +348,12 @@ _SCHOOL_SOURCE = r"(?:из|с) (?:садика|сад[ау]|детского с�
 _SCHOOL_RETURN = r"(?:пришел|пришла|вернулся|вернулась|приехала?)"
 _SCHOOL_PREFACE = re.compile(
     rf"^(?:(?:ой|а|ну|да|привет|{_ADDRESS})[ ,]+){{0,4}}"
-    rf"я (?:(?:вот|только что|сейчас|сегодня|уже|и) ){{0,3}}"
+    rf"(?P<subject>я )?(?:(?:вот|только что|сейчас|сегодня|уже|и) ){{0,3}}"
     rf"(?:{_SCHOOL_RETURN} {_SCHOOL_SOURCE}|{_SCHOOL_SOURCE} {_SCHOOL_RETURN})"
-    r"(?=$|[ ,;.])"
+    r"(?=$|[ ,;.…])"
 )
 _SCHOOL_DETAIL = re.compile(
-    rf"(?:{_OWN_AGE_FRAGMENT}|я (?:(?:вот|и|тут|сейчас|уже) ){{0,3}}"
+    rf"(?:{_OWN_AGE_FRAGMENT}|(?:я )?(?:(?:вот|и|тут|сейчас|уже) ){{0,3}}"
     rf"(?P<activity>играю|рисую|собираю|сижу|катаюсь)(?: (?P<object>{_NAME_TOKEN}(?: {_NAME_TOKEN}){{0,6}}))?)"
 )
 # Open verb complements cannot be discarded before a following naming cue.
@@ -426,7 +426,7 @@ def _school_reply_details(raw: str, *, detached_title: bool = False) -> bool:
     if ":" in raw or "?" in raw or _REPORTED.search(raw) or _SCHOOL_DETAIL_BLOCKED.search(raw):
         return False
     raw = re.sub(r"^(?:а|и|но) ", "", raw)
-    parts = re.split(r"[,;.]+|\s+(?:(?:а|и|но)\s+)?(?=(?:я|мне) )", raw)
+    parts = re.split(r"[,;.…]+|\s+(?:(?:а|и|но)\s+)?(?=(?:я|мне) )", raw)
     last_activity = ""
     checked = 0
     parts = [part.strip() for part in parts if part.strip()]
@@ -453,7 +453,37 @@ def _school_prelude(prefix: str, *, detached_title: bool) -> bool:
     if len(text) > 200:
         return False
     intro = _SCHOOL_PREFACE.match(text)
-    return bool(intro and _school_reply_details(text[intro.end():], detached_title=detached_title))
+    if not intro:
+        return False
+    details = text[intro.end():].strip(" ,;.…")
+    # Past tense alone cannot identify the speaker. An omitted "я" needs
+    # a complete first-person detail before the explicit naming cue.
+    if not intro["subject"] and not details:
+        return False
+    return _school_reply_details(details, detached_title=detached_title)
+
+
+def _surname_first_reply(text: str) -> str | None:
+    """Reverse only a complete, unambiguous surname + given-name declaration."""
+    pair = re.fullmatch(rf"(?:меня зовут|я) ({_NAME_TOKEN}) ({_NAME_TOKEN})[.!…]*", text, re.I)
+    if not pair:
+        return None
+    from .word_game import _morphology
+    try:
+        morph = _morphology()
+        if not morph:
+            return None
+
+        def roles(word):
+            return {role for part in morph.parse(word) if part.is_known and part.tag.case == "nomn"
+                    for role in ("Name", "Surn") if role in part.tag}
+
+        if roles(pair[1]) == {"Surn"} and roles(pair[2]) == {"Name"}:
+            return pair[2]
+    except (ImportError, OSError, RuntimeError, ValueError):
+        pass
+    # Unknown and ambiguous names keep the usual first-token policy.
+    return None
 
 
 def focused_name_reply(value: str, *, for_identity: bool = True) -> str | None:
@@ -469,6 +499,8 @@ def focused_name_reply(value: str, *, for_identity: bool = True) -> str | None:
         short = re.match(rf"^(?:(?:это )?я )?{_NAME_TOKEN}[\s,;:.!…—–]+(.+)$", text, re.I)
         if short and _other_reply(short[1]):
             return ""
+        if given := _surname_first_reply(text):
+            return "Меня зовут " + given
     alias = preferred_alias(text) if for_identity else None
     if alias is not None:
         if not alias:
@@ -539,8 +571,8 @@ def focused_name_reply(value: str, *, for_identity: bool = True) -> str | None:
     if for_identity:
         prefix = _before_own_cue(prefix).strip(' ,;:!?.…—–')
         prefix = re.sub(rf"^подожди[,;.!…] +(?=мне (?:уже )?{_AGE_WORD}\b)", "", prefix, flags=re.I)
-        # A bounded age fragment before an explicit self-introduction is
-        # not an answer to the later age question. Never carry the number.
+        # This projection grants a name only. The runtime independently
+        # verifies any complete two-part answer against the original turn.
         if re.fullmatch(rf"(?:мой|моя) (?:старш(?:ий|ая)|младш(?:ий|ая)) (?:брат|сестра) {_NAME_TOKEN}", prefix, re.I):
             prefix = re.sub(r" (?:старш(?:ий|ая)|младш(?:ий|ая)) ", " ", prefix, flags=re.I)
         age_lead = re.fullmatch(
@@ -581,11 +613,19 @@ def focused_name_reply(value: str, *, for_identity: bool = True) -> str | None:
         return ""
     opening = r"[ ,;.!?…]+" if for_identity else r"[ ,;]+"
     separator = r"[,;:]?\s+" if for_identity else r"\s+"
-    repair = re.fullmatch(rf"{_NAME_TOKEN}{opening}(?:нет[ ,]+точнее|точнее|вернее|то есть|"
-                          rf"но (?:можно |лучше )?просто){separator}({_NAME_TOKEN})[.!?]*", tail, re.I)
-    if repair:
-        tail = repair[1]
-        repaired = True
+    correction = r"нет[ ,]+точнее|точнее|вернее|то есть"
+    if for_identity:
+        correction = r"(?:(?:ой|ну)[ ,]+)?(?:нет[ ,]+)?(?:точнее|вернее|то есть)"
+    marker = re.match(rf"{_NAME_TOKEN}{opening}(?:{correction}|но (?:можно |лучше )?просто)\b", tail, re.I)
+    if marker:
+        age = rf"(?:[ ,;]+{_OWN_AGE_FRAGMENT})?" if for_identity else ""
+        repair = re.fullmatch(rf"{separator}({_NAME_TOKEN}){age}[.!?…]*", tail[marker.end():], re.I)
+        if repair:
+            tail = repair[1]
+            repaired = True
+        elif for_identity:
+            # A correction cancels the first answer even when the new one is incomplete.
+            return ""
     # A two-letter literal can be a real name (Эм, Ли, На). Skip a filler
     # only if it is followed by a separate answer, never infer a name from it.
     if re.fullmatch(r"(?:э{2,}|эм{2,}|э-э(?:-э)?|мм+|ну|м-м(?:-м)?)[.!?…]*", tail, re.I):

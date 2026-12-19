@@ -91,8 +91,9 @@ async def test_monitor():
   h.clock=start+8
   for _ in range(25):
    await asyncio.sleep(.04)
-   if len(r.texts)==2:break
-  assert len(r.texts)==2
+   # The renderer records text before playback has acquired its lease.
+   if len(r.texts)==2 and h.state.session_id in a._active_audio:break
+  assert len(r.texts)==2 and h.state.session_id in a._active_audio
   await h.done();await h.key(7)
   n=len(r.texts);h.clock+=60;await asyncio.sleep(.31)
   assert len(r.texts)==n

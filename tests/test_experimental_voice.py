@@ -487,6 +487,19 @@ def test_inference_failure_restores_readiness_without_new_request(configured, te
     asyncio.run(scenario())
 
 
+def assert_native_fixture_with_edge_fades(chunks, token):
+    # The fake worker emits twelve 250 ms plateaus at 48 kHz. 3ad76c0 added
+    # a 5 ms fade only at the two outer edges. No fade at an internal join.
+    assert all(chunk.token == token and chunk.sample_rate == 48000 for chunk in chunks)
+    samples = tuple(value for chunk in chunks for value in chunk.samples)
+    expected = [value for index in range(12) for value in [(index + 1) / 16] * 12000]
+    assert len(samples) == 3 * 48000
+    for i in range(240):
+        expected[i] *= i / 240
+        expected[-1 - i] *= i / 240
+    assert samples == tuple(expected)
+
+
 def test_native_stream_yields_before_terminal_and_preserves_every_sample(configured):
     provider, _, worker = configured("voxcpm765")
     async def scenario():
@@ -501,8 +514,7 @@ def test_native_stream_yields_before_terminal_and_preserves_every_sample(configu
         worker.with_suffix(".release").touch()
         chunks = [first] + [chunk async for chunk in stream]
         assert [len(chunk.samples) for chunk in chunks] == [38400, 96000, 9600]
-        samples = tuple(value for chunk in chunks for value in chunk.samples)
-        assert samples == tuple(value for index in range(12) for value in [(index + 1) / 16] * 12000)
+        assert_native_fixture_with_edge_fades(chunks, 77)
         assert provider.jobs_completed == 1 and provider.worker_starts == 1
         assert provider.request_metadata()["audio_seconds"] == 3
         assert provider.request_metadata()["worker_first_chunk_ms"] == 1
@@ -541,7 +553,8 @@ def test_native_early_close_or_cancel_drains_same_worker_before_reuse(configured
         chunks = [chunk async for chunk in provider.synthesize_audio_stream(
             "stream", 82, lambda: False, first_chunk=False)]
         assert [len(chunk.samples) for chunk in chunks] == [96000, 48000]
-        assert chunks[0].samples[0] == 1 / 16 and provider.worker_starts == 1
+        assert_native_fixture_with_edge_fades(chunks, 82)
+        assert provider.worker_starts == 1
         await provider.close()
     asyncio.run(scenario())
 

@@ -356,6 +356,9 @@
   }
   function render(data) {
     if(!Number.isSafeInteger(data.cursor)||data.cursor<0||typeof data.stream!=='string'||!Array.isArray(data.items)) throw new Error('invalid');
+    // An incomplete poll must never clear a previously visible alert.
+    if(!Object.hasOwn(data,'alert') || (data.alert!==null &&
+       !['help_button','help_voice','help_requested','urgent_safety'].includes(data.alert?.kind))) throw new Error('invalid');
     if(stream!==data.stream||data.gap) items=[];
     const prior=new Set(items.map(i=>i.cursor));
     for(const item of data.items.slice(-240)) {
@@ -402,14 +405,23 @@
     const phoneLabel=h.hardware_mode==='simulator'?'Симулятор (не физический телефон)':(h.phone_connected===true?'Подключён по USB':(h.phone_connected===false?'Не подключён по USB (ожидание)':'Неизвестно')),fields=[['Телефон',phoneLabel],['Контур',label(statuses,h.runtime)],['Трубка',handsetLabel],['Звук',label(statuses,h.audio)],['Кнопки',label(statuses,h.hid)],['Подсветка',label(statuses,h.lighting)],['Каналы света',Number.isInteger(h.lit_channels)&&h.lit_channels>=0&&h.lit_channels<=18?`${h.lit_channels} из 18`:'Неизвестно']];
     $('operator-health').replaceChildren(...fields.map(([a,b])=>{const div=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=a;dd.textContent=b;div.append(dt,dd);return div;}));
     const put=(id,val)=>{const el=$(id);if(el&&el.textContent!==val)el.textContent=val;};
+    put('operator-health-title','Состояние компонентов');
     const isIdleMode=m=>['idle','session_closed','awaiting_handset','profile_ready','unknown'].includes(m);
     const disconnected=h.hardware_mode!=='simulator'&&h.phone_connected===false;
     const sessionActive=!disconnected&&(h.handset==='up'||(typeof data.mode==='string'&&!isIdleMode(data.mode)));
+    const missing=!h.runtime || h.runtime==='unknown' || (h.hardware_mode==='physical'&&h.phone_connected==null);
+    const limited=h.runtime==='DEGRADED'||h.status==='degraded';
     const primaryEl=$('operator-primary-state');
     if(primaryEl) {
       primaryEl.textContent=warming?'Идёт запуск':reseat?'Проверьте трубку':
-        disconnected?'Телефон не подключён':sessionActive?'Сессия активна':'Ожидание';
-      primaryEl.dataset.state=warming?'idle':reseat?'disconnected':disconnected?'disconnected':sessionActive?'active':'idle';
+        disconnected?'Телефон не подключён':missing?'Нет данных об устройстве':
+        limited?(sessionActive?'Сессия активна · есть ограничения':'Проверьте готовность'):
+        sessionActive?'Сессия активна':'Ожидание';
+      primaryEl.dataset.state=warming?'idle':(reseat||disconnected||missing||limited)?'disconnected':sessionActive?'active':'idle';
+      if(!active&&!ncActive && (disconnected||missing||limited)) {
+        put('operator-alert-text',disconnected?'Проверьте USB и питание телефона.':
+          missing?'Дождитесь данных об устройстве или обновите панель.':'Откройте «Компоненты и технические логи» и проверьте состояние устройства.');
+      }
     }
     put('operator-handset-state',warming?'Дождитесь готовности, затем снимите трубку':
       reseat?'Положите трубку на 2–3 с, затем снимите снова':
@@ -443,7 +455,19 @@
     if($('operator-primary-state')) {$('operator-primary-state').textContent='Нет связи';$('operator-primary-state').dataset.state='offline';}
     if($('operator-status-bar')) $('operator-status-bar').dataset.stale='true';
     setText('operator-updated',lastSampledAt?`Последний снимок ${clock(lastSampledAt)} · данные устарели`:'Нет свежих данных');
-    $('operator-alert').dataset.stale='true';$('operator-error').hidden=false;
+    const alert=$('operator-alert');
+    alert.dataset.stale='true';
+    setText('operator-health-title',lastSampledAt?'Состояние компонентов · данные устарели':'Состояние компонентов · нет свежих данных');
+    setText('operator-handset-state','Положение трубки неизвестно');
+    setText('operator-mode','Режим неизвестен');
+    if(alert.dataset.level) {
+      // Keep the last call visible until a valid sample resolves it.
+      setText('operator-alert-text','Последний известный сигнал. Проверьте состояние на месте.');
+    } else {
+      setText('operator-alert-title','Нет свежих данных о сигналах');
+      setText('operator-alert-text','Проверьте телефон на месте и обновите панель.');
+    }
+    $('operator-error').hidden=false;
     $('operator-error').textContent=error.message==='auth'?'Нет доступа. Откройте панель и войдите, затем обновите эту страницу.':'Нет связи с сервером. Последние данные могут быть устаревшими; актуальность сигналов не подтверждена.';
   }
   function stopPoll(poll) {

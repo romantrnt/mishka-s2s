@@ -43,11 +43,15 @@ _LOGIN_HTML = """<!doctype html>
   body { display:flex; min-height:100dvh; align-items:center; justify-content:center; padding:20px; }
   main { width:100%; max-width:360px; background:#fff; border:1px solid #cdd3d2; padding:24px; }
   .brand-banner { display:block; height:28px; width:auto; max-width:100%; object-fit:contain; margin:0 0 18px; }
-  form { display:flex; flex-direction:column; gap:10px; }
+  form { display:grid; gap:12px; }
   h1 { margin:0 0 14px; font-size:22px; line-height:1.2; font-weight:700; }
-  label { font-size:13px; font-weight:600; color:#111414; margin-top:4px; }
-  input,button { width:100%; min-height:48px; padding:10px 12px; font-family:inherit; font-size:16px; border-radius:0; -webkit-appearance:none; appearance:none; }
-  input { background:#fff; color:#111414; border:1px solid #cdd3d2; }
+  label { position:relative; display:block; }
+  label span { position:absolute; left:13px; top:5px; color:#495758; font-size:12px; line-height:16px; }
+  label:has(input:placeholder-shown) span { clip-path:inset(50%); }
+  input:not(:placeholder-shown) { padding-block:19px 3px; }
+  input::placeholder { color:#596667; opacity:1; }
+  input,button { width:100%; min-height:48px; padding:10px 12px; line-height:22px; font-family:inherit; font-size:16px; border-radius:0; -webkit-appearance:none; appearance:none; }
+  input { background:#fff; color:#111414; border:1px solid #829090; }
   input:hover { border-color:#535d60; }
   button { background:#111414; color:#fff; border:1px solid #111414; font-weight:700; cursor:pointer; margin-top:10px; touch-action:manipulation; }
   button:hover { background:#343a3a; }
@@ -62,10 +66,10 @@ _LOGIN_HTML = """<!doctype html>
   <form method="post" action="/stand/login" autocomplete="on">
     __ERROR__
     <input name="return_to" type="hidden" value="__RETURN_TO__">
-    <label for="username">Логин</label>
-    <input id="username" name="username" type="text" placeholder="Введите логин" autocomplete="username" autocapitalize="none" spellcheck="false" required>
-    <label for="password">Пароль</label>
-    <input id="password" name="password" type="password" placeholder="Введите пароль" autocomplete="current-password" required>
+    <label for="username"><span>Логин</span>
+    <input id="username" name="username" type="text" placeholder="login" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+    <label for="password"><span>Пароль</span>
+    <input id="password" name="password" type="password" placeholder="password" autocomplete="current-password" required></label>
     <button type="submit">Войти</button>
   </form>
 </main>

@@ -58,6 +58,11 @@ def _story_six_availability_changed(previous, current):
             and set(previous.get('buttons', ())) ^ set(current.get('buttons', ())) == {6})
 
 
+def _silent_story_six_changed(state, current):
+    return (state.handset == 'down'
+            and _story_six_availability_changed(state.scene_menu_descriptor, current))
+
+
 _ROOT_GUIDE_MODES = frozenset({'root_menu', 'menu_ready', 'exhibition_menu_tutorial_buttons',
                                'exhibition_menu_replay_buttons'})
 _REPEAT_GUIDE_MODES = frozenset({'exhibition_menu_repeat_prompt', 'exhibition_menu_repeat_listen'})
@@ -247,9 +252,27 @@ class SceneMenuMixin:
         return replace(page, buttons=tuple(button for button in page.buttons
             if self.handset_button_available(state, button)))
 
+    def refresh_silent_story_six(self, state, available):
+        """Refresh only the optional control on the already committed, silent page."""
+        previous = state.scene_menu_descriptor
+        if (6 in previous['buttons']) == available:
+            return available
+        # No catalogue reads or new selection while the child considers a choice.
+        current = build_menu_page(state.mode, state.age_band,
+            personal_story_items=tuple((item['id'], item['title']) for item in previous['items']),
+            individual_story_available=available).as_dict()
+        if not _silent_story_six_changed(state, current):
+            return False
+        state.scene_menu_descriptor = current
+        state.expected_inputs = [f'button_{button}' for button in current['buttons']] + [
+            key for key in state.expected_inputs if not key.startswith('button_')]
+        state.state_version += 1
+        return available
+
     def _menu_selection(self, state, button):
         page = self._menu_page(state)
-        if state.scene_menu_descriptor != page.as_dict():
+        current = page.as_dict()
+        if state.scene_menu_descriptor != current and not _silent_story_six_changed(state, current):
             return None
         action = page.action_for(button)
         return action[1] if action and action[0] == 'select' else None
@@ -295,6 +318,11 @@ class SceneMenuMixin:
                    and state.scene_menu_descriptor != page.as_dict())
         redraw = redraw or state.scene_menu_descriptor != page.as_dict()
         already_seen = state.mode in state.scene_menu_seen
+        if changed and _silent_story_six_changed(state, page.as_dict()):
+            # Redraw the optional digit immediately. No spoken mapping changed,
+            # and a silent chooser cannot complete a replacement narration.
+            state.state_version += 1
+            changed = False
         if (changed and state.mode == 'personal_story_theme'
                 and (reason in {'personal_story_individual_unavailable', 'personal_story_topic_requested',
                                'story_menu_guide'}
@@ -397,6 +425,10 @@ class SceneMenuMixin:
         state.scene_menu_held.append(button)
         if button == 6 and state.mode == 'personal_story_theme':
             page = self._menu_page(state)
+            if _silent_story_six_changed(state, page.as_dict()):
+                # Never start a ring from a press made while 6 was unavailable.
+                reason = 'scene_menu_refresh' if 6 in page.buttons else 'story_topic_unavailable'
+                return self._decision(state, [], reason)
             if (page.page_count == 1 and page.items and not state.scene_menu_refresh_required
                     and state.scene_menu_descriptor.get('items') == page.as_dict()['items']):
                 # A tap can arrive during synthesis as well as during playback.

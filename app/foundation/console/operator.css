@@ -2,7 +2,7 @@
 .operator-console button, .operator-console select { min-height: 44px; font: inherit; }
 .operator-console :focus-visible { outline: 3px solid #b82c23; outline-offset: 3px; }
 
-.operator-workbench { display: flex; flex-direction: column; gap: 10px; max-width: 1340px; margin: 0 auto; padding: 12px 20px 24px; }
+.operator-workbench { display: flex; flex-direction: column; gap: 16px; max-width: 1340px; margin: 0 auto; padding: 16px 20px 28px; }
 .operator-workbench > * { min-width: 0; }
 
 .operator-meta-item { font-size: 13px; color: var(--ink); }
@@ -11,12 +11,14 @@
 .operator-error { margin: 0; border: 1px solid var(--warn); border-left: 4px solid var(--warn); padding: 10px 14px; background: #fff8e8; font-size: 13px; }
 
 /* Sticky pinned alert bar — stays visible while reading the session feed */
-.operator-alert { position: sticky; top: 0; z-index: 20; border-left: 4px solid var(--line); padding: 10px 14px; }
+.operator-alert { position: sticky; top: 0; z-index: 20; border-left: 4px solid var(--line); padding: 14px 16px; }
 .operator-alert[data-active="false"]:not([data-level="non_critical"]) { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; border-left-color: var(--ok); padding: 8px 14px; }
 .operator-alert[data-active="false"]:not([data-level="non_critical"]) .operator-alert-text { margin: 0; font-size: 12px; color: var(--muted); }
 .operator-alert[data-active="true"] { border-color: var(--bad); border-left-width: 6px; background: #fff4f1; }
 .operator-alert[data-level="non_critical"] { border-color: var(--warn); border-left-width: 6px; background: #fff8e8; }
-.operator-alert[data-stale="true"] { border-color: var(--warn); }
+.operator-alert[data-stale="true"]:not([data-active="true"]) { border-color: var(--warn); background: #fff8e8; }
+.operator-alert[data-level="urgent"] h2 { font-size: 19px; color: #8d221b; }
+.operator-alert[data-level="urgent"] .operator-alert-text { font-size: 15px; }
 .operator-alert-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .operator-alert .badge[hidden] { display: none; }
 .operator-alert h2 { font-size: 15px; font-weight: 700; margin: 0; }
@@ -28,13 +30,13 @@
 .operator-workspace { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(280px, 0.95fr); gap: 12px; align-items: start; }
 .operator-workspace > * { min-width: 0; }
 .operator-console .panel-heading { align-items: flex-start; flex-wrap: wrap; margin-bottom: 10px; padding-bottom: 8px; }
-.operator-console .panel-heading h2 { font-size: 15px; }
+.operator-console .panel-heading h2 { font-size: 16px; }
 .operator-console .panel-heading p { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
 .operator-console .panel-heading label { display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .operator-console select { max-width: 100%; border: 1px solid var(--line); background: var(--panel); padding: 6px 8px; border-radius: 0; }
 
 .operator-journal-filters { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
-.operator-journal-filters button { min-height: 36px; padding: 5px 10px; font-size: 12px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
+.operator-journal-filters button { min-height: 44px; padding: 5px 10px; font-size: 12px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
 .operator-journal-filters button[aria-pressed="true"] { background: var(--ink); color: #fff; border-color: var(--ink); font-weight: 600; }
 
 .operator-feed { list-style: none; margin: 0; padding: 0; max-height: 520px; overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
@@ -90,7 +92,9 @@
 }
 
 @media (max-width: 740px) {
-  .operator-workbench { padding: 10px 12px 20px; }
+  .operator-workbench { padding: 10px 12px 20px; gap: 12px; }
+  .operator-alert[data-active="false"] { flex-wrap: wrap; }
+  .operator-workbench .panel { padding: 12px; }
   .operator-journal-filters button { min-height: 44px; }
   .operator-significant-jump { min-height: 44px; }
   .operator-health dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }

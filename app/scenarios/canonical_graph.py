@@ -139,6 +139,12 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
             return True
         if current == 'game_active' and intent == 'game_to_stories' and target == 'fixed_story_menu':
             return True
+        # A single verified self-introduction can complete both voice slots.
+        if target == 'exhibition_age_complete' and (current, intent) in {
+            ('exhibition_name_question', 'exhibition_name_verified'),
+            ('exhibition_name_capture', 'free_speech'),
+        }:
+            return True
         if (intent == 'exhibition_name_skip' and current == 'exhibition_name_question'
                 and target == 'exhibition_age_prompt'):
             return True

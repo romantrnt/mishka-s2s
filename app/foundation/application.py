@@ -4260,6 +4260,28 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         effect["lighting_effect"] = self.led.start_breathing(
                             now=self.monotonic_now(), elements=digits,
                             base_elements=controls, phase="handset_required", **self._runtime_breathing_options())
+                        engine = getattr(self.led, "exhibition_effects", None)
+                        if (snapshot["mode"] == "personal_story_theme"
+                                and getattr(self.settings, "venue_context", "clinical") == "clinical"
+                                and hasattr(engine, "watch_breathing_element")):
+                            def story_six_available(owner=state_owner, page_generation=state_owner.scene_menu_generation):
+                                if (self.canonical_runtime.sessions.get(owner.session_id) is not owner
+                                        or owner.scene_menu_generation != page_generation
+                                        or owner.mode != "personal_story_theme" or owner.handset != "down"
+                                        or owner.scene_menu_active != owner.mode or not owner.scene_menu_descriptor
+                                        or owner.safety_severity != "none"):
+                                    return False
+                                # The existing admission check consumes local receipts only.
+                                try:
+                                    available = (getattr(self.audio, "private_pcm_supported", False)
+                                        and callable(getattr(self.audio, "play_pcm_owned", None))
+                                        and PersonalStoryService(self.bounded_s2s).capable())
+                                except Exception as exc:
+                                    logger.warning("story_menu_preflight_failed type=%s", type(exc).__name__)
+                                    available = False
+                                return self.canonical_runtime.refresh_silent_story_six(owner, available)
+
+                            engine.watch_breathing_element(BUTTON_DIGIT_ELEMENTS[6][1], story_six_available)
                         continue
                 lit={
                     element

@@ -54,7 +54,7 @@ class DialogueMemoryMixin:
                          event_type=None, event_payload=None, effects=()):
         """One owner-scoped public context slot: declared topic OR completed invitation."""
         from .clinic_content import opening_cue
-        from .voice_controls import opening_subject, command_text
+        from .voice_controls import opening_subject, command_text, _declared_topic
         memory = state.dialogue_memory
         intro = next((e.get('text') for e in effects
                       if e.get('type') == 'dialogue_prompt' and e.get('content_id') == 'DIALOGUE_INTRO'
@@ -97,10 +97,14 @@ class DialogueMemoryMixin:
         memory.opening_subject = None
         if previous and previous[0] == owner and reason == 'dialogue_turn':
             if pending:
-                return pending[3] if pending[2] else None
+                if not pending[2]:
+                    return None
+                # A new subject replaces the invitation even when it has no
+                # approved public label. Its raw text stays in the user turn.
+                return opening_subject(verified_text) if _declared_topic(verified_text) else pending[3]
             value = command_text(verified_text) or ''
             if re.fullmatch(
-                    r'(?:(?:а|ну|и|вот) )?(?:(?:да|ага|хочу|давай|расскажи)(?: еще| подробнее)?|'
+                    r'(?:(?:а|ну|и|вот),? )?(?:(?:да|ага|хочу|давай|расскажи)(?: еще| подробнее)?|'
                     r'(?:(?:кто|что|как|где|почему|зачем|когда|сколько|какие|чем|расскажи|про|о|об|у|в|мне) ){0,4}'
                     r'(?:он|она|оно|они|его|ее|их|них|нем|ней|него|нее|ему|ей|им|ними|это)(?: [а-я]+){0,6}|'
                     r'(?:что едят|где живут|какие бывают|почему|зачем|как))', value) and not re.search(
