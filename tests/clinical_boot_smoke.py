@@ -1,10 +1,10 @@
 """Standalone launch test. Temporary root, synthetic settings, no native devices."""
-import os, pathlib, socket, subprocess, tempfile, shutil
+import os, pathlib, socket, subprocess, tempfile, shutil, sys
 src=pathlib.Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory(dir=None) as td:
  root=pathlib.Path(td)
  for f in ['.venv','content','assets']:
-  (root/f).symlink_to(src/f)
+  (root/f).symlink_to(sys.prefix if f == '.venv' and not (src/f).exists() else src/f)
  for f in ['scripts/run_stand.py','start.sh','start-simulator.sh']:
   (root/f).parent.mkdir(exist_ok=True)
   shutil.copy2(src/f,root/f)

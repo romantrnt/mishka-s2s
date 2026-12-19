@@ -40,10 +40,12 @@ def profile():
     values = _parse_env_file(ROOT/".env")
     check = {
         "MISHKA_HARDWARE_MODE":"physical", "MISHKA_PORT":str(PORT),
+        "MISHKA_ALLOW_NONCANONICAL_PORT":"1",
         "MISHKA_VENUE_CONTEXT":"clinical", "MISHKA_USB_BEST_EFFORT":"true",
         "MISHKA_ALLOW_DEGRADED_HARDWARE":"true",
     }
-    if (any(values.get(k,"").lower()!=v for k,v in check.items())
+    if (values.get("MISHKA_PROFILE", "mock").lower() not in {"mock", "local_cpu", "local_gpu"}
+            or any(values.get(k,"").lower()!=v for k,v in check.items())
             or not values.get("STAND_ACCESS_TOKEN") or (ROOT/".env").stat().st_mode & 0o077):
         raise RuntimeError("clinical_profile_mismatch")
     source = values.get("MISHKA_MAX_CLIENT_SOURCE", "disabled")
@@ -94,10 +96,9 @@ def listens(proc,port):
 
 
 def verify(values):
-    pid=int((ROOT/"physical.pid").read_text())
-    proc=Path("/proc")/str(pid)
-    if not owner(proc,ROOT) or not listens(proc,PORT):
-        raise RuntimeError("clinical_listener_not_proven")
+    # The same port can be held on another interface by a different process.
+    current = _story_owner_id()
+    pid = current[0]
     class LocalOnly(urllib.request.HTTPRedirectHandler):
         def redirect_request(self,*args,**kwargs):
             return None
@@ -114,14 +115,19 @@ def verify(values):
         with response:
             return response.status, json.loads(response.read(2_000_000))
     health_status,h=get("/stand/health")
+    if (_story_owner_id() != current or h.get("venue_context") != "clinical"
+            or h.get("hardware_mode") != "physical"):
+        raise RuntimeError("owner_changed")
     ready_status,ready=get("/ready")
-    if h.get("venue_context")!="clinical" or h.get("hardware_mode")!="physical" or not owner(proc,ROOT) or not listens(proc,PORT):
+    if _story_owner_id() != current:
         raise RuntimeError("owner_changed")
     usable=bool(health_status == ready_status == 200 and ready.get("ready") is True
                 and h.get("physical_hardware_ready") and h.get("status")=="ready"
                 and ready.get("software_runtime_usable") is True)
+    reader = ((h.get("identity") or {}).get("reader_ready") is True
+              and ready.get("reader_ready") is True)
     print(json.dumps({"clinical_owner":True,"pid":pid,"hardware":bool(h.get("physical_hardware_ready")),
-                      "usable":usable,"reader":bool((h.get("identity") or {}).get("reader_ready")),
+                      "usable":usable,"reader":reader,
                       "clinical_production_accepted":False}))
     return 0 if usable else 3
 

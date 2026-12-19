@@ -74,9 +74,18 @@ def checkout(tmp_path,monkeypatch):
     (tmp_path/".env").write_text(
         "MISHKA_HARDWARE_MODE=physical\nMISHKA_PORT=18025\nMISHKA_VENUE_CONTEXT=clinical\n"
         "MISHKA_USB_BEST_EFFORT=true\nMISHKA_ALLOW_DEGRADED_HARDWARE=true\n"
+        "MISHKA_ALLOW_NONCANONICAL_PORT=1\n"
         "STAND_ACCESS_TOKEN=test-only-synthetic\n")
     (tmp_path/".env").chmod(0o600)
     return tmp_path
+
+
+@pytest.mark.parametrize("override", ["MISHKA_ALLOW_NONCANONICAL_PORT=0", "MISHKA_PROFILE=production_candidate"])
+def test_plan_rejects_unlaunchable_port_profile(checkout, override):
+    with (checkout/".env").open("a") as stream:
+        stream.write(override + "\n")
+    with pytest.raises(RuntimeError, match="clinical_profile_mismatch"):
+        boot.profile()
 
 
 def test_plan_cannot_open_stand_or_network(checkout,monkeypatch):
@@ -116,9 +125,12 @@ def test_owner_checks_cwd_command_and_exact_listening_inode(checkout):
 def test_verify_never_credits_expo_or_loses_local_token(checkout,monkeypatch,capsys,scenario):
     from io import BytesIO
     (checkout/"physical.pid").write_text("1234")
-    owners=iter([scenario!="foreign_owner",scenario!="changed_owner"])
-    monkeypatch.setattr(boot,"owner",lambda *_:next(owners))
-    monkeypatch.setattr(boot,"listens",lambda *_:True)
+    owners = iter([1234, 1235 if scenario == "changed_owner" else 1234, 1234])
+    def owner_id():
+        if scenario == "foreign_owner":
+            raise RuntimeError("clinical_listener_not_proven")
+        return (next(owners), 123, (1, 2), (0, 3))
+    monkeypatch.setattr(boot, "_story_owner_id", owner_id)
     requests=[]
     class Client:
         def open(self,req,**kwargs):

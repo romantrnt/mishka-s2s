@@ -73,6 +73,57 @@ class Fixture(unittest.TestCase):
             self.self_net.unlink()
             self.self_net.symlink_to(old)
 
+    def verify(self, change=None, reader=True):
+        owner = boot._story_owner_id
+        hits = self.hits = []
+
+        class Client:
+            def open(inner, req, *, timeout):
+                hits.append(req.selector)
+                if change:
+                    change(len(hits))
+                payload = (dict(venue_context="clinical", hardware_mode="physical",
+                                physical_hardware_ready=True, status="ready",
+                                identity={"reader_ready": True})
+                           if req.selector == "/stand/health" else
+                           dict(ready=True, software_runtime_usable=True, reader_ready=reader))
+                result = io.BytesIO(json.dumps(payload).encode())
+                result.status = 200
+                return result
+
+        with (patch.object(boot, "_story_owner_id", lambda: owner(self.proc_root)),
+              patch.object(boot.urllib.request, "build_opener", return_value=Client()),
+              redirect_stdout(io.StringIO()) as output):
+            code = boot.verify(boot.profile())
+        self.assertEqual(code, 0)
+        return json.loads(output.getvalue())
+
+    def test_regular_verify_requires_the_actual_loopback_listener_before_http(self):
+        self.rows(row(ipv4("192.0.2.7")) + row(ipv4("127.0.0.1"), inode=9999))
+        with self.assertRaisesRegex(RuntimeError, "clinical_listener_not_proven"):
+            self.verify()
+        self.assertEqual(self.hits, [])
+
+    def test_regular_verify_rechecks_process_and_socket_after_each_response(self):
+        def swap_socket():
+            self.rebind_fd(5678)
+            self.rows(row(ipv4("127.0.0.1"), inode=5678))
+        for swap in (lambda: self.start_time(234568), swap_socket):
+            for step in (1, 2):
+                self.start_time(234567)
+                self.rebind_fd(1234)
+                self.rows(row(ipv4("127.0.0.1")))
+                with self.assertRaisesRegex(RuntimeError, "owner_changed"):
+                    self.verify(lambda i: swap() if i == step else None)
+                self.assertEqual(len(self.hits), step)
+
+    def test_regular_verify_does_not_carry_old_reader_status_into_guest_readiness(self):
+        self.assertTrue(self.verify()["reader"])
+        for reader in (False, None, "false"):
+            result = self.verify(reader=reader)
+            self.assertTrue(result["usable"])
+            self.assertFalse(result["reader"])
+
     def call(self, expected, *, tries=1, change=None, previous=None, error=None):
         owner = boot._story_owner_id
         hits = []
