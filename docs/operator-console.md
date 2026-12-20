@@ -1,5 +1,11 @@
 # Operator screen
 
+## When the light controller is slow or disconnects
+
+The technical view distinguishes a pending standby frame, a write timeout and a transport failure when the verified light controller is still present. If a hardware stop also interrupts audio, check light power and the controller cable first. The automatic hardware monitor retries. Wait for readiness before starting a new call. If the handset is still up after the hardware recovers and there is no safety signal, put it down and wait for idle. A hardware retry never acknowledges adult assistance.
+
+A hardware warning is amber. An active help request, safety signal or visit notice has priority over hardware instructions. The light count is a requested target. It is hidden when lighting is unavailable. Host queue completion cannot establish physical brightness. Sample, event and journal times use Saint Petersburg local time (MSK) even on a remote browser. The operator view exposes only the bounded lighting check, without a serial path or exception text.
+
 Open `/console/operator` from the **Оператор** link in the phone panel. It uses the existing private stand authentication. HTML, assets and `/stand/operator` fail closed if no stand token is configured. The remote gateway keeps its existing strict cookie/origin rules; no token is placed in a URL or browser storage.
 
 The page polls the read-only `/stand/operator` endpoint once per second while visible. It never connects to the phone WebSocket and cannot take microphone, playback or control ownership. Diagnostics remain available while the main runtime is warming or degraded.

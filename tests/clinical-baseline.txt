@@ -230,3 +230,37 @@ tests/test_panel_audio_admission.py
 tests/test_stand_menu_enabled_buttons.py
 tests/test_operator_hardware_status.py
 tests/test_live_hid_observability.py
+
+# Group 13
+tests/test_conversation_continuation.py
+tests/test_conversation_focus.py
+tests/test_age_conversation_style.py
+tests/test_dialogue_role_boundary.py
+tests/test_voice_role_and_refusal.py
+tests/test_voice_goodbye.py
+tests/test_dialogue_json_contract.py
+tests/test_clinical_hub_replug.py
+tests/test_independent_hid_recovery_barriers.py
+tests/test_candidate_recovery_p0.py
+tests/test_review_fault_recovery_race.py
+tests/test_independent_lighting_faults.py
+
+# Group 14
+tests/test_astra_native_lighting_incident.py
+tests/test_dialogue_lighting_owner.py
+tests/test_immediate_hid_output_fault.py
+tests/test_lighting.py
+tests/test_lighting_reed_recovery.py
+tests/test_lighting_reed_recovery_original.py
+tests/test_lighting_scenario_wire.py
+tests/test_lighting_serial_written_targets.py
+tests/test_live_demo_admission.py
+tests/test_p1_8_p1_9.py
+tests/test_pattern_hid_wire.py
+tests/test_personal_story_lighting.py
+tests/test_personal_welcome_lighting_owner.py
+tests/test_physical_admission.py
+tests/test_profile_lighting.py
+tests/test_quiz_semantic_lighting.py
+tests/test_runtime_lighting_hooks.py
+tests/test_clinical_light_start.py
