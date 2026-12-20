@@ -74,3 +74,21 @@ for (const node of ['exhibition_age_prompt', 'exhibition_age_hint', 'exhibition_
  assert(text.includes('1') && text.includes('7'), 'age choices are announced during speech too');
  assert(!text.includes('Дослушай'), 'the guide must not claim safe buttons are unavailable');
 }
+const audioSrc=source.slice(source.indexOf('function renderAudioStatus('),source.indexOf('function renderStoryStatus('));
+vm.runInContext(audioSrc,context);
+for (const [phase, mode, title] of [
+  ['finishing','awaiting_handset','Звонок завершается'],
+  ['joining','game_menu','Звонок при подъёме'],
+]) {
+ const state = {audio_status:'playing', canonical_state:{ring_phase:phase,mode},
+   session:{handset_up:true,node:mode}, effects:[{type:'capture_close'}]};
+ context.renderAudioStatus(state);
+ assert(fields['audio-state'].textContent.includes('PLAYING'));
+ assert(fields['effects-summary'].textContent.includes(title));
+ context.renderAudioStatus({...state,audio_status:'cancelled',effects:[{audio_status:'playing'}]});
+ assert(!fields['effects-summary'].textContent.includes(title));
+ assert(fields['audio-state'].textContent.includes('CANCELLED'));
+}
+context.renderAudioStatus({audio_status:'idle',effects:[],session:{handset_up:false}});
+assert(fields['audio-state'].textContent.includes('IDLE'));
+assert(!fields['effects-summary'].textContent.includes('Звонок'));

@@ -5436,6 +5436,27 @@ class HardwareIntegrationStand:
             "physical_lighting": dict(self.lighting_output.snapshot()),
         }
 
+    def _panel_audio_status(self):
+        """Follow the current playback across light, hook and button-only events."""
+        app = self.application
+        sid = self.active_session_id
+        lease = getattr(app, "_active_audio", {}).get(sid)
+        if lease:
+            runtime = getattr(app, "canonical_runtime", None)
+            state = getattr(runtime, "sessions", {}).get(sid)
+            if (state is not None and state.interaction_open and state.playback_lease
+                    and state.playback_lease == lease.get("playback_lease")
+                    and state.active_audio_id == lease.get("content_id")
+                    and app._session_epochs.get(sid, 0) == lease.get("generation")
+                    and lease.get("status") in {"queued", "playing", "paused", "finished",
+                                               "failed", "unavailable", "cancelled"}):
+                return lease["status"]
+        # Keep terminal diagnostics and effects with their own delivery path.
+        effects = getattr(app, "last_canonical_effects", ()) or ()
+        return next((e["audio_status"] for e in reversed(effects) if e.get("audio_status")
+                     and not (e.get("playback_lease") and e["audio_status"] in {"queued", "playing"})),
+                    "idle")
+
     def snapshot(self):
         # Freeze bounded buffers before Python-level redaction: UART callbacks
         # may append while a projection runs. Never iterate a live deque here.
@@ -5511,7 +5532,7 @@ class HardwareIntegrationStand:
                     tuple(getattr(self.application, "canonical_trace", ()) or ()) if isinstance(item, dict)],
                 "canonical_diagnostics":[self._safe_diagnostic_item(item) for item in
                     tuple(getattr(self.application, "canonical_diagnostics", ()) or ()) if isinstance(item, dict)],
-                "audio_status":next((item.get("audio_status") for item in reversed(getattr(self.application, "last_canonical_effects", []) or []) if item.get("audio_status")), "idle")}
+                "audio_status": self._panel_audio_status()}
 
     @classmethod
     def _public_result(cls, value: Any) -> dict[str, Any]:

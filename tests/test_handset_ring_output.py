@@ -29,6 +29,41 @@ def test_no_admission_after_pickup_between_strikes(i):
         assert waiting.next_size(boundary - 1, 5512) == 1
 
 
+@pytest.mark.asyncio
+async def test_status_survives_input_only_edges_and_expires_with_the_audio_owner(tmp_path, monkeypatch):
+    async with phone(tmp_path, stream=False) as (h, tap, edge, advance, events):
+        speaker, tasks, wire = connect(h, monkeypatch, 30000)
+        try:
+            await tap(6)
+            assert await asyncio.to_thread(speaker.reached.wait, 2)
+            assert lease(h)["status"] == "playing"
+            await edge(0, False)
+            assert h.state.handset == "up" and h.state.pickup_ring_pending
+            assert not any("audio_status" in effect for effect in h.app.last_canonical_effects)
+            assert h.stand.panel_snapshot()["audio_status"] == "playing"
+            assert h.stand.snapshot()["audio_status"] == "playing"
+            # A snapshot arriving during cancellation cannot borrow an old
+            # lease or a successor's new execution with the same asset name.
+            with monkeypatch.context() as mp:
+                mp.setitem(h.app._active_audio["stand"], "generation", lease(h)["generation"] - 1)
+                assert h.stand.panel_snapshot()["audio_status"] != "playing"
+            with monkeypatch.context() as mp:
+                mp.setitem(h.app._active_audio["stand"], "playback_lease", "old")
+                assert h.stand.panel_snapshot()["audio_status"] != "playing"
+            assert h.stand.panel_snapshot()["audio_status"] == "playing"
+            await edge(0, True)
+            assert h.stand.panel_snapshot()["audio_status"] not in {"queued", "playing"}
+        finally:
+            speaker.release.set()
+            await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 5)
+        await advance(.75)
+        assert not wire.snapshot() and not lease(h)
+        await tap(6, 5.1)
+        await advance(.7)
+        assert h.stand.panel_snapshot()["audio_status"] == "idle"
+        assert "ring_output" not in h.stand.panel_snapshot()
+
+
 class Speaker:
     def __init__(self, stop_at):
         self.stop_at = stop_at

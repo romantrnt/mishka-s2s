@@ -1423,13 +1423,19 @@ function renderLightingElements(lighting) {
 function renderAudioStatus(state) {
   const effects = Array.isArray(state.effects) ? state.effects : [];
   const effect = [...effects].reverse().find(item => item.audio_status || item.asset_status);
-  const status = String(effect?.audio_status || state.audio_status || 'idle');
+  const status = String(state.audio_status || effect?.audio_status || 'idle');
+  const ring = state.session?.handset_up && ['queued','playing'].includes(status)
+    && ({finishing:'Звонок завершается', joining:'Звонок при подъёме'})[state.canonical_state?.ring_phase];
   const asset = String(effect?.asset_status || '—');
-  const labels = { queued: 'QUEUED', playing: 'PLAYING', finished: 'COMPLETED', unavailable: 'UNAVAILABLE', cancelled: 'CANCELLED', failed: 'FAILED', idle: 'IDLE' };
+  const labels = { queued: 'QUEUED', playing: 'PLAYING', paused: 'PAUSED', finished: 'COMPLETED', unavailable: 'UNAVAILABLE', cancelled: 'CANCELLED', failed: 'FAILED', idle: 'IDLE' };
   const assetLabels = { placeholder: 'placeholder', recorded_pending_approval: 'awaiting approval', approved: 'approved', absent: 'missing' };
   const suffix = assetLabels[asset] ? ' · ' + assetLabels[asset] : '';
   if ($('audio-state')) $('audio-state').textContent = 'AUDIO: ' + (labels[status] || status.toUpperCase()) + suffix;
-  if ($('effects-summary')) $('effects-summary').textContent = effect ? (effect.type || effect.action || 'effect') + ' · ' + (labels[status] || status) + suffix : 'Ожидание canonical effects.';
+  if ($('effects-summary')) {
+    const display = ring || effect?.type || effect?.action;
+    $('effects-summary').textContent = display ? display + ' · ' + (labels[status] || status) + suffix
+      : status === 'idle' ? 'Ожидание' : labels[status] || status;
+  }
 }
 
 function renderStoryStatus(state) {
