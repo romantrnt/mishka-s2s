@@ -9,8 +9,8 @@ from app.foundation.game_engine import current_challenge
 from app.foundation.system_prompt import build_system_prompt
 
 
-QUESTION = 'Как тебе игра? Семь — в меню.'
-NEUTRAL = 'Вернулись к разговору. Чтобы вернуться в меню, нажми семь.'
+QUESTION = 'Как тебе игра? Чтобы вернуться в меню, нажми стрелочку.'
+NEUTRAL = 'Вернулись к разговору. Чтобы вернуться в меню, нажми стрелочку.'
 
 
 class Flow:
@@ -142,9 +142,11 @@ def test_pure_concern_clears_previous_result_without_asking_about_play():
     h = Flow().start(); h.round(); h.exit()
     result = h.send('VoiceIntentReady', {'intent': 'free_speech', 'safety_severity': 'concern'},
         transient_text='Мне больно')
-    assert h.state.mode == 'support_intake' and h.state.safety_severity == 'concern'
+    assert result["reason"] == "ambiguous_pain_clarify" and h.state.mode == "bear_dialogue"
+    assert h.state.non_critical_alert_kind == "ambiguous_distress" and h.state.non_critical_alert_seq == 1
     assert h.state.dialogue_memory.last_game is None
-    assert not any(e.get('type') == 'dialogue_prompt' for e in result['effects'])
+    assert [e.get("content_id") for e in result["effects"] if e["type"] == "dialogue_prompt"] == ["PAIN_CLARIFY"]
+    assert 'LAST_GAME_RESULT_DATA=' not in private_prompt(h.state)
 
 
 @pytest.mark.parametrize('change', [
@@ -184,8 +186,9 @@ async def test_actual_return_preserves_caller_and_next_outgoing_model_request_ha
         await h.send('SpeechReceived', text='Что мы делали перед этим?')
         outgoing = h.model.calls[-1]
         assert data(outgoing[0]['content']) == memory
-        assert CALLER_TEXT in outgoing[0]['content']
-        assert outgoing[1] == {'role': 'user', 'content': 'Что мы делали перед этим?'}
+        assert not any(CALLER_TEXT in msg['content'] for msg in outgoing if msg['role'] == 'system')
+        assert outgoing[1:-1].count({'role': 'user', 'content': CALLER_TEXT}) == 1
+        assert outgoing[-1] == {'role': 'user', 'content': 'Что мы делали перед этим?'}
         assert h.render.texts.count(QUESTION) == 1
     finally:
         await h.close()
@@ -238,7 +241,7 @@ async def test_actual_natural_word_completion_keeps_final_pcm_and_exact_accepted
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('origin', ['dialogue', 'menu', 'pending', 'menu_back'])
+@pytest.mark.parametrize('origin', ['dialogue', 'menu', 'lift_in_chooser', 'menu_back'])
 async def test_actual_success_wave_settles_on_caller_without_replacing_finish_audio(origin):
     from app.foundation.canonical_services import LED_PRESETS, DIALOGUE_ANCHOR_ELEMENTS
     from test_stage1_nested_game_integrity import NestedGame
@@ -250,9 +253,13 @@ async def test_actual_success_wave_settles_on_caller_without_replacing_finish_au
         else:
             if origin in {'menu', 'menu_back'}:
                 await h.send('HandsetLifted')
-            await h.key(1); await h.key(2)
-            if origin == 'pending':
+            await h.key(1)
+            if origin == 'lift_in_chooser':
+                # Lifting after the second key preserves the existing light game.
+                assert h.state.mode == 'game_menu' and h.state.handset == 'down'
                 await h.send('HandsetLifted')
+            await h.key(2)
+            assert h.state.active_game_id == 'quiz' and h.state.game_return_mode == 'game_menu'
             started = await h.terminal()
             assert h.sid in h.app._active_audio, started
         await h.terminal()
@@ -262,8 +269,8 @@ async def test_actual_success_wave_settles_on_caller_without_replacing_finish_au
             if index < 7:
                 assert h.sid in h.app._active_audio, (index, h.app._audio_completion_diagnostics)
                 await h.terminal()
-        destination = {'dialogue': 'bear_dialogue', 'menu': 'game_menu', 'pending': 'root_menu', 'menu_back': 'game_menu'}[origin]
-        preset = {'dialogue': 'BEAR_DIALOGUE', 'menu': 'GAME_MENU', 'pending': 'ROOT_MENU', 'menu_back': 'GAME_MENU'}[origin]
+        destination = {'dialogue': 'bear_dialogue', 'menu': 'game_menu', 'lift_in_chooser': 'game_menu', 'menu_back': 'game_menu'}[origin]
+        preset = {'dialogue': 'BEAR_DIALOGUE', 'menu': 'GAME_MENU', 'lift_in_chooser': 'GAME_MENU', 'menu_back': 'GAME_MENU'}[origin]
         assert h.state.mode == destination and h.state.dialogue_memory.last_game['completed_rounds'] == 8
         wave = next(effect for effect in result['outputs'] if effect['type'] == 'game_lighting')
         assert wave['next_preset'] == preset
@@ -272,9 +279,17 @@ async def test_actual_success_wave_settles_on_caller_without_replacing_finish_au
         owner = dict(h.app._active_audio[h.sid])
         if origin == 'menu_back':
             await h.key(7)
-            assert h.state.mode == 'root_menu' and h.sid not in h.app._active_audio
+            assert h.state.mode == 'root_menu'
+            root = dict(h.app._active_audio[h.sid])
+            assert root['content_id'] == 'SECTION_ROOT' and root['playback_lease'] != owner['playback_lease']
             h.clock += 1.
             h.app.led.exhibition_effects.advance(h.clock)
+            assert (await h.terminal(owner=owner))['reason'] == 'stale_audio_callback'
+            assert h.app._active_audio[h.sid] == root
+            await h.terminal()
+            assert h.state.active_audio_id == 'PHRASE_008'
+            await h.terminal()
+            assert h.sid not in h.app._active_audio
             assert h.output.snapshot() == {str(i): dict(LED_PRESETS['ROOT_MENU']).get(i, 0) for i in range(18)}
             return
         h.clock += 1.
@@ -284,10 +299,15 @@ async def test_actual_success_wave_settles_on_caller_without_replacing_finish_au
             assert h.app.conversation_contexts[h.sid] is caller
             assert caller.history == history and caller.turns == turns
             assert h.app.runtime_status['dialogue_lighting_phase'] == 'output'
-            assert all(h.output.snapshot()[str(element)] == 1 for element in DIALOGUE_ANCHOR_ELEMENTS)
+            speaker, back = DIALOGUE_ANCHOR_ELEMENTS
+            assert h.output.snapshot()[str(speaker)] == 1
+            assert h.output.snapshot()[str(back)] == h.output.snapshot()['17'] == 0
             assert h.render.texts.count(QUESTION) == 1
         else:
-            assert h.output.snapshot() == {str(i): dict(LED_PRESETS[preset]).get(i, 0) for i in range(18)}
+            assert owner['content_id'] == ('MENU_GAME' if origin == 'lift_in_chooser' else 'SECTION_GAME')
+            frame = dict(LED_PRESETS[preset])
+            frame[DIALOGUE_ANCHOR_ELEMENTS[1]] = 0  # Back is the physical arrow.
+            assert h.output.snapshot() == {str(i): frame.get(i, 0) for i in range(18)}
     finally:
         await h.close()
 
@@ -311,7 +331,8 @@ async def test_actual_stop_inside_word_utterance_does_not_exit_but_explicit_exit
         assert h.state.mode == 'game_active' and h.state.game_engine_state.run_id == run_id, result
         assert h.state.game_engine_state.round == 0  # Authored rules ask to clarify this multiword input.
         assert h.state.dialogue_memory.last_game is None
-        assert 'Не уверен' in h.render.texts[-1]
+        required = h.app.conversation_contexts[h.sid]._word_state.required.upper()
+        assert h.render.texts[-1] == f'Вспомни слово на букву {required}.'
         result = await utterance('Выйди из игры')
         assert result['reason'] == 'game_exited_by_voice' and h.state.mode == 'bear_dialogue'
         assert h.app.conversation_contexts[h.sid] is caller
@@ -319,7 +340,10 @@ async def test_actual_stop_inside_word_utterance_does_not_exit_but_explicit_exit
         await h.terminal()
         h.model.answers.append('<say>Продолжим рисовать кота.</say>')
         await utterance('Продолжим прежний разговор')
-        assert CALLER_TEXT in h.model.calls[-1][0]['content']
+        outgoing = h.model.calls[-1]
+        assert not any(CALLER_TEXT in msg['content'] for msg in outgoing if msg['role'] == 'system')
+        assert outgoing[1:-1].count({'role': 'user', 'content': CALLER_TEXT}) == 1
+        assert outgoing[-1] == {'role': 'user', 'content': 'Продолжим прежний разговор'}
         assert h.app.conversation_contexts[h.sid].turns == turns + 1
     finally:
         await h.close()
@@ -327,6 +351,12 @@ async def test_actual_stop_inside_word_utterance_does_not_exit_but_explicit_exit
 
 def test_pure_help_revokes_game_feedback_and_private_result():
     h = Flow().start(); h.round(); h.exit()
+    assert h.send('ButtonPressed', {'button_id': 5})['reason'] == 'button_unassigned'
+    h.send('ButtonReleased', {'button_id': 5})
+    assert h.state.mode == 'bear_dialogue' and h.state.dialogue_memory.last_game
+    h.send('ButtonPressed', {'button_id': 7})
+    h.send('ButtonReleased', {'button_id': 7})
+    assert h.state.mode == 'root_menu'
     result = h.send('ButtonPressed', {'button_id': 5})
     assert result['reason'] == 'help_priority' and h.state.mode == 'wellbeing_check'
     assert h.state.dialogue_memory.last_game is None

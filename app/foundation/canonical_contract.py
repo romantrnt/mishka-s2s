@@ -6136,6 +6136,11 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.game_engine_state = state.game_target = None
                 state.game_parameters = {}
                 state.dialogue_memory.story_checkpoint = None
+                # An accepted complaint keeps the conversation open. Do not
+                # let activity results steer the next ordinary question or
+                # let the interrupted story create a new result on exit.
+                state.dialogue_memory.last_game = state.dialogue_memory.last_story = None
+                state._story_memory_owner = None
                 state.story_menu_hint_active = False
                 state.story_menu_skip_button = None
                 ambiguous_kind = self._ambiguous_bare_distress(transient_text)
