@@ -320,3 +320,9 @@ tests/test_personal_story_wait_controls.py
 tests/test_personal_story_generation_ux.py
 tests/test_personal_story_menu_capture_continuity.py
 tests/test_contextual_story_generation.py
+
+# Group 19
+tests/test_game_conversation_memory.py
+tests/test_game_after_concern.py
+tests/test_child_button_access.py
+tests/test_menu_stt_phase.py
