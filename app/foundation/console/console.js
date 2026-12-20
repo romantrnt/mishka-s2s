@@ -1975,16 +1975,16 @@ function interactionGuide(state, media) {
   }
   if (node === 'bear_dialogue') {
     if (state.simulator?.prompt?.phrase_id === 'INITIATIVE_OFFER')
-      return ['Мишка предлагает', 'Дослушай Мишку. 7 — продолжить разговор.'];
+      return ['Мишка предлагает', 'Дослушай Мишку. Чтобы вернуться к разговору, нажми стрелочку.'];
     if (state.simulator?.prompt?.phrase_id === 'ACTIVITY_UNAVAILABLE')
-      return ['Мишка объясняет', 'Дослушай Мишку. 7 — остаться в разговоре.'];
+      return ['Мишка объясняет', 'Дослушай Мишку. Чтобы остаться в разговоре, нажми стрелочку.'];
     const offered = {free_lights: 'Живой свет', quiz: 'Вопросы Мишки', repeat_pattern: 'Повтори огоньки',
       odd_one_out: 'Выбери лишнее', word_game: 'Игра в слова'}[state.canonical_state?.pending_game_offer];
     if (offered) return ['Поиграем в «' + offered + '»?', state.canonical_state.game_offer_ready
-      ? '1 — начать; 7 — продолжить разговор. Можно сказать «да» или «нет».'
-      : 'Дослушай предложение Мишки. 7 — продолжить разговор.'];
+      ? '1 — начать. Чтобы вернуться к разговору, нажми стрелочку. Можно сказать «да» или «нет».'
+      : 'Дослушай предложение Мишки. Чтобы вернуться к разговору, нажми стрелочку.'];
     if (state.canonical_state?.expected_inputs?.includes('button_1'))
-      return ['Начнём?', '1 — начать; 7 — продолжить разговор. Можно сказать «да» или «нет».'];
+      return ['Начнём?', '1 — начать. Чтобы вернуться к разговору, нажми стрелочку. Можно сказать «да» или «нет».'];
     const text = media.pending
       ? 'Разреши микрофон в окне браузера. Или напиши Мишке в «Инструментах».'
       : !media.microphone

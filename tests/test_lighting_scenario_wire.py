@@ -18,7 +18,7 @@ from app.foundation.stand import UARTLEDController
 BUTTON_CHANNELS = {1: {14, 15}, 2: {12, 13}, 3: {10, 11}, 4: {8, 9},
                    5: {6, 7}, 6: {2, 3, 4}, 7: {0, 1, 17}}
 FILLS = {1, 3, 6, 9, 10, 13, 14}
-DIALOGUE_ANCHORS = {0, 4}
+DIALOGUE_ANCHORS = {4}  # Back is printed. No lit seven in an ordinary conversation.
 ROOT_MENU = FILLS | {5, 16}
 
 
@@ -113,15 +113,14 @@ def test_all_root_selections_send_only_the_current_scene_channels(button, band):
         h = Harness(band)
         try:
             await h.press(button)
-            if button in {1, 2, 3, 7}:
+            if button in {1, 2, 3, 4, 7}:
                 descriptor = h.state.scene_menu_descriptor
                 assert descriptor and 7 in descriptor["buttons"]
                 assert descriptor["buttons"] == [item["slot"] for item in descriptor["items"]] + ([6] if descriptor["page_count"] > 1 else []) + [7]
-                h.assert_lit(set().union(*(({0} if b == 7 else BUTTON_CHANNELS[b]) for b in descriptor["buttons"])))
-            elif button == 4:
-                h.assert_lit({0, 7, 9})  # Back/help digits and support's own activity fill.
+                h.assert_lit(set().union(*(BUTTON_CHANNELS[b] for b in descriptor["buttons"] if b != 7)))
             elif button == 5:
-                h.assert_lit({1, 14, 16})
+                assert h.state.mode == "wellbeing_check"
+                h.assert_lit({6})
             else:
                 await h.complete()
                 h.assert_lit(FILLS | DIALOGUE_ANCHORS)
@@ -180,13 +179,13 @@ def test_game_retry_hold_abort_exit_and_hangup_replace_entire_serial_frame(seed,
             assert await h.app._fire_game_timer(h.sid, stale_timer) is None
             h.assert_lit(answers(narrowed))
             await h.press(7); h.clock += 5.
-            assert (await h.app.flush_game_timers())[0]["reason"] == "game_exit_ready"
-            h.output.flush(); h.assert_lit(FILLS)
-            assert (await h.release(7))["reason"] == "game_exited_by_long_button"
+            assert (await h.app.flush_game_timers())[0]["reason"] == "game_exited_by_long_button"
+            assert h.state.mode == "game_menu"
+            await h.release(7)  # No second navigation on release.
             assert h.state.mode == "game_menu"
             menu = h.state.scene_menu_descriptor
             assert menu["buttons"] == [1,2,3,4,5,7]
-            h.assert_lit(digits(range(1,6)) | {0})
+            h.assert_lit(digits(range(1,6)))
             await h.send("HandsetPlaced")
             h.led.advance_effects(h.clock + 30.)
             h.assert_lit(set())
@@ -213,6 +212,13 @@ def test_dialogue_breathing_processing_and_late_callback_obey_scene_owner():
             await h.app._set_dialogue_lighting_phase(h.sid, "output", current=lambda: True)
             h.assert_lit(FILLS | DIALOGUE_ANCHORS)
             await h.press(7); await h.release(7)
+            assert h.state.root_listing_pending and h.state.active_audio_id == "SECTION_ROOT"
+            h.assert_lit(set())  # Digits belong to the listing, not its title.
+            await h.app.dialogue_lifecycle(h.sid, "listening")
+            h.assert_lit(set())
+            await h.complete()
+            assert h.state.active_audio_id == "PHRASE_008"
+            await h.complete()
             h.assert_lit(ROOT_MENU)
             await h.app.dialogue_lifecycle(h.sid, "listening")
             h.led.advance_effects(h.clock + 30.)

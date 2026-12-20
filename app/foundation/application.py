@@ -27,7 +27,7 @@ from .config import settings_from_compat_env
 from .identity import IdentityDecision, IdentityValidationError, validate_identity_decision, can_adopt_profile_in_visit
 from .input_safety import InputSafetyGate
 from .lifecycle import RuntimeBusyError
-from .canonical_contract import CLINICAL_INTRO_SECONDS, CanonicalEvent, CanonicalRuntime, FixedStoryManifest, is_information_dialogue
+from .canonical_contract import CLINICAL_INTRO_SECONDS, INITIATIVE_CONTROLS, CanonicalEvent, CanonicalRuntime, FixedStoryManifest, is_information_dialogue
 from .clinic_content import STORY_PAUSE_GUIDE
 from .help_commands import HELP_AUDIO
 from .system_prompt import build_system_prompt
@@ -43,7 +43,6 @@ from .session_journal_runtime import SessionJournalMixin
 from app.scenarios.canonical_graph import CanonicalLangGraphAuthorizer
 
 logger = logging.getLogger("mishka.application")
-INITIATIVE_CONTROLS = 'Скажи «да» или нажми один. Семь — продолжить разговор.'
 
 
 def _seven_is_exit_only(state):
@@ -51,7 +50,7 @@ def _seven_is_exit_only(state):
     if state is None or state.mode == 'game_active':
         return False
     if state.mode == 'bear_dialogue':
-        return not (state.pending_initiative or state.pending_game_offer or state.activity_notice_target)
+        return True  # Including decline/back from an owned offer or notice.
     return state.mode in {'game_menu','fixed_story_menu','personal_story_theme','schedule_weather','support_menu',
         'support_intake','fixed_story_playing','story_speech_analysis','story_paused','story_pause_announcement',
         'story_resume_announcement','personal_story_generating','personal_story_validating','personal_story_playing',
@@ -730,22 +729,6 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         offer = getattr(self.conversation_contexts.get(session_id), "initiative", None)
         return (*scope, bool(getattr(offer, "ready", False)))
 
-    def _set_initiative_lighting(self, session_id, phase, *, current):
-        state = self.canonical_runtime.sessions.get(session_id)
-        if not current() or state is None or state.mode != "bear_dialogue" or not state.pending_initiative:
-            return None
-        buttons = (1, 7) if state.pending_initiative.ready else (7,)
-        breathing = getattr(self.led, "start_breathing", None)
-        if not callable(breathing):
-            return None
-        lighting = dict(breathing(now=self.monotonic_now(), phase=phase,
-            elements=(BUTTON_FILL_ELEMENTS[1 if state.pending_initiative.ready else 7],),
-            base_elements=tuple(BUTTON_DIGIT_ELEMENTS[button][1] for button in buttons),
-            **self._runtime_breathing_options()))
-        advance = getattr(self.led, "advance_effects", None)
-        if callable(advance): advance(self.monotonic_now(), force=True)
-        return lighting
-
     def _runtime_effect_value(self, key: str, default: int) -> int:
         controls = getattr(self, "runtime_controls", None)
         return int(controls.effect_value(key, default)) if controls is not None else default
@@ -813,6 +796,22 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             self.runtime_status["dialogue_lighting_phase"] = phase
             self.runtime_status["dialogue_lighting"] = dict(lighting)
             return dict(lighting)
+        # A later audio terminal or listening callback must not replace an
+        # actionable one with the ordinary all-button breath. The printed
+        # arrow declines the offer, and only the current completed prompt
+        # can make one selectable.
+        if state.mode == "bear_dialogue" and (state.pending_initiative or state.pending_game_offer):
+            ready = (state.pending_initiative.ready if state.pending_initiative else state.game_offer_ready)
+            ready = ready and not state.active_audio_id and "button_1" in state.expected_inputs
+            breathing = getattr(self.led, "start_breathing", None)
+            if not callable(breathing):
+                return None
+            target = 1 if ready else 6
+            frame = breathing(now=self.monotonic_now(), phase="listening" if ready else "output",
+                elements=(BUTTON_FILL_ELEMENTS[target],),
+                base_elements=(BUTTON_DIGIT_ELEMENTS[1][1] if ready else PICTOGRAM_ELEMENTS[6],),
+                **self._runtime_breathing_options())
+            return dict(frame)
         defer = getattr(self, '_defer_dialogue_listening', None)
         if defer is not None and defer(session_id, state, phase):
             # Preserve the current frame until the physical input accepts audio.
@@ -4538,7 +4537,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                             if lighting is not None:
                                 effect["lighting_effect"] = lighting
                         elif effect["content_id"] == "INITIATIVE_OFFER":
-                            lighting = self._set_initiative_lighting(event.session_id, "output", current=prompt_current)
+                            lighting = await self._set_dialogue_lighting_phase(event.session_id, "output", current=prompt_current)
                             if lighting is not None: effect["lighting_effect"] = lighting
                     except Exception:
                         audio_failure = {"response_id": effect["content_id"],
@@ -4659,14 +4658,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         effect["resolution"] = "support_entry_" + phase
                         continue
                 if preset == "BEAR_DIALOGUE" and snapshot.get("mode") == "bear_dialogue" and callable(start_breathing):
-                    if state_owner.pending_initiative:
-                        lighting = self._set_initiative_lighting(event.session_id, "listening", current=still_current)
-                        if lighting is not None:
-                            effect["lighting_effect"] = lighting
-                            continue
                     phase = ("preparing" if state_owner.active_audio_id in {"DIALOGUE_INTRO", "DIALOGUE_RETURN", "CLINIC_INTRO"}
                              else "listening")
-                    lighting = await self._set_dialogue_lighting_phase(event.session_id, phase)
+                    lighting = await self._set_dialogue_lighting_phase(event.session_id, phase, current=still_current)
                     if not still_current():
                         return stale_result()
                     if lighting is not None:

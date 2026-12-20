@@ -29,7 +29,7 @@ async def test_proactive_offer_is_owned_then_one_voice_yes_executes_real_content
         assert h.state.pending_game_offer is None and not h.app._game_callers
         assert 'button_1' not in h.state.expected_inputs
         assert sum(text.startswith('Хочешь простую загадку?') for text in h.render.texts)==1
-        assert 'Скажи «да» или нажми один. Семь — продолжить разговор.' in h.render.texts[-1]
+        assert 'Чтобы вернуться к разговору, нажми стрелочку. Чтобы начать, скажи «да» или нажми один.' in h.render.texts[-1]
         await h.terminal()
         assert {'button_1','button_5','button_7','speech'}<=set(h.state.expected_inputs)
         await h.send('SpeechReceived',text='Да')

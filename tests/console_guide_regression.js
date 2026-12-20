@@ -51,7 +51,7 @@ const offered = ready => ({session:{node:'bear_dialogue',handset_up:true},
 assert(context.interactionGuide(offered(false),media)[1].includes('Дослушай предложение'));
 assert(!context.interactionGuide(offered(false),media)[1].includes('1 — начать'));
 assert(context.interactionGuide(offered(true),media)[0].includes('Вопросы Мишки'));
-assert(context.interactionGuide(offered(true),media)[1].includes('1 — начать; 7 — продолжить разговор'));
+assert(context.interactionGuide(offered(true),media)[1].includes('1 — начать. Чтобы вернуться к разговору, нажми стрелочку'));
 for(const stage of ['prompt','playing']) {
  const quiz={session:{node:'game_active',handset_up:true},canonical_state:{active_game_id:'quiz',game_audio_stage:stage}};
  assert(context.interactionGuide(quiz,media)[1].includes('удерживай стрелочку, пока не загорятся все кнопки'));

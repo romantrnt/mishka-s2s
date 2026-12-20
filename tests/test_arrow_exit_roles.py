@@ -1,7 +1,7 @@
 """Exit copy/digit projection changes while existing game gestures keep authority."""
 import pytest
 
-from app.foundation.clinic_content import MENU_BACK_GUIDE, STORY_PAUSE_GUIDE
+from app.foundation.clinic_content import FREE_CHAT_INTROS, MENU_BACK_GUIDE, STORY_PAUSE_GUIDE
 from app.foundation.game_engine import current_challenge, game_answer_buttons
 from app.foundation.game_presentation import game_light_frame
 from app.foundation.lighting import BUTTON_DIGIT_ELEMENTS, BUTTON_FILL_ELEMENTS, PICTOGRAM_ELEMENTS
@@ -43,7 +43,7 @@ async def test_dialogue_arrow_keeps_bear_feedback_and_tap_back():
     h=Harness();hardware_lighting(h)
     try:
         await h.button(6);await h.release(6)
-        assert h.state.mode=='bear_dialogue' and 'нажми стрелочку' in h.render.texts[-1]
+        assert h.state.mode=='bear_dialogue' and h.render.texts[-1] in FREE_CHAT_INTROS
         assert frame(h)['0']==0 and frame(h)['4']==1
         await h.complete()
         assert frame(h)['0']==0 and frame(h)['4']==1
@@ -111,13 +111,13 @@ async def test_light_game_seven_still_plays_instead_of_exiting():
     finally:await h.close()
 
 
-def test_console_exit_copy_keeps_numeric_answer_and_independent_consent_seven():
+def test_console_exit_copy_keeps_numeric_answer_and_printed_back_from_an_offer():
     state={'session':{'state':'ACTIVE','node':'game_active','handset_up':True},
-        'canonical_state':{'active_game_id':'quiz','game_audio_stage':'playing','game_round':0}}
+        'canonical_state':{'active_game_id':'quiz','game_audio_stage':'playing','game_round':0,'game_seven_action':'play'}}
     text=render_guide(state)['guide-text']['textContent']
     assert 'Для ответа 7 коротко нажми и отпусти.' in text
     assert 'Для выхода удерживай стрелочку' in text and 'держи 7' not in text
     state['session']['node']='bear_dialogue'
     state['canonical_state']={'pending_game_offer':'quiz','game_offer_ready':True}
     text=render_guide(state)['guide-text']['textContent']
-    assert '1 — начать; 7 — продолжить разговор.' in text
+    assert '1 — начать. Чтобы вернуться к разговору, нажми стрелочку.' in text

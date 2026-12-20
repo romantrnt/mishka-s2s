@@ -7,7 +7,7 @@ vm.runInContext(source.slice(source.indexOf('function interactionGuide('),source
 const state={session:{state:'ACTIVE',node:'bear_dialogue'},simulator:{microphone:{eligible:true},prompt:{phrase_id:'ACTIVITY_UNAVAILABLE'}},canonical_state:{}};
 const notice=context.interactionGuide(state,{});
 assert.match(notice[1],/Дослушай/);
-assert.match(notice[1],/7 — остаться в разговоре/,'seven cancels only this owned notice');
+assert.match(notice[1],/остаться в разговоре, нажми стрелочку/,'seven cancels only this owned notice');
 assert.doesNotMatch(notice[1],/5 — помощь/);
 assert.doesNotMatch(notice[1],/вернуться в меню/);
 delete state.simulator.prompt;

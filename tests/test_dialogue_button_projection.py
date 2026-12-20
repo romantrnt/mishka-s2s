@@ -5,7 +5,10 @@ Synthetic providers exercise canonical/application paths; no microphone or board
 import pytest
 
 from app.foundation.domain import Event
-from test_contextual_game_flow import Model
+from app.foundation.lighting import PhysicalLightingOutput, SerialLightingAdapter
+from app.foundation.stand import UARTLEDController
+from test_dialogue_initiative_app import model, proposal
+from test_lighting_scenario_wire import Wire
 from test_stand_menu_enabled_buttons import MenuStand
 
 
@@ -17,36 +20,59 @@ def assert_buttons(h, expected):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('root', [4, 6])
-@pytest.mark.parametrize('action', [5, 7])
-async def test_ordinary_dialogue_only_advertises_working_help_and_return(tmp_path, root, action):
+async def test_ordinary_dialogue_advertises_only_return_and_five_stays_at_home(tmp_path, root):
     h = MenuStand(tmp_path)
     try:
         await h.key(root)
-        mode = 'support_intake' if root == 4 else 'bear_dialogue'
-        assert h.state.mode == mode
-        assert_buttons(h, [5, 7])
-        await h.key(1)
-        assert h.state.mode == mode
-        assert_buttons(h, [5, 7])
-        await h.key(action)
-        assert h.state.mode == ('wellbeing_check' if action == 5 else 'root_menu')
-        assert_buttons(h, [1, 5, 7] if action == 5 else list(range(1, 8)))
+        if root == 4:
+            assert h.state.mode == 'support_menu'
+            assert_buttons(h, [1, 2, 3, 7])
+            await h.key(2)
+        assert h.state.mode == 'bear_dialogue'
+        assert_buttons(h, [7])
+        await h.done()
+        for key in (1, 5):
+            await h.key(key)
+            assert h.state.mode == 'bear_dialogue'
+            assert_buttons(h, [7])
+        await h.key(7)
+        assert h.state.mode == 'root_menu'
+        assert_buttons(h, list(range(1, 8)))
+        await h.key(5)
+        assert h.state.mode == 'wellbeing_check'
+        assert_buttons(h, [7])
     finally:
         await h.close()
+
+
+def attach_wire(h):
+    wire = Wire()
+    adapter = SerialLightingAdapter('/synthetic-only', transport=wire)
+    adapter.open()
+    out = PhysicalLightingOutput(adapter)
+    h.app.led = UARTLEDController(None, output=out, monotonic_now=h.app.monotonic_now,
+                                  background_scheduler=False)
+
+    def lit():
+        out.flush()
+        return wire.snapshot()
+    return lit
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('terminal', ['AudioCompleted', 'AudioFailed'])
 @pytest.mark.parametrize('answer', [1, 7])
 async def test_game_invitation_exposes_consent_only_after_its_owned_terminal(tmp_path, terminal, answer):
-    h = MenuStand(tmp_path)
-    h.app.bounded_s2s.llm = Model('<action type="offer_game" game_id="quiz"/>')
+    h = MenuStand(tmp_path, "6-7")
+    lit = attach_wire(h)
+    model(h, proposal('game', 'quiz', 'Хочешь викторину Вопросы Мишки?'))
     try:
         await h.key(6)
         await h.done()
-        await h.harness.speech_result('Хочу поиграть')
-        assert h.state.mode == 'bear_dialogue' and h.state.pending_game_offer == 'quiz'
-        assert not h.state.game_offer_ready
+        await h.harness.speech_result('Мне нравится лес')
+        assert h.state.mode == 'bear_dialogue' and h.state.active_audio_id == 'INITIATIVE_OFFER'
+        assert not h.state.pending_initiative.ready
+        assert lit() == {3, 4}
         assert_buttons(h, [7])
         await h.key(1)
         assert h.state.mode == 'bear_dialogue' and not h.app._game_callers
@@ -56,25 +82,34 @@ async def test_game_invitation_exposes_consent_only_after_its_owned_terminal(tmp
         await h.app.receive_async(Event(terminal, 'stand', h.stand._audio_event_sequence,
             h.app.now(), 'synthetic_pcm_port', {**owner, 'response_id': owner['content_id']}))
         if terminal == 'AudioFailed':
-            assert not h.state.game_offer_ready and not h.state.pending_game_offer and not h.state.active_audio_id
-            assert_buttons(h, [5, 7])
-            if answer == 1:
-                await h.harness.speech_result('Да')
+            assert not h.state.pending_initiative and not h.state.active_audio_id
+            assert not lit().intersection({0, 15, 17})
+            assert_buttons(h, [7])
+            await h.done(owner)
+            assert_buttons(h, [7])
             await h.key(answer)
             assert h.state.active_game_id is None and not h.app._game_callers
             await h.simulator.action({'action': 'reset'})
             assert h.stand.panel_snapshot()['canonical_state'].get('mode') != 'bear_dialogue'
             return
-        assert h.state.game_offer_ready and not h.state.active_audio_id
+        assert h.state.pending_initiative.ready and not h.state.active_audio_id
+        assert lit() == {14, 15}
+        await h.done(owner)
+        assert lit() == {14, 15}
+        await h.app._set_dialogue_lighting_phase('stand', 'listening')
+        assert lit() == {14, 15}
+        h.app.led.advance_effects(h.app.monotonic_now() + 1.2)
+        assert lit() == {15}
         assert_buttons(h, [1, 7])
         await h.key(answer)
         if answer == 1:
             assert h.state.mode == 'game_active' and h.state.active_game_id == 'quiz'
         else:
-            assert h.state.mode == 'bear_dialogue' and not h.state.pending_game_offer
-            assert_buttons(h, [5, 7])
+            assert h.state.mode == 'bear_dialogue' and not h.state.pending_initiative
+            assert_buttons(h, [7])
             await h.done(owner)
-            assert_buttons(h, [5, 7])
+            assert_buttons(h, [7])
+            assert not lit().intersection({0, 15, 17})
         await h.simulator.action({'action': 'reset'})
         assert h.stand.panel_snapshot()['canonical_state'].get('mode') != 'bear_dialogue'
     finally:
@@ -82,15 +117,19 @@ async def test_game_invitation_exposes_consent_only_after_its_owned_terminal(tmp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('action', [5, 7])
-async def test_concern_support_preserves_button_help_and_exit(tmp_path, action):
+async def test_concern_does_not_open_help_with_five_or_erase_a_notice_on_back(tmp_path):
     h = MenuStand(tmp_path)
     try:
         await h.key(4)
         await h.harness.speech_result('Мне страшно')
-        assert h.state.mode == 'support_intake' and h.state.safety_severity == 'concern'
-        assert_buttons(h, [5, 7])
-        await h.key(action)
-        assert h.state.mode == ('wellbeing_check' if action == 5 else 'root_menu')
+        assert h.state.mode == 'bear_dialogue' and h.state.active_audio_id == 'FEAR_CLARIFY'
+        assert h.state.non_critical_alert_kind == 'ambiguous_distress'
+        assert_buttons(h, [7])
+        await h.key(5)
+        assert h.state.mode == 'bear_dialogue'
+        assert_buttons(h, [7])
+        await h.key(7)
+        assert h.state.mode == 'root_menu'
+        assert h.state.non_critical_alert_kind == 'ambiguous_distress'
     finally:
         await h.close()

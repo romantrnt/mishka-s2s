@@ -38,6 +38,8 @@ from .identity import can_adopt_profile_in_visit
 RAM_TTL_SECONDS = 300
 GAME_MEMORY_EXIT_REASONS = frozenset({"game_completed", "word_game_finished",
     "game_exited_by_long_button", "game_exited_by_button", "game_exited_by_voice"})
+INITIATIVE_CONTROLS = 'Чтобы вернуться к разговору, нажми стрелочку. Чтобы начать, скажи «да» или нажми один.'
+NAME_FRAGMENT_HINT = "Назови только имя. Чтобы пропустить, нажми любую кнопку."
 SHORT_GAME_BACK_HINT = "Чтобы вернуться к играм, нажми стрелочку."
 GAME_MEMORY_MAX_ROUNDS = 1_000_000
 GAME_MEMORY_RUN_ID = re.compile(r"[0-9a-f]{32}")
@@ -4430,9 +4432,9 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.game_offer_ready = False
                 state.expected_inputs = ["audio_completed", "button_7", "handset_down"]
                 state.state_version += 1
-                prompt = f"Поиграем в «{selected.display_title}»? Да — один, отмена — семь. Можно ответить голосом."
+                prompt = f"Поиграем в «{selected.display_title}»? {INITIATIVE_CONTROLS}"
                 return self._decision(state, [{"type": "audio_stop"}, {"type": "capture_close"},
-                    {"type": "lighting_preset", "preset": "GAME_OFFER"},
+                    {"type": "lighting_preset", "preset": "BEAR_DIALOGUE"},
                     self._dialogue_prompt("DIALOGUE_OFFER", prompt)], "game_offered", clear_audio=True)
             if event.payload.get("reason") in {"word_retry_complete", "word_turn_complete"}:
                 if (state.mode != "game_active" or state.active_game_id != "word_game"
@@ -4865,10 +4867,12 @@ class CanonicalRuntime(SceneMenuMixin):
                         state.pending_game_offer = state.game_offer_id = None
                         state.game_offer_ready = False
                         state.expected_inputs = ["speech", "button_5", "button_7", "handset_down"]
-                        return self._decision(state, [{"type": "capture_open"}], "game_offer_failed", clear_audio=True)
+                        return self._decision(state, [{"type": "capture_open"},
+                            {"type": "lighting_preset", "preset": "BEAR_DIALOGUE"}], "game_offer_failed", clear_audio=True)
                     state.game_offer_ready = True
                     state.expected_inputs = ["speech", "button_1", "button_7", "handset_down"]
-                    return self._decision(state, [{"type": "capture_open"}], "game_offer_ready", clear_audio=True)
+                    return self._decision(state, [{"type": "capture_open"},
+                        {"type": "lighting_preset", "preset": "BEAR_DIALOGUE"}], "game_offer_ready", clear_audio=True)
                 return self._decision(state, [{"type": "capture_open"}] if (state.mode == "bear_dialogue"
                     or (response_id == "DIALOGUE_INTRO" and is_information_dialogue(state.mode, state.safety_severity))) else [],
                                       "dialogue_prompt_finished", clear_audio=True)
@@ -6624,7 +6628,7 @@ class CanonicalRuntime(SceneMenuMixin):
                     if exhibition_name_cue_only(transient_text or ""):
                         state.name_confirmation_attempts += 1
                         return self._exhibition_name_hint(state, "exhibition_name_fragment_clarification",
-                            "Назови только имя. Можно пропустить — семь.")
+                            NAME_FRAGMENT_HINT)
                     mic_unavailable = bool(event.payload.get("mic_unavailable"))
                     if not mic_unavailable and state.voice_retry_count < 2:
                         state.voice_retry_count += 1

@@ -63,7 +63,9 @@ async def test_same_dialogue_channels_do_not_restart_the_breathing_cycle():
         for phase in ('output', 'listening', 'preparing', 'listening'):
             h.clock += .1
             await h.app._set_dialogue_lighting_phase(h.sid, phase)
-            assert h.led.exhibition_effects.generation == generation
+            # Revoke pending serial writes while preserving the breathing clock.
+            assert h.led.exhibition_effects.generation > generation
+            generation = h.led.exhibition_effects.generation
             assert h.led.exhibition_effects.started_at_monotonic == 10.
         h.clock = 11.1
         h.led.advance_effects(h.clock)
