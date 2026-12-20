@@ -33,7 +33,9 @@ async def active_stand(monkeypatch, *, enabled=True):
     stand.hardware_mode = "physical"
     calls = asyncio.Queue()
 
-    async def backend(self, audio, owner_current=None, *, start_position_samples=None):
+    async def backend(self, audio, owner_current=None, *, start_position_samples=None, _recorded=False):
+        if _recorded:
+            assert owner_current and owner_current()
         release = asyncio.Event()
         await calls.put(release)
         await release.wait()
@@ -63,12 +65,17 @@ async def generated_queue(stand):
 async def root_four_stand(monkeypatch, *, enabled=True):
     stand, calls = await active_stand(monkeypatch, enabled=enabled)
     app, sid = stand.application, stand.active_session_id
-    for button in (7, 4):
+    for button in (7, 4, 2):
         await stand.inject("button", {"button_id": button, "state": "pressed"})
         await stand.inject("button_released", {"button_id": button, "state": "released"})
     state = app.canonical_runtime.sessions[sid]
-    assert state.mode == app.sessions.get(sid).current_node == "support_intake"
+    assert state.mode == app.sessions.get(sid).current_node == "bear_dialogue"
+    assert state.support_conversation_choice == "tell"
     assert state.safety_severity == "none" and state.handset == "up"
+    if state.active_audio_id:
+        current = app._active_audio[sid]
+        await app.receive_async(Event("AudioCompleted", sid, 1, 1., "fixture",
+            {**current, "response_id": current["content_id"]}, "intro-finished"))
     return stand, calls
 
 
@@ -139,8 +146,8 @@ async def test_root_four_policy_does_not_mute_other_admitted_voice_paths(monkeyp
     if boundary == "browser":
         stand.hardware_mode = "simulator"
     elif boundary == "record_only_mismatch":
-        state.mode = "bear_dialogue"
-        assert app.sessions.get(sid).current_node == "support_intake"
+        app.sessions.get(sid).current_node = "support_intake"
+        assert state.mode == "bear_dialogue"
     elif boundary == "recorded_story":
         for sequence, button in ((4, 7), (5, 2)):
             await app.receive_async(Event("ButtonPressed", sid, sequence, float(sequence), "root4-test",
@@ -158,9 +165,12 @@ async def test_root_four_policy_does_not_mute_other_admitted_voice_paths(monkeyp
             assert not stand._headless_audio_accepting()
             await app.receive_async(Event("VoiceIntentReady", sid, 4, 4., "root4-test",
                 {"intent": "free_speech", "safety_severity": "concern"}, "root4-concern"))
-            assert state.mode == app.sessions.get(sid).current_node == "support_intake"
-            assert state.safety_severity == "concern" and stand._headless_output_owners
-        assert stand._headless_turn_taking_enabled() == (boundary == "recorded_story")
+            assert state.mode == app.sessions.get(sid).current_node == "bear_dialogue"
+            assert state.non_critical_alert_kind == "child_complaint"
+            assert not stand._headless_audio_accepting()
+            # Only post-echo-cancellation input may cross active output.
+            stand.native_echo = SimpleNamespace(ready=True, close=lambda: None)
+        assert stand._headless_turn_taking_enabled() == (boundary in {"recorded_story", "concern"})
         assert stand._headless_audio_accepting()
         stand._enqueue_headless_audio_frame((.25,) * 512)
         assert stand._headless_audio_queue.qsize() == 1
@@ -173,7 +183,7 @@ async def test_root_four_policy_does_not_mute_other_admitted_voice_paths(monkeyp
             app.s2s_audio.recognizer = Recognizer()
             for _ in range(14):
                 stand._enqueue_headless_audio_frame((.25,) * 512)
-            for _ in range(20):
+            for _ in range(50):
                 stand._enqueue_headless_audio_frame((0.,) * 512)
             stand._headless_audio_queue.put_nowait(None)
             await asyncio.wait_for(stand._headless_audio_worker(), 3)

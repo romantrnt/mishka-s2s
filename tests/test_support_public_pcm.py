@@ -79,7 +79,7 @@ async def test_fixed_support_section_uses_existing_public_literal_cache_and_expo
     h.state.mode = 'support_menu'
     h.state.active_audio_id, h.state.playback_lease = 'SECTION_SUPPORT', 'section-owned'
     effect = {'content_id': 'SECTION_SUPPORT', 'playback_lease': 'section-owned'}
-    text = 'Ты в меню «Рассказать или спросить».'
+    text = 'Клиника и полезные фразы.'
     try:
         assert await h.app._render_typed_audio(h.sid, text, effect, 0, lambda: True) is not None
         assert await h.app._render_typed_audio(h.sid, text, effect, 1, lambda: True) is not None

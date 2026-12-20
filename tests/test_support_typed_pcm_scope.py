@@ -50,7 +50,7 @@ async def test_support_pcm_requires_exact_kind_safe_phase_and_current_private_gr
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('response_id',IDS)
-async def test_real_native_second_frame_is_revoked_by_actual_same_mode_concern(monkeypatch,response_id):
+async def test_real_native_second_frame_is_revoked_by_distress_clarification(monkeypatch,response_id):
     stand,state,handle,binding=await support_pcm(response_id);writes=[]
     class Stream:
         def __init__(self,**kwargs):pass
@@ -69,14 +69,15 @@ async def test_real_native_second_frame_is_revoked_by_actual_same_mode_concern(m
         if calls==2:  # stream.start then first real guarded write completed.
             await type(stand.application).receive_async(stand.application,
                 Event('SpeechReceived',handle.session_id,1,1.,'test',{},'same-mode-concern',10.),'Мне больно')
-            assert state.mode=='support_intake' and state.safety_severity=='concern'
+            assert state.mode == 'bear_dialogue' and state.non_critical_alert_kind == 'ambiguous_distress'
+            assert state.dialogue_information_kind is None
         return result
     controller._run_io=io
     try:
         assert stand._pcm_owner_current(handle,binding)
         result=await controller.play_owned_pcm(AudioChunk((.1,)*8192,16000,handle.token,handle.session_id),
             lambda:stand._pcm_owner_current(handle,binding))
-        assert writes==[4096] and not result.completed
+        assert writes==[2000] and not result.completed
         assert not stand._pcm_owner_current(handle,binding)
     finally:
         await controller.stop();await stand.aclose()
