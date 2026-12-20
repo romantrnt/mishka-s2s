@@ -6,7 +6,7 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/console/console.css?v=20261219-status">
 <link rel="stylesheet" href="/console/operator.css?v=20261219-status">
-<script src="/console/operator.js?v=20261219-status" defer></script>
+<script src="/console/operator.js?v=20261220-story" defer></script>
 </head>
 <body class="operator-console">
 <header class="toolbar">
@@ -52,6 +52,8 @@
     <p id="operator-alert-boundary" class="operator-boundary" hidden>Локальный сигнал. Доставка уведомления взрослому и оказание помощи системой не подтверждаются.</p>
   </section>
 
+  <p id="operator-story-renewal" class="operator-error" hidden></p>
+
   <div class="operator-workspace">
     <section id="operator-journal-panel" class="panel operator-journal-panel" aria-labelledby="operator-journal-title">
       <div class="panel-heading">
@@ -96,6 +98,7 @@
       <section class="panel operator-health" aria-labelledby="operator-health-title">
         <div class="panel-heading"><h2 id="operator-health-title">Состояние компонентов</h2></div>
         <dl id="operator-health"></dl>
+        <p id="operator-story-detail" class="operator-boundary" hidden></p>
       </section>
       <section class="panel operator-timeline-panel" aria-labelledby="operator-timeline-title">
         <div class="panel-heading">

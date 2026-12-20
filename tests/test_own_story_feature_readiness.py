@@ -21,6 +21,33 @@ MODELS = {'generator': 'synthetic-gen-id', 'validator': 'synthetic-validator-id'
 DIGESTS = {'generator': 'a'*64, 'validator': 'b'*64}
 
 
+@pytest.mark.parametrize('first', ['validator', 'generator'])
+@pytest.mark.parametrize('remaining,expected', [
+    (72 * 3600 + 1, 'dated'), (72 * 3600, 'renew'), (1, 'renew'),
+    (0, 'expired'), (-60, 'expired'),
+])
+def test_operator_deadline_is_the_earlier_role_in_memory(first, remaining, expected, monkeypatch):
+    from app.foundation.personal_story import story_renewal_window
+
+    now = 1_800_000_000
+    monkeypatch.setattr(time, 'time', lambda: now)
+    contracts = {}
+    for role in MODELS:
+        receipt = StoryContextReceipt(**receipt_data(role))
+        deadline = now + (remaining if role == first else 6 * 86400)
+        contracts[role] = StoryBackendContract(replace(receipt, expires_at=deadline))
+    app = SimpleNamespace(bounded_s2s=SimpleNamespace(
+        story_backend_receipt_load='loaded', story_backend_contracts=contracts))
+    assert story_renewal_window(app) == {'state': expected, 'expires_at': now + remaining}
+    # A date cannot confer capability, refresh the runner or alter the gate.
+    assert own_story_readiness(app)['ready'] is False
+    assert all(c.verification_state == 'not_checked' for c in contracts.values())
+    contracts[first].receipt = replace(contracts[first].receipt, expires_at=float('nan'))
+    assert story_renewal_window(app) == {'state': 'unverified'}
+    contracts.pop(first)
+    assert story_renewal_window(app) == {'state': 'unverified'}
+
+
 def receipt_data(role):
     return asdict(StoryContextReceipt(URL, MODELS[role], DIGESTS[role], VERSION, 32768, 2048,
         time.time() + 900, truncate_false_verified=True, shift_false_verified=True))
@@ -148,6 +175,29 @@ async def test_only_authorized_stand_diagnostics_exposes_feature(tmp_path, monke
                     assert result.status_code in {200,503}
                     assert 'feature_readiness' not in result.json()
             boundary={'x-stand-token':token}
+            operator = await browser.get('/stand/operator', headers=boundary)
+            assert operator.status_code == (200 if configured else 503)
+            if configured:
+                assert operator.headers['cache-control'] == 'no-store'
+                assert operator.json()['health']['story_renewal'] == {'state': 'unverified'}
+                engine = stand.application.bounded_s2s
+                original_contracts = engine.story_backend_contracts
+                try:
+                    generator, validator = [StoryBackendContract(StoryContextReceipt(**receipt_data(role)))
+                                            for role in ('generator', 'validator')]
+                    engine.story_backend_receipt_load = 'loaded'
+                    engine.story_backend_contracts = {'generator': generator, 'validator': validator}
+                    fresh = await browser.get('/stand/operator', headers=boundary)
+                    assert fresh.json()['health']['story_renewal'] == {
+                        'state': 'renew', 'expires_at': min(generator.receipt.expires_at, validator.receipt.expires_at)}
+                    assert all(value not in fresh.text for value in (*MODELS.values(), *DIGESTS.values(), URL))
+                    assert 'feature_readiness' not in fresh.text
+                finally:
+                    engine.story_backend_contracts = original_contracts
+                    engine.story_backend_receipt_load = 'missing'
+            else:
+                assert 'story_renewal' not in operator.text
+            assert token not in operator.text and str(path_sentinel) not in operator.text
             for route in ('/stand/health','/stand/trace','/stand/state'):
                 result=await browser.get(route,headers=boundary)
                 assert result.status_code==200

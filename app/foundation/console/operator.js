@@ -354,6 +354,29 @@
     $('operator-timeline').replaceChildren(...timeline.map(row));$('operator-timeline-empty').hidden=timeline.length>0;
     $('operator-logs').replaceChildren(...logs.map(row));$('operator-logs-empty').hidden=logs.length>0;
   }
+  const renewalDate = new Intl.DateTimeFormat('ru-RU', {
+    timeZone:'Europe/Moscow', day:'numeric', month:'long', year:'numeric',
+    hour:'2-digit', minute:'2-digit'
+  });
+  function showStoryDeadline(windowData, alertActive) {
+    const note=$('operator-story-renewal'), detail=$('operator-story-detail');
+    if(!note || !detail) return;
+    const state=windowData?.state, stamp=windowData?.expires_at;
+    const dated=['dated','renew','expired'].includes(state)
+      && Number.isFinite(stamp) && stamp>0 && stamp<253402300800;
+    const when=dated ? renewalDate.format(new Date(stamp*1000))+' МСК' : '';
+    // A deadline says nothing about model availability. Only the full
+    // operator sees it. Real calls always keep the attention panel to themselves.
+    let warning='';
+    if(state==='unverified') warning='Проверьте допуск генератора и валидатора «Своей сказки».';
+    if(dated && state==='renew') warning='«Своя сказка». Проверьте генератор и валидатор до '+when+'.';
+    if(dated && state==='expired') warning='«Своя сказка» недоступна. Срок допуска истёк '+when+'.';
+    note.hidden=!warning || Boolean(alertActive);
+    note.textContent=note.hidden ? '' : warning;
+    detail.hidden=!dated && state!=='unverified';
+    detail.textContent=dated ? '«Своя сказка». '+(state==='expired'?'Срок допуска истёк ':'Срок допуска до ')+when+'.'
+      : state==='unverified' ? '«Своя сказка». Нет подтверждённого срока для обеих ролей.' : '';
+  }
   function render(data) {
     if(!Number.isSafeInteger(data.cursor)||data.cursor<0||typeof data.stream!=='string'||!Array.isArray(data.items)) throw new Error('invalid');
     // An incomplete poll must never clear a previously visible alert.
@@ -395,6 +418,7 @@
       :'Обычные обращения и срочные сигналы появятся здесь.');
     // Startup and physical holder hints never override a live visit or an alert.
     const h=data.health||{};
+    showStoryDeadline(h.story_renewal, active || ncActive);
     const physicalIdle=h.hardware_mode==='physical'&&h.handset==='down'
       &&!active&&!ncActive&&['idle','session_closed','awaiting_handset'].includes(data.mode);
     const warming=physicalIdle&&['BOOTING','WARMING_UP'].includes(h.runtime);
@@ -451,6 +475,7 @@
     const data=await response.json();if(current()) render(data);
   }
   function statusUnavailable(error) {
+    showStoryDeadline(null, false);
     $('operator-connection').textContent='Нет связи';$('operator-connection').classList.add('offline');
     if($('operator-primary-state')) {$('operator-primary-state').textContent='Нет связи';$('operator-primary-state').dataset.state='offline';}
     if($('operator-status-bar')) $('operator-status-bar').dataset.stale='true';

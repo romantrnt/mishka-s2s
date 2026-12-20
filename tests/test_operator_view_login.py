@@ -80,6 +80,7 @@ async def test_real_operator_document_keeps_actions_and_journal_out_of_viewer_ro
             assert state["items"] == [] and state["transcripts_enabled"] is False
             assert state["stream"] == "operator-view" and state["sampled_at"] > 0
             assert "health" in state and "journal" not in state and "token" not in str(state)
+            assert "story_renewal" not in state["health"]
             for restricted in ("/stand/operator/session-journal", "/stand/operator/settings", "/stand/state",
                                "/stand/diagnostics", "/ready", "/internal/s2s/warmup", "/simulator"):
                 assert (await browser.get(restricted)).status_code == 401, restricted

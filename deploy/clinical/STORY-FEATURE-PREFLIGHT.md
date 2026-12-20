@@ -46,7 +46,12 @@ engine's copy. At the earliest expiry of either loaded role the running story
 gate fails closed. Schedule an operator reminder for renewal before that
 earliest expiry, allowing for the next authorized maintenance window. After
 renewal, restart only in such a window and re-check the running capability.
-The reminder is an operational step, not part of this command. Do not issue or
+The full operator page shows the earliest in-memory deadline in component
+details and a local warning in the last 72 hours or after expiry. The warning
+yields to a call for help and disappears on stale data. It does not send
+notifications, read files, call a model or automatically renew anything.
+Allow 48 hours after requalification for remediation and scheduled restart.
+Keep an independent operator reminder. A deadline alone never proves readiness. Do not issue or
 install a substitute fixture receipt, relax expiration, or reload it implicitly.
 
 On nonzero status do not claim “Своя сказка” is ready. The generic `verify`,

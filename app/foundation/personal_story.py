@@ -303,6 +303,35 @@ def story_messages(theme,band,constraints,*,custom_topic=None,session_context=()
         )})
     return messages
 
+def story_renewal_window(application):
+    """Full operator only. Report loaded deadlines, never a feature grant.
+
+    The file can be newer than the service. Never reopen it here and never
+    contact the model from operator polling. Report the earlier of both roles.
+    """
+    from time import time
+    from .story_context import StoryBackendContract
+
+    engine = getattr(application, 'bounded_s2s', None)
+    status = getattr(engine, 'story_backend_receipt_load', None)
+    if status != 'loaded':
+        return {'state': 'unverified' if status in ('missing', 'unreadable', 'invalid') else 'unset'}
+    try:
+        pair = [engine.story_backend_contracts[role] for role in ('generator', 'validator')]
+        if not all(isinstance(c, StoryBackendContract) for c in pair):
+            return {'state': 'unverified'}
+        ends = [c.receipt.expires_at for c in pair]
+        if not all(type(t) in (float, int) and math.isfinite(t)
+                   and 0 < t < 253402300800 for t in ends):
+            return {'state': 'unverified'}
+        deadline = min(ends)
+        remaining = deadline - time()
+        state = 'expired' if remaining <= 0 else 'renew' if remaining <= 72 * 3600 else 'dated'
+        return {'state': state, 'expires_at': deadline}
+    except (KeyError, AttributeError, TypeError, OverflowError):
+        return {'state': 'unverified'}
+
+
 def own_story_readiness(application):
     """Safe feature evidence; no story I/O, hardware probe or service mutation."""
     engine = getattr(application, 'bounded_s2s', None)

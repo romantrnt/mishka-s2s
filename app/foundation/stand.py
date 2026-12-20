@@ -6236,6 +6236,9 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         if getattr(request.state, "operator_auth_mode", None) == "operator_view":
             from .operator_view_auth import public_view_snapshot
             value = public_view_snapshot(value)
+        elif mutation_policy == "token_required" and access_token and access_token.strip():
+            from .personal_story import story_renewal_window
+            value["health"]["story_renewal"] = story_renewal_window(stand.application)
         return JSONResponse(value, headers={"Cache-Control": "no-store"})
     @api.post("/stand/operator/venue-context", include_in_schema=False)
     async def operator_set_venue_context(request: Request):
