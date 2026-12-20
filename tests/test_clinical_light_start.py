@@ -2,6 +2,7 @@
 import asyncio
 import fcntl
 import os
+import select
 import termios
 import threading
 from contextlib import asynccontextmanager
@@ -304,7 +305,8 @@ async def test_recovery_reset_must_drain_its_own_dark_frame(rig, ports, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_native_line_boundary_survives_failed_owner_and_recovery(rig, ports, monkeypatch):
+@pytest.mark.parametrize("delivered", [False, True], ids=["no-bytes", "two-bytes"])
+async def test_native_line_boundary_survives_failed_owner_and_recovery(rig, ports, monkeypatch, delivered):
     async with physical(rig, monkeypatch, late=True) as (api, owner, device):
         write = os.write
         prefix = []
@@ -315,8 +317,15 @@ async def test_native_line_boundary_survives_failed_owner_and_recovery(rig, port
             if (failed_owner is None or owner.lighting_output is failed_owner) and os.path.samestat(
                     os.fstat(fd), os.fstat(device.slave)):
                 if not prefix:
-                    prefix.append(bytes(data)[:2])
-                    return write(fd, prefix[0])
+                    # A failed write can leave either a prefix at the peer or
+                    # no bytes at all. An accepted write alone does not prove
+                    # peer delivery before the failed owner flushes its TTY.
+                    prefix.append(bytes(data)[:2] if delivered else b"")
+                    if delivered:
+                        count = write(fd, prefix[0])
+                        assert select.select([device.master], [], [], 1)[0]
+                        device.receive()
+                        return count
                 raise TimeoutError("synthetic prefix")
             return write(fd, data)
 
@@ -326,12 +335,17 @@ async def test_native_line_boundary_survives_failed_owner_and_recovery(rig, port
             assert owner._lighting_diagnostics()["framing_recovery_pending"]
             assert not api.state.lifecycle.admits_users()
             device.receive()
-            assert device.buffer == prefix[0]
+            assert prefix == ([b"0,"] if delivered else [b""])
+            assert not device.lines and device.buffer == prefix[0]
             failed_owner = owner.lighting_output
             await owner._clinical_hardware_once()
         await owner._clinical_hardware_once()
         await eventually(api.state.lifecycle.admits_users)
-        device.receive()
+        def received_reset():
+            device.receive()
+            return len(device.lines) >= 19
+
+        await eventually(received_reset)
         assert device.lines[0] == prefix[0]
         assert sorted(int(line.split(b",")[0]) for line in device.lines[1:]) == list(range(18))
         assert not device.buffer and not any(device.state.values())
