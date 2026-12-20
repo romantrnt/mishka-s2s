@@ -62,7 +62,19 @@ async def test_cancel_during_render_never_queues_late_pcm(kind,payload):
         await enter(app)
         pending=asyncio.create_task(send(app,'ButtonPressed',{'button_id':1}))
         await asyncio.wait_for(entered.wait(),2)
-        await send(app,kind,payload)
+        # Physical help has been Home-only since the operator false-call fix.
+        # A stray five during a render must neither cancel it nor arm help.
+        if kind == 'ButtonPressed' and payload['button_id'] == 5:
+            owner = app._personal_stories['story-test']
+            ignored = await send(app,kind,payload)
+            assert ignored['reason'] == 'button_unassigned'
+            assert app._personal_stories['story-test'] is owner
+            assert app.canonical_runtime.sessions['story-test'].mode == 'personal_story_generating'
+            await send(app,'ButtonReleased',{'button_id':5})
+            await send(app,'SpeechReceived',text='Мишка, позови взрослого')
+            assert app.canonical_runtime.sessions['story-test'].mode == 'safety_stop'
+        else:
+            await send(app,kind,payload)
         release.set();await asyncio.wait_for(pending,2)
         assert not app._personal_stories
         assert not any(c.get('response_id')==STORY_ID for c in app.audio.commands)

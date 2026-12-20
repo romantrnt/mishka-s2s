@@ -167,17 +167,26 @@ def test_old_pipeline_signals_cannot_report_or_play_stub_success(mode, intent):
 
 
 @pytest.mark.parametrize("mode", ["personal_story_generating", "personal_story_validating", "personal_story_playing"])
-@pytest.mark.parametrize("button,target", [(5, "wellbeing_check"), (7, "root_menu")])
-def test_old_or_interrupted_story_states_always_keep_help_and_exit(mode, button, target):
+@pytest.mark.parametrize("stray_five", [False, True])
+def test_interrupted_story_keeps_exit_and_only_home_can_arm_physical_help(mode, stray_five):
     async def run():
         h = Harness(None)
         try:
             await menu(h, False)
             h.state.mode = mode
-            result = await h.send("ButtonPressed", {"button_id": button})
-            expected = "help_priority" if button == 5 else "personal_story_back" if mode == "personal_story_playing" else "activity_back"
-            assert result["reason"] == expected
-            assert h.state.mode == target
+            if stray_five:
+                ignored = await h.send("ButtonPressed", {"button_id": 5})
+                assert ignored["reason"] == "button_unassigned"
+                assert h.state.mode == mode
+                assert not any(x.get("type") == "audio_stop" for x in ignored["outputs"])
+                await h.send("ButtonReleased", {"button_id": 5})
+            result = await h.send("ButtonPressed", {"button_id": 7})
+            assert result["reason"] == ("personal_story_back" if mode == "personal_story_playing" else "activity_back")
+            assert h.state.mode == "root_menu"
             assert any(x.get("type") == "audio_stop" for x in result["outputs"])
+            await h.send("ButtonReleased", {"button_id": 7})
+            home = await h.send("ButtonPressed", {"button_id": 5})
+            assert home["reason"] == "help_priority"
+            assert h.state.mode == "wellbeing_check"
         finally: await h.close()
     asyncio.run(run())
