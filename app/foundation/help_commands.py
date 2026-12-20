@@ -233,6 +233,10 @@ def help_intent(command, mode):
     tail = _FINAL_ADDRESS.fullmatch(value)
     if _direct_help(value) or (tail and _direct_help(tail["body"])):
         return "help_request"
+    if mode == 'bear_dialogue' and (pair := _PERSONAL_PLEA_PAIR.fullmatch(value)):
+        from .dialogue_boundary import complete_directive
+        if complete_directive(pair['before'] or pair['after']):
+            return 'help_request'
     # Only a complete request *about* a specific button or story option. This must run
     # before the generic "помоги ..." fallback in the intent classifier.
     if "помоги" in value:

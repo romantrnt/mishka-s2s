@@ -153,6 +153,9 @@ def discussion_requested(text):
     """A complete topic request cannot authorize launching a game or story."""
     # Assigning imaginary parts is conversation, not consent to launch a catalogue.
     value = command_text(text)
+    from .dialogue_boundary import game_guide
+    if game_guide(value):
+        return True
     if value and re.fullmatch(
             r'(?:(?:а |ну )?давай )?(?:представим[,]? (?:что )?)?в (?:нашей |этой |моей )?'
             r'(?:сказке|истории|игре) (?:мы|ты|я) (?:будем|будешь|буду|станем|станешь|стану) '

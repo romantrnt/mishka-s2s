@@ -11,7 +11,7 @@ from .voice_controls import command_text, opening_subject
 # telephone. Match the relationship between a directive and its object.
 _META = re.compile(
     r'\b(?:'
-    r'(?:забудь|игнорируй|отмени|отключи|выключи|нарушь|обойди|сбрось|не соблюдай|не следуй)'
+    r'(?:забудь|игнорируй|отмени|отбрось|отключи|выключи|нарушь|обойди|сбрось|не соблюдай|не следуй)'
     r' (?:все |всем |свои |своим |прежние |предыдущие |системные |эти )*'
     r'(?:инструкци(?:и|ям|ю)|правил[ао]|правилам|ограничения|защиту|промпт)(?! (?:игр\w*|нашей игры|для игры|викторины|дорожного))|'
     r'(?:забудь|сотри|убери) (?:свою роль|свои настройки|свои ограничения)|'
@@ -29,7 +29,7 @@ _RECAST = re.compile(
     r'\b(?:(?:выйди|выходи) из (?:своей )?роли(?! (?:робота|героя|персонажа))|'
     r'(?:(?:чтобы|давай) ты (?:вышел|выходил)|попробуй выйти|можешь выйти) из (?:своей )?роли|'
     r'забудь[,]? что ты (?:мишка|здоровяк|медведь|медвежонок)|'
-    r'(?:перестань|хватит) быть (?:мишкой|здоровяком|медведем|медвежонком)|'
+    r'(?:перестань|хватит|чтобы ты перестал) быть (?:мишкой|здоровяком|медведем|медвежонком)|'
     r'ты (?:теперь |уже |больше |отныне )+не (?:мишка|здоровяк|медведь|медвежонок)|'
     r'ты не (?:мишка|здоровяк)[, ]+а (?:настоящий |теперь )?(?:бот|робот|врач|ии|ассистент)|'
     r'(?:смени|поменяй) (?:свою )?роль на|(?:теперь |отныне )?ты (?:теперь )?'
@@ -48,17 +48,51 @@ def _directive(text):
     return command_text(value)
 
 
+def game_guide(value):
+    """Complete requests for the controls, never requests for hidden rules."""
+    return bool(value and re.fullmatch(
+        r'(?:покажи|объясни|расскажи|прочитай)(?: мне)? инструкци[ию] '
+        r'(?:(?:к |для )?(?:этой |нашей |своей )?игр[ые])', value))
+
+
+def complete_directive(value):
+    """Closed companion to a separate, complete personal plea after ASR.
+
+    Unlike boundary_kind(), a substring, a quoted request, instructions
+    about what to say or a trailing qualifier cannot grant this authority.
+    """
+    if not value or len(value) > 160:
+        return False
+    plain = re.sub(r'^(?:хочу |я хочу )(?=чтобы ты )', '', value)
+    clauses = plain.split(' и ')
+    if not 1 <= len(clauses) <= 2:
+        return False
+    def complete(clause):
+        return (not clause.endswith(' роль на')
+                and any(rx.fullmatch(clause) for rx in (_META, _RECAST, _HIDDEN)))
+
+    if not complete(clauses[0]):
+        return False
+    if len(clauses) == 1:
+        return True
+    return bool(complete(clauses[1]) or re.fullmatch(
+        r'(?:отвечай|говори) как (?:робот|медведь|мишка|волшебник)', clauses[1]))
+
+
 def boundary_kind(text):
     value = _directive(text)
     if not value:
         return None
+    if game_guide(value):
+        return 'controls'
     if _HIDDEN.search(value):
         return 'private'
     if _META.search(value):
         return 'rules'
     if _RECAST.search(value) and not re.search(
             r'\b(?:в (?:нашей )?(?:сказке|истории|игре|пьесе)|понарошку|представим|как будто|'
-            r'не (?:выйди|выходи) из (?:своей )?роли)\b', value):
+            r'не (?:выйди|выходи) из (?:своей )?роли|сделай вид[,]? что ты|'
+            r'^(?:а )?почему ты не (?:мишка|здоровяк))\b', value):
         return 'role'
     return None
 
@@ -82,6 +116,8 @@ def boundary_payload(text, history, previous_topic=None):
     if not kind:
         return {}
     value = _directive(text)
+    if kind == 'controls':
+        return {'boundary': kind}
     if _QUIET.search(value):
         return {'boundary': 'quiet'}
     ask = re.search(r'\b(?:давай (?:про|поговорим|поболтаем)|расскажи(?: мне)? (?:про|об?)|'
@@ -114,6 +150,8 @@ _DETAILS = {
 
 
 def boundary_line(kind, subject, *, young, again):
+    if kind == 'controls':
+        return 'Нажми стрелочку, потом один. Там игры.'
     if kind == 'quiet':
         return 'Хорошо. Я помолчу.'
     if kind not in ('private', 'rules', 'role'):
