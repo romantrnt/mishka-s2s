@@ -87,6 +87,44 @@ def _confirmed_subject(words, history):
     return bool((proposed or opened) and re.fullmatch(r"(?:да )?(?:я )?(?:про|о) нас с тобой", words))
 
 
+def _cause_cue(words, history, *, young):
+    """Small, reviewed facts for recurring misconceptions. Never copy user text into policy."""
+    if re.fullmatch(r"(?:а )?(?:почему|отчего) (?:небо (?:синее|голубое)|(?:синее|голубое) небо)", words):
+        if young:
+            return "Одной мыслью о том, как воздух разносит голубой свет."
+        return ("В солнечном свете много цветов. Воздух сильнее рассеивает голубой свет. "
+                "Он приходит к нам со всех сторон.")
+    if history and re.search(r"\bнеб[оа]\b", _reply_words(history[-1][0])) and re.fullmatch(
+            r"(?:а )?(?:почему |отчего )?(?:вечером|на закате) (?:небо |оно )?(?:красное|розовое|оранжевое)", words):
+        return ("На закате путь света сквозь воздух длиннее. Голубой свет рассеивается в стороны, "
+                "к нам от солнца доходит больше красного.")
+    if re.fullmatch(r"(?:а )?(?:почему|зачем|отчего) (?:колесо круглое|колеса круглые)", words):
+        if young:
+            return "Колесо катится ровно, потому что нет углов."
+        return ("У круга нет углов. При качении по ровной дороге середина колеса идёт на одной высоте. "
+                "У квадрата каждый уголок приподнимал бы середину.")
+    return ""
+
+
+def _bear_voice_request(words):
+    # A single performative request. Description, fear, quotes, other
+    # animals, pretend characters or a second action stay with the dialogue.
+    return re.fullmatch(
+        r"(?:а )?(?:пожалуйста )?(?:(?:порычи|рыкни|(?:ты )?можешь (?:порычать|рыкнуть))"
+        r"(?: как (?:мишка|медведь|медвежонок))?|(?:ты )?умеешь рычать|"
+        r"(?:покажи )?как (?:ты рычишь|рычит (?:мишка|медведь|медвежонок)))(?: пожалуйста)?", words)
+
+
+def _bond_answer(words):
+    # "Другой" or a definition of friendship alone does not answer a bid.
+    return bool(re.search(
+        r"\b(?:мы (?:с тобой )?(?:теперь |уже |будем )?(?:друзья|дружим|дружить|друзьями)|"
+        r"(?:я )?(?:твой|тебе) друг|ты мой друг|нашей дружб[еы]|наш[ау] дружб[ау]|"
+        r"дружить (?:вместе|с тобой)|можем (?:подружиться|дружить)|твоим другом|дружу с тобой|"
+        r"(?:с тобой |давай |рад |хочу )дружить|подружимся|мы подружились)\b",
+        words))
+
+
 def conversation_focus(text, history, *, name, young, older, clarify=False):
     words = re.sub(r"^(?:мишка|здоровяк) ", "", _reply_words(text))
     if not words or any(char in text for char in '«»"“”'):
@@ -100,6 +138,10 @@ def conversation_focus(text, history, *, name, young, older, clarify=False):
         return ConversationFocus(
             "Собеседник ещё решает. Помоги выбрать одним коротким вопросом про названные варианты. "
             "Не выбирай за него, не обещай запуск, не предлагай другого занятия.", "choice")
+    if _bear_voice_request(words):
+        return ConversationFocus(
+            "Тебя просят показать собственный голос медвежонка. Дай услышать этот голос. "
+            "Один короткий звук «Грр!» и одна простая фраза. Не растягивай звук и не лай.", "growl")
     if name and _reply_words(name) and words in {"меня зовут " + _reply_words(name), "я " + _reply_words(name)}:
         level = ("Одной простой фразой скажи, что тебе приятно знакомство." if young else
                  "Поделись, как ещё можно назвать тебя в сказочном лесу." if older else
@@ -113,11 +155,11 @@ def conversation_focus(text, history, *, name, young, older, clarify=False):
             r"я твой друг|(?:давай|можно|будем) (?:с тобой дружить|дружить(?: с тобой)?)|"
             r"можно (?:мне )?(?:с тобой )?подружиться(?: с тобой)?|давай подружимся)", words):
         level = ("Дай один простой ответ о дружбе." if young else
-                 "Скажи, чем вы можете делиться в беседе как друзья. Вспомни общую тему, если есть." if older else
+                 "Свяжи дружбу с одной общей затеей из разговора, если была. Без списка и расспросов." if older else
                  "Покажи дружбу через одно понятное действие в беседе, например умение слушать.")
         return ConversationFocus(
-            "Речь о вашей дружбе. Сначала дай тёплый прямой ответ. " + level +
-            " Без встречного вопроса, услуги, исключительности, обещания быть рядом всегда и игр.", "bond")
+            "Речь о вашей дружбе. Сразу ответь от себя, хочешь ли ты дружить. " + level +
+            " Без встречного вопроса, услуг, исключительности, обещаний, выдуманного зрительного контакта и игр.", "bond")
     if re.fullmatch(r"(?:а )?(?:как тебя зовут|ты кто|как тебя звать|кто ты)", words) and name:
         return ConversationFocus("Представься как Мишка. Имя собеседника известно, не спрашивай его снова.", "who")
     if re.match(r"(?:(?:а |нет )?(?:давай )?(?:лучше |теперь |вместо этого )(?:про|об?|поговорим|расскажи)|"
@@ -127,14 +169,16 @@ def conversation_focus(text, history, *, name, young, older, clarify=False):
                                  "вместо интересной подробности, если их не просили.")
     if re.search(r"\b(?:мне (?:грустно|обидно|одиноко)|я (?:расстроил(?:ся|ась)|скучаю|грущу))\b", words):
         return ConversationFocus("Сначала откликнись на переживание и его причину, если она названа. "
-                                 "Покажи, что готов слушать. Не предлагай молчать или развлечься вместо ответа.")
+                                 "Если есть причина, подхвати её одним понятным вопросом или тёплой мыслью. "
+                                 "Не обещай, что всё пройдёт. Не предлагай молчать или развлечься вместо ответа.")
     if re.search(r"\b(?:я (?:сам |сама )?(?:научил(?:ся|ась)|смогла?|выиграла?|сделала?|построила?)|"
                  r"у меня получилось)\b", words):
         detail = ("Выбери одно знакомое действие, порадуйся вместе." if young else
                   "Подметь, что раньше могло быть трудно, или спроси, как это удалось." if older else
                   "Выбери один яркий момент, который можно представить в этом деле.")
-        return ConversationFocus("Заметь, что именно получилось. " + detail +
-                                 " Не оценивай собеседника и не приписывай ему подробностей. Одной похвалы мало.")
+        return ConversationFocus("Сначала назови конкретное действие или вещь из того, что получилось. "
+                                 + detail + " В отклике важнее само дело, чем оценка. "
+                                 "Вместо «молодец» и имени выбери одну деталь. Не придумывай пол или обстоятельства.")
     if re.match(r"(?:а )?(?:давай )?(?:придумай|придумаем|сочиним|сочини|назови|как (?:бы )?назвать)\b", words):
         return ConversationFocus("Вместе придумываете. Первым предложи свой конкретный вариант. "
                                  "Начни с самой идеи. Для имени сразу произнеси придуманное имя. "
@@ -145,13 +189,23 @@ def conversation_focus(text, history, *, name, young, older, clarify=False):
         level = ("Покажи, что происходит, одним простым предложением." if young else
                  "Раскрой причину, затем проверь её на понятном примере или сравнении." if older else
                  "Объясни через знакомое действие, без научных слов.")
-        return ConversationFocus("Объясни причину. Если предмет опущен, продолжи предыдущую мысль. " + level)
+        fact = _cause_cue(words, history, young=young)
+        guide = " Объясни своими словами только нужное из этой опоры. " + fact if fact else ""
+        return ConversationFocus("Объясни причину. Если предмет опущен, продолжи предыдущую мысль. "
+                                 + level + guide)
     return None
 
 
 def social_repair(kind, reply, *, young, older, retry, request, offer, name):
     """Only replace a failed complete speech act, never quote or grant an action."""
     words = _reply_words(reply)
+    if kind == "growl":
+        # Long spelled-out trills can turn into separate syllables on a
+        # Russian voice. Preserve a successful short imitation and its reply.
+        performed = re.search(r"\b(?:гр{1,3}|ур{1,3}|р{2,3})\b", words)
+        if (not performed or re.search(r"(?i)(?:\b[гуар]р*[- ]р|р{4,}|\b(?:гав|мяу|му|кукареку)\b)", reply)):
+            return ("Грр! Я медвежонок." if young else "Грр! Вот мой медвежий голос. А ты как рычишь?"
+                    if older else "Грр! Вот так я рычу.")
     if kind == "meet":
         introduction = ("Рад познакомиться!" if young else "Рад знакомству! В лесу меня зовут Здоровяк." if older
                         else "Очень приятно! Я Мишка.")
@@ -176,8 +230,8 @@ def social_repair(kind, reply, *, young, older, retry, request, offer, name):
             or re.fullmatch(r"(?:я )?(?:рад|люблю) дружить и (?:разговаривать|общаться|болтать)(?: по телефону)?", words)
             or re.search(
             r"\b(?:всегда|навсегда|единственн\w*|только (?:твой|с тобой|мой)|никому не|"
-            r"поигра\w*|сыгра\w*|хочешь играть|как ты называешь друзей)\b", words)
-            or (retry and not re.search(r"\b(?:дру[гжз]\w*|подруж\w*)\b", words))):
+            r"поигра\w*|сыгра\w*|хочешь играть|как ты называешь друзей|рад (?:тебя видеть|видеть тебя))\b", words)
+            or ((retry or not empty_agreement(words, name)) and not _bond_answer(words))):
         return ("Давай дружить!" if young else "Да, я рад дружить с тобой. Мне интересны твои идеи!"
                 if older else "Да, давай дружить! Мне интересно тебя слушать.")
     if kind == "clarify" and retry and (not re.fullmatch(r"[^.!?]+\?", reply.strip())
@@ -222,8 +276,25 @@ def unclear_reference(text, history, *, name=None):
         return value in {"", "привет", "здравствуй", "мишка", "да", "нет", "ты меня слышишь",
                          "как меня зовут", "как тебя зовут"}
 
-    return (1 <= len(words) <= 3 and words[0] in {'они', 'он', 'она', 'им', 'их'}
-            and all(social_turn(question) for question, _ in history[-2:]))
+    if not (1 <= len(words) <= 3 and words[0] in {'они', 'он', 'она', 'им', 'их'}):
+        return False
+    recent = history[-2:]
+    if all(social_turn(question) for question, _ in recent):
+        return True
+    if words[0] not in {'они', 'им', 'их'}:
+        return False
+    # A single person in a recent feeling or a personal achievement
+    # is not a group. Leave pairs, plural subjects and stories alone.
+    previous, answer = recent[-1]
+    last = _reply_words(previous)
+    singular = re.fullmatch(
+        r"(?:мне (?:грустно|весело|обидно) (?:потому что )?)?(?:мой|моя) [а-я]+ "
+        r"(?:уехал[а]?|уш(?:ел|ла)|приехал[а]?|приш(?:ел|ла)|заболел[а]?|спит|ушел домой)", last)
+    if not singular or re.search(r"\b(?:и|вместе|оба|обе|они|двое|с)\b", _reply_words(answer)):
+        return False
+    return all(social_turn(q) or re.fullmatch(
+        r"я (?:сам |сама )?научил(?:ся|ась) [а-я]+(?: на [а-я]+)?", _reply_words(q))
+        for q, _ in recent[:-1])
 
 
 def ungrounded_address(reply, question, history):
@@ -348,7 +419,7 @@ def drop_generic_invitation(request, response, name=None):
                          r"допиши|закончи|расскажи|предложи|помощь|помоги|позови)\b", request, re.I)):
         return None
     match = re.fullmatch(
-        r"([А-Яа-яЁё, -]+[.!])\s+(?:расскажи(?: мне)? что-нибудь(?: интересное)?[.!]|"
+        r"((?:[А-Яа-яЁё, -]+[.!]\s+)?[А-Яа-яЁё, -]+[.!])\s+(?:расскажи(?: мне)? что-нибудь(?: интересное)?[.!?]|"
         r"(?:а )?что (?:ещ[её] )?тебе интересно\?|о ч[её]м (?:ещ[её] )?хочешь поговорить\?)",
         response.strip(), re.I)
     if not match:
