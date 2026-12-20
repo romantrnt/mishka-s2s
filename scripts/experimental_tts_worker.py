@@ -123,7 +123,7 @@ def warm_native_model(config, model, np, torch):
 
     VoxCPM's constructor already warms full generation. Native serving adds
     reference conditioning and autocast; warm that exact path as well, using
-    a fixed phrase and ten patches rather than any private request text.
+    a fixed Russian greeting and up to 24 patches without private request text.
     """
     tts = model.tts_model
     if (not hasattr(tts.base_lm.forward_step, "_torchdynamo_orig_callable")

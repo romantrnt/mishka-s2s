@@ -115,7 +115,7 @@ async def test_native_stream_io_maxima_are_numeric_and_fresh_without_instrumenti
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('gain',[None,.5,s2s.SoundDevicePlaybackController.C21_GENERATED_GAIN])
-async def test_only_c21_generated_stream_requests_latency_and_records_actual_device_value(native,gain):
+async def test_c21_device_latency_is_shared_by_all_lanes_and_observes_actual_value(native,gain):
     c=s2s.SoundDevicePlaybackController(generated_gain=gain);c.active_token=1
     result=await c.play_stream(one_frame())
     expected=.1 if gain==c.C21_GENERATED_GAIN else None
@@ -124,9 +124,9 @@ async def test_only_c21_generated_stream_requests_latency_and_records_actual_dev
     assert c.last_stream_stats['actual_latency_ms']==80  # Device report may differ from request.
     audio=s2s.AudioChunk((.05,)*512,8000,1)
     await c.play(audio)
-    assert 'latency' not in native.streams[-1].options
+    assert native.streams[-1].options.get('latency') == expected
     await c.play_recorded_pcm(audio,lambda:True)
-    assert 'latency' not in native.streams[-1].options
+    assert native.streams[-1].options.get('latency') == expected
 
 
 @pytest.mark.asyncio

@@ -92,8 +92,8 @@ def test_native_warmup_consumes_compiled_reference_route_with_serving_settings()
     worker.warm_native_model(config, model, np, torch)
     assert advanced == [0, 1, 2]
     assert calls == [{"manual_seed": 42}, {
-        "target_text": "Hello, this is the first test sentence.",
-        "reference_wav_path": "/private/reference.wav", "max_len": 10,
+        "target_text": "Привет! Я Мишка, рад тебя слышать.",
+        "reference_wav_path": "/private/reference.wav", "max_len": 24,
         "inference_timesteps": 10, "cfg_value": 2.0, "retry_badcase": False,
         "seed": 42, "streaming_prefix_len": 4}]
 
