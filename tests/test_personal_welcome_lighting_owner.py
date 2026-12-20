@@ -51,7 +51,7 @@ async def test_revoked_private_completion_cannot_relight_listening(interrupt):
     h.app.led=led
     try:
         await start(h);h.clock[0]=15.;led.advance_effects(15.)
-        await deadline(h);await stand.playback.started.wait()
+        await deadline(h);await asyncio.wait_for(stand.playback.started.wait(), 2)
         lease=dict(h.app._active_audio[h.boundary.session_id])
         tasks=tuple(stand._response_audio_tasks)
         if interrupt=='hangup':await h.send('HandsetPlaced')
@@ -67,7 +67,7 @@ async def test_revoked_private_completion_cannot_relight_listening(interrupt):
         stand.playback.release.set();stand._cancel_response_audio();led.cancel_effects(clear=True);await h.close()
 
 @pytest.mark.asyncio
-async def test_actual_dialogue_listening_uses_same_logical_frame_as_static_preset():
+async def test_actual_dialogue_listening_removes_only_the_exit_digit_from_the_preset():
     from test_private_welcome import setup
     from app.foundation.canonical_services import LED_PRESETS,DIALOGUE_FILL_ELEMENTS,DIALOGUE_ANCHOR_ELEMENTS
     h,render=setup()
@@ -85,7 +85,7 @@ async def test_actual_dialogue_listening_uses_same_logical_frame_as_static_prese
         await h.complete()
         expected=set(DIALOGUE_FILL_ELEMENTS+DIALOGUE_ANCHOR_ELEMENTS)
         assert {key for key,value in LED_PRESETS['LISTENING'] if value}==expected
-        assert {int(key) for key,value in output.snapshot().items() if value}==expected
+        assert {int(key) for key,value in output.snapshot().items() if value}==expected-{BUTTON_DIGIT_ELEMENTS[7][1]}
         assert led.effect_snapshot()['effect']=='breathing'
     finally:
         led.cancel_effects(clear=True)

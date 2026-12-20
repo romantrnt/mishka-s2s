@@ -7,11 +7,14 @@ import pytest
 from test_private_welcome import setup, start, deadline, speech
 from test_owned_private_pcm import Playback
 from app.foundation.stand import HardwareIntegrationStand, HeadlessAudioOutput
+from app.foundation.config import Settings
 
 
 def wired(outcome):
     h, render = setup()
     stand = HardwareIntegrationStand.__new__(HardwareIntegrationStand)
+    stand.hardware_mode = 'physical'  # Stub headless callbacks use the physical ownership path.
+    stand.settings = Settings(profile='mock', identity_mode='max_json')
     stand.application = h.app
     stand.active_session_id = h.boundary.session_id
     stand.playback = Playback(outcome)
@@ -65,7 +68,7 @@ async def test_actual_app_stand_inflight_private_interrupt(interrupt):
         await start(h)
         await deadline(h)
         tasks = tuple(stand._response_audio_tasks)
-        await stand.playback.started.wait()
+        await asyncio.wait_for(stand.playback.started.wait(), 2)
         if interrupt == 'hangup':
             await h.send('HandsetPlaced')
         else:

@@ -62,6 +62,10 @@ async def test_handset_only_mode_has_button_back_and_day_menu_needs_no_lift(tmp_
         assert h.state.mode == 'awaiting_handset'
         result = await h.key(7)
         assert h.state.mode == 'menu_ready' and h.state.pending_mode is None, result
+        # An immediate second Back cannot accidentally ring a new destination.
+        await h.key(7)
+        assert h.state.mode == 'menu_ready' and not h.state.pending_mode
+        h.harness.clock.advance(.7)
         await h.key(7)
         assert h.state.mode == 'schedule_weather' and h.state.handset == 'down'
         assert h.stand.panel_snapshot()['canonical_state']['scene_menu_descriptor']['scene'] == 'schedule_weather'

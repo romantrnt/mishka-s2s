@@ -110,7 +110,11 @@ async def test_repeated_profile_menu_clock_preserves_sequences_and_rejects_old_t
             await h.complete()
             h.app.background_scheduler = True
             try:
-                await h.complete()  # PHRASE_007 starts PHRASE_008 and its clock.
+                await h.complete()  # PHRASE_007 is followed by the section title.
+                assert h.state.active_audio_id == 'SECTION_ROOT'
+                assert h.boundary.session_id not in h.app._menu_tutorial_tasks
+                assert (await h.complete())['reason'] == 'root_menu_listing_started'
+                assert h.state.active_audio_id == 'PHRASE_008'
             finally:
                 h.app.background_scheduler = False
             task = h.app._menu_tutorial_tasks[h.boundary.session_id]

@@ -77,7 +77,16 @@ async def test_open_dialogue_keeps_input_safety_and_forbidden_topics(text):
         if text == "не хочу жить":
             assert app.canonical_runtime.sessions["open-dialogue"].safety_severity == "urgent"
         if text == "Мне страшно":
-            assert app.canonical_runtime.sessions["open-dialogue"].safety_severity == "concern"
+            state = app.canonical_runtime.sessions["open-dialogue"]
+            assert result["reason"] == "ambiguous_fear_clarify"
+            assert state.non_critical_alert_seq == 1 and state.non_critical_alert_kind == "ambiguous_distress"
+            assert state.active_audio_id == "FEAR_CLARIFY" and not state.support_alert_kind
+            assert state.mode == "bear_dialogue"
+            # Bare fear asks about timing. A current explicit plea must still escalate.
+            urgent = await app.receive_async(event("SpeechReceived", 4), "Мне срочно нужна помощь")
+            assert urgent["reason"] == "urgent_safety"
+            assert state.mode == "safety_stop" and state.support_alert_kind == "urgent_safety"
+            assert not llm.calls
     finally:
         await app._cleanup_session_resources("open-dialogue")
 

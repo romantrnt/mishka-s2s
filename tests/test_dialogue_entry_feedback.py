@@ -5,8 +5,7 @@ import time
 
 import pytest
 
-from app.foundation.canonical_services import DIALOGUE_ANCHOR_ELEMENTS
-from app.foundation.lighting import FakeLightingOutput
+from app.foundation.lighting import BUTTON_DIGIT_ELEMENTS, PICTOGRAM_ELEMENTS, FakeLightingOutput
 from app.foundation.stand import UARTLEDController
 from test_scene_menu_runtime import Harness
 
@@ -45,7 +44,9 @@ async def test_entry_feedback_precedes_validator_tts_and_listening(mode, record_
         assert h.app.runtime_status['dialogue_lighting_phase'] == 'preparing'
         assert h.app.led.exhibition_effects.effect == 'breathing'
         frame = h.app.led.output.snapshot()
-        assert all(frame[str(element)] == 1 for element in DIALOGUE_ANCHOR_ELEMENTS)
+        # Seven is Back in this scene. The arrow is a printed label.
+        assert frame[str(PICTOGRAM_ELEMENTS[6])] == 1
+        assert frame[str(BUTTON_DIGIT_ELEMENTS[7][1])] == 0
         assert not h.played and not h.render.texts
         allow.set()
         await asyncio.wait_for(h.render.entered.wait(), 2)
