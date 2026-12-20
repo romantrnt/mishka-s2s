@@ -1,8 +1,19 @@
 """Synthetic dialogue through the structured answer, independent validator and PCM boundaries."""
 import pytest
 
-from app.foundation.system_prompt import conversation_focus, unclear_reference
+from app.foundation.system_prompt import conversation_focus, conversation_style, unclear_reference
 from test_conversation_focus import authorized, engine, semantic, statement, visitor, wire
+
+
+@pytest.mark.parametrize('band', ['1-3', '4-5', '6-7'])
+def test_age_description_does_not_supply_a_distracting_sample_answer(band):
+    style = conversation_style(band).casefold()
+    assert not any(word in style for word in ('про лёд', 'на солнышке', 'греет лёд', 'воду', 'гудит поезд'))
+    focus = conversation_focus('Почему небо голубое?', [], name=None, young=band == '1-3', older=band == '6-7')
+    assert 'голубой свет' in focus.instruction and 'лёд' not in focus.instruction
+    assert not conversation_focus('Я люблю ледяные замки!', [], name=None, young=False, older=True)
+    wheel = conversation_focus('Почему колесо круглое?', [], name=None, young=band == '1-3', older=band == '6-7')
+    assert ('нет углов' if band == '1-3' else 'игрушечная' if band == '4-5' else 'квадратом') in wheel.instruction
 
 
 @pytest.mark.asyncio
