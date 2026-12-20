@@ -38,8 +38,10 @@ async def test_phone_conversation_carries_the_right_subject_and_keeps_age(monkey
         assert result.chunks and not result.fallback_reason and not result.actions
         assert ctx.history[-1] == (text, ' '.join(result.chunks))
         assert authorized(gate)[-1] == ctx.history[-1][1]
-    assert len(requests) == 7 and len(gate) == 6
-    answers = authorized(gate)
+    assert len(requests) == 7 and len(gate) == 7
+    assert authorized(gate)[0] == 'Это здорово!'
+    answers = authorized(gate)[1:]
+    assert 'кататься на велосипеде' in answers[0]
     assert answers[2] == 'Ты про нас с тобой?' and 'дружить' in answers[3]
     assert answers[4].startswith('Грр!') and answers[5] == 'Поезд гудит. Ту-ту!'
     assert not any('Гав' in text or 'Друзья умеют' in text for text in answers)

@@ -4912,7 +4912,7 @@ class BoundedConversationEngine:
             response_contract = replace(response_contract, catalogue=False, speech_only=True, allow_return=False)
         from .system_prompt import (conversation_style, unclear_reference, empty_agreement, ungrounded_address,
                                     simpler_reply_requested, unhelpful_rephrase, opening_reply, social_reply, topic_echo_reply,
-                                    drop_generic_invitation, conversation_focus, social_repair)
+                                    drop_generic_invitation, conversation_focus, social_repair, grounded_rewording)
         history = self._bound_history(context.history)
         rephrase = (initiative_semantics and not current_inline and not inline_kind
                     and not game_offer_repair and simpler_reply_requested(text, history))
@@ -5538,6 +5538,32 @@ class BoundedConversationEngine:
                         opening = drop_generic_invitation(text, raw_spoken, context.profile.display_name)
                     if opening:
                         deferred_chunks = [self.output_safety.validate(opening, self.config.max_response_chars)]
+                    elif structured and not actions and focus and focus.anchor and deferred_chunks:
+                        # Only after the whole say object and its output checks. A
+                        # rejected initial candidate must never be turned into an
+                        # approval. No pre-stream, acknowledgement or second action.
+                        candidate = " ".join(deferred_chunks)
+                        corrected = grounded_rewording(focus, candidate)
+                        if corrected and corrected != candidate:
+                            try:
+                                decision = await self.response_validator.validate(
+                                    candidate, context=context.history[-4:], generation_id=token,
+                                    spoken_requirement=spoken_requirement)
+                            except Exception as exc:
+                                raise ResponseValidationError("validation_exception") from exc
+                            if (self.cancel.cancelled(context.session_id, token)
+                                    or getattr(context, "_owner", None) != turn_owner):
+                                raise asyncio.CancelledError
+                            if decision.blocked:
+                                raise ResponseValidationError(decision.reason, decision.source, decision.latency_ms,
+                                                              self.response_validator.timeout_s * 1000.0)
+                            safe = self.output_safety.validate(corrected, self.config.max_response_chars)
+                            if not re.fullmatch(response_contract.text_pattern, safe):
+                                raise ValueError("dialogue_json_invalid")
+                            # Keep the usual C21 sentence boundaries and require a
+                            # separate semantic verdict over the complete new text.
+                            deferred_chunks = chunker.feed(safe) + chunker.flush()
+                            self.metrics.event("spoken_grounding_repair", generation_id=trace_generation_id)
                 await close_chunks(tuple(deferred_chunks))
             if not chunks and not actions:
                 raise ValueError("empty_model_speech")

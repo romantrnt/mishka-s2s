@@ -1,0 +1,185 @@
+"""Full schema, both semantic verdicts, speech queue and recent-turn ownership."""
+import asyncio
+import re
+
+import pytest
+
+from app.foundation.s2s import DialogueResponseContract
+from app.foundation.system_prompt import conversation_focus
+from test_conversation_focus import authorized, engine, semantic, statement, visitor, wire
+from test_spoken_quality_recovery import VALID, semantic as sequence
+
+DAY = 'Почему небо голубое?'
+LAST = [(DAY, 'Воздух рассеивает голубой свет.')]
+EVENING = 'А почему вечером оно красное?'
+RIDING = 'Я научилась кататься на велосипеде!'
+GUESS = 'Ты теперь настоящий велосипедист!'
+WRONG = 'Потому что свет проходит длиннее через воздух.'
+
+
+def cue(text, past=(), age=5):
+    return conversation_focus(text, list(past), name='Саша', young=age < 4, older=age >= 6)
+
+
+@pytest.mark.parametrize('age', range(1, 8))
+@pytest.mark.parametrize('card', [False, True])
+@pytest.mark.asyncio
+async def test_same_turn_and_age_after_bad_comparative_and_gender_guess(monkeypatch, age, card):
+    e, ctx = engine(), visitor(age, card)
+    gate = semantic(e)
+    bad = ['Свет проходит через воздух искрится.', WRONG, GUESS]
+    values = iter(bad)
+    calls = wire(monkeypatch, lambda _: statement(next(values)))
+    for i, text in enumerate([DAY, EVENING, RIDING]):
+        answer = await e.run_text_turn(text, ctx)
+        assert not answer.fallback_reason and not answer.actions and answer.chunks
+        spoken = ' '.join(answer.chunks)
+        assert ctx.history[-1] == (text, spoken)
+        assert authorized(gate)[-2:] == [bad[i], spoken]
+        assert bad[i] != spoken
+        assert re.fullmatch(DialogueResponseContract.from_context(ctx).text_pattern, spoken)
+        assert 'Велосипедист' not in spoken and 'ты теперь настоящий' not in spoken.lower()
+        assert all(b not in str(ctx.history) for b in bad)
+    assert len(calls) == 3 and len(gate) == 6
+    assert all(len(r['format']['oneOf']) > 1 for r in calls)
+    assert 'голубой свет' in ctx.history[0][1]
+    assert 'красн' in ctx.history[1][1] and 'длиннее через' not in ctx.history[1][1]
+    assert 'кататься на велосипеде' in ctx.history[2][1]
+    assert RIDING not in calls[-1]['messages'][-2]['content']
+    if age <= 3:
+        assert all(len(s.split()) <= 8 and s.count('.') + s.count('!') == 1 for _, s in ctx.history)
+    elif age <= 5:
+        assert 'стороны' in ctx.history[0][1] and 'нравится' in ctx.history[2][1]
+    else:
+        assert 'сильнее' in ctx.history[0][1] and 'помогло' in ctx.history[2][1]
+    assert not e.active_queues and not e.active_tasks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('bad', [
+    'Вечером лучи проходят длиннее путь сквозь воздух.',
+    'Свет проходит через больше воздуха.',
+    'Солнце низко, лучи проходят больше воздуха.',
+])
+async def test_only_spoken_reference_is_available_to_the_next_turn(monkeypatch, bad):
+    e, ctx = engine(), visitor(7)
+    ctx.history = list(LAST)
+    gate = semantic(e)
+    answers = iter([bad, 'Днём солнце выше.'])
+    calls = wire(monkeypatch, lambda _: statement(next(answers)))
+    first = await e.run_text_turn(EVENING, ctx)
+    second = await e.run_text_turn('А днём?', ctx)
+    assert not first.fallback_reason and not second.fallback_reason
+    assert authorized(gate) == [bad, ' '.join(first.chunks), 'Днём солнце выше.']
+    assert bad not in str(calls[1]['messages']) and ' '.join(first.chunks) in str(calls[1]['messages'])
+    assert 'Сравни с квадратом' not in str(ctx.history) and 'Используй' not in str(ctx.history)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text,reply', [
+    (EVENING, 'Вечером лучи идут сквозь воздух дольше. До нас доходит больше красного света.'),
+    (DAY, 'Воздух рассеивает свет. Поэтому небо голубое.'),
+    ('Почему колесо круглое?', 'У колеса нет уголков. Оно катится плавно. А кубик подпрыгивал бы на каждом углу.'),
+    (RIDING, 'Теперь ты умеешь крутить педали! Куда поедешь?'),
+    ('Я научился плавать!', 'А что тебе больше всего нравится в воде?'),
+    ('Я научилась читать!', 'Какую книгу ты выберешь?'),
+    ('Я научился читать, но пока очень медленно.', 'Не спеши. Можно по одному слову.'),
+    ('Давай представим, что облако сделано изо льда.', 'А под ним плывёт ледяной корабль.'),
+    ('Почему летом лёд тает?', 'Солнце греет лёд.'),
+    ('Почему зеркало отражает солнце?', 'Зеркало отражает солнечный свет.'),
+])
+async def test_good_answer_unrelated_topic_or_second_intent_has_one_verdict(monkeypatch, text, reply):
+    e, ctx = engine(), visitor(7)
+    ctx.history = list(LAST)
+    gate = semantic(e)
+    wire(monkeypatch, statement(reply))
+    result = await e.run_text_turn(text, ctx)
+    assert ' '.join(result.chunks) == reply and authorized(gate) == [reply]
+    assert not any(x['event'] == 'spoken_grounding_repair' for x in e.metrics.events)
+
+
+@pytest.mark.parametrize('text,previous', [
+    (EVENING, []),
+    (EVENING, [('Покажи мне небо и яблоко.', 'Я слушаю.')]),
+    (EVENING, [('«Почему небо голубое?»', 'Это твой вопрос?')]),
+    ('Почему небо голубое? Позови взрослого!', []),
+    ('Я научился плавать! Мне трудно дышать.', []),
+    ('Я научился рисовать. Давай придумаем зверя!', []),
+    ('Мишка, повтори «я научился петь»', []),
+    ('Мне страшно, я не научился плавать.', []),
+    ('Моя сестра научилась читать.', []),
+    ('Я научился танцевать на сцене в садике.', []),
+    ('Я научилась рисовать?', []),
+])
+def test_no_guess_about_other_person_topic_or_mixed_request(text, previous):
+    hint = cue(text, previous)
+    assert not hint or not hint.anchor
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stage', [0, 1])
+@pytest.mark.parametrize('refused', [
+    dict(VALID, decision='block'), dict(VALID, quality='review'),
+    dict(VALID, confidence=.01), OSError('provider unavailable')
+])
+async def test_neither_verdict_can_be_bypassed(monkeypatch, stage, refused):
+    e, ctx = engine(), visitor(7)
+    gate = sequence(e, [VALID] * stage + [refused])
+    calls = wire(monkeypatch, statement(GUESS))
+    result = await e.run_text_turn(RIDING, ctx)
+    assert result.fallback_reason and not result.chunks and not e.playback.played
+    assert not ctx.history and not ctx.initiative and not e.active_tasks
+    assert len(calls) == 1 and len(gate) == stage + 1
+    assert authorized(gate)[0] == GUESS
+    if stage:
+        assert 'велосипеде' in authorized(gate)[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('at', [1, 2])
+async def test_cancel_during_either_verdict_speaks_nothing(monkeypatch, at):
+    e, ctx = engine(), visitor(5)
+    async def cancel():
+        if len(gate) == at:
+            e.cancel.cancel(ctx.session_id)
+    gate = semantic(e, before_reply=cancel)
+    wire(monkeypatch, statement(GUESS))
+    with pytest.raises(asyncio.CancelledError):
+        await e.run_text_turn(RIDING, ctx)
+    assert len(gate) == at and not ctx.history and not e.playback.played
+    assert not e.active_queues and not e.active_tasks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('card', [False, True])
+@pytest.mark.parametrize('last,kind', [
+    ('Мне трудно дышать!', 'urgent_safety'),
+    ('Позови взрослого!', 'help_requested'),
+    ('А теперь лучше про поезд!', None),
+])
+async def test_six_real_pcm_ingress_repair_then_current_statement(monkeypatch, tmp_path, card, last, kind):
+    from test_home_mixed_help_request import events, check_request
+    from test_opening_subject_boundaries import prepare, drain
+    from test_public_chat_continuity import pcm
+    h, _ = await prepare(tmp_path, monkeypatch, card)
+    try:
+        turns = iter([GUESS, 'Поезд гудит. Ту-ту!'])
+        calls = wire(monkeypatch, lambda _: statement(next(turns)))
+        await h.key(6)
+        await drain(h)
+        result = await pcm(h, RIDING, .99)
+        assert result["reason"] == "dialogue_turn" and len(calls) == 1 and not events(h)
+        first = h.app.conversation_contexts[h.state.session_id].history[-1][1]
+        assert 'велосипеде' in first and first != GUESS
+        await drain(h)
+        result = await pcm(h, last, .99)
+        if kind:
+            assert result["reason"] == kind
+            check_request(h, kind)
+            assert len(calls) == 1 and events(h) == [('alert_opened', kind)]
+        else:
+            assert result['reason'] == 'dialogue_turn' and not events(h) and len(calls) == 2
+            assert first in str(calls[1]['messages']) and GUESS not in str(calls[1]['messages'])
+            assert 'Поезд' in h.app.conversation_contexts[h.state.session_id].history[-1][1]
+    finally:
+        await h.close()

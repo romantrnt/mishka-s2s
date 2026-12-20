@@ -63,6 +63,7 @@ class ConversationFocus:
     """A hint for this turn. No user-provided value becomes a system instruction."""
     instruction: str
     speech: str = ""  # A whole social act, with no other request.
+    anchor: tuple[str, str] | None = None
 
 
 def _confirmed_subject(words, history):
@@ -84,30 +85,74 @@ def _confirmed_subject(words, history):
 
 
 def _cause_cue(words, history, *, young, older):
-    """Small, reviewed facts for recurring misconceptions. Never copy user text into policy."""
-    if re.fullmatch(r"(?:а )?(?:почему|отчего) (?:небо (?:синее|голубое)|(?:синее|голубое) небо)", words):
+    """Match one whole question. Keep a speakable reference apart from the instruction."""
+    sky = r"(?:а )?(?:почему|отчего) (?:небо (?:синее|голубое)|(?:синее|голубое) небо)"
+    if re.fullmatch(sky, words):
         if young:
-            return "Воздух разносит голубой свет по небу. Коротко и без научных слов."
+            return "sky", "Воздух разносит голубой свет по всему небу."
         if not older:
-            return "Воздух разбрасывает голубой свет солнца во все стороны. Так голубое небо видно повсюду."
-        return ("Солнечный свет состоит из разных цветов. Воздух рассеивает голубой свет сильнее красного. "
-                "Поэтому голубой свет приходит к нам со всех сторон.")
-    if history and re.search(r"\bнеб[оа]\b", _reply_words(history[-1][0])) and re.fullmatch(
-            r"(?:а )?(?:почему |отчего )?(?:вечером|на закате) (?:небо |оно )?(?:красное|розовое|оранжевое)", words):
+            return "sky", "Воздух разбрасывает голубой свет во все стороны. Поэтому небо кажется голубым."
+        return "sky", ("Солнечный свет состоит из разных цветов. Воздух рассеивает голубой свет сильнее красного. "
+                       "Поэтому голубой свет приходит к нам со всех сторон.")
+    # A bare pronoun is useful only with an unambiguous, recent subject.
+    prior = re.sub(r"^(?:мишка|здоровяк) ", "", _reply_words(history[-1][0])) if history else ""
+    if (re.fullmatch(r"(?:а )?(?:почему |отчего )?(?:вечером|на закате) (?:небо |оно )?(?:красное|розовое|оранжевое)", words)
+            and ("небо" in words.split() or (re.fullmatch(sky, prior)
+                 and not any(c in history[-1][0] for c in '«»"“”')))):
         if young:
-            return "Вечером к нам доходит больше красного света."
+            return "sunset", "Вечером к нам доходит больше красного света."
         if not older:
-            return "Вечером солнце низко. Голубые лучи уходят в стороны, а красные до нас добираются."
-        return ("На закате у солнечных лучей длиннее путь сквозь воздух. Голубые лучи расходятся в стороны, "
-                "до нас доходит больше красного света.")
+            return "sunset", "Вечером солнце низко. Голубые лучи уходят в стороны, а красные до нас добираются."
+        return "sunset", ("На закате путь света через воздух длиннее. "
+                          "Голубой свет рассеивается по пути. До нас доходит больше красного света.")
     if re.fullmatch(r"(?:а )?(?:почему|зачем|отчего) (?:колесо круглое|колеса круглые)", words):
         if young:
-            return "Колесо катится ровно, потому что нет углов."
+            return "wheel", "Колесо катится ровно, потому что нет углов."
         if not older:
-            return "У круглого колеса нет уголков, поэтому игрушечная машина катится плавно."
-        return ("Начни со сравнения с квадратом. При качении по ровной дороге середина колеса идёт на одной высоте. "
-                "У квадрата каждый уголок приподнимал бы середину.")
-    return ""
+            return "wheel", "У круглого колеса нет уголков, поэтому игрушечная машина катится плавно."
+        return "wheel", ("Представь квадратное колесо. На каждом углу оно бы подпрыгивало. "
+                         "А у круглого колеса середина всегда на одной высоте.")
+    return None
+
+
+def _new_skill(words, *, young, older):
+    """Only a completed, single, familiar skill. Do not quote free-form input."""
+    match = re.fullmatch(r"(?:а )?я (?:сам |сама )?научил(?:ся|ась) "
+                         r"(плавать|читать|рисовать|танцевать|свистеть|шить|вязать|петь|"
+                         r"(?:ездить|кататься) на (?:велосипеде|роликах|лыжах|коньках|самокате)|"
+                         r"играть на (?:гитаре|пианино|скрипке))", words)
+    if not match:
+        return None
+    skill = match[1]
+    answer = "Ты уже умеешь " + skill + "!"
+    if not young:
+        answer += " Что помогло тебе научиться?" if older else " Что тебе больше всего нравится?"
+    return "skill", answer
+
+
+def grounded_rewording(focus, reply):
+    """Correct an ill-formed cause or a made-up achievement. No action, claim of help or new topic."""
+    if not focus or not focus.anchor:
+        return None
+    subject, reference = focus.anchor
+    words = _reply_words(reply)
+    if subject == "skill":
+        # Keep a genuine response or a single relevant question. A title
+        # can assume gender, a guessed scene can contradict the visitor.
+        if (reply.count("?") > 1
+                or re.search(r"\bты (?:теперь |прямо |уже )?(?:настоящ(?:ий|ая)|будто|словно)\b", words)
+                or re.fullmatch(r"(?:(?:это|как|ты) )?(?:здорово|отлично|умница|молодец|класс|круто|хорошо)"
+                                r"(?: ты (?:умница|молодец))?", words)):
+            return reference
+    elif subject in {"sky", "sunset"}:
+        # Reject a broken comparative or an unrelated analogy in this explanation.
+        if (re.search(r"\b(?:проход\w*|идет|идут|летит|летят) (?:через |сквозь )?"
+                      r"(?:длиннее (?:путь|через|сквозь|дорогу)|больше воздуха)\b", words)
+                or re.search(r"\b(?:стакан\w*|зеркал\w*|искрится|лед|льда)\b", words)):
+            return reference
+    elif subject == "wheel" and re.search(r"\b(?:на рисунке|не (?:упасть|падать)|как будто середина)\b", words):
+        return reference
+    return None
 
 
 def _bear_voice_request(words):
@@ -177,22 +222,27 @@ def conversation_focus(text, history, *, name, young, older, clarify=False):
                                  "Не предлагай молчать или развлечься вместо ответа.")
     if re.search(r"\b(?:я (?:сам |сама )?(?:научил(?:ся|ась)|смогла?|выиграла?|сделала?|построила?)|"
                  r"у меня получилось)\b", words):
-        detail = ("Выбери одно знакомое действие, порадуйся вместе." if young else
-                  "Подметь, что раньше могло быть трудно, или спроси, как это удалось." if older else
-                  "Выбери один яркий момент, который можно представить в этом деле.")
-        return ConversationFocus("Первым делом скажи, что именно получилось. Нужна деталь из рассказа, "
-                                 "а не просто похвала. " + detail + " Не выдумывай обстоятельства.")
+        detail = ("Скажи одной радостной фразой, что теперь получается." if young else
+                  "Если это к месту, спроси один раз, как удалось научиться." if older else
+                  "Если хочешь узнать больше, спроси об одной приятной части самого дела.")
+        return ConversationFocus(
+            "Порадуйся вместе. Подхвати именно то действие, которое получилось. Говори в настоящем времени. "
+            "Без титулов, сравнений, догадок о поле, внешности, месте или чувствах собеседника. " + detail,
+            anchor=None if "?" in text else _new_skill(words, young=young, older=older))
     if re.match(r"(?:а )?(?:давай )?(?:придумай|придумаем|сочиним|сочини|назови|как (?:бы )?назвать)\b", words):
         return ConversationFocus("Вместе придумываете. Первым предложи свой конкретный вариант. "
                                  "Начни с самой идеи. Для имени сразу произнеси придуманное имя. "
                                  "Можно объяснить выбор по одной детали. Не возвращай задачу собеседнику.")
+    fact = _cause_cue(words, history, young=young, older=older)
+    if fact:
+        contrast = " Сравни с квадратом." if fact[0] == "wheel" and older else ""
+        return ConversationFocus(
+            "Объясни причину обычными словами. Опирайся на эту мысль. " + fact[1] +
+            contrast + " Не добавляй вопросов и новых примеров. Сохрани естественный порядок слов.",
+            anchor=fact)
     if re.match(r"(?:а )?(?:почему|зачем|отчего|как так)\b", words):
         if not history and words in {"почему", "а почему", "зачем", "отчего", "как так"}:
             return ConversationFocus("Пока неясно, о чём вопрос. Уточни, что хочется узнать.")
-        fact = _cause_cue(words, history, young=young, older=older)
-        if fact:
-            return ConversationFocus("Объясни причину. Используй только эти факты и простые слова, "
-                                     "без дополнительных сравнений, вопросов и примеров. " + fact)
         level = ("Покажи, что происходит, одним простым предложением." if young else
                  "Раскрой причину, затем проверь её на понятном примере или сравнении." if older else
                  "Объясни через знакомое действие, без научных слов.")
