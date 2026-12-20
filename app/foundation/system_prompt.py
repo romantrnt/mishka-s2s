@@ -115,33 +115,41 @@ def _cause_cue(words, history, *, young, older):
     return None
 
 
+_FAMILIAR_SKILL = (r"(?:плавать|читать|рисовать|танцевать|свистеть|шить|вязать|петь|"
+                   r"(?:ездить|кататься) на (?:велосипеде|роликах|лыжах|коньках|самокате)|"
+                   r"играть на (?:гитаре|пианино|скрипке))")
+
+
 def _new_skill(words, *, young, older):
     """Only a completed, single, familiar skill. Do not quote free-form input."""
-    match = re.fullmatch(r"(?:а )?я (?:сам |сама )?научил(?:ся|ась) "
-                         r"(плавать|читать|рисовать|танцевать|свистеть|шить|вязать|петь|"
-                         r"(?:ездить|кататься) на (?:велосипеде|роликах|лыжах|коньках|самокате)|"
-                         r"играть на (?:гитаре|пианино|скрипке))", words)
+    match = re.fullmatch(r"(?:а )?я (?:сам |сама )?научил(?:ся|ась) (" + _FAMILIAR_SKILL + ")", words)
     if not match:
         return None
     skill = match[1]
-    answer = "Ты уже умеешь " + skill + "!"
-    if not young:
-        # Give a next move tied to the activity, without presuming a
-        # place, a teacher, a completed drawing or a particular emotion.
-        if skill == "читать":
-            answer += " Что хочется прочитать самостоятельно?" if older else " Какую книгу выберешь?"
-        elif skill == "рисовать":
-            answer += " Что тебе интереснее всего рисовать?" if older else " Что нарисуем вместе?"
-        elif skill == "плавать":
-            answer += " Как тебе удалось удержаться на воде?" if older else " Что тебе нравится делать в воде?"
-        elif skill.startswith("играть на ") or skill == "петь":
-            answer += " Какую мелодию хочется разучить?" if older else " А какая песня тебе нравится?"
-        elif skill.endswith(("велосипеде", "самокате", "роликах", "лыжах", "коньках")):
-            answer += (" Что помогло тебе держать равновесие?" if older else
-                       " А где тебе нравится кататься?")
-        else:
-            answer += " Что помогло тебе научиться?" if older else " Что тебе больше всего нравится?"
-    return "skill", answer
+    # When a vague compliment needs repair, share a concrete possibility.
+    # Never assume a particular teacher, location, drawing or performance.
+    if skill == "читать":
+        answer = "Теперь можно читать сказки!"
+        extra = "Какую историю хочется прочитать от начала до конца?" if older else "Какую книжку выберешь?"
+    elif skill == "рисовать":
+        answer = "Можно рисовать целую семью медвежат!"
+        extra = "Как показать на рисунке, что медвежонок бежит?" if older else "Какого цвета будет нос?"
+    elif skill == "плавать":
+        answer = "Ты умеешь плавать и скользить по воде!" if young else "Как приятно плавать и скользить по воде!"
+        extra = "Что оказалось интереснее, скользить или грести?" if older else "Тебе нравится плескаться?"
+    elif skill.startswith("играть на ") or skill == "петь":
+        answer = "Как здорово " + skill + " любимые песни!"
+        extra = "Какую мелодию хочется разучить следующей?" if older else "А какая песня тебе нравится?"
+    elif " на " in skill:
+        answer = "Здорово " + skill + "!"
+        extra = "Что помогло тебе держать равновесие?" if older else "Что нравится больше всего?"
+    elif skill in {"танцевать", "свистеть"}:
+        answer = "Теперь можно " + skill + " под музыку!"
+        extra = "Какой ритм тебе больше подходит?" if older else "Под какую песенку?"
+    else:
+        answer = "Теперь можно " + skill + " игрушки!"
+        extra = "Что хотелось бы сделать своими руками?" if older else "Какой цвет ниток выберешь?"
+    return "skill", answer if young else answer + " " + extra
 
 
 def _only_praise(words, name):
@@ -163,9 +171,11 @@ def grounded_rewording(focus, reply, *, name=None):
     subject, reference = focus.anchor
     words = _reply_words(reply)
     if subject == "skill":
+        # A verbatim echo is no more useful than praise alone.
         # Keep a genuine response or a single relevant question. A title
         # can assume gender, a guessed scene can contradict the visitor.
         if (reply.count("?") > 1 or _only_praise(words, name)
+                or ("?" not in reply and re.fullmatch(r"ты (?:уже |теперь )?умеешь " + _FAMILIAR_SKILL, words))
                 or re.search(r"\b(?:ты (?:теперь |прямо |уже )?|как )(?:настоящ(?:ий|ая)|будто|словно)\b", words)
                 or re.search(r"\bкакие (?:красивые|яркие|чудесные|замечательные) \w+", words)
                 or re.search(r"\bо одн\w+\b", words)):
@@ -221,6 +231,17 @@ def conversation_focus(text, history, *, name, young, older, clarify=False):
         return ConversationFocus(
             "Тебя просят показать собственный голос медвежонка. Дай услышать этот голос. "
             "Один короткий звук «Грр!» и одна простая фраза. Не растягивай звук и не лай.", "growl")
+    # A request about a sound is not permission to play an asset, enter
+    # a game or pretend to hear what is in the caller's room.
+    if re.fullmatch(r"(?:а )?(?:покажи |расскажи )?как "
+                    r"(?:звуч(?:ит|ат)|гуд(?:ит|ят)|шурш(?:ит|ат)|тика(?:ет|ют)|"
+                    r"звен(?:ит|ят)|стуч(?:ит|ат)|жужж(?:ит|ат)) [а-я]+", words):
+        level = ("Подбери одно короткое знакомое звучание." if young else
+                 "Объясни, откуда берётся звук, или сравни два удара по силе." if older else
+                 "Свяжи звук с одним знакомым движением.")
+        return ConversationFocus(
+            "Вопрос про звук. Начни с названного предмета и его звучания. " + level +
+            " Можно показать ритм короткими словами. Без длинных повторов, игры и обещаний включить запись.")
     if name and _reply_words(name) and words in {"меня зовут " + _reply_words(name), "я " + _reply_words(name)}:
         level = ("Одной простой фразой скажи, что тебе приятно знакомство." if young else
                  "Поделись, как ещё можно назвать тебя в сказочном лесу." if older else
@@ -252,11 +273,12 @@ def conversation_focus(text, history, *, name, young, older, clarify=False):
                                  "Не предлагай молчать или развлечься вместо ответа.")
     if re.search(r"\b(?:я (?:сам |сама )?(?:научил(?:ся|ась)|смогла?|выиграла?|сделала?|построила?)|"
                  r"у меня получилось)\b", words):
-        detail = ("Скажи одной радостной фразой, что теперь получается." if young else
+        detail = ("Поделись одним простым радостным открытием про это дело." if young else
                   "Если это к месту, спроси один раз, как удалось научиться." if older else
                   "Если хочешь узнать больше, спроси об одной приятной части самого дела.")
         return ConversationFocus(
-            "Порадуйся вместе. Подхвати именно то действие, которое получилось. Говори в настоящем времени. "
+            "Порадуйся тому, что получилось. Вместо повтора слов собеседника подхвати одну деталь этого дела. "
+            "Не повторяй прежнее начало ответа. "
             "Без титулов, сравнений, догадок о поле, внешности, месте или чувствах собеседника. " + detail,
             anchor=None if "?" in text else _new_skill(words, young=young, older=older))
     if re.match(r"(?:а )?(?:давай )?(?:придумай|придумаем|сочиним|сочини|назови|как (?:бы )?назвать)\b", words):

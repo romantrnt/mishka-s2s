@@ -238,3 +238,62 @@ async def test_detail_or_genuine_follow_up_survives(monkeypatch, question, respo
     wire(monkeypatch, statement(response))
     result = await e.run_text_turn(question, ctx)
     assert ' '.join(result.chunks) == response and authorized(gate) == [response]
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("age", [2, 5, 7])
+@pytest.mark.parametrize("card", [True, False])
+async def test_back_to_back_successes_carry_different_details_and_leave_room_for_a_reply(monkeypatch, age, card):
+    e, ctx = engine(), visitor(age, card)
+    gate = semantic(e)
+    turns = [("Я научился читать!", "книг|сказк|истори"),
+             ("Я научился рисовать!", "нарис|краск|какого цвета|медвеж|рисунк"),
+             ("Я научился играть на гитаре!", "струн|мелоди|музык|песн"),
+             ("Я научился плавать!", "вод|рыб|волн|плы"),
+             ("Я научился кататься на велосипеде!", "велосипед")]
+    outputs = iter(["Молодец!", "Ты уже умеешь рисовать!", "Какие красивые песни ты играешь!",
+                    "Ты настоящий пловец!", "Очень здорово, Саша!"])
+    calls = wire(monkeypatch, lambda _: statement(next(outputs)))
+    starts = set()
+    for i, (text, associated) in enumerate(turns):
+        result = await e.run_text_turn(text, ctx)
+        answer = " ".join(result.chunks)
+        assert answer and not result.fallback_reason and not result.actions
+        assert re.search(associated, answer.casefold())
+        assert re.fullmatch(DialogueResponseContract.from_context(ctx).text_pattern, answer)
+        assert ctx.history[-1] == (text, answer) and authorized(gate)[-1] == answer
+        assert len(gate) == 2 * (i + 1)
+        assert calls[-1]["messages"][-1] == {"role": "user", "content": text}
+        assert text not in calls[-1]["messages"][-2]["content"]
+        assert not re.search(r"\b(?:где|кто научил|ты уже умеешь)\b", answer.casefold())
+        assert answer.count("?") <= 1
+        if age == 2:
+            assert len(answer.split()) <= 8 and answer.count("!") + answer.count(".") == 1
+        starts.add(tuple(answer.split()[:2]))
+    assert len(starts) >= 4
+    assert not e.active_tasks and not e.active_queues
+
+
+@pytest.mark.parametrize("text", ["Как звучит барабан?", "А как гудит поезд?", "Как шуршит листва?",
+                                  "Покажи, как звучит скрипка.", "А как тикают часы?"])
+@pytest.mark.asyncio
+async def test_sound_question_after_music_invites_one_safe_description_and_no_new_action(monkeypatch, text):
+    e, ctx = engine(), visitor(7)
+    gate = semantic(e)
+    replies = iter(["Какая мелодия тебе нравится?", "Сначала тихо, а потом громче."])
+    calls = wire(monkeypatch, lambda _: statement(next(replies)))
+    for question in ["Я научилась играть на гитаре!", text]:
+        result = await e.run_text_turn(question, ctx)
+        assert not result.fallback_reason and not result.actions
+    hint = calls[-1]["messages"][-2]
+    assert hint["role"] == "system" and "звук" in hint["content"] and "ритм" in hint["content"]
+    assert text not in hint["content"] and "гитаре" not in hint["content"]
+    assert len(calls[-1]["format"]["oneOf"]) > 1
+    assert authorized(gate) == ["Какая мелодия тебе нравится?", "Сначала тихо, а потом громче."]
+
+
+@pytest.mark.parametrize("text", ["Как звучит сирена? Мне страшно.", "Покажи, как гудит поезд и позови взрослого.",
+                                  "Как звучит «звонок»?", "Как звучит мой голос?", "Я не знаю, как звучит барабан.",
+                                  "А как зовут твоего друга?", "Как звучит моё имя?", "Что стучит? Мне плохо."])
+def test_sound_focus_neither_infers_audibility_nor_captures_another_intent(text):
+    hint = cue(text)
+    assert not hint or "ритм" not in hint.instruction
