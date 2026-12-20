@@ -5543,7 +5543,7 @@ class BoundedConversationEngine:
                         # rejected initial candidate must never be turned into an
                         # approval. No pre-stream, acknowledgement or second action.
                         candidate = " ".join(deferred_chunks)
-                        corrected = grounded_rewording(focus, candidate)
+                        corrected = grounded_rewording(focus, candidate, name=context.profile.display_name)
                         if corrected and corrected != candidate:
                             try:
                                 decision = await self.response_validator.validate(

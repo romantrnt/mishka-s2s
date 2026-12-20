@@ -126,11 +126,37 @@ def _new_skill(words, *, young, older):
     skill = match[1]
     answer = "Ты уже умеешь " + skill + "!"
     if not young:
-        answer += " Что помогло тебе научиться?" if older else " Что тебе больше всего нравится?"
+        # Give a next move tied to the activity, without presuming a
+        # place, a teacher, a completed drawing or a particular emotion.
+        if skill == "читать":
+            answer += " Что хочется прочитать самостоятельно?" if older else " Какую книгу выберешь?"
+        elif skill == "рисовать":
+            answer += " Что тебе интереснее всего рисовать?" if older else " Что нарисуем вместе?"
+        elif skill == "плавать":
+            answer += " Как тебе удалось удержаться на воде?" if older else " Что тебе нравится делать в воде?"
+        elif skill.startswith("играть на ") or skill == "петь":
+            answer += " Какую мелодию хочется разучить?" if older else " А какая песня тебе нравится?"
+        elif skill.endswith(("велосипеде", "самокате", "роликах", "лыжах", "коньках")):
+            answer += (" Что помогло тебе держать равновесие?" if older else
+                       " А где тебе нравится кататься?")
+        else:
+            answer += " Что помогло тебе научиться?" if older else " Что тебе больше всего нравится?"
     return "skill", answer
 
 
-def grounded_rewording(focus, reply):
+def _only_praise(words, name):
+    # An address alone is not a detail about what happened. Remove
+    # only the confirmed form, never a guessed name or arbitrary noun.
+    address = _reply_words(name or "")
+    if address:
+        words = " ".join(re.sub(r"\b" + re.escape(address) + r"\b", " ", words).split())
+    praise = {"здорово", "отлично", "умница", "молодец", "класс", "круто", "хорошо",
+              "замечательно", "потрясающе", "прекрасно"}
+    parts = set(words.split())
+    return bool(parts & praise) and parts <= praise | {"это", "как", "ты", "вот", "же", "очень", "так"}
+
+
+def grounded_rewording(focus, reply, *, name=None):
     """Correct an ill-formed cause or a made-up achievement. No action, claim of help or new topic."""
     if not focus or not focus.anchor:
         return None
@@ -139,14 +165,18 @@ def grounded_rewording(focus, reply):
     if subject == "skill":
         # Keep a genuine response or a single relevant question. A title
         # can assume gender, a guessed scene can contradict the visitor.
-        if (reply.count("?") > 1
-                or re.search(r"\bты (?:теперь |прямо |уже )?(?:настоящ(?:ий|ая)|будто|словно)\b", words)
-                or re.fullmatch(r"(?:(?:это|как|ты) )?(?:здорово|отлично|умница|молодец|класс|круто|хорошо)"
-                                r"(?: ты (?:умница|молодец))?", words)):
+        if (reply.count("?") > 1 or _only_praise(words, name)
+                or re.search(r"\b(?:ты (?:теперь |прямо |уже )?|как )(?:настоящ(?:ий|ая)|будто|словно)\b", words)
+                or re.search(r"\bкакие (?:красивые|яркие|чудесные|замечательные) \w+", words)
+                or re.search(r"\bо одн\w+\b", words)):
             return reference
     elif subject in {"sky", "sunset"}:
-        # Reject a broken comparative or an unrelated analogy in this explanation.
-        if (re.search(r"\b(?:проход\w*|идет|идут|летит|летят) (?:через |сквозь )?"
+        # "Scattering" alone gives the same non-answer at noon and
+        # sunset. Accept a paraphrase that actually distinguishes them.
+        detail = (r"\b(?:голуб|син(?:и|е|я|ю)|коротковолн)" if subject == "sky" else
+                  r"\b(?:красн|оранж|розов|теплы|горизонт|низк|длин|долг|далек)")
+        if (not re.search(detail, words)
+                or re.search(r"\b(?:проход\w*|идет|идут|летит|летят) (?:через |сквозь )?"
                       r"(?:длиннее (?:путь|через|сквозь|дорогу)|больше воздуха)\b", words)
                 or re.search(r"\b(?:стакан\w*|зеркал\w*|искрится|лед|льда)\b", words)):
             return reference

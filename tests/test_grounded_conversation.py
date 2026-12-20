@@ -183,3 +183,58 @@ async def test_six_real_pcm_ingress_repair_then_current_statement(monkeypatch, t
             assert 'Поезд' in h.app.conversation_contexts[h.state.session_id].history[-1][1]
     finally:
         await h.close()
+
+
+@pytest.mark.parametrize('age', [2, 5, 7])
+@pytest.mark.parametrize('card', [False, True])
+@pytest.mark.asyncio
+async def test_turn_specific_cause_instead_of_identical_reply(monkeypatch, age, card):
+    e, ctx = engine(), visitor(age, card)
+    gate = semantic(e)
+    stale = 'Потому что свет рассеивается в воздухе.'
+    wire(monkeypatch, statement(stale))
+    for question, concept in [(DAY, 'голуб'), (EVENING, 'красн')]:
+        response = await e.run_text_turn(question, ctx)
+        heard = ' '.join(response.chunks)
+        assert not response.fallback_reason and not response.actions
+        assert concept in heard and ctx.history[-1] == (question, heard)
+        assert authorized(gate)[-2:] == [stale, heard]
+        assert not e.active_tasks and not e.active_queues
+    assert ctx.history[-2][1] != ctx.history[-1][1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text,empty', [
+    (RIDING, 'Как здорово! Ты молодец, Саша!'),
+    (RIDING, 'Саша, как хорошо! Молодец!'),
+    ('Я научился плавать!', 'Плывёшь как настоящий ныряльщик!'),
+    ('Я научился читать!', 'Какие красивые буквы ты читаешь!'),
+    ('Я научился рисовать!', 'Какие красивые рисунки получились? Расскажи о одном!'),
+])
+async def test_skill_needs_an_answer_without_an_invented_view(monkeypatch, text, empty):
+    e, ctx = engine(), visitor(5)
+    gate = semantic(e)
+    wire(monkeypatch, statement(empty))
+    output = await e.run_text_turn(text, ctx)
+    heard = ' '.join(output.chunks)
+    assert not output.actions and not output.fallback_reason and heard != empty
+    assert text.split()[2].rstrip("!") in heard and heard.count('?') == 1
+    assert authorized(gate) == [empty, heard] and ctx.history == [(text, heard)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('question,response', [
+    (DAY, 'Синий свет разлетается по небу во все стороны.'),
+    (EVENING, 'Оранжевые лучи проходят сквозь воздух и добираются до нас.'),
+    (EVENING, 'Солнце у горизонта. Его лучам надо пройти долгий путь.'),
+    (RIDING, 'Молодец, Саша! Как тебе удаётся держать равновесие?'),
+    ('Я научился играть на гитаре!', 'Здорово! Какая мелодия тебе нравится?'),
+    ('Я научился читать!', 'Как здорово! Что ты хочешь прочитать?'),
+])
+async def test_detail_or_genuine_follow_up_survives(monkeypatch, question, response):
+    e, ctx = engine(), visitor(5)
+    ctx.history = list(LAST)
+    gate = semantic(e)
+    wire(monkeypatch, statement(response))
+    result = await e.run_text_turn(question, ctx)
+    assert ' '.join(result.chunks) == response and authorized(gate) == [response]
