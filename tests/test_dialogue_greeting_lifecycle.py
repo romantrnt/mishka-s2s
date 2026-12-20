@@ -103,7 +103,9 @@ async def test_content_greeting_repair_preserves_the_actual_requested_activity_a
     action = json.dumps({"type": "open_catalog", "catalog": "games"}) if structured else '<action type="open_catalog" catalog="games"/>'
     e, context, model, tts = engine(wire(GREETING, structured), action, structured=structured)
     e.activity_request_gate, requests = classified()
-    text = "Мишка, давай попробуем какую-нибудь игру"
+    # The original wording now takes the early candidate path. Use an
+    # ordinary request that still needs a proposal and the semantic gate.
+    text = "Мишка, предложи мне игру"
     try:
         assert catalogue_request_candidate(text, context) is None
         result = await e.run_text_turn(text, context)
@@ -113,6 +115,28 @@ async def test_content_greeting_repair_preserves_the_actual_requested_activity_a
         assert len(requests) == 1 and len(model.calls) == 2
         assert all(call[-1]["content"] == text for call in model.calls)
         assert not context.greeting_exchanged
+    finally:
+        await e.cancel_session(context.session_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("structured", [False, True])
+@pytest.mark.parametrize("decision", ["allow", "deny"])
+async def test_early_greeting_candidate_still_needs_independent_authority(structured, decision):
+    from app.foundation.activity_requests import catalogue_request_candidate
+    text = "Мишка, давай попробуем какую-нибудь игру"
+    e, context, model, tts = engine(wire(ANSWER, structured), structured=structured)
+    e.activity_request_gate, requests = classified(decision)
+    try:
+        assert catalogue_request_candidate(text, context) == "games"
+        result = await e.run_text_turn(text, context)
+        assert requests and not context.greeting_exchanged
+        if decision == "allow":
+            assert not result.chunks and not tts.texts and not model.calls
+            assert len(result.actions) == 1 and result.actions[0].value == "open_catalog"
+            assert result.activity_request.matches(text, result.actions[0], context)
+        else:
+            assert not result.actions and not result.activity_request
     finally:
         await e.cancel_session(context.session_id)
 

@@ -66,7 +66,10 @@ async def test_root_four_http_text_survives_headless_vad_barge_in(interrupt):
         async with httpx.AsyncClient(transport=transport, base_url='http://synthetic',
                                     headers={'x-stand-token': 'synthetic-native-text'}) as client:
             selected = await client.post('/stand/button', json={'button_id': 4})
-            assert selected.status_code == 200 and state.mode == 'support_intake'
+            assert selected.status_code == 200 and state.mode == 'support_menu'
+            ask = await client.post('/stand/button', json={'button_id': 3})
+            assert ask.status_code == 200 and state.mode == 'bear_dialogue'
+            assert state.support_conversation_choice == 'ask'
             question = {'text': 'Почему облака белые?'}
             if interrupt == 'vad_raw':
                 raw = encode_frame('text', stand.adapter._last_received_sequence + 1, question).decode()
@@ -121,9 +124,14 @@ async def test_root_four_http_text_survives_headless_vad_barge_in(interrupt):
                     stand._enqueue_headless_audio_frame((.25,) * 512)
                 stand._headless_audio_queue.put_nowait(None)
                 await asyncio.wait_for(stand._headless_audio_worker(), 3.)
-                assert foreground in cancelled_tasks
-                assert any(event['event'] == 'barge_in' for event in app.bounded_s2s.metrics.events)
-                assert not recognized  # Cancellation occurs at confirmed VAD, before STT.
+                # Only actual playback may be cut by onset. Before the
+                # first output a short noise burst is not another request.
+                interrupted = interrupt == 'vad_during_output'
+                assert (foreground in cancelled_tasks) is interrupted
+                assert any(event['event'] == 'barge_in' for event in app.bounded_s2s.metrics.events) is interrupted
+                if not interrupted:
+                    assert not foreground.done() and not pending.done()
+                assert not recognized  # No completed utterance yet.
             release.set()
             output_release.set()
             response = await asyncio.wait_for(pending, 3.)
@@ -141,8 +149,8 @@ async def test_root_four_http_text_survives_headless_vad_barge_in(interrupt):
                 assert 'SYNTHETIC_PRIVATE_NEXT_PROFILE' not in response.text
                 assert sid not in app.conversation_contexts and not app._active_audio
                 return
-            assert state.mode == 'support_intake'
-            if interrupt.startswith('vad_'):
+            assert state.mode == 'bear_dialogue'
+            if interrupt == 'vad_during_output':
                 result = response.json()
                 assert result['reason'] == 'text_turn_cancelled' and result['outputs'] == []
                 assert result['audio_status'] == 'cancelled' and not result['pending']
