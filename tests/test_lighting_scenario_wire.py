@@ -210,7 +210,7 @@ def test_dialogue_breathing_processing_and_late_callback_obey_scene_owner():
             h.led.advance_effects(h.clock)
             h.assert_lit({13} | DIALOGUE_ANCHORS)
             await h.app._set_dialogue_lighting_phase(h.sid, "output", current=lambda: True)
-            h.assert_lit(FILLS | DIALOGUE_ANCHORS)
+            h.assert_lit({3} | DIALOGUE_ANCHORS)
             await h.press(7); await h.release(7)
             assert h.state.root_listing_pending and h.state.active_audio_id == "SECTION_ROOT"
             h.assert_lit(set())  # Digits belong to the listing, not its title.

@@ -835,9 +835,18 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             start_breathing = getattr(self.led, "start_breathing", None)
             if not callable(start_breathing):
                 return None
+            options = self._runtime_breathing_options()
+            if (state.mode == "bear_dialogue" and state.safety_severity == "none"
+                    and not state.non_critical_alert_kind):
+                # The same breathing clock used to make both turns look identical.
+                # Focus on the bear while speaking, open the field on mic admission.
+                if phase == "listening":
+                    options["entry_rise_ms"] = 180
+                else:
+                    fills = (BUTTON_FILL_ELEMENTS[6],)
             lighting = start_breathing(
                 now=self.monotonic_now(), elements=fills, base_elements=anchors, phase=phase,
-                **self._runtime_breathing_options(),
+                **options,
             )
         self.runtime_status["dialogue_lighting_phase"] = phase
         self.runtime_status["dialogue_lighting"] = dict(lighting)

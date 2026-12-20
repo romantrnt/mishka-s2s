@@ -579,9 +579,11 @@ class UARTLEDController:
         self.exhibition_effects.cancel_effects(clear=False)
         self.output.clear_all(transition_ms)
 
-    def start_breathing(self, *, now: float | None = None, elements=None, base_elements=None, phase: str = "breathing", preserve_current: bool = False, phase_duration_ms: int = 1000):
+    def start_breathing(self, *, now: float | None = None, elements=None, base_elements=None, phase: str = "breathing", preserve_current: bool = False,
+                        phase_duration_ms: int = 1000, entry_rise_ms: int | None = None):
         return self.exhibition_effects.start_breathing(
-            now=now, elements=elements, base_elements=base_elements, phase=phase, preserve_current=preserve_current, phase_duration_ms=phase_duration_ms,
+            now=now, elements=elements, base_elements=base_elements, phase=phase, preserve_current=preserve_current,
+            phase_duration_ms=phase_duration_ms, entry_rise_ms=entry_rise_ms,
         )
 
     def start_wave(self, *, now: float | None = None, groups=None, follow_up_groups=None,
@@ -1230,11 +1232,11 @@ class HardwareIntegrationStand:
     def _defer_dialogue_listening(self, sid, state, phase):
         self._pending_listening = None
         if (phase != "listening" or self.hardware_mode != "physical" or sid != self.active_session_id
-                or state.mode != "bear_dialogue" or state.support_conversation_choice
+                or state.mode != "bear_dialogue"
                 or state.safety_severity != "none" or state.pending_initiative or state.pending_game_offer):
             return False
         # A previous ring may finish after it has already queued the intro.
-        if state.active_audio_id == "DIALOGUE_INTRO":
+        if state.active_audio_id in {"DIALOGUE_INTRO", "DIALOGUE_RETURN", "CLINIC_INTRO"}:
             return True
         if (self._headless_audio_accepting() and not (self._headless_capture_state or {}).get("hold")
                 and sid not in self._audio_collection_leases and self._headless_audio_status.get("state") == "active"):
@@ -1245,7 +1247,7 @@ class HardwareIntegrationStand:
     async def _resume_listening_light(self, sid, guard):
         owner, self._pending_listening = self._pending_listening, None
         state = self.application.canonical_runtime.sessions.get(sid)
-        if (not state or state.mode != "bear_dialogue" or state.active_audio_id or state.support_conversation_choice
+        if (not state or state.mode != "bear_dialogue" or state.active_audio_id
                 or state.safety_severity != "none" or state.pending_initiative or state.pending_game_offer
                 or self._listening_owner(sid, state) != owner or not guard()):
             return

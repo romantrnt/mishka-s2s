@@ -316,6 +316,7 @@ class ExhibitionLightingEngine:
         self._pwm_phase_origin: float | None = None
         self._breathing_elements: frozenset[int] = frozenset(LIGHTING_ELEMENT_IDS)
         self._breathing_gate = None
+        self._breathing_rise_until = None
         self._breathing_base_elements: frozenset[int] = frozenset()
         self._breathing_phase_ms = EXHIBITION_BREATHING_PHASE_MS
         self.breathing_phase = "breathing"
@@ -513,6 +514,7 @@ class ExhibitionLightingEngine:
     def _start_generation(self, effect: str, now: float) -> int:
         self._cancel_task()
         self._breathing_gate = None
+        self._breathing_rise_until = None
         invalidate = getattr(self.output, "invalidate_pending", None)
         if callable(invalidate) and not self.pickup_active:
             invalidate()
@@ -549,8 +551,10 @@ class ExhibitionLightingEngine:
         base_elements: Sequence[int] | None = None, phase: str = "breathing",
         preserve_current: bool = False,
         phase_duration_ms: int = EXHIBITION_BREATHING_PHASE_MS,
-        follow_fill: bool = True,
+        follow_fill: bool = True, entry_rise_ms: int | None = None,
     ) -> dict[str, object]:
+        if entry_rise_ms is not None and (type(entry_rise_ms) is not int or not 1 <= entry_rise_ms <= 500):
+            raise ValueError("breathing entry rise must be an integer in [1, 500]")
         if type(phase_duration_ms) is not int or not 500 <= phase_duration_ms <= 3000:
             raise ValueError("breathing phase must be an integer in [500, 3000]")
         phase = str(phase or "breathing")
@@ -576,6 +580,8 @@ class ExhibitionLightingEngine:
             self.breathing_phase = phase
             self._breathing_follow_fill = follow_fill
             if changed:
+                if entry_rise_ms is not None:
+                    self._breathing_rise_until = now + entry_rise_ms / 1000
                 self.advance(now, force=True)
             self._schedule(self.generation)
             return self.snapshot()
@@ -585,6 +591,8 @@ class ExhibitionLightingEngine:
         self._breathing_phase_ms = phase_duration_ms
         self.breathing_phase = phase
         self._breathing_follow_fill = follow_fill
+        if entry_rise_ms is not None:
+            self._breathing_rise_until = now + entry_rise_ms / 1000
         # advance(force=True) emits all 18 channels in one batch; avoid clear_all() first-frame flash.
         self.advance(now, force=True)
         self._schedule(generation)
@@ -732,6 +740,7 @@ class ExhibitionLightingEngine:
             self.end_pickup(restore=False)
         self._cancel_task()
         self._breathing_gate = None
+        self._breathing_rise_until = None
         invalidate = getattr(self.output, "invalidate_pending", None)
         if callable(invalidate) and not self.pickup_active:
             invalidate()
@@ -1003,6 +1012,13 @@ class ExhibitionLightingEngine:
                 phase = int(elapsed_ms // self._breathing_phase_ms)
                 state = 1 if phase % 2 == 0 else 0
                 transition_ms = self._breathing_phase_ms
+                # Give an admitted turn a full, short rise even if it began at
+                # the end of a pulse. Retain the shared clock for later fades.
+                if self._breathing_rise_until is not None and now < self._breathing_rise_until:
+                    if not force:
+                        return None
+                    state = 1
+                    transition_ms = max(1, round((self._breathing_rise_until - now) * 1000))
             key = (phase, state)
             if not force and key == self.last_emit_key:
                 return None

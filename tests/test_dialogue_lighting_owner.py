@@ -19,8 +19,11 @@ async def test_dialogue_retargets_existing_all_channel_breathing_on_the_wire_imm
         previous_generation = h.led.exhibition_effects.generation
         h.clock += elapsed
         await h.app._set_dialogue_lighting_phase(h.sid, 'listening', current=lambda: True)
-        expected = FILLS | DIALOGUE_ANCHORS if elapsed < 1 else DIALOGUE_ANCHORS
-        h.assert_lit(expected)
+        # Even on a falling pulse the new speaker gets a short entry rise.
+        h.assert_lit(FILLS | DIALOGUE_ANCHORS)
+        h.clock += .2
+        h.led.advance_effects(h.clock)
+        h.assert_lit(FILLS | DIALOGUE_ANCHORS if elapsed < 1 else DIALOGUE_ANCHORS)
         assert h.led.exhibition_effects.generation > previous_generation
         assert h.led.exhibition_effects.started_at_monotonic == 10.
         count = len(h.wire.lines)
@@ -95,6 +98,9 @@ async def test_dialogue_retarget_revokes_old_inflight_serial_frame_before_its_re
         h.clock += .1
         await h.app._set_dialogue_lighting_phase(h.sid, 'listening', current=lambda: True)
         release.set()
+        h.assert_lit(FILLS | DIALOGUE_ANCHORS)
+        h.clock += .2
+        h.led.advance_effects(h.clock)
         h.assert_lit(DIALOGUE_ANCHORS)
     finally:
         release.set()
