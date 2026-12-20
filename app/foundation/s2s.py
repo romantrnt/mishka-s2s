@@ -646,6 +646,7 @@ class DialogueResponseContract:
     game_offer_only: bool = False
     inline_execution_kind: str | None = None
     allow_young_followup: bool = False
+    allow_explanation: bool = False
 
     @classmethod
     def from_context(cls, context):
@@ -656,6 +657,10 @@ class DialogueResponseContract:
         return cls(policy.max_words, policy.band == "1-3", catalogue,
                    tuple(key for key in context.verified_story_ids if key in STORY_TITLES) if catalogue else (),
                    allow_young_followup=catalogue and not getattr(context, "_game_id", None),
+                   allow_explanation=(catalogue and not getattr(context, "_game_id", None)
+                                      and not getattr(context, 'guided_conversation', False)
+                                      and dialogue_age(getattr(context.profile, 'age', None)) in {6, 7}
+                                      and policy.band in {"5-7", "6-7"}),
                    initiatives=catalogue and not getattr(context, "_game_id", None),
                    authored_stories=catalogue and getattr(context, "authored_story_available", False) is True)
 
@@ -669,6 +674,12 @@ class DialogueResponseContract:
             return rf"^{word}(?:[,;:]? {word}){{0,{self.max_words - 1}}}\?$"
         if self.young and not self.allow_young_followup:
             return rf"^{single}$"
+        # Let an older listener hear a cause, its effect and a short example.
+        # Keep the grammar compact and bounded: at most 10 + 10 + 10, or the
+        # existing unrestricted *split* of the same 30 words in one/two parts.
+        if self.allow_explanation and not self.young and self.max_words == 30:
+            third = sentence(10)
+            single = rf"(?:{single}|{third} {third} {third})"
         # Each possible first-sentence length leaves only the remaining words.
         pairs = [rf"{word}(?:[,;:]? {word}){{{first - 1}}}[.!?] {sentence(self.max_words - first)}"
                  for first in range(1, self.max_words)]
@@ -682,7 +693,9 @@ class DialogueResponseContract:
             properties = {"type":enum((type_name,)), **fields}
             return {"type":"object", "properties":properties,
                     "required":list(properties), "additionalProperties":False}
-        text = {"type":"string", "pattern":self.text_pattern}
+        ordinary = {"type":"string", "pattern":self.text_pattern}
+        text = ({"type":"string", "pattern":replace(self, allow_explanation=False).text_pattern}
+                if self.allow_explanation else ordinary)
         if self.game_offer_only and self.initiatives and self.catalogue and not self.speech_only:
             targets = [spec.game_id for spec in IMMERSIVE_GAME_SPECS if spec.available]
             return {"oneOf": [branch("say_initiative", text=text, kind=enum(("game",)),
@@ -699,7 +712,7 @@ class DialogueResponseContract:
                 target=enum((self.inline_execution_kind,)),
                 phase=enum(phase_values),
                 answer=answer_rule)]}
-        branches = [branch("say", text=text),
+        branches = [branch("say", text=ordinary),
                     branch("say_led", text=dict(text), pattern=enum(("calm","attention","off")))]
         initiative_branch = branch("say_initiative", text=dict(text),
             kind=enum(("riddle", "joke", "wordplay", "game", "story")),
@@ -754,7 +767,9 @@ class DialogueResponseContract:
         kind = value["type"]
         if kind in {"say", "say_led", "say_return", "say_initiative"}:
             text = value["text"]
-            if len(text.split()) > self.max_words or len(re.findall(r"[.!?]", text)) > (1 if self.young and not self.allow_young_followup else 2):
+            limit = (1 if self.young and not self.allow_young_followup else
+                     3 if self.allow_explanation and not self.young and kind == "say" else 2)
+            if len(text.split()) > self.max_words or len(re.findall(r"[.!?]", text)) > limit:
                 raise ValueError("age_word_budget_exceeded")
             if unrequested_return:
                 raise UnrequestedDialogueReturn("dialogue_return_unrequested")
@@ -4863,12 +4878,13 @@ class BoundedConversationEngine:
                 and not return_allowed):
             response_contract = replace(response_contract, catalogue=False, speech_only=True, allow_return=False)
         from .system_prompt import (conversation_style, unclear_reference, empty_agreement, ungrounded_address,
-                                    simpler_reply_requested, unhelpful_rephrase, opening_reply, social_reply, topic_echo_reply)
+                                    simpler_reply_requested, unhelpful_rephrase, opening_reply, social_reply, topic_echo_reply,
+                                    drop_generic_invitation)
         history = self._bound_history(context.history)
         rephrase = (initiative_semantics and not current_inline and not inline_kind
                     and not game_offer_repair and simpler_reply_requested(text, history))
         short_reference = (initiative_semantics and not current_inline and not inline_kind
-                           and unclear_reference(text, context.history))
+                           and unclear_reference(text, context.history, name=getattr(context.profile, "display_name", None)))
         opening_topic = getattr(context, "_opening_topic", None)
         prior_playback = getattr(context, "_interrupted_chat_prefix", None) if initiative_semantics else None
         clarify_reference = short_reference and not (opening_topic or prior_playback)
@@ -4904,10 +4920,13 @@ class BoundedConversationEngine:
                        "is only for clarification or one concrete next step. At most 8 words in total. "
                        if initiative_semantics else
                        "YOUNG_SPEECH: one complete Russian sentence, at most 8 words. ")
+        older_style = ("Use clear Russian sentences. A plain say explanation may have three related "
+                       "sentences of up to ten words each. Other forms use at most two. "
+                       if response_contract.allow_explanation else "Use one or two short Russian sentences. ")
         if context.profile.age_band == '1-3':
             output_format += young_style
         else:
-            output_format += 'Use one or two short Russian spoken sentences. '
+            output_format += older_style
         if structured:
             output_format = (
                 'Exactly one closed JSON object matching the supplied schema; no tags, markdown, analysis, extra fields or surrounding text. '
@@ -4916,7 +4935,7 @@ class BoundedConversationEngine:
                    if response_contract.catalogue else 'Catalogue control actions are forbidden in this mode. ')
                 + f'Spoken text must use at most {age_words} words total. Express a shorter complete thought with normal separate words; never glue words or invent abbreviations to fit. '
                 + (young_style
-                   if response_contract.young else 'Use one or two short Russian sentences. '))
+                   if response_contract.young else older_style))
             if not return_allowed:
                 output_format = output_format.replace('or type=say_return with text/target only when the scenario requires it. ',
                     'with no return action. The application owns navigation; continue the current conversation without a goodbye or menu segue. ')
@@ -4978,7 +4997,8 @@ class BoundedConversationEngine:
                                   "на одном знакомом примере. Не проси повторить уже услышанное. ")
             if clarify_reference:
                 output_format += (" Неясно, о ком речь. Задай один короткий вопрос без догадок, "
-                                  "например «Ты про нас с тобой?» Только речь. ")
+                                  "уточни, про кого спрашивают. Когда речь может быть про вас двоих, "
+                                  "можно «Ты про нас с тобой?» Только речь. ")
         output_format += greeting_instruction
         native_streaming = _native_audio_stream_method(turn_tts) is not None
         profile_context=context.profile.prompt_fields()
@@ -5455,6 +5475,8 @@ class BoundedConversationEngine:
                     if not opening and not history:
                         opening = opening_reply(text, raw_spoken, context.profile.display_name,
                                                 greeted=context.greeting_exchanged)
+                    if not opening and not (attention_turn or greeting_turn or return_allowed or actions):
+                        opening = drop_generic_invitation(text, raw_spoken, context.profile.display_name)
                     if opening:
                         deferred_chunks = [self.output_safety.validate(opening, self.config.max_response_chars)]
                 await close_chunks(tuple(deferred_chunks))
