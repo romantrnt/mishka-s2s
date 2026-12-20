@@ -11,12 +11,12 @@ from pathlib import Path
 
 from .menu_content import MenuPage, build_menu_page
 from .private_welcome import valid_pcm
-from .scene_menus import MENU_PCM_MODES, SECTION_PCM_MODES, SECTION_TEXTS
+from .scene_menus import MENU_PCM_MODES, SECTION_PCM_MODES, SECTION_TEXTS, STORY_TOPIC_PROMPT
 from .clinic_content import STORY_PAUSE_GUIDE
 
-
-# Warm this exact public guide without changing its canonical completion routing.
-PUBLIC_CUE_TEXTS = {**SECTION_TEXTS, 'PHRASE_062': STORY_PAUSE_GUIDE}
+# Only fixed guidance, never the visitor's topic or generated story.
+PUBLIC_CUE_TEXTS = {**SECTION_TEXTS, 'PHRASE_062': STORY_PAUSE_GUIDE,
+                    'PERSONAL_STORY_TOPIC': STORY_TOPIC_PROMPT}
 
 
 def providers(application):
@@ -228,7 +228,7 @@ class PublicMenuAudioCache:
         self._expected = ()
         self._expected_sections = ()
         self._expected_contract = None
-        self._weather_warming = False
+        self._fact_warming = False
         self.bytes = self.hits = self.misses = 0
 
     def _provider_fingerprint(self, provider):
@@ -274,6 +274,21 @@ class PublicMenuAudioCache:
     def section_key(self, application, content_id, text):
         if (content_id not in PUBLIC_CUE_TEXTS
                 or text != application.bounded_s2s.normalizer.normalize(PUBLIC_CUE_TEXTS[content_id])):
+            return None
+        return self._key(application, [content_id, text])
+
+    def fact_key(self, application, content_id, text):
+        if content_id == 'TYPED_WEATHER':
+            return self.weather_key(application, text)
+        from .canonical_services import TypedInfoRenderer, SCHEDULE_GUEST_DAY_TEXT, SCHEDULE_GUEST_TEXT
+        if content_id == 'TYPED_DATE':
+            allowed = (TypedInfoRenderer(None, None, None)._date_text(),)
+        elif content_id == 'TYPED_SCHEDULE':
+            allowed = (SCHEDULE_GUEST_DAY_TEXT, SCHEDULE_GUEST_TEXT)
+        else:
+            return None
+        normalize = application.bounded_s2s.normalizer.normalize
+        if not any(text == normalize(item) for item in allowed):
             return None
         return self._key(application, [content_id, text])
 
@@ -375,7 +390,7 @@ def public_section_audio_readiness(application):
             else {'ok': False, 'sections': len(PUBLIC_CUE_TEXTS), 'missing': len(PUBLIC_CUE_TEXTS)})
 
 
-def _weather_voice_idle(application):
+def _fact_voice_idle(application):
     tts, _ = providers(application)
     snapshot = getattr(tts, 'native_worker_snapshot', None)
     jobs = snapshot() if callable(snapshot) else None
@@ -386,37 +401,58 @@ def _weather_voice_idle(application):
                 and not status.get('recovering') and not status.get('closed'))
 
 
-async def warm_public_weather_audio(application, *, current=lambda: True):
-    """Use the existing bounded render owner only while the voice is idle."""
+async def _warm_public_fact(application, content_id, text, current):
+    """Share the existing speech owner. Do not queue over a visit or another job."""
     cache = getattr(application, '_public_menu_audio_cache', None)
     def idle():
         return bool(current() and not getattr(application, '_identity_shutdown', False)
             and all(state.mode in {'idle', 'session_closed', 'soft_end'} and state.handset == 'down'
                     for state in application.canonical_runtime.sessions.values()))
-    if (not isinstance(cache, PublicMenuAudioCache) or cache._weather_warming
+    weather = content_id == 'TYPED_WEATHER'
+    if (not isinstance(cache, PublicMenuAudioCache) or cache._fact_warming
             or not idle() or application._owned_text_jobs or application._personal_story_jobs):
-        return {'ok': False, 'reason': 'weather_audio_busy'}
-    if not _weather_voice_idle(application):
-        return {'ok': False, 'reason': 'weather_voice_busy'}
-    weather = _public_weather(application)
-    if weather is None:
-        return {'ok': False, 'reason': 'weather_data_unavailable'}
-    text = weather[0]
-    key = cache.weather_key(application, text)
+        return {'ok': False, 'reason': 'weather_audio_busy' if weather else 'day_audio_busy'}
+    if not _fact_voice_idle(application):
+        return {'ok': False, 'reason': 'weather_voice_busy' if weather else 'day_voice_busy'}
+    if weather:
+        latest = _public_weather(application)
+        if latest is None:
+            return {'ok': False, 'reason': 'weather_data_unavailable'}
+        text = latest[0]
+    normalized = application.bounded_s2s.normalizer.normalize(text)
+    key = cache.fact_key(application, content_id, normalized)
     if key is None:
-        return {'ok': False, 'reason': 'weather_data_unavailable'}
-    if cache.get(key, 0, None) is not None:
+        return {'ok': False, 'reason': 'weather_data_unavailable' if weather else 'day_data_unavailable'}
+    if key in cache._entries:
         return {'ok': True, 'cached': True}
-    cache._weather_warming = True
+    cache._fact_warming = True
     try:
         def live():
             return bool(idle() and application._public_menu_audio_cache is cache
-                        and cache.weather_key(application, text) == key)
-        audio = await application._render_typed_audio(None, text,
-            {'content_id': 'TYPED_WEATHER', '_weather_warmup': True}, 0, live)
-        return {'ok': audio is not None and live()}
+                        and cache.fact_key(application, content_id, normalized) == key)
+        effect = {'content_id': content_id, '_fact_warmup': True}
+        if content_id == 'TYPED_SCHEDULE':
+            effect['_schedule_public'] = True
+        audio = await application._render_typed_audio(None, text, effect, 0, live)
+        return {'ok': audio is not None and live() and key in cache._entries}
     finally:
-        cache._weather_warming = False
+        cache._fact_warming = False
+
+
+async def warm_public_weather_audio(application, *, current=lambda: True):
+    return await _warm_public_fact(application, 'TYPED_WEATHER', None, current)
+
+
+async def warm_public_day_audio(application, *, current=lambda: True):
+    # No service, profile, card or schedule reference. Selection and authority
+    # still belong to the caller at request time, including reader availability.
+    from .canonical_services import TypedInfoRenderer, SCHEDULE_GUEST_DAY_TEXT, SCHEDULE_GUEST_TEXT
+    for content_id, text in (('TYPED_DATE', TypedInfoRenderer(None, None, None)._date_text()),
+                             ('TYPED_SCHEDULE', SCHEDULE_GUEST_DAY_TEXT),
+                             ('TYPED_SCHEDULE', SCHEDULE_GUEST_TEXT)):
+        result = await _warm_public_fact(application, content_id, text, current)
+        if not result['ok'] and result.get('reason') in {'day_audio_busy', 'day_voice_busy'}:
+            break
 
 
 async def warm_public_section_audio(application, *, progress=None):

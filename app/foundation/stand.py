@@ -1154,21 +1154,26 @@ class HardwareIntegrationStand:
             led_controller=UARTLEDController(self.adapter, self.lighting_output, legacy_sink=self._record_legacy_led, stage_hook=self._publish_lighting_wave_stage, effect_hook=self._publish_lighting_effect_frame, monotonic_now=self.monotonic_now, background_scheduler=self.background_scheduler),display_controller=UARTDisplayController(self.adapter),playback_override=self.playback,monotonic_now=self.monotonic_now,background_scheduler=self.background_scheduler)
         from .public_menu_audio import (
             enable_public_menu_audio_cache, public_section_audio_readiness, warm_public_section_audio,
-            warm_public_weather_audio,
+            warm_public_day_audio, warm_public_weather_audio,
         )
         enable_public_menu_audio_cache(self.application)
         manager = self.application.runtime_manager
         async def warm_public_audio():
             result = await warm_public_section_audio(self.application)
             await warm_public_weather_audio(self.application)
+            await warm_public_day_audio(self.application)
             return result
         manager.public_menu_warmup = warm_public_audio
         manager.public_menu_status = lambda: public_section_audio_readiness(self.application)
         weather_service = self.application.schedule_weather
         if hasattr(weather_service, 'weather_audio_refresh'):
-            weather_service.weather_audio_refresh = lambda: warm_public_weather_audio(self.application,
-                current=lambda: (self.application.schedule_weather is weather_service
-                    and bool(manager.last_warmup and manager.last_warmup.get('ok'))))
+            async def refresh_public_facts():
+                def current():
+                    return (self.application.schedule_weather is weather_service
+                            and bool(manager.last_warmup and manager.last_warmup.get('ok')))
+                await warm_public_weather_audio(self.application, current=current)
+                await warm_public_day_audio(self.application, current=current)
+            weather_service.weather_audio_refresh = refresh_public_facts
         self._pending_listening = None
         self.application._defer_dialogue_listening = self._defer_dialogue_listening
         self.application.audio_update_hook=self._publish_audio_completion

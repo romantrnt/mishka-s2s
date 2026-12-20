@@ -57,7 +57,7 @@ async def test_explicit_facts_cannot_be_answered_by_model_say(text, content):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('text', ['Где ты живёшь?', 'Где мой игрушечный телефон?', 'Почему меняется погода?',
-    'Расскажи сказку про погоду', 'Мишка, какая погода в твоём волшебном лесу?',
+    'Поговорим о погоде?', 'Давай пофантазируем про погоду!', 'Мишка, какая погода в твоём волшебном лесу?',
     'Ты врач?', 'Что делает врач?', 'Не говори моё расписание'])
 async def test_persona_and_general_questions_keep_normal_dialogue(text):
     h = Harness('<say>Давай представим маленький домик в лесу.</say>')
@@ -71,10 +71,28 @@ async def test_persona_and_general_questions_keep_normal_dialogue(text):
 
 
 @pytest.mark.asyncio
-async def test_model_quiz_offer_about_weather_needs_heard_offer_and_fresh_consent_not_typed_facts():
+@pytest.mark.parametrize('text,mode,audio', [
+    ('Расскажи сказку про погоду', 'personal_story_theme', 'MENU_STORY_THEMES'),
+    ('Хочу поиграть, что предложишь про погоду?', 'game_menu', 'MENU_GAME')])
+async def test_explicit_activity_about_weather_is_a_menu_not_a_forecast_or_game_launch(text, mode, audio):
     h = Harness('<action type="offer_game" game_id="quiz"/>')
     try:
-        result = await h.send('SpeechReceived', text='Хочу поиграть, что предложишь про погоду?')
+        result = await h.send('SpeechReceived', text=text)
+        assert result['reason'] == 'voice_open_activity' and h.state.mode == mode
+        assert h.state.active_audio_id == audio and not h.state.active_game_id
+        assert not h.model.calls and not h.state.dialogue_information_kind
+        assert not any(e.get('type') in {'typed_info_request', 'generate_personal_story'}
+                       for e in result['outputs'])
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text', ['Что предложишь про погоду?', 'А что мы можем сделать вместе про погоду?'])
+async def test_model_quiz_offer_about_weather_needs_heard_offer_and_fresh_consent_not_typed_facts(text):
+    h = Harness('<action type="offer_game" game_id="quiz"/>')
+    try:
+        result = await h.send('SpeechReceived', text=text)
         assert len(h.model.calls) == 1 and h.state.dialogue_information_kind is None
         assert not any(e.get('type') == 'typed_info_request' for e in result['outputs'])
         assert h.state.mode == 'bear_dialogue' and h.state.pending_game_offer == 'quiz'
@@ -173,7 +191,11 @@ async def test_pending_typed_provider_cannot_cross_new_input_or_scene(cancel):
         if cancel == 'ordinary':
             await h.send('SpeechReceived', text='Расскажи про облака')
         elif cancel == 'help':
-            await h.key(5)
+            # Button five is a help request only at Home. A direct spoken
+            # request must still preempt a provider from inside dialogue.
+            result = await h.send('SpeechReceived', text='Позови взрослого!')
+            assert result['reason'] == 'help_requested' and h.state.mode == 'safety_stop'
+            assert h.state.active_audio_id == 'PHRASE_091'
         else:
             await h.send(cancel)
         release.set()

@@ -6,6 +6,7 @@ import re
 import math
 from dataclasses import dataclass
 from datetime import date, datetime
+from functools import lru_cache
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Any, Mapping
 
@@ -747,6 +748,12 @@ def _information_subject(text: str) -> str | None:
     if re.search(r'\bградус\w*\b', value) and re.search(
             r'\b(?:треугольник\w*|угол\w*|квадрат\w*|окружност\w*|поворот\w*|повернут\w*|нагреть)\b', value):
         return None
+    # An invitation to talk or invent together about weather is a topic.
+    # A forecast (including a date or a place) still uses the fact boundary.
+    if re.fullmatch(r'(?:(?:мишка|а|давай)[, ]+)*(?:поговорим|поболтаем|пофантазируем|'
+                    r'что (?:интересного|мы можем сделать вместе|предложишь)|'
+                    r'(?:что )?(?:придумаем|сочиним)) +(?:про погоду|о погоде)[.!?… ]*', value):
+        return None
     if _weather_observation_scope(value) is not None:
         return 'weather'
     if re.search(r'\b(?:(?:не)?погод(?:а|ы|е|у|ой|ою|ам|ами|ах)?|погодн(?:ый|ая|ое|ые|ого|ой|ому|ым|ую|ых|ыми)|погодк(?:а|и|е|у|ой|ою))\b|температур[ауы]|градус(?:ов|а)?\s+(?:в|во|на)\b|(?:сколько\s+(?:градусов\s+|сейчас\s+)?(?:в|во)\s+\S+)|(?:нужно|надо|что|как)\s+(?:мне\s+)?(?:надеть|одеться)|на улице (?:дождь|снег|холодно|тепло)', value):
@@ -1038,21 +1045,29 @@ class TypedInfoRenderer:
             'showers','wet-snow','thunderstorm-with-rain','thunderstorm-with-hail'} else ''
         return text + ' ' + clothes + rain
 
+    def _date_text(self) -> str:
+        timezone = stand_timezone(dict(self.profile) if isinstance(self.profile, Mapping) else None)
+        current = self.now().astimezone(timezone)
+        return self._spoken_date(current.date())
+
+    @staticmethod
+    @lru_cache(maxsize=4)
+    def _spoken_date(current: date) -> str:
+        months = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")
+        # This typed date knows the grammatical case; generic digit
+        # normalization cannot infer it from an arbitrary utterance.
+        from num2words import num2words
+        day = num2words(current.day, lang="ru", to="ordinal", gender="neuter")
+        year = num2words(current.year, lang="ru", to="ordinal", case="genitive")
+        return f"Сегодня {day} {months[current.month - 1]} {year} года."
+
     async def render(self, kind: str, *, allow_demo: bool = False, schedule_retry_button: bool = False,
                      weather_scope: str | None = None, weather_query: str | None = None) -> dict[str, Any]:
         if kind == "menu":
             from .clinic_content import MENU_BACK_GUIDE
             return {"kind": "menu", "text": "Один — расписание. Два — дата. Три — погода. " + MENU_BACK_GUIDE}
         if kind == "date":
-            timezone = stand_timezone(dict(self.profile) if isinstance(self.profile, Mapping) else None)
-            current = self.now().astimezone(timezone)
-            months = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")
-            # This typed date knows the grammatical case; generic digit
-            # normalization cannot infer it from an arbitrary utterance.
-            from num2words import num2words
-            day = num2words(current.day, lang="ru", to="ordinal", gender="neuter")
-            year = num2words(current.year, lang="ru", to="ordinal", case="genitive")
-            return {"kind": "date", "text": f"Сегодня {day} {months[current.month - 1]} {year} года."}
+            return {"kind": "date", "text": self._date_text()}
         if kind == 'card_doctors':
             return {'kind':kind, 'text':self._card_doctors_text()}
         if kind == 'schedule':

@@ -224,7 +224,7 @@ async def test_expired_weather_between_render_and_dispatch_has_no_lease_or_pcm(t
         with pytest.raises(ValueError, match='weather_audio_stale'):
             h.app._play_typed_audio(h.sid, audio, effect, 1, journal_text=spoken)
         assert not h.played and h.sid not in h.app._active_audio
-        assert '_weather_audio_key' not in effect
+        assert '_fact_audio_key' not in effect
     finally: await h.close()
 
 
@@ -285,7 +285,7 @@ async def test_replaced_weather_provider_cannot_relabel_or_play_old_point(tmp_pa
         if boundary == 'dispatch':
             with pytest.raises(ValueError, match='weather_audio_stale'):
                 h.app._play_typed_audio(h.sid, audio, effect, 1, journal_text=spoken)
-            assert '_weather_audio_key' not in effect
+            assert '_fact_audio_key' not in effect
         elif pending is not None:
             release.set()
             assert await pending is None
@@ -329,12 +329,12 @@ async def test_actual_day_button_reuses_weather_and_removes_private_dispatch_rec
         h.state.scene_menu_phase = 'ready'
         first = await h.button(3)
         assert h.played[-1].response_id == 'TYPED_WEATHER'
-        assert '_weather_audio_key' not in repr(first)
+        assert '_fact_audio_key' not in repr(first)
         await h.complete(); await h.release(3)
         second = await h.button(3)
         assert h.played[-1].response_id == 'TYPED_WEATHER'
         assert voice.tts_calls == 1 and cache.hits == 1
-        assert '_weather_audio_key' not in repr(second)
+        assert '_fact_audio_key' not in repr(second)
     finally: await h.close()
 
 
@@ -368,10 +368,18 @@ async def test_weather_stage_metrics_separate_data_voice_pcm_and_hit_without_pay
         assert h.app.bounded_s2s.response_validator.calls == 2
         h.app.canonical_runtime.sessions.clear()
         before = len(stages())
+        assert await public_audio.warm_public_weather_audio(h.app) == {'ok': True, 'cached': True}
+        # Idle refresh with unchanged facts performs no validation, no
+        # synthesis and no playback. An actual next request still validates.
+        assert len(stages()) == before and h.app.bounded_s2s.response_validator.calls == 2
+        assert voice.tts_calls == voice.voice_calls == 1
+        public_audio.enable_public_menu_audio_cache(h.app)
         assert (await public_audio.warm_public_weather_audio(h.app))['ok']
         assert [item['stage'] for item in stages()[before:]] == [
-            'validation_start', 'validation_ready', 'cache_hit', 'pcm_ready']
+            'validation_start', 'validation_ready', 'voice_idle_wait', 'voice_idle_ready', 'first_pcm', 'pcm_ready']
         assert all(item['origin'] == 'warmup' for item in stages()[before:])
+        assert h.app.bounded_s2s.response_validator.calls == 3
+        assert voice.tts_calls == voice.voice_calls == 2
         before = len(stages())
         h.app._weather_audio_stage('unapproved-private-payload')
         assert len(stages()) == before

@@ -5523,7 +5523,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                             return stale_result()
                     if tool_kind == 'weather':
                         self._weather_audio_stage('data_start')
-                    info = await TypedInfoRenderer(self.schedule_weather, profile, schedule_ref).render(
+                    renderer = TypedInfoRenderer(self.schedule_weather, profile, schedule_ref)
+                    info = await renderer.render(
                         tool_kind, allow_demo=getattr(self.settings, "profile", "") == "mock",
                         schedule_retry_button=(public_schedule and profile is None
                             and state_owner.mode == 'schedule_weather'
@@ -5553,6 +5554,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         await self._set_dialogue_lighting_phase(event.session_id, "output", current=audio_current)
                         if not audio_current():
                             return stale_result()
+                    if tool_kind == 'date' and info['text'] != renderer._date_text():
+                        # Even a cold, uncached render can straddle local midnight.
+                        raise ScheduleWeatherProviderError('day_audio_stale')
                     self._play_typed_audio(event.session_id, audio, effect, record.cancellation_token, journal_text=info["text"])
                     self._remember_typed_information(event.session_id, tool_kind, transient_text, info,
                         available=(not public_schedule and (tool_kind != "weather" or bool(info.get("source")))),
