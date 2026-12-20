@@ -331,7 +331,29 @@ def preserve_spoken_label_lines(text: str) -> str:
     return re.sub(r"\s+", space, text).strip()
 
 
-def normalize_spoken_numbers(text: str, *, flatten_whitespace: bool = False) -> str:
+def _clock_with_units(raw: str, prefix: str, suffix: str) -> str | None:
+    """Give a final unambiguous wall time a spoken ending in Shtorm.
+
+    Keep compact schedules, sub-second and elapsed time, ratios, explicit
+    units and generic normalization on the existing digit-preserving path.
+    """
+    if (raw.count(":") != 1 or not re.fullmatch(r"\s*[.!?…]?\s*", suffix)
+            or not re.search(r"\b(?:в|сейчас|уже|на часах|ровно)\s+$", prefix, re.I)
+            or re.search(r"\b(?:сч[её]т\w*|соотношени\w*|масштаб\w*|отношени\w*|расписани\w*|"
+                         r"при[её]м\w*|запис[ьи]|кабинет\w*|встреч\w*|врач\w*|заняти\w*|процедур\w*)\b",
+                         prefix, re.I)
+            or re.search(r"\d", prefix)):
+        return None
+    hour, minute = (str(int(part)) for part in raw.split(":"))
+    result = _words(hour) + " " + _noun(hour, "hour", "nominative")
+    if minute == "0":
+        return result
+    if _one(minute) and re.search(r"\bв (?:ровно )?$", prefix, re.I):
+        return result + " " + _words(minute, "accusative", "feminine") + " минуту"
+    return result + " " + _words(minute, gender="feminine") + " " + _noun(minute, "minute", "nominative")
+
+
+def normalize_spoken_numbers(text: str, *, flatten_whitespace: bool = False, clock_units: bool = False) -> str:
     """Return a speakable copy, retaining punctuation and nonnumeric words."""
     has_digits = any(c.isdecimal() for c in text)
     if has_digits:
@@ -382,6 +404,9 @@ def normalize_spoken_numbers(text: str, *, flatten_whitespace: bool = False) -> 
             result=num2words(day,lang='ru',to='ordinal',gender='neuter',case=day_case)+' '+_MONTHS[month-1]
             return result+(f' {num2words(year,lang="ru",to="ordinal",case="genitive")} года' if year else '')
         if match['clock']:
+            if clock_units and not text.startswith("Твоё расписание: ") and (
+                    time_words := _clock_with_units(raw, prefix, text[match.end():])):
+                return time_words
             parts=raw.split(':')
             return ' '.join(_words(part,case) if int(part)>=10 else ('ноль ноль' if int(part)==0 else 'ноль '+_words(str(int(part)),case)) if i else _words(str(int(part)),case) for i,part in enumerate(parts))
         if match['quantity']:

@@ -90,7 +90,7 @@ _YO_REPLACEMENTS = {
 }
 
 
-def _prepare_clean_text(text: str) -> str:
+def _prepare_clean_text(text: str, *, clock_units: bool = False) -> str:
     """Expand abbreviations, numbers/dates/units, and 'ё' before accentuation."""
     value = preserve_spoken_label_lines(str(text))
     if not value:
@@ -100,7 +100,7 @@ def _prepare_clean_text(text: str) -> str:
 
     for pattern, replacement in _ABBREVIATION_REPLACEMENTS:
         value = pattern.sub(replacement, value)
-    value = normalize_spoken_numbers(value, flatten_whitespace=True)
+    value = normalize_spoken_numbers(value, flatten_whitespace=True, clock_units=clock_units)
     for pattern, replacement in _PRONUNCIATION_REPLACEMENTS:
         value = pattern.sub(replacement, value)
 
@@ -199,7 +199,7 @@ def _apply_shtorm_pronunciation(value: str) -> str:
 
 def prepare_shtorm_text(text: str, *, ensure_terminal_period: bool = True) -> str:
     """Prepare Russian text for Shtorm-VoxCPM2-RU: expanded words + '+' before vowel, no SSML."""
-    value = _apply_shtorm_pronunciation(apply_stress(_prepare_clean_text(text), style="silero", restore_yo=True))
+    value = _apply_shtorm_pronunciation(apply_stress(_prepare_clean_text(text, clock_units=True), style="silero", restore_yo=True))
     value = re.sub(r"\s+", " ", value).strip()
     if ensure_terminal_period:
         if value.endswith(","):
