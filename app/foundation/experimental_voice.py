@@ -22,6 +22,7 @@ from typing import Any, AsyncIterator, Callable
 import uuid
 
 from .s2s import AudioChunk
+from . import c21_render
 from .voice_pipeline import normalize_text, prepare_shtorm_text
 from .conditioning_recipe import identity_fields, plain_prompt_sha256, recipe_sha256, request_recipe_identity
 
@@ -568,6 +569,8 @@ class ExperimentalTTSProvider:
             raise ExperimentalVoiceUnavailable("experimental_voice_text_limit")
         try:
             spoken = prepare_shtorm_text(text) if self.provider_name == "shtorm_ru" else normalize_text(text)
+            if c21_render.applies(self._config):
+                spoken = c21_render.c21_spelling(spoken)
             valid = len(spoken) <= limit and len(spoken.encode("utf-8")) <= 8192
         except (UnicodeError, ValueError, OverflowError):
             valid = False
@@ -708,6 +711,10 @@ class ExperimentalTTSProvider:
                 exchange_task = asyncio.create_task(exchange(), name="experimental-voice-stream")
                 self._active_stream_exchange = exchange_task
                 pending = array.array("f")
+                # The first block leaves immediately. Keep only the short
+                # terminal window at later boundaries to inspect true EOF.
+                guard = c21_render.GUARD if c21_render.applies(self._config) else 0
+                previous = ()
                 emitted = 0
                 vox_fast = self.provider_name in {"vox555", "shtorm_ru"}
                 first_block_s = _VOX555_FIRST_BLOCK_SECONDS if vox_fast else _NATIVE_FIRST_BLOCK_SECONDS
@@ -722,8 +729,10 @@ class ExperimentalTTSProvider:
                     if frame is None:
                         break
                     pending.extend(frame)
-                    while len(pending) >= target:
+                    while len(pending) >= target + (guard if emitted else 0):
                         samples = tuple(pending[:target])
+                        if guard:
+                            previous = pending[target - guard:target]
                         del pending[:target]
                         if cancelled() or self._closed:
                             raise asyncio.CancelledError
@@ -742,6 +751,10 @@ class ExperimentalTTSProvider:
                 if cancelled() or self._closed:
                     raise asyncio.CancelledError
                 if pending:
+                    if guard:
+                        await _run_pcm_work(lambda: c21_render.clean_terminal(pending, previous))
+                        if cancelled() or self._closed:
+                            raise asyncio.CancelledError
                     emitted += 1
                     ready_ms = (time.perf_counter() - started) * 1000
                     self._last_request.update(actual_route=self.provider_name, native_streaming=True,
@@ -849,6 +862,8 @@ class ExperimentalTTSProvider:
                             pcm.byteswap()
                         if any(not math.isfinite(v) for v in pcm) or not any(pcm):
                             raise ValueError("invalid worker PCM")
+                        if c21_render.applies(self._config):
+                            c21_render.clean_terminal(pcm)
                         return tuple(pcm)
                     samples = await _run_pcm_work(decode_pcm)
                     elapsed = reply.get("inference_ms")
