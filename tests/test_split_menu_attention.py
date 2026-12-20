@@ -25,6 +25,8 @@ class Recognizer:
 
 async def ready(tmp_path):
     h = MenuStand(tmp_path, '6-7')
+    # MenuStand has a complete-PCM sink, with no WebSocket stream consumer.
+    h.app.audio._private_stream_play = None
     await h.key(1)
     await h.key(7)
     while 'stand' in h.app._active_audio:
@@ -111,8 +113,11 @@ async def test_bare_mishka_in_actual_onboarding_still_requires_name_confirmation
 @pytest.mark.parametrize('second', [{'reason': 'audio_processing', 'pending': True},
     {'reason': 'vad_failure'}, {'reason': 'audio_unavailable'},
     {'reason': 'audio_too_long', 'audio_status': 'max_duration'}, {'reason': 'event_ignored'}])
-async def test_attention_never_masks_a_later_substantive_result(second):
+@pytest.mark.parametrize('owner', ['guard', 'another_upload'])
+async def test_attention_never_masks_a_later_substantive_result(second, owner):
     stand = object.__new__(HardwareIntegrationStand)
+    stand.active_session_id = owner
+    stand._audio_collection_leases = {}
     state = CanonicalState('guard', mode='root_menu', handset='up')
     stand.application = SimpleNamespace(canonical_runtime=SimpleNamespace(sessions={'guard': state}))
     calls = []
@@ -128,6 +133,8 @@ async def test_attention_never_masks_a_later_substantive_result(second):
 @pytest.mark.asyncio
 async def test_attention_scope_is_captured_before_resampling_await():
     stand = object.__new__(HardwareIntegrationStand)
+    stand.active_session_id = "guard"
+    stand._audio_collection_leases = {}
     state = CanonicalState('guard', mode='root_menu', handset='up')
     stand.application = SimpleNamespace(canonical_runtime=SimpleNamespace(sessions={'guard': state}))
     calls = []
@@ -146,6 +153,8 @@ async def test_attention_scope_is_captured_before_resampling_await():
 @pytest.mark.parametrize('change', ['mode', 'navigation', 'page', 'identity', 'profile', 'lease', 'state', 'hangup'])
 async def test_benign_address_does_not_authorize_a_tail_in_a_new_owner(change):
     stand = object.__new__(HardwareIntegrationStand)
+    stand.active_session_id = "guard"
+    stand._audio_collection_leases = {}
     state = CanonicalState('guard', mode='root_menu', handset='up')
     stand.application = SimpleNamespace(canonical_runtime=SimpleNamespace(sessions={'guard': state}))
     calls = []

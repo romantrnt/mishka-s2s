@@ -6,7 +6,7 @@ import pytest
 
 from app.foundation import word_game
 from app.foundation.canonical_contract import normalize_exhibition_name
-from test_guest_self_introduction import submit, check_state, name_capture, PHASES
+from test_guest_self_introduction import submit, check_declared_answer, name_capture, PHASES
 
 
 NON_NAMES = (
@@ -104,7 +104,7 @@ async def test_negative_and_competing_identity_speech(phase, index):
     text, expected = SAMPLES[index]
     async with name_capture(hint=phase == "hint") as (h, stand, decoded):
         await submit(h, stand, decoded, phase, text, .94)
-        check_state(h, expected)
+        check_declared_answer(h, text, expected)
 
 
 @pytest.mark.parametrize("morph", [True, False])

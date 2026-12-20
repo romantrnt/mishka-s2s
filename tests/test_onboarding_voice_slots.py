@@ -44,8 +44,8 @@ async def test_real_age_entry_accepts_plain_existing_integer_answer(route, text,
 @pytest.mark.asyncio
 @pytest.mark.parametrize('text', [
     'Привет, Мишка, у меня четыре игрушки', 'Привет, Мишка, у меня 4 игрушки',
-    'Привет, Мишка, брату четыре', 'Привет, Мишка, мне сорок четыре',
-    'Привет, Мишка, мне 14',
+    'Привет, Мишка, брату четыре', 'Привет, Мишка, мне сто сорок четыре',
+    'Привет, Мишка, мне 121',
 ])
 async def test_same_post_asr_age_slot_rejects_unrelated_or_out_of_range_numbers(text):
     h = ChildHarness()
@@ -55,6 +55,28 @@ async def test_same_post_asr_age_slot_rejects_unrelated_or_out_of_range_numbers(
         await speech(h, 'recognized_pcm', text)
         assert h.state is owner and h.state.age_years is None and h.state.reported_age is None
         assert h.state.mode == 'exhibition_age_selection'
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text,years', [('Привет, Мишка, мне сорок четыре', 44),
+                                        ('Привет, Мишка, мне 14', 14)])
+async def test_extended_age_is_not_misheard_as_button_four_or_disclosed(text, years):
+    h = ChildHarness()
+    try:
+        await age_entry(h)
+        await speech(h, 'recognized_pcm', text)
+        assert h.state.mode == 'exhibition_age_complete'
+        assert h.state.age_band == '6-7' and h.state.age_years is None
+        assert h.state.reported_age == years
+        public = h.state.snapshot()
+        assert 'reported_age' not in public and 'age_years' not in public
+        assert text not in json.dumps(public, ensure_ascii=False)
+        assert all(t['kind'] != 'age_selection' for t in h.state.dialogue_memory.bounded_turns)
+        await h.send('HandsetPlaced')
+        await h.name()
+        assert h.state.reported_age is h.state.age_years is None
     finally:
         await h.close()
 

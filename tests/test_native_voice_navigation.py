@@ -71,7 +71,7 @@ async def close(stand):
     ('Хочу послушать сказку', 'fixed_story_menu'),
     ('Придумай новую историю', 'personal_story_theme'),
     ('Хочу поговорить', 'bear_dialogue'),
-    ('Хочу спросить', 'support_intake'),
+    ('Хочу спросить', 'bear_dialogue'),
     ('Открой мой день', 'schedule_weather'),
 ])
 async def test_native_microphone_can_open_root_sections(text, mode):
@@ -83,6 +83,9 @@ async def test_native_microphone_can_open_root_sections(text, mode):
             await asyncio.wait_for(asyncio.gather(*pending), 5)
         state = stand.application.canonical_runtime.sessions[stand.active_session_id]
         assert speech.calls == 1 and state.mode == mode
+        if text == 'Хочу спросить':
+            assert state.safety_severity == 'none' and not state.support_alert_kind
+            assert state.active_audio_id == 'DIALOGUE_INTRO'
         assert not stand.errors
     finally:
         await close(stand)

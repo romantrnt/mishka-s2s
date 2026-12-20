@@ -42,13 +42,19 @@ async def test_root_full_repeat_and_section_completion_keep_one_current_listener
     quick_public_audio(h)
     try:
         assert (await h.send('SpeechReceived', text='Что здесь можно?'))['reason'] == 'root_menu_repeated'
-        assert h.state.active_audio_id == 'PHRASE_008'
+        assert h.state.active_audio_id == 'SECTION_ROOT' and h.state.root_listing_pending
+        title = dict(h.app._active_audio[h.state.session_id])
+        await h.done()
+        assert h.state.active_audio_id == 'PHRASE_008' and not h.state.root_listing_pending
         old = dict(h.app._active_audio[h.state.session_id])
         await h.done()
         assert h.state.mode == 'root_menu' and h.state.active_audio_id is None
         assert (await h.send('SpeechReceived', text='Меню'))['reason'] == 'root_menu_announced'
         current = dict(h.app._active_audio[h.state.session_id])
         await h.send('AudioCompleted', {**old, 'response_id': old['content_id']})
+        assert h.app._active_audio[h.state.session_id] == current
+        assert current['content_id'] == 'SECTION_ROOT' and current['playback_lease'] != title['playback_lease']
+        await h.send('AudioCompleted', {**title, 'response_id': title['content_id']})
         assert h.app._active_audio[h.state.session_id] == current
         await h.send(terminal, {**current, 'response_id': current['content_id']})
         assert h.state.mode == 'root_menu' and h.state.active_audio_id is None
@@ -267,14 +273,14 @@ async def test_wellbeing_repeat_is_not_yes_or_a_request_for_emergency_help(quest
 @pytest.mark.asyncio
 @pytest.mark.parametrize('text', ['Хочу спросить', 'Хочу рассказать'])
 async def test_root_voice_can_open_the_existing_fourth_button_mode(text):
-    from app.foundation.clinic_content import ASK_INTRO, TELL_INTRO
+    from app.foundation.clinic_content import DIRECT_ASK_INTRO, DIRECT_TELL_INTRO
     h = Harness(mode='root_menu')
     render = quick_public_audio(h)
     try:
         await h.send('SpeechReceived', text=text)
         assert h.state.mode == 'bear_dialogue' and h.state.safety_severity == 'none'
         assert h.state.active_audio_id == 'DIALOGUE_INTRO'
-        assert render.texts[-1] == (ASK_INTRO if text == 'Хочу спросить' else TELL_INTRO)
+        assert render.texts[-1] == (DIRECT_ASK_INTRO if text == 'Хочу спросить' else DIRECT_TELL_INTRO)
         assert h.app.conversation_contexts[h.state.session_id].node_id == 'bear_dialogue'
         assert not h.model.calls
     finally:
@@ -405,7 +411,7 @@ async def test_explicit_main_menu_does_not_mean_the_nested_conversation_caller(n
         await h.send('SpeechReceived', text=command)
         assert h.state.mode == target
         assert h.state.active_story_id is None and h.state.active_game_id is None
-        assert h.state.active_audio_id == ('PHRASE_008' if target == 'root_menu' else 'DIALOGUE_RETURN')
+        assert h.state.active_audio_id == ('SECTION_ROOT' if target == 'root_menu' else 'DIALOGUE_RETURN')
         if target == 'bear_dialogue':
             assert h.app.conversation_contexts[h.state.session_id] is caller
             assert caller.history[:len(history)] == history
@@ -427,7 +433,7 @@ async def test_explicit_main_menu_and_contextual_back_keep_distinct_game_returns
         assert h.state.game_audio_stage == 'playing'
         await h.send('SpeechReceived', text=command)
         assert h.state.mode == target and h.state.game_engine_state is None
-        assert h.state.active_audio_id == ('PHRASE_008' if target == 'root_menu' else 'DIALOGUE_RETURN')
+        assert h.state.active_audio_id == ('SECTION_ROOT' if target == 'root_menu' else 'DIALOGUE_RETURN')
         assert h.sid not in h.app._game_timer_scopes
         if target == 'bear_dialogue':
             assert h.app.conversation_contexts[h.sid] is caller and caller.history == history

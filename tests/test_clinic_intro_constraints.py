@@ -3,11 +3,13 @@ import asyncio
 
 import pytest
 
-from app.foundation.clinic_content import CLINIC_INTRO
+from app.foundation.clinic_content import CLINIC_INTRO, CLINIC_INTRO_NEUTRAL as NEUTRAL_INTRO
 from test_scene_menu_runtime import Harness
 
 
-NEUTRAL_INTRO = CLINIC_INTRO.replace('Где меня будут ждать родители?', 'Где можно подождать?')
+def test_constraint_variants_are_distinct_and_include_no_parent_or_body_assumptions():
+    assert NEUTRAL_INTRO != CLINIC_INTRO
+    assert NEUTRAL_INTRO == 'В клинике есть бассейн и сенсорная комната.'
 
 
 @pytest.mark.asyncio
@@ -16,7 +18,7 @@ NEUTRAL_INTRO = CLINIC_INTRO.replace('Где меня будут ждать ро
     (True, None, 'active', CLINIC_INTRO),
     (True, 'avoid_parent_assumptions', 'active', NEUTRAL_INTRO),
     (True, 'adult_neutral', 'active', NEUTRAL_INTRO),
-    (True, 'avoid_body_assumptions', 'active', CLINIC_INTRO),
+    (True, 'avoid_body_assumptions', 'active', NEUTRAL_INTRO),
     (True, 'avoid_parent_assumptions', 'inactive', CLINIC_INTRO),
 ])
 async def test_root4_clinic_entry_uses_actual_profile_constraints(identified, handling, status, expected):
@@ -103,7 +105,9 @@ async def test_actual_late_card_replaces_incompatible_clinic_intro_owner(tmp_pat
     lighting_entered, lighting_release = asyncio.Event(), asyncio.Event()
     original_lighting = h.app._set_dialogue_lighting_phase
     async def lighting(session_id, phase, **kwargs):
-        if stage == 'lighting' and h.state.active_audio_id == 'CLINIC_INTRO' and not lighting_entered.is_set():
+        if (stage == 'lighting' and phase == 'output' and h.state.active_audio_id == 'CLINIC_INTRO'
+                and not lighting_entered.is_set()):
+            assert CLINIC_INTRO in render.texts
             lighting_entered.set()
             await lighting_release.wait()
         return await original_lighting(session_id, phase, **kwargs)
@@ -174,12 +178,15 @@ async def test_clinic_dispatch_rechecks_expected_text_after_lighting_await():
     original = h.app._set_dialogue_lighting_phase
     async def lighting(session_id, phase, **kwargs):
         await asyncio.sleep(0)
-        h.state.accessibility_policy = {'content_constraints': ('adult_neutral',)}
+        if h.state.active_audio_id == 'CLINIC_INTRO' and phase == 'output':
+            assert CLINIC_INTRO in h.render.texts
+            h.state.accessibility_policy = {'content_constraints': ('adult_neutral',)}
         return await original(session_id, phase, **kwargs)
     h.app._set_dialogue_lighting_phase = lighting
     try:
         await h.button(4); await h.release(4); await h.button(1)
         assert CLINIC_INTRO in h.render.texts
+        assert h.state.accessibility_policy['content_constraints'] == ('adult_neutral',)
         assert not any(handle.response_id == 'CLINIC_INTRO' for handle in h.played)
     finally:
         await h.close()
