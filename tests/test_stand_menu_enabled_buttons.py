@@ -78,9 +78,12 @@ class MenuStand:
 @pytest.mark.parametrize("slot", range(1, 6))
 async def test_actual_five_story_controls_project_choices_and_select_verified_asset(tmp_path, band, slot):
     h = MenuStand(tmp_path, band)
+    # This fixture delivers complete PCM and has no browser stream owner.
+    h.app.audio._private_stream_play = None
     try:
         await h.key(2)
-        assert h.state.mode == "fixed_story_menu" and h.state.scene_menu_phase == "orienting"
+        assert h.state.mode == "fixed_story_menu" and h.state.scene_menu_phase == "narrating"
+        assert h.app._active_audio["stand"]["content_id"] == "MENU_FIXED_STORY"
         page = h.state.scene_menu_descriptor
         assert page["page_count"] == 1 and page["page"] == 0
         assert page["buttons"] == [1, 2, 3, 4, 5, 7]
@@ -126,6 +129,7 @@ async def test_actual_day_controls_keep_three_stable_topics_without_age_paging(t
 @pytest.mark.asyncio
 async def test_day_choice_edges_keep_hold_and_old_audio_guards_then_back_reset_and_new_entry(tmp_path):
     h = MenuStand(tmp_path)
+    h.app.audio._private_stream_play = None  # Hold the actual complete-PCM narration lease.
     try:
         await h.key(7)
         old = dict(h.app._active_audio["stand"])
@@ -170,6 +174,7 @@ async def test_projection_reads_owned_committed_page_without_asset_io_and_ignore
 @pytest.mark.asyncio
 async def test_weather_outage_keeps_day_slots_and_stale_orientation_cannot_replace_the_answer(tmp_path):
     h = MenuStand(tmp_path)
+    h.app.audio._private_stream_play = None  # Hold the actual complete-PCM narration lease.
     try:
         await h.key(7)
         page = copy.deepcopy(h.state.scene_menu_descriptor)
@@ -236,7 +241,7 @@ async def test_actual_mapped_card_has_stable_day_labels_and_public_no_schedule_r
         await h.key(1)
         assert h.state.active_audio_id == "TYPED_SCHEDULE"
         assert h.app._active_audio["stand"]["_schedule_public"] is True
-        assert h.app.bounded_s2s.tts.texts[-1] == "Твоё расписание: точного плана на сегодня у меня пока нет."
+        assert h.app.bounded_s2s.tts.texts[-1] == "Я пока не вижу расписания на сегодня. Можно спросить взрослого рядом."
         assert NAME not in h.app.bounded_s2s.tts.texts[-1]
         assert NAME not in json.dumps(h.stand.panel_snapshot(), ensure_ascii=False)
     finally:
@@ -280,8 +285,8 @@ async def test_day_schedule_selection_requires_live_grant_for_facts_even_with_a_
             assert text == "Твоё расписание: сегодня в 12:15 — Синтетическая встреча."
         else:
             assert lease["_schedule_public"] is True
-            assert text == ("Твоё расписание: сначала приложи браслет." if not authorized
-                            else "Твоё расписание: точного плана на сегодня у меня пока нет.")
+            assert text == ("Пока не могу сказать, что у тебя по расписанию." if not authorized
+                            else "Я пока не вижу расписания на сегодня. Можно спросить взрослого рядом.")
             assert "Синтетическая встреча" not in text
         assert "PRIVATE_VISITOR" not in text
         public = json.dumps(h.stand.panel_snapshot(), ensure_ascii=False)
