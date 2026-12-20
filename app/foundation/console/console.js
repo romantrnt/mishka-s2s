@@ -177,7 +177,17 @@ function buttonGuide(state) {
     if (!enabled.includes(id) || (sim && !sim.devices?.buttons?.some(key => key.id === id && key.enabled))) return;
     if (typeof title === 'string' && title.trim()) labels[id] = title.trim();
   };
-  let heading = '';
+  let heading = '', back = false;
+  const backKey = (text='Назад') => { add(7,text); back = Boolean(labels[7]); };
+  // Before the first visit the canonical session doesn't exist yet. Require both
+  // snapshots and the exact handset/button state. All mismatches stay closed.
+  if (node === null && state.session.state === 'NONE' && state.session.handset_up === false
+      && sim?.session?.node === null && sim.session.state === 'NONE' && sim.session.interaction_active === false
+      && sim.devices?.handset?.state === 'down' && Object.keys(scene).length === 0
+      && Array.isArray(enabled) && enabled.length === 1 && enabled[0] === 6) {
+    add(6,'Удерживать для тихого старта');
+    return {labels, heading, stale:!labels[6]};
+  }
   if (!node || !Array.isArray(enabled) || scene.mode !== node || (sim && sim.session?.node !== node))
     return {labels, heading, stale:true};
   const page = scene.scene_menu_descriptor;
@@ -201,8 +211,9 @@ function buttonGuide(state) {
     heading = node.startsWith('exhibition_menu_repeat') ? 'Повторить меню?' : 'Что выберем?';
     ['Игры','Слушать сказку','Новая сказка','Клиника и полезные фразы',
      'Помощь','Поговорить с Мишкой','Мой день'].forEach((text,i) => add(i+1,text));
-  } else if (scene.pending_information_kind || node === 'awaiting_handset') {
-    add(7,'Назад');
+  } else if (node === 'awaiting_handset' || (scene.pending_information_kind
+      && !(node === 'schedule_weather' && page?.scene === node))) {
+    backKey();
   } else if (Object.hasOwn(menus,node) && page?.scene === node && Array.isArray(page.items)
              && Array.isArray(page.buttons) && !['accepted','preparing'].includes(scene.story_audio_phase)) {
     heading = storyTopicQuestion(state) || menus[node];
@@ -212,12 +223,12 @@ function buttonGuide(state) {
     }
     if (page.buttons.includes(6) && node !== 'fixed_story_choice_wave')
       add(6,node === 'personal_story_theme' ? 'Своя сказка' : 'Следующие варианты');
-    if (page.buttons.includes(7)) add(7,'Назад');
+    if (page.buttons.includes(7)) backKey();
   } else if (node === 'wellbeing_check' && ['listen','clarify'].includes(scene.support_question)) {
     heading = state.session.handset_up ? 'Чем тебе помочь?' : 'Подними трубку, чтобы поговорить';
     if (state.session.handset_up) add(5,'Повторить подсказку');
-    add(7,'Назад');
-  } else if (node === 'exhibition_name_capture') {
+    backKey();
+  } else if (['exhibition_name_question','exhibition_name_capture'].includes(node)) {
     for (let i=1;i<=7;i++) add(i,'Пропустить имя');
   } else if (['exhibition_age_prompt','exhibition_age_hint','exhibition_age_selection'].includes(node)) {
     ['Один год','Два года','Три года','Четыре года','Пять лет','Шесть лет','Семь лет'].forEach((text,i)=>add(i+1,text));
@@ -225,12 +236,12 @@ function buttonGuide(state) {
     const offer = scene.pending_game_offer || scene.expected_inputs?.includes('button_1')
       || ['INITIATIVE_OFFER','ACTIVITY_UNAVAILABLE'].includes(sim?.prompt?.phrase_id);
     if (offer) add(1,'Начать');
-    add(7,offer ? 'Остаться в разговоре' : 'Назад в меню');
+    backKey(offer ? 'Остаться в разговоре' : 'Назад в меню');
   } else if (['fixed_story_playing','personal_story_playing','story_paused','story_pause_announcement',
               'story_resume_announcement','personal_story_generating','personal_story_validating'].includes(node)) {
     if (node === 'story_paused') add(6,'Продолжить сказку');
     if (node.endsWith('_playing')) add(6,'Пауза');
-    add(7,'Закончить сказку');
+    backKey('Закончить сказку');
   } else if (node === 'game_active') {
     const action = scene.game_seven_action;
     if (scene.game_audio_stage === 'prompt_failed' && scene.substate !== 'game_exit_confirmation')
@@ -240,14 +251,14 @@ function buttonGuide(state) {
       add(7,'Закончить игру');
     } else if (action === 'confirm') add(7,'Выбрать, закончить ли игру');
     else if (scene.game_exit_hold?.phase === 'ready') add(7,'Можно отпустить стрелочку');
-    else if (action === 'back') add(7,'Назад к играм');
+    else if (action === 'back') backKey('Назад к играм');
     else if (action === 'play' || action === 'hold') {
       const short = action === 'play' && ({quiz:'Коротко — ответ семь. ',free_lights:scene.game_light_rules ? 'Коротко — зажечь или стереть огонёк. ' : 'Коротко — зажечь огонёк. ',
         repeat_pattern:'Коротко — повторить огонёк. '})[scene.active_game_id];
       add(7,(short || '') + 'Удерживать для выхода из игры');
     }
   }
-  return {labels, heading};
+  return {labels, heading, back};
 }
 
 function sessionActionIsCurrent(payload) {
@@ -764,6 +775,7 @@ function connect() {
     $("connection").classList.remove("offline");
     $("connection").classList.add("online");
     startWebsocketHeartbeat(socket);
+    if (current && !current.simulator) healthSnapshot = null;
     renderRuntimeStatus();
     window.mishkaPhoneConnection?.(true);
     refresh({ includeStatus: true, includeState: false }).finally(schedulePolling);
@@ -957,9 +969,14 @@ async function refresh({ includeStatus = true, includeState = true } = {}) {
           fetchWithTimeout('/health', { signal: controller.signal }),
           fetchWithTimeout('/ready', { signal: controller.signal, allowStatuses: [503] }),
         ]);
-        if (healthResult.status === 'fulfilled') healthSnapshot = await healthResult.value.json();
-        if (readinessResult.status === 'fulfilled') readinessSnapshot = await readinessResult.value.json();
+        if (controller.signal.aborted) return;
+        const incoming = healthResult.status === 'fulfilled' ? await healthResult.value.json().catch(() => null) : null;
+        const readiness = readinessResult.status === 'fulfilled' ? await readinessResult.value.json().catch(() => null) : null;
+        if (controller.signal.aborted) return;
+        healthSnapshot = incoming;
+        readinessSnapshot = readiness;
         if (healthSnapshot || readinessSnapshot) lastHealthRefresh = Date.now();
+        if (current && !current.simulator) window.mishkaPhoneHealth?.();
         renderRuntimeStatus();
       }
       const staleAdmission = typeof readinessSnapshot?.ready === 'boolean'
@@ -1846,10 +1863,43 @@ function interactionGuide(state, media) {
       'personal_story_theme','schedule_weather','support_menu'].includes(state.session.node)) {
     return ['Трубка поднята', 'Сейчас Мишка озвучит меню. Можно выбирать кнопками.'];
   }
+  const day = state?.session?.node === 'schedule_weather' && state.canonical_state?.mode === 'schedule_weather'
+    && !state.canonical_state.support_alert;
+  if (day && state.session.handset_up && state.lighting_effects?.effect === 'breathing'
+      && state.lighting_effects.phase === 'day_answer' && ['preparing','queued','playing'].includes(state.audio_status)) {
+    const progress = state.audio_status === 'playing' ? 'Мишка отвечает.' : 'Готовлю ответ.';
+    return ['Мой день', progress + ' Можно выбрать другой пункт.'];
+  }
   const lightGame = state?.session?.node === 'game_active' && state.canonical_state?.mode === 'game_active'
     && state.canonical_state.game_light_rules === true;
   if (state?.transport?.hardware?.acceptance === 'physical' && !state.simulator && !lightGame) {
-    return ['Физический телефон · наблюдение', 'Сценарий: ' + (state.session?.node || 'ожидание') + '. Управляйте трубкой и кнопками на устройстве. Звук — через динамик платы.'];
+    const session=state.session, scene=state.canonical_state, fx=state.lighting_effects;
+    if (session?.state==='NONE' && session.node===null && session.handset_up===false
+        && session.enabled_buttons?.length===1 && session.enabled_buttons[0]===6
+        && Object.keys(scene||{}).length===0) {
+      return ['Телефон в ожидании', 'Для разговора снимите трубку. Для тихого меню удерживайте 6 на телефоне.'];
+    }
+    if (day && session.handset_up===false && scene.handset==='down' && scene.pending_information_kind) {
+      return ['Выбор принят', 'Подними трубку, чтобы услышать ответ. Для отмены нажми стрелочку.'];
+    }
+    if (session?.node==='bear_dialogue' && session.handset_up && scene?.mode===session.node
+        && scene.handset==='up' && !scene.support_alert && !scene.pending_game_offer
+        && session.enabled_buttons?.length===1 && session.enabled_buttons[0]===7
+        && scene.expected_inputs?.includes('speech') && !scene.expected_inputs.includes('button_1')
+        && fx?.effect==='breathing') {
+      const fills=fx.breathing_elements;
+      if (fx.phase==='listening' && fills?.length===7
+          && [1,3,6,9,10,13,14].every(id=>fills.includes(id))
+          && state.audio_input?.stand_status?.state==='active'
+          && ['idle','finished'].includes(state.audio_status))
+        return ['Твоя очередь', 'Семь огоньков приглашают ответить. Говори в трубку.'];
+      if (['preparing','output'].includes(fx.phase) && fills?.length===1 && fills[0]===3) {
+        if (state.audio_status==='playing') return ['Мишка говорит', 'Семь огоньков подскажут, когда отвечать.'];
+        if (['idle','queued','preparing'].includes(state.audio_status))
+          return ['Мишка готовит ответ', 'Сейчас подсвечена кнопка с медвежонком.'];
+      }
+    }
+    return ['Физический телефон · наблюдение', 'Управляйте трубкой и кнопками на устройстве. Звук — через динамик платы.', 'observer'];
   }
   if (state?.session?.node === 'awaiting_handset' && state?.simulator?.session?.interaction_route === 'panel') {
     return ['Нужен звук', 'Подними трубку, чтобы продолжить. Чтобы вернуться в меню, нажми стрелочку.'];
@@ -1875,7 +1925,7 @@ function interactionGuide(state, media) {
     if (state?.simulator?.session?.session_actions?.includes('start')) {
       return ['Сеанс завершён', state.session?.handset_up
         ? 'Нажми «Начать», чтобы начать новый сеанс.'
-        : 'Нажми «Начать» (без звука), держи 6, пока не загорятся все кнопки, или подними трубку.'];
+        : 'Нажми «Начать» без звука или держи 6, пока не загорятся все кнопки. Для разговора подними трубку.'];
     }
     return state.session?.handset_up
       ? ['Сеанс завершён', 'Сеанс завершён. Положи трубку, чтобы начать заново.']
@@ -1890,7 +1940,7 @@ function interactionGuide(state, media) {
       : 'Карта принята. Подними трубку, чтобы начать.'];
   }
   if (!lightGame && !interactionActive(state)) return state?.simulator?.session?.session_actions?.includes('start')
-    ? ['Начнём?', 'Нажми «Начать» (без звука), держи 6, пока не загорятся все кнопки, или подними трубку.'] : null;
+    ? ['Начнём?', 'Нажми «Начать» без звука или держи 6, пока не загорятся все кнопки. Для разговора подними трубку.'] : null;
   const node = state.session.node;
   const page = state.canonical_state?.scene_menu_descriptor;
   if (['root_menu', 'menu_ready'].includes(node) && !state.session?.handset_up) {

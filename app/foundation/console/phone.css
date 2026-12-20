@@ -130,7 +130,19 @@ body[data-phone] .phone-primary:hover:not(:disabled) { background: #343a3a; }
   color: #09535b; background: #e4f4f1; border-radius: 50%;
   transition: background-color .16s ease-out,color .16s ease-out;
 }
-.phone-choices li[data-lit] { background: #fff3cd; box-shadow: inset 3px 0 #aa670b; }
+.phone-choices li[data-selected] { background: #e4f4f1; box-shadow: inset 3px 0 #00616b; }
+.phone-choices li[data-selected] b { color: white; background: #00616b; }
+/* A printed back marker, independent of the lit digit and of channel 17. */
+body[data-phone] .key-7[data-back="true"]::after {
+  content: '←'; position: absolute; left: 50%; top: 70%; transform: translate(-50%,-50%);
+  font: 700 clamp(19px,3.2vh,28px)/1 Arial,sans-serif; letter-spacing: 0;
+  width: 1.2em; height: 1.2em; display: grid; place-items: center;
+  background: #f4f3ea; color: #20383b; border: 1px solid #53626a; border-radius: 50%;
+  pointer-events: none;
+}
+body[data-phone] .key-7[data-back="true"] span { visibility: hidden; }
+body[data-phone] .phone-stage[data-renderer="three"] .key-7[data-back="true"]::after { left: 44%; top: 69%; }
+.phone-choices li[data-lit]:not([data-selected]) { background: #fff3cd; box-shadow: inset 3px 0 #aa670b; }
 .phone-choices li[data-lit] b { color: white; background: #00616b; }
 .phone-conversation h1 { color: #12484c; }
 body[data-phone] .phone-main-actions button { border-radius: 2px; border-color: #778f90; }
