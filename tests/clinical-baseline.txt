@@ -214,3 +214,19 @@ tests/test_game_natural_completion.py
 tests/test_game_success_feedback.py
 tests/test_real_game_engine.py
 tests/test_stage1_nested_game_integrity.py
+
+# Group 12
+tests/test_console_contract.py
+tests/test_product_console_projection.py
+tests/test_scene_menu_console.py
+tests/test_panel_first_choice.py
+tests/test_panel_pcm_concern.py
+tests/test_panel_pcm_delivery.py
+tests/test_panel_session_actions.py
+tests/test_panel_snapshot_order.py
+tests/test_onboarding_panel_affordances.py
+tests/test_demo_story_panel_projection.py
+tests/test_panel_audio_admission.py
+tests/test_stand_menu_enabled_buttons.py
+tests/test_operator_hardware_status.py
+tests/test_live_hid_observability.py

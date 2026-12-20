@@ -125,7 +125,7 @@ git status --short --untracked-files=no
 ```bash
 set -eu
 P="${P:-.venv/bin/python}"
-for group in 0 1 2 3 4 5 6 7 8 9 10
+for group in $(awk '/^# Group [0-9]+$/ {print $3}' tests/clinical-baseline.txt)
 do
   files=$(awk -v n="$group" '/^# Group / {use=($3==n); next} use && NF {print $1}' tests/clinical-baseline.txt)
   test -n "$files"
