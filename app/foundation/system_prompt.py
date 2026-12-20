@@ -95,9 +95,17 @@ def _reference_question(reply):
 def clarifies_reference(reply, request):
     # "Можно рассказать о нём?" repeats the previous subject. A question mark
     # alone must not turn that or a new topic into a clarification.
+    words = re.sub(r"^(?:мишка|здоровяк) ", "", _reply_words(request))
+    pronoun = words.partition(" ")[0]
+    if pronoun in {"он", "она"}:
+        # The caller can be checking a location or an action, not asking
+        # who the subject is. Keep a question about that same pronoun.
+        if (re.fullmatch(r"[^.!?]+\?", reply.strip())
+                and not re.search(r"\b(?:они|им|их|ними|них)\b", _reply_words(reply))
+                and re.search(r"\b" + pronoun + r"\b", _reply_words(reply))):
+            return True
     kind = _reference_question(reply)
-    return bool(kind == "open" or (kind == "proposed"
-                and re.fullmatch(r"(?:(?:мишка|здоровяк) )?они (?:друзья|дружат)", _reply_words(request))))
+    return bool(kind == "open" or (kind == "proposed" and re.fullmatch(r"они (?:друзья|дружат)", words)))
 
 
 def _cause_cue(words, history, *, young, older):
