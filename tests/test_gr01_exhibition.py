@@ -126,6 +126,9 @@ def test_physical_launcher_starts_one_hid_reader_and_simulator_stays_headless(mo
     async def scenario() -> None:
         physical = stand_module.HardwareIntegrationStand.__new__(stand_module.HardwareIntegrationStand)
         physical.hardware_mode = "physical"
+        physical.background_scheduler = True
+        physical._hotplug_task = None
+        physical._closed = False
         physical.settings = SimpleNamespace(hid_device="/dev/input/event-test")
         physical.input_adapter = None
         physical._physical_loop = None
@@ -137,11 +140,19 @@ def test_physical_launcher_starts_one_hid_reader_and_simulator_stays_headless(mo
             physical._headless_audio_status = {"state": "active"}
         physical._start_headless_audio_capture = start_capture
         await physical.start_hardware()
+        monitor = physical._hotplug_task
+        reader = physical.input_adapter
+        worker = physical._headless_audio_task
+        assert monitor and not monitor.done()
         await physical.start_hardware()
+        assert physical._hotplug_task is monitor and not monitor.done()
+        assert physical._headless_audio_task is worker and not worker.done()
         assert FakeReader.instances == 1
         assert physical.input_adapter.opened is True
         await physical.stop_hardware()
         assert physical.input_adapter is None
+        assert not reader.is_ready() and monitor.done() and worker.done()
+        assert physical._hotplug_task is physical._headless_audio_task is None
 
         missing = stand_module.HardwareIntegrationStand.__new__(stand_module.HardwareIntegrationStand)
         missing.hardware_mode = "physical"
@@ -157,11 +168,15 @@ def test_physical_launcher_starts_one_hid_reader_and_simulator_stays_headless(mo
 
         simulator = stand_module.HardwareIntegrationStand.__new__(stand_module.HardwareIntegrationStand)
         simulator.hardware_mode = "simulator"
+        simulator.background_scheduler = True
+        simulator._hotplug_task = None
+        simulator._closed = False
         simulator.settings = SimpleNamespace(hid_device="")
         simulator.input_adapter = None
         simulator._physical_loop = None
         await simulator.start_hardware()
         assert simulator.input_adapter is None
+        assert simulator._hotplug_task is None and FakeReader.instances == 1
 
     asyncio.run(scenario())
 
