@@ -165,7 +165,8 @@ function mountPhone() {
   });
   function renderMechanical() {
     const pressed=input.pressed();
-    const guide=canMutate()&&typeof state!=='undefined'&&state?.session ? bridge.buttonGuide?.(state) : null;
+    const observer=!simulator&&observerGuide();
+    const guide=observer || (canMutate()&&typeof state!=='undefined'&&state?.session ? bridge.buttonGuide?.(state) : null);
     const labels=guide?.labels;
     const scene=typeof state!=='undefined'&&state?.canonical_state;
     const gameExit=Boolean(guide && !guide.stale && scene?.mode==='game_active'
@@ -176,12 +177,12 @@ function mountPhone() {
       const down=pressed.has(id)||Boolean(canonical?.pressed);
       key.dataset.pressed=String(down);key.setAttribute('aria-pressed',String(down));
       key.disabled=!canMutate()||!canonical?.enabled;
-      const back=id===7 && Boolean(guide?.back) && !key.disabled;
+      const back=id===7 && Boolean(guide?.back) && (Boolean(observer)||!key.disabled);
       key.dataset.back=String(back);
       // Digit seven remains a game answer. The unlit marking above it
       // describes the second action available by holding the button.
-      key.dataset.exit=String(id===7 && !back && !key.disabled && gameExit);
-      const label=(back?'Стрелочка, клавиша 7':'Кнопка '+id)+(labels?.[id]?', '+labels[id]:'')+(key.disabled?', недоступна':'');
+      key.dataset.exit=String(id===7 && !back && (Boolean(observer)||!key.disabled) && gameExit);
+      const label=(back?'Стрелочка, клавиша 7':'Кнопка '+id)+(labels?.[id]?', '+labels[id]:'')+(observer?', на телефоне':key.disabled?', недоступна':'');
       if(key.title!==label)key.title=label;
       if(key.getAttribute?.('aria-label')!==label)key.setAttribute('aria-label',label);
       const lighting=simulator?.devices?.lighting||((typeof state!=='undefined'&&!simulator)?state?.physical_lighting:null);
@@ -204,6 +205,25 @@ function mountPhone() {
     } else if(cs?.game_audio_stage!=='playing') {
       lastQuizWakeKey=null;
     }
+  }
+  function observerGuide() {
+    if(simulator || typeof state==='undefined' || state?.transport?.hardware?.acceptance!=='physical')return null;
+    const scene=state.canonical_state, session=state.session, health=bridge.health?.(), media=bridge.media();
+    if(!connected() || !media.inputReady || media.reloadRequired || session?.state!=='ACTIVE'
+        || scene?.mode!==session.node || scene.support_alert || health?.phone_connected!==true
+        || health.status!=='ready' || health.software_runtime_usable!==true
+        || health.audio_input_ready===false || health.audio_output_ready===false || health.audio?.status==='unavailable'
+        || health.hid?.physical_ready===false || health.lighting?.status==='unavailable')return null;
+    if(!scene || (session.handset_up===true ? scene.handset!=='up'
+        : (session.handset_up!==false || scene.handset!=='down' || scene.silent_mode!==true)))return null;
+    if(!['root_menu','menu_ready','game_menu','game_active','fixed_story_menu','personal_story_theme',
+         'support_menu','awaiting_handset','schedule_weather'].includes(session.node))return null;
+    // The labels come from the redacted snapshot. No virtual input owner or action grant.
+    const guide=bridge.buttonGuide(state,true);
+    if(guide.stale || !Array.isArray(session.enabled_buttons))return null;
+    if(guide.heading && (Object.keys(guide.labels).length!==session.enabled_buttons.length
+       || !session.enabled_buttons.every(id=>guide.labels[id])))return null;
+    return guide;
   }
   function cleanup({preserveMedia=false,...options}={}) {handsetGeneration++;handsetPending=null;sessionPending=null;input.cancel();pointers.clear();if(!preserveMedia)bridge.cleanup(options);}
   async function sessionAction(action,body,connection=bridge.media().connection) {
@@ -257,7 +277,7 @@ function mountPhone() {
     }
     if(!items.length)return;
     // Follow an actual single lit digit. Group lighting or a wave is not a suggestion.
-    const lighting=simulator?.devices?.lighting;
+    const lighting=simulator?.devices?.lighting||(!simulator ? state.physical_lighting : null);
     const lit=Object.keys(channels).filter(id=>lighting?.[channels[id][1]]===1);
     const wave=['wave','wave_hold'].includes(state.lighting_effects?.effect)
       || ['fixed_story_choice_wave','exhibition_menu_wave'].includes(state.session.node);
@@ -280,7 +300,7 @@ function mountPhone() {
     const header=$('phone-instruction');
     const ready=canMutate()&&!media.reloadRequired;
     if($('phone-shortcuts')) $('phone-shortcuts').hidden=!ready;
-    const guide=ready ? bridge.buttonGuide?.(state) : null;
+    const guide=ready ? bridge.buttonGuide?.(state) : observerGuide();
     renderChoices(guide);
     let instruction;
     if(state&&!simulator&&!connected()) {
@@ -294,7 +314,7 @@ function mountPhone() {
       if(health?.hid?.physical_ready===false) checks.push('кнопки и трубку');
       if(health?.lighting?.status==='unavailable') checks.push('подсветку');
       instruction=usb==null ? 'Проверяем подключение телефона по USB.' : usb
-        ? 'Режим: '+modeLabel(state.session?.node)+'. Управляйте трубкой и кнопками на телефоне.'
+        ? guide?.heading ? 'Кнопки на телефоне · ' + guide.heading : 'Режим: '+modeLabel(state.session?.node)+'. Управляйте трубкой и кнопками на телефоне.'
         : checks.length ? 'Телефон не готов. Проверьте '+checks.join(', ')+'.'
           : 'Телефон не готов. Проверьте состояние устройств в диагностике.';
       if (!media.inputReady || media.reloadRequired) instruction='Ждём свежих данных с телефона.';
@@ -303,7 +323,8 @@ function mountPhone() {
       else if (usb && ((state.session?.node === 'game_active'
           && state.canonical_state?.mode === 'game_active' && state.canonical_state.game_light_rules === true)
           || (state.transport?.hardware?.acceptance==='physical' && (state.session?.state==='NONE'
-              || ['schedule_weather','bear_dialogue'].includes(state.session?.node)) && !state.canonical_state?.support_alert)
+              || ['schedule_weather','bear_dialogue','idle','awaiting_handset','profile_ready','session_closed'].includes(state.session?.node))
+              && !state.canonical_state?.support_alert)
           || (state.session?.handset_up && state.canonical_state?.ring_phase
               && !['game_active','wellbeing_check'].includes(state.session.node)))) {
         const guide = bridge.interactionGuide(state,media);

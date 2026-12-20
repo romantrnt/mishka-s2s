@@ -168,7 +168,7 @@ function storyTopicQuestion(state) {
 }
 
 // Read only the current, already redacted panel. Labels never enable an input.
-function buttonGuide(state) {
+function buttonGuide(state, observer = false) {
   const node = state?.session?.node, scene = state?.canonical_state || {};
   const sim = state?.simulator;
   const enabled = state?.session?.enabled_buttons;
@@ -203,7 +203,7 @@ function buttonGuide(state) {
       && !['accepted','preparing'].includes(scene.story_audio_phase)
       && (page?.scene !== node || !Array.isArray(page.items) || !Array.isArray(page.buttons)))
     return {labels, heading, stale:true};
-  if (!interactionActive(state)) {
+  if (!interactionActive(state) && !(observer && !sim && scene.silent_mode===true)) {
     if (['idle','profile_ready','session_closed'].includes(node) && enabled.length === 1)
       add(6,'Удерживать для тихого старта');
   } else if (['menu_ready','root_menu','exhibition_menu_tutorial_buttons','exhibition_menu_replay_buttons',
@@ -1878,6 +1878,22 @@ function interactionGuide(state, media) {
         && session.enabled_buttons?.length===1 && session.enabled_buttons[0]===6
         && Object.keys(scene||{}).length===0) {
       return ['Телефон в ожидании', 'Для разговора снимите трубку. Для тихого меню удерживайте 6 на телефоне.'];
+    }
+    if (!scene?.support_alert && session?.handset_up===false && scene?.handset==='down'
+        && session.node===scene.mode && session.enabled_buttons?.length===1) {
+      if (session.enabled_buttons[0]===6 && ['idle','profile_ready','session_closed'].includes(scene.mode)) {
+        if (scene.silent_hold_active && Number.isInteger(scene.silent_hold_step)
+            && scene.silent_hold_step>=1 && scene.silent_hold_step<=7)
+          return ['Тихий режим', 'Держи 6 (' + scene.silent_hold_step + ' из 7), чтобы войти без звука…'];
+        if (scene.mode==='idle')
+          return ['Телефон в ожидании', 'Для разговора снимите трубку. Для тихого меню удерживайте 6 на телефоне.'];
+      }
+      if (session.enabled_buttons[0]===7 && scene.mode==='awaiting_handset' && scene.silent_mode===true) {
+        const action=({fixed_story_playing:'послушать выбранную сказку',personal_story_generating:'послушать новую сказку',
+          bear_dialogue:'поговорить с Мишкой',personal_story_topic:'назвать тему своей сказки',
+          support_menu:'открыть меню клиники'})[scene.pending_mode];
+        if (typeof action==='string') return ['Выбор принят','Подними трубку, чтобы '+action+'. Чтобы вернуться, нажми стрелочку.'];
+      }
     }
     if (day && session.handset_up===false && scene.handset==='down' && scene.pending_information_kind) {
       return ['Выбор принят', 'Подними трубку, чтобы услышать ответ. Для отмены нажми стрелочку.'];

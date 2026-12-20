@@ -246,6 +246,57 @@ function observerAdvice(){
  assert.match(show(),/огоньков.*ответить/);
  assert.strictEqual(h.requests.length,0);
 }
+function physicalMenuAndQuietHold(){
+ const h=setup(), keys=[1,2,3,4,5,6,7];
+ const health={status:'ready',phone_connected:true,software_runtime_usable:true,hardware_mode:'physical'};
+ const doc=h.context.document;
+ const controls=keys.map(id=>({dataset:{phoneKey:String(id)},setAttribute(){},addEventListener(){},style:{removeProperty(){}}}));
+ doc.querySelectorAll=s=>s==='[data-phone-key]'?controls:[];
+ vm.runInContext(phone.slice(phone.indexOf('function mountPhone')),h.context);
+ const state={session:{node:'personal_story_theme',handset_up:false,state:'ACTIVE',enabled_buttons:[1,2,6,7]},
+   canonical_state:{mode:'personal_story_theme',handset:'down',silent_mode:true,
+     scene_menu_descriptor:{scene:'personal_story_theme',items:[{slot:1,title:'Лес'},{slot:2,title:'Вода'}],buttons:[1,2,6,7]}},
+   transport:{hardware:{acceptance:'physical'}},physical_lighting:{2:1},commands:[],events:[],results:[],latencies:[],errors:[]};
+ const draw=(status=health)=>{
+  h.context.healthSnapshot=status;
+  h.context.render(state);
+  assert(controls.every(e=>e.disabled));
+  assert(h.fields['phone-shortcuts'].hidden);
+  return (h.fields['phone-choices'].children||[]).map(e=>e.children[1].textContent);
+ };
+ assert.deepStrictEqual(Array.from(draw()),['Лес','Вода','Своя сказка','Назад']);
+ assert.strictEqual(controls[6].dataset.back,'true');
+ for(const field of [{status:'degraded'},{phone_connected:false},{software_runtime_usable:false},
+   {audio_input_ready:false},{audio_output_ready:false},{hid:{physical_ready:false}},{lighting:{status:'unavailable'}}]){
+  assert(!draw({...health,...field}).length);
+  assert.strictEqual(controls[6].dataset.back,'false');
+ }
+ h.context.wsSnapshotReady=false;
+ assert(!draw().length);
+ h.context.wsSnapshotReady=true;
+ const page=state.canonical_state.scene_menu_descriptor;
+ page.buttons=state.session.enabled_buttons=[1,2,7];
+ assert(!draw().includes('Своя сказка'));
+ state.canonical_state.support_alert={kind:'urgent_safety',level:'urgent'};
+ assert(!draw().length);
+ delete state.canonical_state.support_alert;
+ state.session.node='root_menu';assert(!draw().length);
+ state.canonical_state={mode:'root_menu',handset:'down',silent_mode:true};
+ state.session.enabled_buttons=keys;
+ assert.strictEqual(draw()[6],'Мой день');
+ assert.strictEqual(controls[6].dataset.back,'false');
+ state.session.node='awaiting_handset';state.session.enabled_buttons=[7];
+ state.canonical_state={mode:'awaiting_handset',handset:'down',silent_mode:true,pending_mode:'personal_story_topic'};
+ draw();
+ assert.match(h.fields['phone-instruction'].textContent,/Подними трубку.*тему.*стрелочку/);
+ assert.strictEqual(controls[6].dataset.back,'true');
+ state.session.node='idle';state.session.enabled_buttons=[6];
+ state.canonical_state={mode:'idle',handset:'down',silent_hold_active:true,silent_hold_step:3};
+ draw();assert.match(h.fields['phone-instruction'].textContent,/Держи 6.*3 из 7/);
+ state.canonical_state.silent_hold_active=false;
+ draw();assert.match(h.fields['phone-instruction'].textContent,/снимите трубку/i);
+ assert.strictEqual(h.requests.length,0);
+}
 function coldBootAndReconnect(){
  const h=setup();
  const cold=()=>{
@@ -335,4 +386,4 @@ function dayChoices(){
  const withoutInfo={...value,session:{...value.session,node:'safety_stop'},canonical_state:{mode:'safety_stop'}};
  assert(!h.context.interactionGuide(withoutInfo, {})?.[1]?.includes('Готовлю ответ'));
 }
-(async()=>{await keyAdmission();observerHardware();observerAdvice();coldBootAndReconnect();sevenRoles();dayChoices();quietDayHint();await staleContextEnd();await explicitSound();physicalLighting();await staleUnlock();await gestureAndQueue();await physicalObserver();console.log('panel audio: explicit media gesture, exact owner/version, End, reconnect, stale FIFO and honest physical observer passed');})().catch(error=>{console.error(error);process.exitCode=1;});
+(async()=>{await keyAdmission();observerHardware();observerAdvice();physicalMenuAndQuietHold();coldBootAndReconnect();sevenRoles();dayChoices();quietDayHint();await staleContextEnd();await explicitSound();physicalLighting();await staleUnlock();await gestureAndQueue();await physicalObserver();console.log('panel audio: explicit media gesture, exact owner/version, End, reconnect, stale FIFO and honest physical observer passed');})().catch(error=>{console.error(error);process.exitCode=1;});
