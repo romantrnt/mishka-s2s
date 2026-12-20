@@ -217,9 +217,14 @@ async def test_cancellation_resistant_tts_jobs_remain_bounded():
                 except asyncio.CancelledError:pass
             return await original(text,token,cancelled)
         h.app.bounded_s2s.tts.delegate.synthesize=delayed
-        for _ in range(2):
-            entered.clear();pending.append(asyncio.create_task(h.button(2)))
+        # A duplicate press now preserves the first operation. Replace
+        # it with a different public request to exercise the cap itself.
+        for item in (2, 3):
+            entered.clear();pending.append(asyncio.create_task(h.button(item)))
             await asyncio.wait_for(entered.wait(),2)
+        assert len(calls) == 2 and calls[0] != calls[1]
+        assert (await h.button(3))["reason"] == "day_choice_pending"
+        assert len(calls) == 2 and len(h.app._owned_text_jobs) == 2
         result=await h.button(2)
         assert len(calls)==2 and len(h.app._owned_text_jobs)==2
         assert h.app.audio.commands[-1]['response_id']=='PHRASE_100'

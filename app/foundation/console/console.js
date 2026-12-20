@@ -1427,7 +1427,7 @@ function renderAudioStatus(state) {
   const ring = state.session?.handset_up && ['queued','playing'].includes(status)
     && ({finishing:'Звонок завершается', joining:'Звонок при подъёме'})[state.canonical_state?.ring_phase];
   const asset = String(effect?.asset_status || '—');
-  const labels = { queued: 'QUEUED', playing: 'PLAYING', paused: 'PAUSED', finished: 'COMPLETED', unavailable: 'UNAVAILABLE', cancelled: 'CANCELLED', failed: 'FAILED', idle: 'IDLE' };
+  const labels = { preparing: 'Подготовка ответа', queued: 'QUEUED', playing: 'PLAYING', paused: 'PAUSED', finished: 'COMPLETED', unavailable: 'UNAVAILABLE', cancelled: 'CANCELLED', failed: 'FAILED', idle: 'IDLE' };
   const assetLabels = { placeholder: 'placeholder', recorded_pending_approval: 'awaiting approval', approved: 'approved', absent: 'missing' };
   const suffix = assetLabels[asset] ? ' · ' + assetLabels[asset] : '';
   if ($('audio-state')) $('audio-state').textContent = 'AUDIO: ' + (labels[status] || status.toUpperCase()) + suffix;

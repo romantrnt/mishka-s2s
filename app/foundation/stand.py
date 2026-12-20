@@ -5441,9 +5441,13 @@ class HardwareIntegrationStand:
         app = self.application
         sid = self.active_session_id
         lease = getattr(app, "_active_audio", {}).get(sid)
+        runtime = getattr(app, "canonical_runtime", None)
+        state = getattr(runtime, "sessions", {}).get(sid)
+        if (not lease and state is not None and state.interaction_open and state.audio_open
+                and state.mode == "schedule_weather" and state.playback_lease
+                and state.audio_status == "queued" and (state.active_audio_id or "").startswith("TYPED_")):
+            return "preparing"
         if lease:
-            runtime = getattr(app, "canonical_runtime", None)
-            state = getattr(runtime, "sessions", {}).get(sid)
             if (state is not None and state.interaction_open and state.playback_lease
                     and state.playback_lease == lease.get("playback_lease")
                     and state.active_audio_id == lease.get("content_id")

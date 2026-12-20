@@ -4280,6 +4280,16 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 cancel_effects=getattr(self.led,"cancel_effects",None)
                 if not after_wave and callable(cancel_effects): cancel_effects(clear=False)
                 buttons=descriptor["buttons"]
+                answer_button = effect.get("answer_button")
+                if (state_owner.mode == "schedule_weather" and state_owner.audio_open
+                        and answer_button in buttons and answer_button in (1, 2, 3)):
+                    # All choices remain readable. Only the selected key's
+                    # fill pulses until this answer finishes or is replaced.
+                    effect["lighting_effect"] = self.led.start_breathing(
+                        now=self.monotonic_now(), elements=(BUTTON_FILL_ELEMENTS[answer_button],),
+                        base_elements=tuple(BUTTON_DIGIT_ELEMENTS[b][1] for b in buttons if b != 7),
+                        phase="day_answer", **self._runtime_breathing_options())
+                    continue
                 if (state_owner.scene_menu_phase == "narrating" and state_owner.audio_open
                         and getattr(self.audio, "menu_cues_supported", False)
                         and getattr(self.audio, "private_pcm_stream_supported", False)):

@@ -269,6 +269,12 @@ class SceneMenuMixin:
         state.state_version += 1
         return available
 
+    def _day_kind(self, state, item):
+        # One visible schedule key can address a different, private source.
+        # Resolve it exactly as for rendering, without exposing that source.
+        resolve = getattr(self, "information_kind", None)
+        return resolve(state.session_id, item) if callable(resolve) else item
+
     def _menu_selection(self, state, button):
         page = self._menu_page(state)
         current = page.as_dict()
@@ -365,16 +371,27 @@ class SceneMenuMixin:
         effects = [e for e in effects if e.get('phrase_id') not in {'PHRASE_054','PHRASE_055','PHRASE_075'}
             and not (e.get('type')=='typed_info_request' and e.get('kind')=='menu')
             and not (e.get('type') == 'lighting_preset' and e.get('preset') in {'GAME_MENU','STORY_MENU','PERSONAL_STORY','SCHEDULE_WEATHER'})]
-        # The selected day tool stays on this page. Release its lift-handset
-        # animation on pickup without listing the menu or replaying the choice.
-        day_pickup = (reason in {'pickup_ring_before_deferred_action', 'typed_info_after_handset'}
-                      and state.mode == 'schedule_weather' and state.audio_open)
-        if day_pickup or redraw or reason in {'scene_menu_audio_failed', 'scene_menu_skipped',
-                                 'scene_menu_repeat_question', 'scene_menu_finished'}:
+        # Day stays on its page while the selected answer is being prepared.
+        # Start the visual acknowledgement before awaiting any provider or TTS.
+        day = state.mode == "schedule_weather" and state.audio_open
+        invitation = day and reason == 'pickup_ring_before_deferred_action'
+        info = next((e for e in effects if e.get('type') == 'typed_info_request'), None) if day else None
+        answer = state.pending_tool if invitation else info and info.get('kind')
+        selected = next((item.slot for item in page.items
+                         if answer and self._day_kind(state, item.id) == answer), None)
+        if (invitation or info or redraw or (day and reason in {'typed_information_finished',
+                'typed_information_unavailable', 'schedule_requires_profile'})
+                or reason in {'scene_menu_audio_failed', 'scene_menu_skipped',
+                              'scene_menu_repeat_question', 'scene_menu_finished'}):
             frame = {'type': 'scene_menu_page', 'descriptor': page.as_dict()}
-            if day_pickup or reason in {'panel_handset_lifted', 'voice_open_activity', 'typed_menu_after_handset'}:
+            if selected:
+                frame['answer_button'] = selected
+            if day or reason in {'panel_handset_lifted', 'voice_open_activity', 'typed_menu_after_handset'}:
                 frame['transition_ms'] = 180
-            effects.append(frame)
+            if info:
+                effects.insert(effects.index(info), frame)
+            else:
+                effects.append(frame)
         state.expected_inputs = ['button_'+str(b) for b in page.buttons] + ['handset_down']
         story_voice_ready = (
             state.mode == 'personal_story_theme'

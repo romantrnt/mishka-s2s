@@ -2537,9 +2537,7 @@ class CanonicalRuntime(SceneMenuMixin):
         return None
 
     def _information_effect(self, state, kind, *, button_choice=False):
-        resolve = getattr(self, 'information_kind', None)
-        if callable(resolve):
-            kind = resolve(state.session_id, kind)
+        kind = self._day_kind(state, kind)
         # Only a menu button can retain authority for the configured weather point.
         if state.mode == 'schedule_weather' and not state.audio_open:
             state.pending_tool = kind
@@ -3173,7 +3171,8 @@ class CanonicalRuntime(SceneMenuMixin):
         if source == "awaiting_handset":
             source = "root_menu"
         page = state.scene_menu_descriptor
-        button = next((item["slot"] for item in page.get("items", ()) if item.get("id") == item_id),
+        button = next((item["slot"] for item in page.get("items", ())
+                       if (self._day_kind(state, item["id"]) if target == "information" else item.get("id")) == item_id),
                       6 if target in {"bear_dialogue", "personal_story_topic"} else 4 if target in {"support_intake", "support_menu"} else 1)
         state.handset_invitation = {"target": item_id, "source": source, "button": button, "wait_mode": state.mode}
         state.expected_inputs = ["handset_up", "button_7"]
@@ -5987,6 +5986,21 @@ class CanonicalRuntime(SceneMenuMixin):
                 if action in {"what_next", "where_now", 'card_doctors'} and state.profile_status != "identified":
                     return self._decision(state, [{"type": "privacy_blocked"}, {"type": "speak", "phrase_id": "PHRASE_101"}], "schedule_requires_profile")
                 if action:
+                    # The same item may still own its invitation, generation
+                    # or reply. Do not cancel it while acknowledging a second
+                    # press. Other choices and Back stay immediately usable.
+                    invitation = state.handset_invitation
+                    chosen = self._day_kind(state, action)
+                    same_ring = (invitation and state.pending_tool == chosen
+                                 and invitation["target"] == chosen and state.active_audio_id == "RINGTONE")
+                    if (state.playback_lease and state.audio_status in {"queued", "playing"}
+                            and (same_ring or state.active_audio_id == "TYPED_" + chosen.upper())):
+                        return self._session_action_noop(state, "day_choice_pending")
+                    if (invitation and state.pending_tool == chosen and not state.audio_open
+                            and not state.playback_lease):
+                        # A deliberate new press after the sound ended may
+                        # invite again. A lift alone still starts immediately.
+                        state.handset_invitation = None
                     state.state_version += 1
                     return self._decision(state, [self._information_effect(state, action, button_choice=True)], "typed_info_requested")
         if event.event_type == "VoiceIntentReady":
