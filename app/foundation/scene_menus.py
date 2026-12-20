@@ -25,7 +25,13 @@ SECTION_TEXTS = {
 }
 SCENE_SECTION_AUDIO = {mode: audio for audio, modes in SECTION_PCM_MODES.items() for mode in modes}
 CATALOGUE_CLARIFY = 'CATALOGUE_CLARIFY'
-CATALOGUE_CLARIFY_TEXT = 'Не нашёл это в списке. Назови пункт ещё раз или нажми кнопку.'
+CATALOGUE_CLARIFY_TEXT = 'Назови один пункт или нажми его кнопку.'
+HOME_CHOICE_TEXT = 'Выбери один раздел. Что попробуем сначала?'
+HOME_LIST_HINTS = {
+    'game_menu': 'Нажми один. Там можно выбрать игру по номеру.',
+    'fixed_story_menu': 'Нажми два. Там можно выбрать сказку по номеру.',
+    'personal_story_theme': 'Нажми три. Там можно выбрать тему по номеру.',
+}
 STORY_TOPIC_PROMPT = 'Про что хочешь сказку?'
 STORY_TOPIC_CLARIFY_PROMPT = 'Назови героя или о чём придумать сказку.'
 DAY_CLARIFY_TEXT = 'Здесь можно узнать расписание, дату или погоду. Стрелочка — назад.'
@@ -664,7 +670,8 @@ class SceneMenuMixin:
             repeat_atom = r'(?:да|давай|ага|угу|конечно|хорошо|ладно|хочу|повтори|повторить|ещ[её] раз|пожалуйста|спасибо|нет|неа|не хочу|не надо|не нужно|не повторяй|достаточно|понятно)'
             repeat = re.fullmatch(repeat_atom + rf'(?:[\s,]+{repeat_atom}){{0,5}}',
                 str(text or '').casefold().strip(' .!?…'))
-            if not repeat and state.scene_menu_phase != 'repeat_listen':
+            from .activity_requests import activity_alternatives
+            if not repeat and (state.scene_menu_phase != 'repeat_listen' or activity_alternatives(text)):
                 if not addressed:
                     return self._session_action_noop(state, 'background_speech_ignored')
                 if state.active_audio_id == CATALOGUE_CLARIFY:

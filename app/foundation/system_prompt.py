@@ -95,6 +95,11 @@ def conversation_focus(text, history, *, name, young, older, clarify=False):
         return ConversationFocus(
             "Непонятно, кого обозначает местоимение. Уточни только это одним вопросом. "
             "Не подтверждай догадку и не приписывай героям действия.", "clarify")
+    from .activity_requests import activity_alternatives
+    if activity_alternatives(text):
+        return ConversationFocus(
+            "Собеседник ещё решает. Помоги выбрать одним коротким вопросом про названные варианты. "
+            "Не выбирай за него, не обещай запуск, не предлагай другого занятия.", "choice")
     if name and _reply_words(name) and words in {"меня зовут " + _reply_words(name), "я " + _reply_words(name)}:
         level = ("Одной простой фразой скажи, что тебе приятно знакомство." if young else
                  "Поделись, как ещё можно назвать тебя в сказочном лесу." if older else

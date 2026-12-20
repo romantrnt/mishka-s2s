@@ -674,6 +674,12 @@ class OwnedSpeechMixin:
                     engine.normalizer.normalize(MENU_CLARIFY_ROOT_TEXT),
                     engine.normalizer.normalize(MENU_CLARIFY_SUPPORT_TEXT),
                 }
+                state = self.canonical_runtime.sessions.get(session_id)
+                if (effect['content_id'] == 'MENU_CLARIFY' and state
+                        and state.mode in {'root_menu', 'menu_ready'}):
+                    from .scene_menus import HOME_LIST_HINTS, HOME_CHOICE_TEXT
+                    allowed_clarify.update(engine.normalizer.normalize(value) for value in
+                                           (*HOME_LIST_HINTS.values(), HOME_CHOICE_TEXT))
                 if effect['content_id'] == 'DAY_CLARIFY':
                     allowed_clarify.update(engine.normalizer.normalize(value) for value in
                                            (DAY_PERSON_TEXT, DAY_UNKNOWN_TEXT, DAY_CANCEL_TEXT))

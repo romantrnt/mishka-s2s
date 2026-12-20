@@ -66,6 +66,16 @@ async def test_godzilla_and_self_plays_via_button6_and_root_menu(monkeypatch, vi
             yield chunk
 
     fixture.llm.stream_story = gated
+    queued = asyncio.Event()
+    play = h.app._play_typed_audio
+
+    def trace(sid, audio, effect, *args, **kwargs):
+        result = play(sid, audio, effect, *args, **kwargs)
+        if effect.get("content_id") == "PERSONAL_STORY_STARTING":
+            queued.set()
+        return result
+
+    h.app._play_typed_audio = trace
     h.app.bounded_s2s.llm = fixture.llm
     h.app.bounded_s2s.tts = fixture.tts
     h.app.bounded_s2s.voice = fixture.voice
@@ -92,9 +102,11 @@ async def test_godzilla_and_self_plays_via_button6_and_root_menu(monkeypatch, vi
             await h.complete()
             task = asyncio.create_task(speech(h, "recognized_pcm", "Про меня и про Годзиллу"))
         await asyncio.wait_for(entered.wait(), 3)
+        # Story planning and the spoken confirmation use independent tasks.
+        await asyncio.wait_for(queued.wait(), 3)
         assert h.state.mode == "personal_story_generating"
-        assert h.state.active_audio_id == "PHRASE_079"
-        assert h.app._active_audio[h.sid]["content_id"] == "PHRASE_079"
+        assert h.state.active_audio_id == "PERSONAL_STORY_STARTING"
+        assert h.app._active_audio[h.sid]["content_id"] == "PERSONAL_STORY_STARTING"
         assert h.app.led.exhibition_effects.snapshot()["effect"] == "wave"
         release.set()
         res = await asyncio.wait_for(task, 3)
@@ -111,6 +123,51 @@ async def test_godzilla_and_self_plays_via_button6_and_root_menu(monkeypatch, vi
         h.app.led.cancel_effects(clear=True)
         if h.sid in h.app.canonical_runtime.sessions:
             await h.send("HandsetPlaced")
+        await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via_root", [False, True])
+async def test_pick_one_topic_after_a_hesitation_through_recognized_pcm(monkeypatch, via_root):
+    h = ChildHarness()
+    fixture = engine("6-7")
+    h.app.bounded_s2s.llm = fixture.llm
+    h.app.bounded_s2s.tts = fixture.tts
+    h.app.bounded_s2s.voice = fixture.voice
+    h.app.bounded_s2s.response_validator = fixture.response_validator
+
+    try:
+        await h.name()
+        await h.complete()
+        await speech(h, "recognized_pcm", "Меня зовут Саша")
+        await h.complete()
+        await speech(h, "recognized_pcm", "Мне шесть лет")
+        await h.complete()
+        await h.send("ExhibitionOnboardingComplete")
+        await h.button(1)
+        await h.release(1)
+        await h.send("SpeechReceived", text="В главное меню")
+        if not via_root:
+            for button in (3, 6):
+                await h.button(button)
+                await h.release(button)
+            await h.complete()
+        mode = h.state.mode
+        tentative = "Мишка, хочу историю про космос либо про море" if via_root else "Про космос или про море"
+        await speech(h, "recognized_pcm", tentative)
+        assert h.state.mode == mode
+        assert not h.state.active_story_id and not fixture.llm.calls and not h.app._personal_stories
+        assert h.state.active_audio_id == ("MENU_CLARIFY" if via_root else "PERSONAL_STORY_TOPIC")
+        await h.complete()
+        choice = "Мишка, придумай историю про белую сову" if via_root else "Про белую сову"
+        await speech(h, "recognized_pcm", choice)
+        assert h.state.mode == "personal_story_playing" and h.state.active_story_id == STORY_ID
+        assert len(fixture.llm.calls) == 1
+        brief = json.loads(fixture.llm.calls[0][0]["content"].split("Brief: ", 1)[1])
+        assert brief["topic_request"] == "белую сову"
+        assert sum(handle.response_id == STORY_ID for handle in h.played) == 1
+    finally:
+        await h.send("HandsetPlaced")
         await h.close()
 
 
@@ -136,8 +193,13 @@ async def test_recognized_speech_in_menus_is_never_silently_dropped():
         await h.key(7)
         assert h.state.mode == "schedule_weather"
         await h.done(); await h.done()
+        assert h.state.scene_menu_phase == "repeat_listen"
         r3_unknown = await h.send("SpeechReceived", text="Непонятное слово")
-        assert r3_unknown["reason"] in {"scene_menu_answer_unknown", "scene_menu_clarification_finished"}
+        assert r3_unknown["reason"] == "scene_menu_repeat_noise_ignored"
+        assert h.state.scene_menu_phase == "repeat_listen" and not h.state.active_audio_id
+        await h.send("SpeechReceived", text="Нет")
+        assert h.state.scene_menu_phase == "ready"
+        await h.send("SpeechReceived", text="Мишка, непонятное слово.")
         assert any(DAY_CLARIFY_TEXT[:14] in t for t in render.texts)
         r3 = await h.send("SpeechReceived", text="Сколько градусов в треугольнике?")
         assert r3["reason"] in {"info_request_ignored", "clarify_audio_ready"}

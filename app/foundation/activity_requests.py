@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 
 from .game_engine import IMMERSIVE_GAME_SPECS
 from .voice_controls import discussion_requested
-from .menu_content import (GAME_ALIASES, STORY_TITLES, catalogue_choice, mask_choice_aside,
+from .menu_content import (GAME_ALIASES, STORY_TITLES, catalogue_choice, has_alternative, mask_choice_aside,
                            strip_self_correction as _strip_self_correction, _NEGATIVE_OR_OPINION)
 
 
@@ -65,8 +65,28 @@ _INLINE = {"riddle": r"загад(?:к[а-яё]*|ок|очк[а-яё]*)", "joke"
            "wordplay": r"словесн[а-яё]*\s+(?:игр[а-яё]*|забав[а-яё]*)"}
 
 
-def inline_request(text):
+def _current_options(text):
+    """Test before splitting clauses: a comma can separate the two halves of a choice."""
     plain = _QUOTED.sub(" ", str(text))
+    return _strip_self_correction(plain) if has_alternative(plain) else plain
+
+
+def activity_alternatives(text):
+    """Only a direct activity choice needs a spoken clarification in open chat."""
+    plain = _current_options(text)
+    if not has_alternative(plain) or _REPORTED.search(plain) or not _REQUEST_HEAD.search(plain):
+        return False
+    if re.search(r"\b(?:почему|зачем|что такое|узнать|обсудим|поговорим (?:про|о)|"
+                 r"расскажи (?:про|о)|мне нужна помощь)\b", plain, re.I):
+        return False
+    return bool(re.search(r"\b(?:игр(?:а|ы|у|е|ать|аем)?|поигра\w*|сыгра\w*|викторин\w*|"
+                          r"квиз\w*|сказк\w*|истори\w*|загадк\w*|шутк\w*)\b", plain, re.I))
+
+
+def inline_request(text):
+    plain = _current_options(text)
+    if has_alternative(plain):
+        return None
     for clause in re.split(r"[.!?;,]+|\b(?:но|зато)\b", plain, flags=re.I):
         if _REPORTED.search(clause) or re.search(r"\bне\b", clause, re.I):
             continue
@@ -247,6 +267,14 @@ def _current_request_outside_quotes(text):
 def current_request_evidence(text, action):
     if discussion_requested(text):
         return []
+    # A free model proposal and the direct menu route must see the same
+    # choice. Only an explicit correction can discard an earlier alternative.
+    if has_alternative(text):
+        options = _current_options(text)
+        if has_alternative(options):
+            return []
+        if not _QUOTED.search(text):
+            text = options
     # A final withdrawal also cancels the generic catalogue fallback.
     # Do not let an earlier clause override the child's last word.
     last = re.split(r"[,;.!?…]+", text.rstrip(" ,;.!?…"))[-1].strip()
@@ -317,7 +345,7 @@ def _named_mentions(text, catalogue):
 
 
 _STRICT_UNCERTAINTY_OR_OPINION = re.compile(
-    r"\b(?:или|наверное|может|нравится|нравятся|понравил\w*|видел\w*|смотрел\w*|читал\w*|любил\w*|люблю|что\s+такое|кто\s+такой|зачем|почему|вчера|раньше|давно)\b"
+    r"\b(?:или|либо|наверное|может|нравится|нравятся|понравил\w*|видел\w*|смотрел\w*|читал\w*|любил\w*|люблю|что\s+такое|кто\s+такой|зачем|почему|вчера|раньше|давно)\b"
 )
 
 
@@ -406,6 +434,8 @@ def catalogue_request_candidate(text, context=None):
             intent = navigation_intent(contrast.group(1).strip(), mode='root_menu')
     target = {'open_game_menu': 'games', 'open_fixed_story_menu': 'stories',
               'open_personal_story_theme': 'new_stories'}.get(intent)
+    if target == 'games' and not any(game.available for game in IMMERSIVE_GAME_SPECS):
+        return None
     if target == 'new_stories' and getattr(context, 'authored_story_available', False) is not True:
         return None
     return target
@@ -524,7 +554,7 @@ class ActivityRequestGate:
         target = activity_target(action, context)
         if target is None or self.classifier is None or _BARE_AGREEMENT.fullmatch(normalized_request(text)):
             return None
-        if discussion_requested(text):
+        if discussion_requested(text) or has_alternative(_current_options(text)):
             return None
         if target[0] == 'new_stories' and not consistent_activity_evidence(text, action.value, target[0]):
             return None

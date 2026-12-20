@@ -98,8 +98,16 @@ def strip_self_correction(text: str) -> str:
     return re.sub(r"\s+", " ", value).strip()
 
 
+_ALTERNATIVE = re.compile(r'\b(?:или|либо)\b', re.I)
+
+
+def has_alternative(value: str) -> bool:
+    """After any explicit correction, choices still joined by 'or' are not consent."""
+    return bool(_ALTERNATIVE.search(value))
+
+
 _NEGATIVE_OR_OPINION = re.compile(
-    r'\b(?:не|нет|ничего|или|вместо|наверное|может|передумал|передумала|'
+    r'\b(?:не|нет|ничего|или|либо|вместо|наверное|может|передумал|передумала|'
     r'нравится|нравятся|понравил\w*|видел\w*|смотрел\w*|читал\w*|любил\w*|люблю|'
     r'что\s+такое|кто\s+такой|зачем|почему|как\s+устроен\w*|вчера|раньше|давно)\b'
 )
@@ -324,12 +332,22 @@ def numbered_choice(text, *, objects=()):
     if not set(re.findall(r'\b(?:игру|сказку|историю|тему)\b', value)).issubset(objects):
         return None
     slot = re.fullmatch(_CHOICE_PREFIX
-        + r'(?:(?:ну|да)[, ]+)?(?:(?:я )?(?:выбираю|беру|возьму) )?'
+        + r'(?:(?:ну|да)[, ]+)?(?:(?:я )?(?:выбираю|беру|возьму) (?:(?:игру|сказку|историю|тему) )?)?'
         + r'(?:кнопк[ау]|вариант|номер)?\s*([1-7]|' + '|'.join(_SLOT_WORDS) + r')'
         + r'(?: (?:вариант|кнопк[ау]|игру|сказку|историю|тему))?(?:,? пожалуйста)?', value)
     if not slot:
         return None
     return int(slot[1]) if slot[1].isdigit() else _SLOT_WORDS[slot[1]]
+
+
+def numbered_activity(text):
+    """A position in a list is not a Home button or permission to open that list."""
+    value = _choice_text(text)
+    match = re.search(r'\b(игру|сказку|историю|тему)\b', value)
+    if match and numbered_choice(text, objects=(match[1],)) is not None:
+        return {'игру': 'game_menu', 'сказку': 'fixed_story_menu',
+                'историю': 'fixed_story_menu', 'тему': 'personal_story_theme'}[match[1]]
+    return None
 
 
 def catalogue_slot(text, descriptor):

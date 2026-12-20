@@ -168,7 +168,12 @@ def discussion_requested(text):
 
 def _general_activity_intent(value: str) -> str | None:
     """General desire+target extractor resilient to filler, noise, and colloquialisms."""
-    if not value or _PAST_OR_NEG_RE.search(value) or not _DESIRE_CUE_RE.search(value):
+    from .menu_content import has_alternative, numbered_activity
+    if (not value or has_alternative(value) or _PAST_OR_NEG_RE.search(value)
+            or not _DESIRE_CUE_RE.search(value) or numbered_activity(value)):
+        return None
+    if (re.search(r'\b(?:почему|отчего|зачем|узнать|что такое|как (?:работает|играть|сделать))\b', value)
+            and re.search(r'\b(?:игр\w*|поигра\w*|сыгра\w*|сказк\w*|истори\w*)\b', value)):
         return None
     if re.search(r'\b(?:нов\w*|сво[юя]|авторск\w*|придума\w*|сочин\w*)\b.*\b(?:сказк\w*|истори\w*)\b', value):
         return 'open_personal_story_theme'
@@ -176,7 +181,7 @@ def _general_activity_intent(value: str) -> str | None:
         return 'open_personal_story_theme'
     if re.search(r'\b(?:сказк\w*|истори\w*)\b', value):
         return 'open_fixed_story_menu'
-    if re.search(r'\b(?:игр\w*|поигра\w*|сыгра\w*)\b', value):
+    if re.search(r'\b(?:игр(?:а|ы|у|е|ами|ать|аем|ай|аться)?|поигра\w*|сыгра\w*)\b', value):
         return 'open_game_menu'
     if re.search(r'\b(?:поговор\w*|поболта\w*|пообща\w*|болталк\w*)\b', value):
         return 'open_bear_dialogue'
@@ -527,6 +532,7 @@ def explicit_attention(text):
 
 _FAREWELL = re.compile(
     rf"(?:(?:спасибо|{_TURN_ADDRESS}|все|ладно|ну) ){{0,4}}"
+    r"(?:(?:(?:я )?(?:устала?|пойду|побежала?)|мне (?:уже )?пора(?: идти)?) )?"
     r"(?:пока(?:[ -]+пока)?|до свидания|до встречи|до скорого)"
     rf"(?: (?:{_TURN_ADDRESS}|спасибо|пожалуйста)){{0,2}}"
 )
@@ -742,6 +748,6 @@ def navigation_intent(text, *, mode=None, descriptor=None):
         if re.fullmatch(r'(?:помоги(?: мне)?|помощь|мне нужна помощь)', value):
             return 'help_request'
         from .s2s import dialogue_exit_requested
-        if dialogue_exit_requested(text):
+        if (mode == 'bear_dialogue' and dialogue_farewell(text)) or dialogue_exit_requested(text):
             return 'return_to_menu'
     return None

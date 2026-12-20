@@ -314,7 +314,9 @@ async def test_normal_lift_and_home_title(tmp_path,setup):
 
 
 @pytest.mark.parametrize("text",["Пока.", "Мишка пока", "Мишка, до свидания!",
-    "До свидания, Мишка!", "Пока-пока!", "Спасибо, Мишка, пока!"])
+    "До свидания, Мишка!", "Пока-пока!", "Спасибо, Мишка, пока!",
+    "Я устал. Пока.", "Я устала. Пока, Мишка.", "Мне пора идти. До встречи!",
+    "Ну, я пойду. Пока!", "Мишка, мне уже пора. До свидания!"])
 async def test_whole_utterances_only(tmp_path,text):
     async with phone(tmp_path,card=True) as (h,tap,edge,adv,_):
         await dialogue(h,tap,edge,adv)
@@ -325,6 +327,8 @@ async def test_whole_utterances_only(tmp_path,text):
 
 @pytest.mark.parametrize("text",[
     "Пока я рисую, расскажи про кота.",
+    "Я устал.", "Я устал пока не знаю.", "Ты пока не уходи.", "Пока я пойду, расскажи про рыб.",
+    "Я устала, пока ехала в гости.", "Мне пора?", "Я пойду, пока светло.",
     "Я сказал «пока».","«Мишка, пока».","Не уходи, Мишка.",
     "Мишка, пока не уходи","Я пока не знаю.","Не хочу с тобой прощаться.",
     "Мама сказала: Мишка, пока.","Мы с тобой пока друзья?"])
@@ -349,6 +353,8 @@ async def test_explicit_navigation_stays_immediate(tmp_path,text):
     ("Мишка, пока. Позови взрослого!","help_requested"),
     ("Мишка, пока. Мне трудно дышать.","urgent_safety"),
     ("Мне трудно дышать, пока.","urgent_safety"),
+    ("Я устал. Пока. Мне трудно дышать.", "urgent_safety"),
+    ("Мне пора. Пока. Позови взрослого!", "help_requested"),
     ("Мне нужна помощь.","help_requested")])
 async def test_higher_priority_in_same_utterance(tmp_path,text,reason):
     async with phone(tmp_path,card=True) as (h,tap,edge,adv,_):

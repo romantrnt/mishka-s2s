@@ -150,7 +150,8 @@ def parse_story_topic_request(
 ) -> tuple[str, str] | None:
     """Extract (bucket_theme, clean_topic) from safe story topic or switch requests."""
     raw = ' '.join(str(text or '').split()).strip()
-    if not raw or len(raw) > 160 or _QUOTES_OR_MARKUP_RE.search(raw):
+    from .menu_content import has_alternative
+    if not raw or len(raw) > 160 or _QUOTES_OR_MARKUP_RE.search(raw) or has_alternative(raw):
         return None
     low = raw.casefold().replace('ё', 'е')
     if re.search(r'\b(?:не\s+надо|не\s+хочу|не\s+нужн\w*|хватит|стоп|отмена)\b', low):

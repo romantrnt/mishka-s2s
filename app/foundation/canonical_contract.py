@@ -6799,11 +6799,15 @@ class CanonicalRuntime(SceneMenuMixin):
                         re.search(r'["\'«»“”‘’`]', transient_text)
                         or re.search(r'\b(?:сказал[аи]?|говорит|говорил[аи]?|не\s+открывай|не\s+хочу|не\s+надо|не\s+буду|хватит|не\s+повторяй)\b', low_txt)
                     )
-                    if quoted_or_refusal:
+                    from .menu_content import numbered_activity
+                    from .activity_requests import activity_alternatives
+                    from .scene_menus import HOME_LIST_HINTS, HOME_CHOICE_TEXT, MENU_CLARIFY_ROOT_TEXT
+                    hint = HOME_LIST_HINTS.get(numbered_activity(transient_text))
+                    if quoted_or_refusal or hint or activity_alternatives(transient_text):
                         state.state_version += 1
-                        from .scene_menus import MENU_CLARIFY_ROOT_TEXT
+                        reply = MENU_CLARIFY_ROOT_TEXT if quoted_or_refusal else hint or HOME_CHOICE_TEXT
                         return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_open'},
-                            self._dialogue_prompt('MENU_CLARIFY', MENU_CLARIFY_ROOT_TEXT)],
+                            self._dialogue_prompt('MENU_CLARIFY', reply)],
                             'voice_menu_clarification', clear_audio=True)
                     state.mode = "bear_dialogue"
                     state.substate = None
