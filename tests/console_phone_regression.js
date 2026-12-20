@@ -207,6 +207,17 @@ function lightingProjection(){
   check(id,false,false,false,true); // Compensation is a distinct physical channel, not another emblem.
   for(const [digit,symbol] of [[true,true],[false,true],[true,false],[false,false],[true,true],[false,false]])check(id,true,digit,symbol);
  }
+ context.bridge={buttonGuide:s=>({labels:{7:'7'},back:s.canonical_state.game_seven_action==='back'})};
+ context.state={session:{node:'game_active'},canonical_state:{mode:'game_active',game_seven_action:'play'}};
+ for(const role of ['play','back','hold','confirm']){
+  context.state.canonical_state.game_seven_action=role;
+  snapshot.devices.lighting={0:1};
+  context.renderMechanical();const mark=controls.get(7).dataset;
+  assert.strictEqual(mark.exit,String(['play','hold'].includes(role)));
+  assert.strictEqual(mark.back,String(role==='back'));
+  assert.strictEqual(mark.digit,'true','the printed mark never changes the active digit channel');
+ }
+ context.state=null;
  const fillOrder=[14,13,10,9,6,3,1];
  for(let step=0;step<=7;step++){
   snapshot.devices.lighting=Object.fromEntries(fillOrder.slice(0,step).map(channel=>[channel,1]));
@@ -664,6 +675,12 @@ function gameGuidance(){
  silent.simulator.prompt={text:'Старое меню'};
  context.render(silent);
  check(/Собери два огонька.*останется цифра.*нажми стрелочку/);
+ silent.session.handset_up=true;
+ silent.simulator.devices.handset.state='up';
+ silent.simulator.devices.lighting={15:1,10:1};
+ silent.lighting_effects={effect:'idle'};silent.simulator.journal_cursor=++cursor;
+ context.render(silent);
+ check(/Один есть.*оставшийся.*нажми стрелочку/);
  show('catch_light');check(/Нажми светящуюся кнопку/);
  show('find_pair');check(/две светящиеся кнопки по очереди/);
  show('press_together');check(/обе светящиеся кнопки вместе/);

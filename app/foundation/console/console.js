@@ -1965,7 +1965,7 @@ function interactionGuide(state, media) {
     if (lightGame && !game.game_exit_hold && game.game_audio_stage === 'playing') {
       const back = game.game_seven_action === 'back' ? ' Чтобы вернуться к играм, нажми стрелочку.'
         : ' Чтобы выйти, удерживай стрелочку, пока не загорятся все кнопки.';
-      const hint = {
+      const hint = lightGameStep(state,game) || {
         free_lights: 'Рисуй огоньками на кнопках 1–7. Нажми, чтобы зажечь, и ещё раз, чтобы стереть.',
         catch_light: 'Нажми на огонёк. Если он прыгнет, подожди — он остановится.',
         find_pair: 'Собери два огонька по очереди. На месте первого останется цифра.',
@@ -2081,6 +2081,29 @@ function interactionGuide(state, media) {
       ? 'Расскажи, чем тебе помочь. Чтобы вернуться в меню, нажми стрелочку.'
       : 'Подними трубку, чтобы поговорить. Чтобы вернуться в меню, нажми стрелочку.'],
   }[node] || null;
+}
+
+function lightGameStep(state,game) {
+  // Read only public light channels. Don't infer an unseen pair or a future sequence.
+  const frame=state.simulator ? state.simulator.devices?.lighting : state.physical_lighting;
+  const fx=state.lighting_effects;
+  const slots=ids=>ids.map((element,i)=>frame?.[element]===1?i+1:null).filter(Boolean);
+  if (game.active_game_id==='find_pair' && fx?.effect==='idle') {
+    const marks=slots([15,12,11,8]), fills=slots([14,13,10,9]);
+    if (marks.length===1 && fills.length===1 && marks[0]!==fills[0])
+      return 'Один есть! Нажми на оставшийся огонёк.';
+  }
+  if (game.active_game_id==='press_together' && fx?.effect==='breathing' && fx.phase==='press_together') {
+    const steady=fx.breathing_base_elements, pulse=fx.breathing_elements;
+    const valid=items=>Array.isArray(items)&&items.length===1&&[14,13,10,9].includes(items[0]);
+    if (valid(steady) && valid(pulse) && steady[0]!==pulse[0])
+      return 'Не отпускай! Другим пальцем нажми на мигающий огонёк.';
+  }
+  if (game.active_game_id==='catch_light' && game.game_round===1)
+    return 'Поймали! Теперь лови следующий огонёк. Он подождёт.';
+  if (game.active_game_id==='free_lights' && fx?.effect==='idle' && slots([14,13,10,9,6,3,1]).length)
+    return 'Добавь ещё огонёк. Чтобы стереть, нажми на него ещё раз.';
+  return '';
 }
 
 function updateGuide(state, contract = validateButtonContract(state.button_contract)) {

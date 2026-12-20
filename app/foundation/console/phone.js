@@ -167,6 +167,9 @@ function mountPhone() {
     const pressed=input.pressed();
     const guide=canMutate()&&typeof state!=='undefined'&&state?.session ? bridge.buttonGuide?.(state) : null;
     const labels=guide?.labels;
+    const scene=typeof state!=='undefined'&&state?.canonical_state;
+    const gameExit=Boolean(guide && !guide.stale && scene?.mode==='game_active'
+      && ['play','hold'].includes(scene.game_seven_action));
     model?.update(simulator,pressed,typeof state!=='undefined'?state?.lighting_effects:null);
     for(const [id,key] of keys) {
       const canonical=simulator?.devices?.buttons?.find(item=>item.id===id);
@@ -175,6 +178,9 @@ function mountPhone() {
       key.disabled=!canMutate()||!canonical?.enabled;
       const back=id===7 && Boolean(guide?.back) && !key.disabled;
       key.dataset.back=String(back);
+      // Digit seven remains a game answer. The unlit marking above it
+      // describes the second action available by holding the button.
+      key.dataset.exit=String(id===7 && !back && !key.disabled && gameExit);
       const label=(back?'Стрелочка, клавиша 7':'Кнопка '+id)+(labels?.[id]?', '+labels[id]:'')+(key.disabled?', недоступна':'');
       if(key.title!==label)key.title=label;
       if(key.getAttribute?.('aria-label')!==label)key.setAttribute('aria-label',label);
@@ -318,7 +324,7 @@ function mountPhone() {
         || (node==='schedule_weather' && state.lighting_effects?.phase==='day_answer')
         || state.session.state==='NONE'
         || Boolean(state.canonical_state?.pending_information_kind || state.canonical_state?.ring_phase)
-        || (node==='game_active' && state.canonical_state?.game_light_rules && !state.session.handset_up);
+        || (node==='game_active' && state.canonical_state?.game_light_rules);
       const prompt=showHint ? hint?.[1] : tutorial ? '' : simulator.prompt?.text;
       const title=guide?.heading && Object.keys(guide.labels).length ? guide.heading : '';
       const tutorialHint=(node==='exhibition_menu_repeat_listen'?'Скажите «да» или «нет». ':'')+

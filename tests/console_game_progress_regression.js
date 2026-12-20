@@ -33,4 +33,31 @@ for (const [id,fragment] of Object.entries({
   delete game.game_exit_hold;
  }
 }
+for(const physical of [false,true]){
+ const g={mode:'game_active',game_light_rules:true,game_phase:'playing',game_audio_stage:'playing',game_seven_action:'back'};
+ const state={session:{node:'game_active',state:'ACTIVE',handset_up:false},canonical_state:g};
+ const frame={15:1,10:1};
+ if(physical){
+   state.transport={hardware:{acceptance:'physical'}};
+   state.physical_lighting=frame;
+ }else state.simulator={devices:{lighting:frame},session:{interaction_active:true,node:'game_active'}};
+ const hint=()=>context.interactionGuide(state,{})[1];
+ const fx=state.lighting_effects={effect:'idle'};
+ g.active_game_id='find_pair';
+ assert.match(hint(),/Один есть.*оставшийся.*нажми стрелочку/);
+ frame[10]=0; assert.doesNotMatch(hint(),/Один есть/);
+ frame[14]=1; assert.doesNotMatch(hint(),/Один есть/);
+ frame[14]=0;frame[10]=1;fx.effect='wave';assert.doesNotMatch(hint(),/Один есть/);
+ g.active_game_id='press_together';
+ Object.assign(fx,{effect:'breathing',phase:'press_together',breathing_base_elements:[14],breathing_elements:[13]});
+ assert.match(hint(),/Не отпускай.*пальцем.*нажми стрелочку/);
+ fx.breathing_base_elements=[];assert.doesNotMatch(hint(),/Не отпускай/);
+ fx.breathing_base_elements=[13];assert.doesNotMatch(hint(),/Не отпускай/);
+ g.game_round=1;g.active_game_id='catch_light';
+ assert.match(hint(),/следующий огонёк/);
+ g.game_exit_hold={phase:'pending'};assert.doesNotMatch(hint(),/следующий огонёк/);delete g.game_exit_hold;
+ fx.effect='idle';g.active_game_id='free_lights';g.game_seven_action='play';
+ assert.match(hint(),/Добавь.*стереть/);
+ g.active_game_id='repeat_pattern';assert.doesNotMatch(hint(),/Один есть|Добавь/);
+}
 console.log('quiz guide displays rounds 1–8 and all five light games retain contextual exit guidance');
