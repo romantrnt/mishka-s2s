@@ -151,6 +151,13 @@ def opening_subject(text):
 
 def discussion_requested(text):
     """A complete topic request cannot authorize launching a game or story."""
+    # Assigning imaginary parts is conversation, not consent to launch a catalogue.
+    value = command_text(text)
+    if value and re.fullmatch(
+            r'(?:(?:а |ну )?давай )?(?:представим[,]? (?:что )?)?в (?:нашей |этой |моей )?'
+            r'(?:сказке|истории|игре) (?:мы|ты|я) (?:будем|будешь|буду|станем|станешь|стану) '
+            r'[а-я -]{2,45}(?:[, ]+а (?:ты|я) [а-я -]{2,35})?', value):
+        return True
     if not re.search(r'\b(?:про|об?)\b', text, re.I):
         return False
     return bool(_category_is_a_topic(text) or opening_subject(text))

@@ -85,7 +85,8 @@ class DialogueMemoryMixin:
                       if e.get('type') == 'dialogue_prompt' and e.get('content_id') == 'DIALOGUE_INTRO'
                       and e.get('playback_lease') == state.playback_lease
                       and opening_cue(e.get('text'))), None)
-        if not memory.opening_subject and reason != 'voice_open_activity' and not intro:
+        boundary = reason == 'dialogue_role_boundary' and state.active_audio_id == 'DIALOGUE_RECOVERY'
+        if not memory.opening_subject and reason != 'voice_open_activity' and not intro and not boundary:
             return None
         owner = (self._session_epochs.get(sid, 0), self._profile_context_generations.get(sid, 0))
         if (reset or state.mode != 'bear_dialogue' or not state.interaction_open
@@ -107,7 +108,22 @@ class DialogueMemoryMixin:
         if intro and state.active_audio_id == 'DIALOGUE_INTRO':
             memory.opening_subject = (owner, ('invitation', state.playback_lease, False, intro))
             return None
+        if boundary:
+            from .public_chat_topics import spoken_topic_opening
+            label = (event_payload or {}).get('subject')
+            if isinstance(label, str) and spoken_topic_opening(label):
+                memory.opening_subject = (owner, ('boundary', state.playback_lease, False, label))
+            return None
         pending = previous[1] if previous and isinstance(previous[1], tuple) else None
+        if pending and pending[0] == 'boundary':
+            payload = event_payload or {}
+            if (event_type == 'AudioCompleted' and reason == 'dialogue_recovery_finished'
+                    and payload.get('response_id') == 'DIALOGUE_RECOVERY' and payload.get('playback_lease') == pending[1]):
+                memory.opening_subject = (owner, pending[3])
+            elif (state.playback_lease != pending[1] or event_type in {'SpeechStarted', 'AudioFailed'}
+                  or verified_text):
+                memory.opening_subject = None
+            return None
         if pending and event_type == 'AudioCompleted':
             payload = event_payload or {}
             if (reason == 'dialogue_prompt_finished' and payload.get('response_id') == 'DIALOGUE_INTRO'
@@ -130,7 +146,8 @@ class DialogueMemoryMixin:
                 # A new subject replaces the invitation even when it has no
                 # approved public label. Its raw text stays in the user turn.
                 return opening_subject(verified_text) if _declared_topic(verified_text) else pending[3]
-            if _follows_opening_topic(command_text(verified_text)):
+            from .dialogue_boundary import boundary_kind
+            if _follows_opening_topic(command_text(verified_text)) or boundary_kind(verified_text):
                 return previous[1]
         return None
 

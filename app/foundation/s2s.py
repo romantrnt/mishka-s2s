@@ -4756,6 +4756,10 @@ class BoundedConversationEngine:
         if len(text)>self.config.max_input_chars: return await self._reject_text_turn(context.session_id,"oversized_input")
         safety=self.input_safety.check(text)
         if safety!="allow": return await self._reject_text_turn(context.session_id,"safety_signal" if safety=="signal" else "blocked_input")
+        if greeting_scope:
+            from .dialogue_boundary import boundary_kind
+            if boundary_kind(text):
+                return await self._reject_text_turn(context.session_id, "blocked_input")
         if not self.topic_policy.check(text, context.allowed_topics, context.forbidden_topics): return await self._reject_text_turn(context.session_id,"unknown_topic")
         if context.turns>=context.max_turns or time.monotonic()-context.started_at>=context.max_duration_seconds: return await self._reject_text_turn(context.session_id,"bounded_limit")
         if getattr(context, "_game_id", None) == "word_game":

@@ -2298,7 +2298,7 @@ class CanonicalRuntime(SceneMenuMixin):
         state.last_praise_text = phrase
         return phrase
 
-    def _dialogue_recovery(self, state, reason, *, unclear_input=False):
+    def _dialogue_recovery(self, state, reason, *, unclear_input=False, boundary=None):
         if state.active_audio_id in {'PHRASE_104', 'PHRASE_074', 'DIALOGUE_RECOVERY'} and state.playback_lease:
             return self._session_action_noop(state, 'dialogue_recovery_waiting')
         can_return = 'button_7' in state.expected_inputs and state.activity_return_mode != 'bear_dialogue'
@@ -2307,7 +2307,16 @@ class CanonicalRuntime(SceneMenuMixin):
         state.state_version += 1
         effects = [{'type': 'audio_stop'}, {'type': 'capture_open'},
                    {'type': 'lighting_preset', 'preset': 'BEAR_DIALOGUE' if state.mode == 'bear_dialogue' else 'SUPPORT'}]
-        if reason in {'asr_retry', 'oversized_input'} and state.dialogue_recovery_count <= 2:
+        redirect = None
+        if (boundary and state.mode == 'bear_dialogue' and state.safety_severity == 'none'
+                and reason == 'blocked_input' and state.dialogue_recovery_count <= 2):
+            from .dialogue_boundary import boundary_line
+            redirect = boundary_line(boundary.get('boundary'), boundary.get('subject'),
+                                     young=state.age_band == '1-3', again=state.dialogue_recovery_count == 2)
+        if redirect:
+            effects.append(self._dialogue_prompt('DIALOGUE_RECOVERY', redirect))
+            result = 'dialogue_role_boundary'
+        elif reason in {'asr_retry', 'oversized_input'} and state.dialogue_recovery_count <= 2:
             text = 'Я не расслышал.' if reason == 'asr_retry' else 'Попробуем по частям.'
             if state.dialogue_recovery_count == 2:
                 text = 'Можно повторить.' + (' Стрелочка вернёт в меню.' if can_return else '')
@@ -4482,7 +4491,7 @@ class CanonicalRuntime(SceneMenuMixin):
             # A current complaint can be admitted by input safety and then
             # deliberately withheld from the language model. A prior notice
             # alone cannot redirect an unrelated failure on a later turn.
-            if (event.payload.get("complaint_turn") is True and reason == "safety_signal"
+            if (event.payload.get("complaint_turn") is True and reason in {"safety_signal", "blocked_input"}
                     and state.mode == "bear_dialogue" and state.non_critical_alert_kind == "child_complaint"):
                 state.dialogue_recovery_count = 0
                 state.state_version += 1
@@ -4490,7 +4499,9 @@ class CanonicalRuntime(SceneMenuMixin):
                     {"type": "speak", "phrase_id": "PHRASE_091"}], "complaint_guidance", clear_audio=True)
             leaving = reason in {"bounded_limit", "dialogue_exit"}
             if not leaving and is_information_dialogue(state.mode, state.safety_severity):
-                return self._dialogue_recovery(state, reason)
+                boundary = (event.payload if event.source == 'bounded_dialogue'
+                            and not event.payload.get('complaint_turn') else None)
+                return self._dialogue_recovery(state, reason, boundary=boundary)
             phrase_id = "PHRASE_095" if leaving else "PHRASE_104"
             if (leaving and state.mode == "support_intake" and state.safety_severity == "none"
                     and state.activity_return_mode == "bear_dialogue"):

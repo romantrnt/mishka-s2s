@@ -5302,9 +5302,17 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     if fallback_reason == "provider_or_validation_failure":
                         self._journal_emit(event.session_id, {"kind": "error", "code": "provider_or_validation_failure",
                             "stage": "dialogue_response", "reaction": "safe_fallback"}, visit=journal_visit)
+                    redirect = {}
+                    if (fallback_reason == "blocked_input" and decision["reason"] == "dialogue_turn"
+                            and state_owner.mode == "bear_dialogue" and not state_owner.support_conversation_choice
+                            and not effect.get("game_id") and event.event_type == "SpeechReceived"
+                            and personal_welcome_answer_verified and state_owner.safety_severity == "none"
+                            and payload.get("safety_severity") == "none"):
+                        from .dialogue_boundary import boundary_payload
+                        redirect = boundary_payload(transient_text or "", turn_context.history, opening_subject)
                     fallback = await self._receive_canonical_event(self._internal_followup(
                         event, "DialogueFallback",
-                        "bounded_dialogue", {"reason": fallback_reason,
+                        "bounded_dialogue", {"reason": fallback_reason, **redirect,
                             "complaint_turn": decision["reason"] == "concern_dialogue_empathy"},
                         "dialogue-fallback",
                     ), dialogue_fallback_authorized=True)
