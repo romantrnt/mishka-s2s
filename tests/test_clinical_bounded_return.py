@@ -117,4 +117,15 @@ async def test_handset_followup_crosses_turn_and_elapsed_limits_without_replay(t
             assert context.turns == (i + 1 if i < 5 else 1)
             if i >= 5:
                 assert context.history[-2:] == list(exchanges[i-1:i+1])
-                assert requests[-1]["messages"][-2] == {"role": "assistant", "content": exchanges[i-1][1]}
+                messages = requests[-1]["messages"]
+                assert messages[-1] == {"role": "user", "content": question}
+                offset = -2
+                if i == 5:
+                    # The turn-local focus for "Зачем" is inserted between
+                    # the intact previous exchange and the actual request.
+                    assert messages[-2]["role"] == "system"
+                    assert "продолжи предыдущую мысль" in messages[-2]["content"]
+                    assert question not in messages[-2]["content"]
+                    offset -= 1
+                assert messages[offset] == {"role": "assistant", "content": exchanges[i-1][1]}
+                assert messages[offset - 1] == {"role": "user", "content": exchanges[i-1][0]}

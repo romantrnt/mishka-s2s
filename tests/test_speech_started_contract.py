@@ -9,9 +9,45 @@ from app.foundation.game_engine import current_challenge
 from app.scenarios.canonical_graph import CanonicalLangGraphAuthorizer
 
 
+@pytest.mark.parametrize('mode', [
+    'root_menu', 'game_menu', 'fixed_story_menu', 'personal_story_theme', 'schedule_weather',
+    'support_intake', 'wellbeing_check', 'exhibition_name_capture', 'exhibition_name_question',
+    'exhibition_age_prompt', 'exhibition_age_selection', 'exhibition_menu_tutorial_buttons',
+    'exhibition_menu_repeat_prompt', 'exhibition_menu_replay_buttons',
+    'fixed_story_playing', 'story_speech_analysis', 'personal_story_playing',
+])
+def test_noisy_onset_does_not_disturb_non_dialogue_audio(mode):
+    h = SpeechOnset(mode, 'PHRASE_099', noisy=True)
+    before = deepcopy(h.state.snapshot())
+    result = h.interrupt()
+    assert result['reason'] == 'speech_started_background' and result['effects'] == []
+    assert h.state.snapshot() == before
+
+
+@pytest.mark.parametrize('game_id', ['word_game', 'quiz', 'odd_one_out', 'repeat_pattern'])
+def test_noisy_onset_neither_answers_a_game_nor_skips_its_prompt(game_id):
+    h = SpeechOnset(content=None, noisy=True)
+    h.game_prompt(game_id)
+    before = deepcopy(h.state.snapshot())
+    result = h.interrupt()
+    assert result['reason'] == 'speech_started_background' and result['effects'] == []
+    assert h.state.snapshot() == before
+
+
+def test_noisy_policy_still_accepts_an_authorized_dialogue_interruption():
+    h = SpeechOnset(noisy=True)
+    result = h.interrupt()
+    assert result['reason'] == 'speech_started_interrupted'
+    assert h.state.mode == 'bear_dialogue' and not h.state.playback_lease
+    assert {'type': 'audio_stop'} in result['effects']
+
+
 class SpeechOnset:
-    def __init__(self, mode='bear_dialogue', content='DIALOGUE_INTRO', *, start_audio=True):
-        self.runtime = CanonicalRuntime(exhibition_mode=True, monotonic_now=lambda: 10.)
+    def __init__(self, mode='bear_dialogue', content='DIALOGUE_INTRO', *, start_audio=True, noisy=False):
+        # A confirmed onset can cut playback only in the interruptible
+        # profile. The noisy profile also runs on the Clinical stand and
+        # keeps the owner until recognition outside ordinary dialogue.
+        self.runtime = CanonicalRuntime(exhibition_mode=noisy, monotonic_now=lambda: 10.)
         self.state = self.runtime._new_state('speech-onset', None)
         self.state.mode, self.state.handset = mode, 'up'
         self.state.expected_inputs = ['speech', 'button_5', 'button_7', 'handset_down']
@@ -164,7 +200,7 @@ def test_generated_word_tail_preserves_engine_and_reserved_answer():
 
 @pytest.mark.parametrize('ready', [False, True])
 def test_name_confirmation_readiness_and_pending_name_survive_interruption(ready):
-    h = SpeechOnset('exhibition_name_capture', 'NAME_CONFIRMATION')
+    h = SpeechOnset('exhibition_name_capture', 'NAME_CONFIRMATION', noisy=True)
     h.state.pending_name, h.state.name_confirmation_ready = 'Аня', ready
     h.interrupt()
     assert h.state.pending_name == 'Аня' and h.state.name_confirmation_ready is ready
@@ -186,13 +222,26 @@ def test_name_question_becomes_ambient_capture_without_a_replacement_prompt():
 
 @pytest.mark.parametrize('mode', ['exhibition_age_prompt', 'exhibition_age_hint'])
 def test_age_prompt_keeps_its_existing_terminal_boundary(mode):
-    h = SpeechOnset(mode, 'PHRASE_108')
+    h = SpeechOnset(mode, 'PHRASE_108', noisy=True)
     before = deepcopy(h.state.snapshot())
     assert h.interrupt()['effects'] == []
     assert h.state.snapshot() == before
     result = h.send('VoiceIntentReady', {'intent': 'age'}, text='Мне пять лет')
     assert h.state.mode == mode and h.state.age_band_source == 'anonymous_default'
     assert result['reason'] != 'exhibition_age_selected'
+
+
+@pytest.mark.parametrize("mode,target,content", [
+    ("exhibition_age_prompt", "exhibition_age_selection", "PHRASE_108"),
+    ("exhibition_menu_repeat_prompt", "exhibition_menu_repeat_listen", "PHRASE_009"),
+    ("exhibition_menu_tutorial_buttons", "root_menu", "PHRASE_008"),
+    ("exhibition_menu_replay_buttons", "root_menu", "PHRASE_008"),
+])
+def test_interruptible_profile_and_graph_agree_on_the_opening_transition(mode, target, content):
+    h = SpeechOnset(mode, content)
+    assert h.interrupt()["reason"] == "speech_started_interrupted"
+    assert h.state.mode == target and not h.state.active_audio_id
+    assert "speech" in h.state.expected_inputs
 
 
 def test_age_selection_interrupts_in_place():
@@ -203,19 +252,29 @@ def test_age_selection_interrupts_in_place():
     assert h.state.age_clarification_issued is False and 'speech' in h.state.expected_inputs
 
 
-def test_wellbeing_question_and_reserved_verdict_survive_interruption():
-    h = SpeechOnset('wellbeing_check', 'PHRASE_084')
-    h.state.support_question_kind = 'pain_or_discomfort'
+@pytest.mark.parametrize('noisy', [True, False])
+@pytest.mark.parametrize('verified', [True, False])
+def test_help_listening_preserves_the_same_reserved_turn_without_fabricating_a_verdict(noisy, verified):
+    h = SpeechOnset('wellbeing_check', 'HELP_INTRO', noisy=noisy)
+    h.state.support_question_kind = 'listen'
     version = h.state.state_version
     h.sequence += 1
     answer = CanonicalEvent('VoiceIntentReady', h.state.session_id, h.sequence, version,
-        'answer', {'intent': 'no'}, 'wellbeing-answer', 100., 10.)
+        'answer', {'intent': 'wellbeing_repeat'}, 'wellbeing-answer', 100., 10.)
     receipt, rejected = h.runtime.reserve_voice(answer)
     assert rejected is None
-    h.interrupt()
-    assert h.state.support_question_kind == 'pain_or_discomfort' and h.state.state_version == version
-    result = h.runtime.handle(answer, transient_text='Нет', _voice_admission=receipt)
-    assert result['reason'] == 'support_continue' and h.state.support_question_kind == 'fear'
+    onset = h.interrupt()
+    assert onset['reason'] == ('speech_started_background' if noisy else 'speech_started_interrupted')
+    assert h.state.support_question_kind == 'listen' and h.state.state_version == version
+    result = h.runtime.handle(answer, transient_text='Повтори', _voice_admission=receipt,
+                              personal_welcome_answer_verified=verified)
+    assert result['reason'] == ('wellbeing_repeat' if verified else 'help_listening')
+    assert h.state.mode == 'wellbeing_check' and h.state.support_question_kind == 'listen'
+    assert h.state.support_alert_kind is None and h.state.safety_severity == 'none'
+    if verified:
+        assert h.state.active_audio_id == 'HELP_INTRO'
+    else:
+        assert not result['effects']
 
 
 @pytest.mark.parametrize('content', ['INITIATIVE_OFFER', 'DIALOGUE_OFFER'])
@@ -254,13 +313,18 @@ def test_story_speech_started_does_not_pause_playing_story(mode, story):
     assert not result['effects']
 
 
-def test_graph_authorizes_only_the_name_question_speech_started_mode_change():
+def test_graph_authorizes_only_the_expected_onboarding_speech_transitions():
     graph = CanonicalLangGraphAuthorizer()
     for mode in ('fixed_story_playing', 'personal_story_playing', 'story_speech_analysis'):
         assert not graph.authorize(mode, 'story_paused', 'SpeechStarted')['ok']
         assert not graph.authorize(mode, 'root_menu', 'SpeechStarted')['ok']
     assert graph.authorize('exhibition_name_question', 'exhibition_name_capture', 'SpeechStarted')['ok']
-    assert not graph.authorize('exhibition_age_prompt', 'exhibition_age_selection', 'SpeechStarted')['ok']
+    assert graph.authorize('exhibition_age_prompt', 'exhibition_age_selection', 'SpeechStarted')['ok']
+    assert graph.authorize('exhibition_menu_repeat_prompt', 'exhibition_menu_repeat_listen', 'SpeechStarted')['ok']
+    for mode in ('exhibition_menu_tutorial_buttons', 'exhibition_menu_replay_buttons'):
+        assert graph.authorize(mode, 'root_menu', 'SpeechStarted')['ok']
+        assert not graph.authorize(mode, 'exhibition_age_selection', 'SpeechStarted')['ok']
+    assert not graph.authorize('exhibition_name_question', 'exhibition_age_selection', 'SpeechStarted')['ok']
     assert not graph.authorize('safety_stop', 'story_paused', 'SpeechStarted')['ok']
 
 
