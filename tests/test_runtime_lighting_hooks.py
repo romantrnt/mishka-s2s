@@ -30,9 +30,14 @@ async def test_menu_wave_controller_and_completion_share_one_parameter_snapshot(
         await key(h, 6)
         await h.complete()
         await h.send('ExhibitionOnboardingComplete')
-        assert h.state.active_audio_id == 'PHRASE_008'
+        assert h.state.active_audio_id == 'SECTION_ROOT' and h.state.root_listing_pending
+        assert [name for name, _ in captured] == ['ExhibitionOnboardingComplete']
+        await h.complete()
+        assert h.state.active_audio_id == 'PHRASE_008' and not h.state.root_listing_pending
+        assert [name for name, _ in captured] == ['ExhibitionOnboardingComplete']
         await h.complete()
         assert h.app.led.effect_snapshot()['wave_stage_ms'] == 300
+        assert [name for name, _ in captured].count('ExhibitionMenuWaveComplete') == 1
         assert captured[-1] == ('ExhibitionMenuWaveComplete', len(EXHIBITION_MENU_WAVE_GROUPS) * 300)
         generation = h.app.led.effect_snapshot()['generation']
         controls.values['lighting.menu_wave_stage_ms'] = 400
