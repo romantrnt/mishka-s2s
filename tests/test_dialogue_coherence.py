@@ -11,6 +11,11 @@ def test_age_description_does_not_supply_a_distracting_sample_answer(band):
     assert not any(word in style for word in ('про лёд', 'на солнышке', 'греет лёд', 'воду', 'гудит поезд'))
     focus = conversation_focus('Почему небо голубое?', [], name=None, young=band == '1-3', older=band == '6-7')
     assert 'голубой свет' in focus.instruction and 'лёд' not in focus.instruction
+    assert 'проверь её' not in focus.instruction
+    follow = conversation_focus('А почему вечером оно красное?',
+                                [('Почему небо голубое?', 'Воздух разносит голубой свет.')],
+                                name=None, young=band == '1-3', older=band == '6-7')
+    assert 'красн' in follow.instruction and 'проверь её' not in follow.instruction
     assert not conversation_focus('Я люблю ледяные замки!', [], name=None, young=False, older=True)
     wheel = conversation_focus('Почему колесо круглое?', [], name=None, young=band == '1-3', older=band == '6-7')
     assert ('нет углов' if band == '1-3' else 'игрушечная' if band == '4-5' else 'квадратом') in wheel.instruction
