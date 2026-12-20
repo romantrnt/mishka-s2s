@@ -730,6 +730,10 @@ class ExperimentalTTSProvider:
                         break
                     pending.extend(frame)
                     while len(pending) >= target + (guard if emitted else 0):
+                        if guard and not emitted:
+                            await _run_pcm_work(lambda: c21_render.soften_lead_in(pending))
+                            if cancelled() or self._closed:
+                                raise asyncio.CancelledError
                         samples = tuple(pending[:target])
                         if guard:
                             previous = pending[target - guard:target]
@@ -863,6 +867,7 @@ class ExperimentalTTSProvider:
                         if any(not math.isfinite(v) for v in pcm) or not any(pcm):
                             raise ValueError("invalid worker PCM")
                         if c21_render.applies(self._config):
+                            c21_render.soften_lead_in(pcm)
                             c21_render.clean_terminal(pcm)
                         return tuple(pcm)
                     samples = await _run_pcm_work(decode_pcm)

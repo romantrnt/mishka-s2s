@@ -22,12 +22,43 @@ _GENITIVE = frozenset("""
 _WORD = re.compile(r"(?<![\w+])(?:\+?[а-яё])+(?![\w+])", re.IGNORECASE)
 
 
-def c21_spelling(text: str) -> str:
-    """Write [в] only where C21 literally pronounces orthographic г.
+def _adjective_ending(plain: str) -> bool:
+    """Accept only dictionary forms. A homographic adverb keeps its г."""
+    if len(plain) < 5 or not plain.endswith(("ого", "его")):
+        return False
+    from .spoken_numbers import _known_tags
+    tags = _known_tags(plain)
+    return (any(tag.POS in {"ADJF", "PRTF"} and tag.case in {"gent", "accs"}
+                for tag in tags)
+            and all(tag.POS in {"ADJF", "PRTF", "NOUN"} for tag in tags))
 
-    Stress has already been resolved. A one-letter edit also preserves all
-    original offsets, accent marks, punctuation and provider size limits.
+
+# The legacy Shtorm split sounds plausible inside a sentence, but becomes
+# two separately drawn-out vowels if the entire PCM job is one interjection.
+# Rejoin only this complete, already stressed pronunciation. Keep quoted
+# letters, hyphenated names, connected speech and question intonation intact.
+_SOLO = re.compile(r'([\s«„“"(\[]*)([Оо])-г\+о([\s»“”")\].,!?…]*)')
+
+
+def _solo_contour(text: str) -> str:
+    match = _SOLO.fullmatch(text)
+    if match:
+        text = match[1] + match[2] + "г+о" + match[3]
+    # On very short vowel endings the exclamation contour adds an audible
+    # glide. These are whole, unquoted acknowledgements, not a punctuation
+    # rewrite of every short answer, name, game cue or excited sentence.
+    if re.fullmatch(r"(?:Аг\+?а|Д\+?а|Ой)!", text, re.I):
+        return text[:-1] + "."
+    return text
+
+
+def c21_spelling(text: str) -> str:
+    """A final C21-only spelling and isolated interjection pass.
+
+    Work on an already stressed copy. Never add bytes, rewrite source text
+    or change a reused audio clip.
     """
+    text = _solo_contour(text)
     def word(match):
         token = match[0]
         plain = token.lower().replace("+", "")
@@ -36,7 +67,7 @@ def c21_spelling(text: str) -> str:
             token = token[:first] + ("В" if token[first].isupper() else "в") + token[first+1:]
             if plain != "сегодняшнего":
                 return token
-        elif plain not in _GENITIVE:
+        elif plain not in _GENITIVE and not _adjective_ending(plain):
             return token
         index = token.lower().rindex("г")
         return token[:index] + ("В" if token[index].isupper() else "в") + token[index+1:]
@@ -55,6 +86,42 @@ def applies(config):
     return (config.get("route") == "shtorm_ru"
             and config.get("conditioning_mode") == "continuation_only"
             and config.get("sample_rate") == RATE)
+
+
+def soften_lead_in(pcm):
+    """Dampen the fixed, airy C21 pickup, never shorten or shift a job.
+
+    Only inspect the first already-buffered 350 ms. This continuation has
+    the same narrow-band onset before both consonants and vowels. Require
+    the measured rising envelope, negative correlation at 0.25 ms, a dip
+    before 110 ms and a much louder onset. A generic breath is not enough.
+    """
+    import numpy as np
+
+    if len(pcm) < 70 * _BIN:
+        return False
+    x = np.asarray(pcm[:70 * _BIN], dtype=np.float32)
+    bins = x.reshape(-1, _BIN)
+    if (np.max(np.abs(bins[26:])) < .30 or np.max(np.abs(bins[:20])) > .23
+            or np.mean(bins[21] ** 2) > .00065):
+        return False
+    # Envelope at generator gain (before the 4.5 dB playback reduction).
+    power = (bins[2:12].reshape(5, -1) ** 2).mean(axis=1)
+    target = (-35, -34.5, -32.25, -33.5, -29.5)
+    if not np.all(np.abs(10 * np.log10(power + 1e-15) - target) <= 3.25):
+        return False
+    a, b = x[288:2976], x[300:2988]
+    energy = float(np.sqrt((a @ a) * (b @ b)))
+    if not energy or not -.72 < float(a @ b) / energy < -.45:
+        return False
+    # Reduce the noise by 18 dB. Reach unity before any plosive or vowel.
+    # Keep the existing leading fade, number of samples and frame boundaries.
+    import array
+    front = x[:21 * _BIN].copy()
+    front[:18 * _BIN] *= .125
+    front[18 * _BIN:] *= np.linspace(.125, 1., 3 * _BIN, dtype=np.float32)
+    pcm[:len(front)] = array.array("f", front.tobytes())
+    return True
 
 
 def clean_terminal(pcm, previous=()):
