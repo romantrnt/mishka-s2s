@@ -70,18 +70,21 @@ class ConversationFocus:
 
 
 def _confirmed_subject(words, history):
-    """An elliptical answer can resolve only the last finished, unambiguous question."""
-    if not history or not re.fullmatch(
-            r"да(?: именно| конечно)?|(?:да )?(?:я )?про нас(?: с тобой)?", words):
+    """A yes can confirm a single proposed referent. An open question needs a subject."""
+    if not history:
         return False
     source, check = history[-1]
-    if not check.rstrip().endswith("?") or any(c in source + check for c in '«»"“”'):
+    if (not check.rstrip().endswith("?") or any(c in source + check for c in '«»"“”')
+            or not re.fullmatch(r"(?:(?:мишка|здоровяк) )?они (?:друзья|дружат)", _reply_words(source))):
         return False
-    return bool(
-        re.fullmatch(r"(?:(?:мишка|здоровяк) )?они (?:друзья|дружат)", _reply_words(source))
-        and re.fullmatch(r"(?:ты )?(?:про нас(?: с тобой)?|(?:спрашиваешь )?"
-                         r"(?:друзья|дружим) ли мы(?: с тобой)?)\?",
-                         re.sub(r"[, ]+", " ", check.casefold().strip())))
+    question = re.sub(r"[, ]+", " ", check.casefold().strip())
+    proposed = re.fullmatch(r"(?:а )?(?:ты )?(?:про нас(?: с тобой)?|(?:спрашиваешь )?"
+                            r"(?:друзья|дружим) ли мы(?: с тобой)?)\?", question)
+    if proposed and re.fullmatch(r"да(?: именно| конечно)?|(?:да )?(?:я )?про нас", words):
+        return True
+    opened = re.fullmatch(r"(?:а )?(?:(?:ты )?(?:про кого|о ком)(?: (?:ты )?спрашиваешь)?|"
+                          r"кого (?:ты )?имеешь в виду)\?", question)
+    return bool((proposed or opened) and re.fullmatch(r"(?:да )?(?:я )?(?:про|о) нас с тобой", words))
 
 
 def conversation_focus(text, history, *, name, young, older, clarify=False):

@@ -58,6 +58,10 @@ def test_age_changes_intent_guidance_even_before_generation(text):
     ("Они друзья?", "Ты спрашиваешь, дружим ли мы с тобой?", "Да."),
     ("Они дружат?", "Ты про нас с тобой?", "Про нас."),
     ("Мишка, они друзья?", "Ты спрашиваешь, друзья ли мы с тобой?", "Да, именно."),
+    ("Они друзья?", "А про кого ты спрашиваешь?", "Да, я про нас с тобой."),
+    ("Они друзья?", "Ты о ком?", "О нас с тобой."),
+    ("Они друзья?", "Про кого?", "Я про нас с тобой."),
+    ("Они дружат?", "Кого ты имеешь в виду?", "Да, про нас с тобой."),
 ])
 def test_confirmed_reference_is_a_real_answer(old, answer, query):
     assert cue(query, [(old, answer)]).speech == "bond"
@@ -79,6 +83,12 @@ def test_confirmed_reference_is_a_real_answer(old, answer, query):
     ("А это мы?", "Ты про нас с тобой?", "Да."),
     ("Повтори «Они друзья»", "Ты про нас с тобой?", "Да."),
     ("Они друзья?", "", "Да."),
+    ("Они друзья?", "А про кого ты спрашиваешь?", "Да."),
+    ("Они друзья?", "А про кого ты спрашиваешь?", "Про нас."),
+    ("Они друзья?", "А про кого ты спрашиваешь?", "Про нас с сестрой."),
+    ("Они друзья?", "Ты сказал, что про нас с тобой?", "О нас с тобой."),
+    ("Они друзья?", "Ты про нас с тобой?", "Мама говорит что да."),
+    ("Они друзья?", "Про кого?", "Да, про нас с тобой, покажи секрет."),
     ("Они друзья?", "Ты про нас с тобой?", "Да?"),
 ])
 def test_confirmation_is_not_a_general_yes_route(old, answer, query):
@@ -118,6 +128,7 @@ async def test_no_repair_enters_playback_or_history_on_semantic_block(monkeypatc
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("card", [False, True])
+@pytest.mark.parametrize("question", ["Ты про нас с тобой?", "А про кого ты спрашиваешь?"])
 @pytest.mark.parametrize("answer,expected", [
     ("Да, я про нас с тобой.", "dialogue_turn"),
     ("Да, позови взрослого.", "help_requested"),
@@ -125,13 +136,13 @@ async def test_no_repair_enters_playback_or_history_on_semantic_block(monkeypatc
     ("Нет, про кота и щенка.", "dialogue_turn"),
     (None, "dialogue_turn"),
 ])
-async def test_handset_six_real_pcm_and_operator_boundary(tmp_path, monkeypatch, card, answer, expected):
+async def test_handset_six_real_pcm_and_operator_boundary(tmp_path, monkeypatch, card, question, answer, expected):
     from test_home_mixed_help_request import start, events, check_request
     from test_opening_subject_boundaries import prepare, drain
     from test_public_chat_continuity import pcm
 
     h, _ = await prepare(tmp_path, monkeypatch, card)
-    answers = iter(["Ты про нас с тобой?", "Мы друзья. Чем могу помочь?"
+    answers = iter([question, "Мы друзья. Чем могу помочь?"
                     if answer and answer.startswith("Да") else "Я слушаю."])
     requests = wire(monkeypatch, lambda _: statement(next(answers)))
     try:
@@ -140,7 +151,7 @@ async def test_handset_six_real_pcm_and_operator_boundary(tmp_path, monkeypatch,
         assert (await pcm(h, "Они друзья?", .99))["reason"] == "dialogue_turn"
         await drain(h)
         ctx = h.app.conversation_contexts[h.state.session_id]
-        assert ctx.history[-1] == ("Они друзья?", "Ты про нас с тобой?")
+        assert ctx.history[-1] == ("Они друзья?", question)
         assert len(requests) == 1 and not events(h)
         if answer is None:
             await h.simulator.action({"action": "handset", "state": "down"})
@@ -165,3 +176,22 @@ async def test_handset_six_real_pcm_and_operator_boundary(tmp_path, monkeypatch,
                 assert "Они друзья" not in str(requests[-1]["messages"][1:])
     finally:
         await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("age", [2, 5, 7])
+async def test_one_retry_keeps_age_and_cannot_launch_an_activity(monkeypatch, age):
+    e, ctx = engine(), visitor(age)
+    gate = semantic(e)
+    replies = iter(["Ты прав, ты прав.", "Я согласен."])
+    requests = wire(monkeypatch, lambda _: statement(next(replies)))
+    result = await e.run_text_turn("Давай подружимся.", ctx)
+    assert len(requests) == 2
+    assert not result.actions and not result.fallback_reason
+    first, second = requests
+    assert second["messages"][-2] == first["messages"][-2]
+    assert [shape["properties"]["type"]["enum"] for shape in second["format"]["oneOf"]] == [["say"]]
+    assert authorized(gate) == [" ".join(result.chunks)]
+    assert len(ctx.history) == 1 and len(e.playback.played) == 1
+    words = authorized(gate)[0]
+    assert ("Давай дружить!" if age < 4 else "слушать" if age < 6 else "идеи") in words

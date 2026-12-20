@@ -4892,6 +4892,8 @@ class BoundedConversationEngine:
         age_words = POLICIES.get(context.profile.age_band, POLICIES["3-5"]).max_words
         structured = getattr(self.llm, "supports_dialogue_json", False) is True
         response_contract = DialogueResponseContract.from_context(context)
+        # A speech-only retry narrows syntax and actions, not the listener’s level.
+        older_listener = response_contract.allow_explanation
         ordinary_dialogue = context.node_id in {"bear_dialogue", "support_intake"} and not getattr(context, "_game_id", None)
         initiative_semantics = context.node_id == "bear_dialogue" and not getattr(context, "_game_id", None)
         return_allowed = not ordinary_dialogue or (dialogue_exit_requested(text) and not inline_stop)
@@ -4924,7 +4926,7 @@ class BoundedConversationEngine:
                 and not (attention_turn or greeting_turn or inline_kind or inline_stop
                          or return_allowed or game_offer_repair or rephrase or prior_playback)):
             focus = conversation_focus(text, history, name=context.profile.display_name,
-                                       young=response_contract.young, older=response_contract.allow_explanation,
+                                       young=response_contract.young, older=older_listener,
                                        clarify=clarify_reference)
             if focus and focus.speech:
                 response_contract = replace(response_contract, catalogue=False, initiatives=False,
@@ -5326,7 +5328,7 @@ class BoundedConversationEngine:
                     if structured and focus and focus.speech and not spoken_chars:
                         self.output_safety.validate(raw_spoken, self.config.max_response_chars)
                         repaired = social_repair(focus.speech, raw_spoken, young=response_contract.young,
-                            older=response_contract.allow_explanation, retry=continuation_repair, request=text,
+                            older=older_listener, retry=continuation_repair, request=text,
                             offer=unbound_game_offer(raw_spoken), name=context.profile.display_name)
                         if repaired and not ungrounded_address(raw_spoken, text, history):
                             raw_spoken = repaired
