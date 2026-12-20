@@ -57,6 +57,10 @@ class PanelStand(MenuStand):
             await self.control("skip_interview")
         await self.done()
         assert self.state.mode == 'exhibition_menu_tutorial_buttons'
+        if self.state.root_listing_pending:
+            assert self.state.active_audio_id == 'SECTION_ROOT'
+            await self.done()
+        assert self.state.active_audio_id == 'PHRASE_008'
         token = self.app.sessions.get('stand').cancellation_token
         started = self.harness.clock.now()
         async def tutorial_event(kind, payload):
@@ -123,9 +127,9 @@ async def test_explicit_end_after_local_help_allows_fresh_auth_without_reactivat
         assert h.state.mode == "wellbeing_check"
         assert h.state.handset == ("up" if physical_up else "down")
         await h.key(7)
-        assert h.state.mode == "safety_stop"
-        if physical_up:
-            assert h.state.active_audio_id == "PHRASE_091"
+        assert h.state.mode == "root_menu"
+        assert not h.state.support_alert_kind and h.stand.operator.snapshot()["alert"] is None
+        assert h.state.active_audio_id != "PHRASE_091"
         await h.control("end")
         assert not h.state.interaction_open and not h.app._active_audio
         assert (await h.ready())["reason"] == "profile_ready"
@@ -144,7 +148,6 @@ async def test_optional_guest_skip_is_scoped_and_late_old_audio_cannot_advance_i
         await h.harness.advance(5)
         assert h.state.mode == "exhibition_name_question" and h.state.active_audio_id == "PHRASE_099"
         if age_step:
-            await h.done()
             await h.done()
             assert h.state.mode == "exhibition_name_capture"
             await h.stand.inject("text", {"text": "Тестик"})
@@ -190,7 +193,9 @@ async def test_explicit_start_down_opens_logical_session_without_lift(tmp_path):
         assert h.state.interaction_route == "panel" and h.state.interaction_open
         assert h.scope() == before
         assert not h.app.sessions.get("stand").handset_up
-        assert h.stand.panel_snapshot()["physical_lighting"][str(COMPENSATION_ELEMENTS[6])] == 0
+        lights = h.stand.panel_snapshot()["physical_lighting"]
+        assert {int(i) for i, on in lights.items() if on} == {1, 3, 5, 6, 9, 10, 13, 14, 16}
+        assert h.stand.panel_snapshot()["session"]["enabled_buttons"] == list(range(1, 8))
         assert h.stand.panel_snapshot()["simulator"]["session"]["session_actions"] == ["end"]
         version = h.state.state_version
         assert (await h.control("start"))["reason"] == "interaction_already_started"
@@ -229,6 +234,7 @@ async def test_end_at_up_retains_real_hook_but_fresh_ready_waits_for_new_start(t
 @pytest.mark.parametrize("physical_up", [False, True])
 async def test_panel_down_auth_start_orders_and_ordinary_nonvoice_day(tmp_path, identity, ready_first, physical_up):
     h = PanelStand(tmp_path, identity=identity)
+    h.app.audio._private_stream_play = None
     try:
         if identity and ready_first:
             await h.ready()
@@ -238,7 +244,11 @@ async def test_panel_down_auth_start_orders_and_ordinary_nonvoice_day(tmp_path, 
         if identity and not ready_first:
             old = h.state
             await h.ready()
-            assert h.state is not old  # Actual fresh-context auth barrier.
+            if physical_up:
+                assert h.state is not old
+            else:
+                assert h.state is old and h.state.profile_status == "identified"
+                assert h.state.mode == "menu_ready" and not h.app._active_audio
         assert h.state.handset == ("up" if physical_up else "down")
         assert h.state.interaction_route == ("handset" if physical_up else "panel")
         if identity:
@@ -248,12 +258,12 @@ async def test_panel_down_auth_start_orders_and_ordinary_nonvoice_day(tmp_path, 
         assert h.state.mode == "schedule_weather"
         assert h.state.handset == ("up" if physical_up else "down")
         if physical_up:
-            assert h.state.active_audio_id == "SECTION_DAY"
+            assert h.state.active_audio_id == "MENU_DAY"
         else:
             assert h.state.silent_mode
             assert h.state.scene_menu_descriptor["scene"] == "schedule_weather"
-            assert not any(item["slot"] in h.stand.panel_snapshot()["session"]["enabled_buttons"]
-                           for item in h.state.scene_menu_descriptor["items"])
+            assert h.stand.panel_snapshot()["session"]["enabled_buttons"] == [1, 2, 3, 7]
+            assert not h.app._active_audio
         await h.harness.advance(0.7)
         await h.key(7)
         assert h.state.mode == "root_menu" and h.state.handset == ("up" if physical_up else "down")
@@ -417,10 +427,13 @@ async def test_current_panel_route_survives_source_scan_clear_and_fresh_ready_at
         await h.simulator.action({"action": "handset", "state": "up"})
         old = h.state.identity_request_id
         h.client.events.append({"kind": "clear", "reason_code": "scan_started"})
-        assert (await h.boundary.step())["reason"] == "profile_cleared"
+        lease = dict(h.app._active_audio["stand"])
+        assert (await h.boundary.step())["reason"] == "public_menu_identity_expired"
         assert h.state.interaction_route == "panel" and not h.app._canonical_profiles
-        assert (await h.ready())["reason"] == "profile_ready"
-        assert h.state.identity_request_id != old and h.state.mode == "voice_welcome"
+        assert h.state.profile_status == "anonymous" and not h.app._identity_scope_live("stand", "personalize")
+        assert (await h.ready())["reason"] == "profile_adopted"
+        assert h.state.identity_request_id != old and h.state.mode == "menu_ready"
+        assert h.app._active_audio["stand"] == lease and lease["content_id"] == "WELCOME_RING"
         assert h.state.interaction_route == "panel" and h.state.handset == "up"
     finally:
         await h.close()

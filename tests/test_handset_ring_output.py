@@ -1,0 +1,280 @@
+"""Measure real ring WAV writes and UART bytes at the same HID edge.
+Only the physical transports and clock are synthetic. No speaker or USB.
+"""
+from __future__ import annotations
+
+import asyncio
+import sys
+import threading
+from types import SimpleNamespace
+
+import pytest
+
+from app.foundation.handset_ring import RingOutput, WINDOWS
+from app.foundation.stand import HeadlessAudioOutput, _HeadlessTurnTakingPlaybackController
+from test_pickup_owner_page_two import lease, phone
+
+
+@pytest.mark.parametrize("i", range(4))
+def test_no_admission_after_pickup_between_strikes(i):
+    start = 186588 * i + 4410
+    end = 186588 * i + 176400
+    for cursor, through in ((start - 1, start - 1), (start, start), (start + 1, end),
+                            (end - 1, end), (end, end), (end + 1, end + 1)):
+        output = RingOutput(index=1, lifted=lambda: True, windows=WINDOWS)
+        assert output.next_size(cursor, 500000) == through - cursor
+        assert output.next_size(through, 500000) == 0
+    waiting = RingOutput(index=2, lifted=lambda: False, windows=WINDOWS)
+    for boundary in (start, end):
+        assert waiting.next_size(boundary - 1, 5512) == 1
+
+
+class Speaker:
+    def __init__(self, stop_at):
+        self.stop_at = stop_at
+        self.reached = threading.Event()
+        self.release = threading.Event()
+        self.starts = []
+        self.total = 0
+        self.drained = self.aborted = 0
+
+    def open(self, *, samplerate, channels, **kw):
+        assert samplerate == 44100 and channels == 1
+        self.starts.append(samplerate)
+        return self
+
+    def start(self):
+        pass
+
+    def write(self, pcm):
+        self.total += len(pcm)
+        if self.total >= self.stop_at and not self.reached.is_set():
+            self.reached.set()
+            assert self.release.wait(5)
+
+    def close(self):
+        pass
+
+    def abort(self):
+        self.aborted += 1
+
+    def stop(self):
+        self.drained += 1
+
+
+def connect(h, monkeypatch, stop_at):
+    speaker = Speaker(stop_at)
+    sd = SimpleNamespace(__spec__="synthetic", OutputStream=speaker.open, query_devices=lambda *_: dict(max_output_channels=1))
+    monkeypatch.setitem(sys.modules, "sounddevice", sd)
+    stand = h.stand
+    stand.hardware_mode = "physical"
+    stand.playback = _HeadlessTurnTakingPlaybackController(
+        "synthetic", stand._headless_output_started, stand._headless_output_finished)
+    tasks = []
+    transport = HeadlessAudioOutput()
+    transport.on_cancel = lambda _: stand._cancel_response_audio()
+    transport.on_pcm_play = h.app.audio.play_pcm_owned
+
+    def play(response_id, asset, token, offset_ms, handle):
+        if response_id in ("RINGTONE", "WELCOME_RING"):
+            stand._headless_asset_play(response_id, asset, token, offset_ms, handle)
+            tasks.extend(t for t in stand._response_audio_tasks if t not in tasks)
+
+    transport.on_asset_play = play
+    monkeypatch.setattr(h.app, "audio", transport)
+    monkeypatch.setattr(stand, "audio_output", transport)
+    return speaker, tasks, stand.lighting_output.adapter.transport
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route,stop_at,expected,mode", [
+    ((6,), 1, 1102, "bear_dialogue"),
+    ((6,), 4410, 4410, "bear_dialogue"),
+    ((6,), 4411, 176400, "bear_dialogue"),
+    ((2, 1), 48000, 176400, "fixed_story_playing"),
+    ((4,), 176400, 176400, "support_menu"),
+    ((3, 6), 12500, 176400, "personal_story_theme"),
+    ((3, 1), 12500, 176400, "personal_story_playing"),
+    ((6,), 178000, None, "bear_dialogue"),
+    ((7, 2), 186588 + 4410, 186588 + 4410, "schedule_weather"),
+    ((6,), 186588 + 4500, 186588 + 176400, "bear_dialogue"),
+    ((6,), 3 * 186588 + 7000, 3 * 186588 + 176400, "bear_dialogue"),
+])
+async def test_selected_action_finishes_only_inflight_pcm(tmp_path, monkeypatch, route, stop_at, expected, mode):
+    async with phone(tmp_path, card=len(route) > 1, stream=False) as (h, tap, edge, advance, events):
+        if route[0] == 3:
+            install_story_fixture(h)
+        speaker, tasks, wire = connect(h, monkeypatch, stop_at)
+        try:
+            for button in route:
+                await tap(button)
+                await advance(.32)
+            ring = lease(h)
+            assert ring["content_id"] == "RINGTONE"
+            assert await asyncio.to_thread(speaker.reached.wait, 2), (h.state.mode, events, tasks)
+            cursor = speaker.total
+            await edge(0, False)
+            assert lease(h) == ring and h.state.pickup_ring_pending
+            projected = h.stand.panel_snapshot()["canonical_state"]
+            assert projected["ring_phase"] == "finishing" and "finishing_ring" not in projected
+            assert wire.snapshot() == {14, 13}
+            await advance(.12)
+            assert wire.snapshot() == {10, 9}
+            await advance(.12)
+            assert wire.snapshot() == {6, 3, 4, 5}
+            await advance(.12)
+            assert not h.app.led.exhibition_effects.pickup_active
+        finally:
+            speaker.release.set()
+        await asyncio.wait_for(asyncio.gather(*tasks), 5)
+        assert len(tasks) == len(speaker.starts) == speaker.drained == 1 and not speaker.aborted
+        assert speaker.total == (cursor if expected is None else expected)
+        assert h.state.mode == mode and not h.state.pickup_ring_pending
+        assert h.state.active_audio_id not in ("RINGTONE", "WELCOME_RING")
+        if route == (3, 6):
+            assert h.state.active_audio_id == "PERSONAL_STORY_TOPIC"
+        stats = h.stand.panel_snapshot()["ring_output"]
+        assert stats["kind"] == "invitation" and stats["index"] == 1
+        assert stats["frames"] == speaker.total and stats["lift_frame"] == cursor
+        assert stats["finished_ms"] >= stats["first_write_ms"]
+        await edge(0, True)
+        assert "ring_output" not in h.stand.panel_snapshot()
+
+
+def install_story_fixture(h):
+    # Only the isolated doubles declare full-story support.
+    from test_personal_story_service import engine
+    backend = engine(h.state.age_band or "3-5")
+    for name in ("llm", "tts", "voice", "response_validator"):
+        setattr(h.app.bounded_s2s, name, getattr(backend, name))
+    return backend
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route,expected", [
+    ((), "SECTION_ROOT"), ((1,), "MENU_GAME"), ((2,), "MENU_FIXED_STORY"),
+    ((3,), "MENU_STORY_THEMES"), ((7,), "MENU_DAY"),
+    ((1, 3), None), ((5,), "HELP_INTRO"),
+])
+async def test_unselected_menu_starts_wave_and_one_ring_together(tmp_path, monkeypatch, route, expected):
+    async with phone(tmp_path, stream=False) as (h, tap, edge, advance, events):
+        speaker, tasks, wire = connect(h, monkeypatch, 20000)
+        for key in route:
+            await tap(key)
+            await advance(.21)
+        if route == (1, 3):
+            await advance(.22)
+        before = wire.snapshot()
+        assert before and not lease(h)
+        mode = h.state.mode
+        game = h.state.game_engine_state
+        run = game and game.run_id
+        guarded = mode in {"wellbeing_check", "game_active"}
+        try:
+            await edge(0, False)
+            assert events[-1] == "panel_handset_lifted"
+            first = before | {4} if guarded else {13, 14}
+            assert wire.snapshot() == first
+            assert await asyncio.to_thread(speaker.reached.wait, 2)
+            assert wire.snapshot() == first and lease(h)["content_id"] == "WELCOME_RING"
+            assert len(tasks) == 1 and h.state.pickup_ring_pending
+            assert h.stand.panel_snapshot()["canonical_state"]["ring_phase"] == "joining"
+            await advance(.12)
+            assert wire.snapshot() == (before if guarded else {10, 9})
+            await advance(.12)
+            if not guarded:
+                assert wire.snapshot() == ({6, 3, 4, 5} | (set() if route else {1, 16}))
+            await advance(.13)
+            assert not h.app.led.exhibition_effects.pickup_active
+            assert h.state.mode == mode and h.state.pickup_ring_pending
+        finally:
+            speaker.release.set()
+        await asyncio.wait_for(asyncio.gather(*tasks), 5)
+        assert len(speaker.starts) == speaker.drained == 1 and speaker.total == 176400
+        assert h.state.mode == mode and not h.state.pickup_ring_pending
+        assert lease(h).get("content_id") == expected
+        if game:
+            assert h.state.game_engine_state.run_id == run
+        if mode == "wellbeing_check":
+            alerts = h.stand.operator.snapshot()
+            assert alerts["alert"]["kind"] == "help_button"
+            assert len([e for e in alerts["items"] if e["kind"] == "alert_opened"]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slot", [1, 6])
+async def test_late_lift_enters_original_story_without_new_sound_or_wait(tmp_path, monkeypatch, slot):
+    async with phone(tmp_path, stream=False) as (h, tap, edge, advance, events):
+        backend = install_story_fixture(h)
+        speaker, tasks, wire = connect(h, monkeypatch, 999999)
+        await tap(3)
+        await advance(.32)
+        await tap(slot)
+        await asyncio.wait_for(asyncio.gather(*tasks), 5)
+        assert speaker.total == 776160 and not lease(h) and not backend.llm.calls
+        assert h.state.mode == "awaiting_handset" and not h.state.pickup_ring_pending
+        await edge(0, False)
+        assert wire.snapshot() == {13, 14}
+        assert not h.state.pickup_ring_pending and len(tasks) == len(speaker.starts) == 1
+        assert h.state.active_audio_id == ("PERSONAL_STORY_TOPIC" if slot == 6 else "PERSONAL_STORY")
+        # Catalogue selection is local. "Own" starts listening; only
+        # a subsequent accepted topic may ask the model for a story.
+        assert not backend.llm.calls
+        if slot == 6:
+            assert h.state.substate == "individual_story_topic"
+        else:
+            assert h.state.mode == "personal_story_playing"
+        await advance(.37)
+        assert not h.app.led.exhibition_effects.pickup_active
+        await edge(0, True)
+        assert not lease(h) and not wire.snapshot()
+
+
+@pytest.mark.asyncio
+async def test_fast_hangup_revokes_inflight_ring_light_and_selection(tmp_path, monkeypatch):
+    async with phone(tmp_path, stream=False) as (h, tap, edge, advance, events):
+        speaker, tasks, wire = connect(h, monkeypatch, 55000)
+        try:
+            await tap(6)
+            assert await asyncio.to_thread(speaker.reached.wait, 2)
+            await edge(0, False)
+            assert lease(h)["content_id"] == "RINGTONE" and wire.snapshot() == {13, 14}
+            await edge(0, True)
+            assert not lease(h) and not wire.snapshot()
+        finally:
+            speaker.release.set()
+        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 5)
+        assert len(tasks) == 1 and tasks[0].cancelled()
+        assert not speaker.drained and speaker.aborted == 1
+        tasks.clear()
+        await advance(.9)
+        assert not wire.snapshot() and "ring_output" not in h.stand.panel_snapshot()
+        await tap(6, 5.2)
+        await advance(.68)
+        assert h.state.mode == "menu_ready" and "ring_output" not in h.stand.panel_snapshot()
+        await tap(2)
+        await advance(.38)
+        await edge(0, False)
+        await asyncio.wait_for(asyncio.gather(*tasks), 5)
+        assert len(speaker.starts) == 2 and speaker.drained == 1
+        assert h.state.mode == "fixed_story_menu" and h.state.active_audio_id == "MENU_FIXED_STORY"
+        assert h.stand.panel_snapshot()["ring_output"]["kind"] == "pickup"
+
+
+@pytest.mark.asyncio
+async def test_simulator_transmits_measured_windows_and_exact_lease(tmp_path):
+    async with phone(tmp_path, stream=False) as (h, tap, edge, advance, events):
+        await tap(6)
+        panel = h.stand.panel_snapshot()
+        payload, = [cmd["payload"] for cmd in panel["commands"] if cmd.get("type") == "audio_play"
+                    and cmd.get("payload", {}).get("response_id") == "RINGTONE"]
+        assert payload["asset_path"] == "RINGTONE"
+        assert payload["ring_windows"] == [[(186588*i+4410)/44100, (186588*i+176400)/44100] for i in range(4)]
+        assert "finishing_ring" not in panel["canonical_state"]
+        await edge(0, False)
+        state = h.stand.panel_snapshot()["canonical_state"]
+        assert state["ring_phase"] == "finishing" and state["finishing_ring"] == payload["playback_lease"]
+        await h.done()
+        assert "finishing_ring" not in h.stand.panel_snapshot()["canonical_state"]
+        await edge(0, True)
+        assert "ring_phase" not in h.stand.panel_snapshot()["canonical_state"]

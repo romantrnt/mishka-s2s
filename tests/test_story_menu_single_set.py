@@ -180,7 +180,7 @@ async def test_bare_topic_answer_after_six_is_individual_and_held_six_cannot_rea
         await send('AudioCompleted', {**lease, 'response_id': lease['content_id']})
         assert state.active_audio_id is None and state.substate == 'individual_story_topic'
         await send('SpeechReceived', {}, 'Белую сову')
-        assert len(briefs) == 1 and briefs[0]['custom_topic'] == 'белую сову'
+        assert len(briefs) == 1 and briefs[0]['custom_topic'] == 'Белую сову'
         assert not briefs[0].get('force_local_catalog')
         assert briefs[0]['catalogue_story_id'] is None
         assert not captured

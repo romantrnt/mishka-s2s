@@ -149,7 +149,7 @@ async def test_panel_bear_dialogue_survives_handset_lift_without_second_welcome(
         lifted = await h.simulator.action({"action": "handset", "state": "up"})
         assert lifted["reason"] == "pickup_ring_before_deferred_action"
         assert h.state.mode == "awaiting_handset" and h.state.pending_mode == "bear_dialogue"
-        await h.done()  # drain WELCOME_RING
+        await h.done()  # drain the same invitation
         assert h.state.mode == "bear_dialogue" and h.state.pending_mode is None and h.state.handset == "up"
         assert h.state.profile_status == "identified"
         assert h.stand.panel_snapshot()["simulator"]["microphone"]["eligible"]
@@ -176,12 +176,9 @@ def test_awaiting_handset_with_pending_mode_enters_activity_on_lift_without_seco
     state.pending_mode = "support_intake"
 
     lifted = runtime.handle(CanonicalEvent("HandsetLifted", sid, 3, state.state_version, "handset", {}, "h1", now + 2))
-    assert lifted["reason"] == "pickup_ring_before_deferred_action"
-    assert lifted["state"]["active_audio_id"] == "WELCOME_RING"
-    lease = lifted["state"]["playback_lease"]
-    done = runtime.handle(CanonicalEvent("AudioCompleted", sid, 4, lifted["state"]["state_version"], "audio", {
-        "response_id": "WELCOME_RING", "playback_lease": lease,
-    }, "a1", now + 3))
+    # No active invitation in this synthetic state. Do not start a fresh ring.
+    done = lifted
+    assert not any(e.get("type") == "play_asset" for e in done["effects"])
     assert done["reason"] == "voice_open_pending_activity"
     assert done["state"]["mode"] == "support_intake"
     assert done["state"]["handset"] == "up"
@@ -233,8 +230,9 @@ def test_silent_panel_help_and_day_remain_visible_while_dialogue_is_disabled(but
     if button == 6:
         assert lifted["reason"] == "pickup_ring_before_deferred_action"
         assert state.mode == "awaiting_handset" and state.pending_mode == "bear_dialogue"
-        assert any(e["type"] == "play_asset" and e["content_id"] == "WELCOME_RING" for e in lifted["effects"])
-        ring_done = send("AudioCompleted", 5, {"response_id": "WELCOME_RING", "playback_lease": state.playback_lease})
+        assert state.active_audio_id == "RINGTONE"
+        assert not any(e["type"] == "play_asset" for e in lifted["effects"])
+        ring_done = send("AudioCompleted", 5, {"response_id": "RINGTONE", "playback_lease": state.playback_lease})
         assert ring_done["reason"] == "voice_open_pending_activity"
         assert state.mode == "bear_dialogue"
         assert any(e["type"] == "capture_open" for e in ring_done["effects"])

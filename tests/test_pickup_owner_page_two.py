@@ -153,8 +153,8 @@ async def pickup(h, edge, advance, first):
     await edge(0, False)
     await advance(.12)
     ring = lease(h)
-    assert ring["content_id"] == "WELCOME_RING"
-    assert first["playback_lease"] != ring["playback_lease"]
+    assert ring["content_id"] == "RINGTONE"
+    assert first == ring
     assert h.state.mode == "awaiting_handset" and h.state.pickup_ring_pending
     return ring
 
@@ -163,7 +163,7 @@ async def pickup(h, edge, advance, first):
 @pytest.mark.parametrize("slot", [1, 2])
 @pytest.mark.parametrize("window", ["down", "up"])
 @pytest.mark.parametrize("button", [7, 1, 3])
-async def test_page_two_owns_both_rings(tmp_path, card, slot, window, button):
+async def test_page_two_owns_one_invitation_across_lift(tmp_path, card, slot, window, button):
     async with phone(tmp_path, card=card, page_two=True) as (h, tap, edge, advance, events):
         source, first = await select(h, tap, advance, slot)
         wanted = source[1][slot - 1]
@@ -188,10 +188,12 @@ async def test_page_two_owns_both_rings(tmp_path, card, slot, window, button):
                 assert (await h.done(first))["reason"] == "handset_ring_finished"
                 await stale(h, first)
                 assert_owned(h, wanted, "fixed_story_playing", None)
-                ring = await pickup(h, edge, advance, first)
-            await stale(h, first)
-            assert_owned(h, wanted, "fixed_story_playing", "WELCOME_RING")
-            assert (await h.done(ring))["reason"] == "fixed_story_started_after_handset"
+                await edge(0, False)
+                assert events[-1] == "fixed_story_started_after_handset"
+            else:
+                await stale(h, dict(first, playback_id="different-playback"))
+                assert_owned(h, wanted, "fixed_story_playing", "RINGTONE")
+                assert (await h.done(ring))["reason"] == "fixed_story_started_after_handset"
             assert h.state.mode == "fixed_story_playing" and h.state.active_story_id == wanted
             assert h.state.pending_mode is h.state.handset_invitation is None
             assert not h.state.pickup_ring_pending and lease(h)["content_id"] == wanted
@@ -208,7 +210,7 @@ async def test_page_two_legitimate_hangup_or_launch(tmp_path, card, slot, cancel
         source, first = await select(h, tap, advance, slot)
         wanted = source[1][slot - 1]
         ring = await pickup(h, edge, advance, first)
-        await stale(h, first)
+        await stale(h, dict(first, playback_lease="expired-invitation"))
         if cancel:
             await edge(0, True)
             assert not lease(h)
@@ -270,9 +272,9 @@ async def test_default_catalogues_keep_original_owner(tmp_path, route, button):
             assert h.state.pending_mode is h.state.active_story_id is h.state.pending_story_theme is None
             await stale(h, ring)
         else:
-            assert_owned(h, selected, pending, "WELCOME_RING")
+            assert_owned(h, selected, pending, "RINGTONE")
             assert lease(h) == ring
-        await stale(h, first)
+        await stale(h, dict(first, playback_lease="expired-invitation"))
         assert h.stand.operator.snapshot()["alert"] is None
 
 

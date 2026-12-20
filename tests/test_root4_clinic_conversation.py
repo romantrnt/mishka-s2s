@@ -9,7 +9,7 @@ import pytest
 from app.foundation.clinic_content import ASK_INTRO, CLINIC_INTRO, SUPPORT_MENU_TEXT, TELL_INTRO
 from test_contextual_game_flow import Harness
 from test_conversation_catalogue_gateway import quick_public_audio
-from test_panel_session_actions import PanelStand
+from test_handset_menu_refresh import buffered_stand
 
 
 def render_guide(panel):
@@ -19,7 +19,7 @@ def render_guide(panel):
     functions=(source[source.index('function interactionActive('):source.index('function sessionActionIsCurrent(')]
         +source[source.index('function interactionGuide('):source.index('\nfunction enqueuePCM(')])
     script=('const mic=null,micStarting=false,audioRetry=null; const microphoneAccepting=()=>false; '
-        'const elements={}; const $=id=>elements[id]??=({}); const document={querySelector:()=>null}; '
+        'const elements={}; const $=id=>elements[id]??=({dataset:{}}); const document={querySelector:()=>null}; '
         'const buttonLegendSummary=()=>"root";\n'+functions+'\nupdateGuide('+json.dumps(panel)+
         ',{}); console.log(JSON.stringify(elements));')
     return json.loads(subprocess.check_output([node,'-e',script],text=True,timeout=4))
@@ -94,7 +94,7 @@ async def test_support_first_full_repeat_short_and_explicit_listing_owns_current
         assert h.state.scene_menu_phase=='ready' and h.state.active_audio_id is None
         await h.key(7);await h.key(4)
         assert h.state.mode=='support_menu' and h.state.active_audio_id=='SECTION_SUPPORT'
-        assert render.texts[-1]=='Ты в меню «Рассказать или спросить».'
+        assert render.texts[-1]=='Клиника и полезные фразы.'
         await h.send('SpeechReceived',text='Повтори меню')
         assert h.state.active_audio_id=='MENU_SUPPORT' and render.texts[-1]==SUPPORT_MENU_TEXT
         assert render.texts.count(SUPPORT_MENU_TEXT)==2
@@ -104,7 +104,7 @@ async def test_support_first_full_repeat_short_and_explicit_listing_owns_current
 @pytest.mark.asyncio
 @pytest.mark.parametrize('identity,up',[(False,False),(False,True),(True,False),(True,True)])
 async def test_root4_all_entry_combinations_keep_hook_identity_and_current_chooser(tmp_path,identity,up):
-    h=PanelStand(tmp_path,identity=identity)
+    h=buffered_stand(tmp_path,identity=identity)
     try:
         if identity:await h.ready()
         if up:await h.simulator.action({'action':'handset','state':'up'})
@@ -114,7 +114,7 @@ async def test_root4_all_entry_combinations_keep_hook_identity_and_current_choos
             assert h.state.mode=='awaiting_handset' and h.state.pending_mode=='support_menu'
             assert h.state.active_audio_id=='RINGTONE' and h.state.handset_invitation['button']==4
             await h.simulator.action({'action':'handset','state':'up'})
-            assert h.state.active_audio_id=='WELCOME_RING' and h.state.mode=='awaiting_handset'
+            assert h.state.active_audio_id=='RINGTONE' and h.state.mode=='awaiting_handset'
             await h.done()
         assert h.state.mode=='support_menu' and h.state.active_audio_id=='MENU_SUPPORT'
         assert h.state.pending_mode is None and h.state.handset=='up'
@@ -122,12 +122,12 @@ async def test_root4_all_entry_combinations_keep_hook_identity_and_current_choos
         panel=h.stand.panel_snapshot()
         assert panel['session']['enabled_buttons']==[1,2,3,7]
         assert panel['canonical_state']['scene_menu_descriptor']=={'scene':'support_menu','items':[
-            {'slot':1,'title':'О клинике'},{'slot':2,'title':'Рассказать Мишке'},
-            {'slot':3,'title':'Спросить Мишку'}],'buttons':[1,2,3,7]}
+            {'slot':1,'title':'О клинике'},{'slot':2,'title':'Как сказать, что нужно'},
+            {'slot':3,'title':'Как задать вопрос'}],'buttons':[1,2,3,7]}
         guide=render_guide(panel)
-        assert guide['guide-title']['textContent']=='Рассказать или спросить'
-        assert guide['guide-text']['textContent']==('1 — О клинике; 2 — Рассказать Мишке; '
-            '3 — Спросить Мишку; Чтобы вернуться, удерживай стрелочку.')
+        assert guide['guide-title']['textContent']=='Клиника и полезные фразы'
+        assert guide['guide-text']['textContent']==('1 — О клинике; 2 — Как сказать, что нужно; '
+            '3 — Как задать вопрос; Чтобы вернуться, нажми стрелочку.')
         old=dict(h.app._active_audio['stand'])
         await h.key(2)
         assert h.state.mode=='bear_dialogue' and h.state.active_audio_id=='DIALOGUE_INTRO'
@@ -156,14 +156,15 @@ async def test_support_chooser_keeps_existing_safety_priority():
     try:
         await h.key(4)
         await h.send('SpeechReceived',text='Мне больно')
-        assert h.state.mode=='support_intake' and h.state.safety_severity=='concern'
+        assert h.state.mode=='bear_dialogue' and h.state.active_audio_id=='PAIN_CLARIFY'
+        assert h.state.non_critical_alert_kind=='ambiguous_distress'
         assert not h.model.calls
     finally:await h.close()
 
 
 @pytest.mark.asyncio
 async def test_guest_card_adoption_during_public_clinic_intro_keeps_exact_owner(tmp_path):
-    h=PanelStand(tmp_path,identity=True);pending=None
+    h=buffered_stand(tmp_path,identity=True);pending=None
     render=h.app.bounded_s2s.tts
     try:
         await h.simulator.action({'action':'handset','state':'up'})

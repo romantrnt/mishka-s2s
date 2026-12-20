@@ -2726,11 +2726,14 @@ class SoundDevicePlaybackController:
             options["before_first_content_write"] = before_first_content_write
         return await self._play_guarded(audio, owner_current, **options)
 
-    async def play_recorded_pcm(self, audio, owner_current, *, start_position_samples=None, on_started=None):
+    async def play_recorded_pcm(self, audio, owner_current, *, start_position_samples=None, on_started=None,
+                                phone_ring=None):
         if (start_position_samples is not None
                 and (type(start_position_samples) is not int or start_position_samples < 0)):
             raise ValueError("invalid playback offset")
         options = {"start_position_samples": start_position_samples, "_recorded": True}
+        if phone_ring is not None:
+            options["phone_ring"] = phone_ring
         if on_started is not None:
             options["on_started"] = on_started
         return await self._play_guarded(audio, owner_current, **options)
@@ -2756,7 +2759,7 @@ class SoundDevicePlaybackController:
         return scaled, gain
 
     async def _play_guarded(self, audio, owner_current=None, *, start_position_samples=None, on_started=None,
-                            before_first_content_write=None, _recorded=False):
+                            before_first_content_write=None, _recorded=False, phone_ring=None):
         generation = self._generation
         task = asyncio.current_task()
         offset = int(start_position_samples or 0)
@@ -2834,11 +2837,10 @@ class SoundDevicePlaybackController:
                         pad = np.zeros((pad_count, 1), dtype=np.float32)
                         await self._run_io(lambda pad=pad: current() and (self._write_pcm(stream, pad, audio.sample_rate) or True))
                 block = max(64, int(audio.sample_rate) // 8)
-                for offset_in_audio in range(0, len(samples), block):
+                while written < len(samples):
                     if not current():
                         return outcome()
-                    chunk = samples[offset_in_audio:offset_in_audio + block]
-                    def guarded_write(chunk=chunk, first=offset_in_audio == 0):
+                    def guarded_write(first=written == 0):
                         if not current():
                             return False
                         if first and before_first_content_write is not None:
@@ -2848,14 +2850,25 @@ class SoundDevicePlaybackController:
                             before_first_content_write()
                             if not current():
                                 return False
-                        self._write_pcm(stream, chunk, audio.sample_rate)
-                        return True
-                    if not await self._run_io(guarded_write):
+                        n = min(block, len(samples) - written)
+                        if phone_ring is not None:
+                            n = phone_ring.next_size(written, n)
+                            if not n:
+                                return 0
+                            started = time.monotonic()
+                        self._write_pcm(stream, samples[written:written + n], audio.sample_rate)
+                        if phone_ring is not None:
+                            phone_ring.wrote(written, n, started)
+                        return n
+                    count = await self._run_io(guarded_write)
+                    if count is False:
                         return outcome()
-                    written += len(chunk)
+                    if count == 0:
+                        break
+                    written += count
                     self.position_samples = offset + written  # Legacy diagnostics only.
                 completed = current()
-                if completed and self.trailing_silence_ms > 0:
+                if completed and self.trailing_silence_ms > 0 and not (phone_ring and phone_ring.limit is not None):
                     tail_count = int(round(audio.sample_rate * self.trailing_silence_ms / 1000.0))
                     if tail_count > 0:
                         tail_pad = np.zeros((tail_count, 1), dtype=np.float32)

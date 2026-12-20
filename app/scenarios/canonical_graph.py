@@ -329,8 +329,11 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
         return target in {"anonymous_visual", "idle", "session_closed"}
     if event_type == "SessionStarted":
         return target in {"voice_welcome", "menu_ready", "root_menu"}
-    if event_type == "HandsetLifted" and current == "awaiting_handset" and target == "personal_story_generating":
-        return True
+    if event_type == "HandsetLifted" and current == "awaiting_handset":
+        if target == "personal_story_generating":
+            return True
+        if target == "support_menu":
+            return safety_level == "none" and intent == "lift_selected_support_menu"
     if event_type == "SessionAudioEnabled":
         return current == "awaiting_handset" and target in {
             "game_active", "fixed_story_playing", "personal_story_generating", "bear_dialogue", "support_intake", "support_menu"}

@@ -55,6 +55,7 @@ let audioReady = false;
 let nextAudioTime = 0;
 const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
 const activeSources = new Set();
+let invitationAudio = null;
 let micInputGain = 1;
 let audioGeneration = 0;
 let failedPCMOwner = null;
@@ -1166,6 +1167,7 @@ function render(state, { fromWebSocket = false } = {}) {
       || state.simulator.session.session_id !== current.simulator.session.session_id)) suppressPhoneAudio = false;
   if (state.simulator && !interactionActive(state)) suppressPhoneAudio = true;
   current = state;
+  finishInvitation(state);
   if (state.simulator?.session?.session_id) $('session').value = state.simulator.session.session_id;
   syncMicAdmission();
   if (!firstSnapshotRendered) {
@@ -1520,6 +1522,7 @@ function handleAudioStop(message) {
   checkpointPublicStoryTransfer(message.checkpoint_request);
   minimumPCMGeneration = Math.max(minimumPCMGeneration, Number(message.generation) || 0);
   failedPCMOwner = null;
+  invitationAudio = null;
   audioGeneration += 1; storySpeechGeneration += 1; pendingPCM.length = 0;
   for (const source of activeSources) { try { source.stop(); } catch (_) {} }
   activeSources.clear(); nextAudioTime = audioContext ? audioContext.currentTime : 0;
@@ -1612,6 +1615,21 @@ async function playPhraseAsset(command, generation) {
   $('audio-state').textContent = 'AUDIO: PHRASE / WAV';
 }
 
+// Stop the existing decoded file at the end of the current strike. Use
+// AudioContext time, not wall-clock time since a button command or a fetch.
+function finishInvitation(state) {
+  const ring = invitationAudio;
+  if (!ring || ring.generation !== storySpeechGeneration || ring.finishing
+      || !ring.lease || state?.canonical_state?.finishing_ring !== ring.lease) return;
+  const now = ring.context.currentTime;
+  const elapsed = now - ring.started;
+  // Tolerate sub-frame floating point noise. An exact 100 ms boundary
+  // must not depend on the rounding of (context.currentTime - started).
+  const active = ring.windows.find(([start, end]) => start + 1e-8 < elapsed && elapsed < end - 1e-8);
+  ring.finishing = true;
+  ring.source.stop(active ? ring.started + active[1] : now);
+}
+
 async function playGenericAsset(command, generation) {
   const assetId = String(command.payload.asset_path || '');
   const response = await fetch(apiPath(`/stand/audio/asset/${encodeURIComponent(assetId)}`));
@@ -1624,14 +1642,26 @@ async function playGenericAsset(command, generation) {
   const source = context.createBufferSource();
   source.buffer = buffer;
   source.connect(context.destination);
-  activeSources.add(source);
-  source.onended = () => {
+  let completed = false;
+  const complete = () => {
+    if (completed) return;
+    completed = true;
+    if (invitationAudio?.source === source) invitationAudio = null;
     activeSources.delete(source);
     if (generation !== storySpeechGeneration) return;
     post('/stand/audio/lifecycle', {...audioIdentity(command), status: 'finished'}).catch(() => {});
     post('/stand/audio/completed', audioIdentity(command)).catch(() => {});
     $('audio-state').textContent = audioReady ? 'AUDIO: READY' : 'AUDIO: LOCKED';
   };
+  if (assetId === 'RINGTONE') {
+    const lease = command.payload.playback_lease;
+    // The hook may already be up when unlock/fetch/decode resolves.
+    if (lease && current?.canonical_state?.finishing_ring === lease) { complete(); return; }
+    invitationAudio = {source, context, started: context.currentTime, generation, lease,
+      windows: command.payload.ring_windows || [], finishing: false};
+  }
+  activeSources.add(source);
+  source.onended = complete;
   source.start();
   post('/stand/audio/lifecycle', {...audioIdentity(command), status: 'playing'}).catch(() => {});
   $('audio-state').textContent = 'AUDIO: RINGTONE / WAV';
@@ -1798,6 +1828,18 @@ function speakCommands(state) {
 }
 
 function interactionGuide(state, media) {
+  const phase = state?.session?.handset_up && state.canonical_state?.ring_phase;
+  if (phase === 'finishing' && ['awaiting_handset', 'schedule_weather'].includes(state.session.node)) {
+    const next = ({bear_dialogue:'начнём разговор', personal_story_topic:'придумаем сказку вместе',
+      fixed_story_playing:'начнётся сказка', personal_story_generating:'начнётся сказка',
+      support_menu:'откроется меню клиники'})[state.canonical_state.pending_mode]
+      || (state.session.node === 'schedule_weather' ? 'Мишка ответит' : 'начнём');
+    return ['Трубка поднята', 'Звонок закончится, и ' + next + '. Чтобы вернуться, нажми стрелочку.'];
+  }
+  if (phase === 'joining' && ['menu_ready','root_menu','game_menu','fixed_story_menu',
+      'personal_story_theme','schedule_weather','support_menu'].includes(state.session.node)) {
+    return ['Трубка поднята', 'Сейчас Мишка озвучит меню. Можно выбирать кнопками.'];
+  }
   const lightGame = state?.session?.node === 'game_active' && state.canonical_state?.mode === 'game_active'
     && state.canonical_state.game_light_rules === true;
   if (state?.transport?.hardware?.acceptance === 'physical' && !state.simulator && !lightGame) {
@@ -1806,7 +1848,8 @@ function interactionGuide(state, media) {
   if (state?.session?.node === 'awaiting_handset' && state?.simulator?.session?.interaction_route === 'panel') {
     return ['Нужен звук', 'Подними трубку, чтобы продолжить. Чтобы вернуться в меню, нажми стрелочку.'];
   }
-  if (state?.session?.node === 'schedule_weather' && state?.canonical_state?.pending_information_kind) {
+  if (!state?.session?.handset_up && state?.session?.node === 'schedule_weather'
+      && state?.canonical_state?.pending_information_kind) {
     return ['Выбор принят', 'Подними трубку — Мишка ответит на выбранный вопрос. Чтобы вернуться в меню, нажми стрелочку.'];
   }
   if (['accepted', 'preparing'].includes(state?.canonical_state?.story_audio_phase)) {
@@ -2392,6 +2435,7 @@ function interruptAudioForInput({preserveStoryCheckpoint = false, preservePCMFai
   audioGeneration += 1;
   if (!preservePCMFailure) { failedPCMOwner = null; clearPCMPlaybackError(); }
   storySpeechGeneration += 1;
+  invitationAudio = null;
   pendingPCM.length = 0;
   for (const source of activeSources) {
     try { source.stop(); } catch (_) { /* already ended */ }

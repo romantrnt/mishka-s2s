@@ -8,7 +8,8 @@ from test_panel_session_actions import PanelStand
 @pytest.mark.asyncio
 @pytest.mark.parametrize('identity', [False, True])
 async def test_silent_story_menu_invites_pickup_and_lift_preserves_current_visit(tmp_path, identity):
-    h = PanelStand(tmp_path, identity=identity)
+    from test_handset_menu_refresh import buffered_stand
+    h = buffered_stand(tmp_path, identity=identity)
     try:
         if identity:
             await h.ready()
@@ -32,7 +33,8 @@ async def test_silent_story_menu_invites_pickup_and_lift_preserves_current_visit
 
 @pytest.mark.asyncio
 async def test_silent_game_slots_stay_stable_and_rejoin_without_reset(tmp_path):
-    h = PanelStand(tmp_path)
+    from test_handset_menu_refresh import buffered_stand
+    h = buffered_stand(tmp_path)
     try:
         await h.control('start')
         await h.key(1)
@@ -132,9 +134,17 @@ async def test_silent_light_game_early_exit_release_resumes_without_waiting_for_
         assert h.state.game_engine_state.phase == ('demonstrate' if slot == 3 else 'playing')
         assert h.state.game_audio_stage == 'playing' and not h.app._active_audio
         if slot == 3:
+            from app.foundation.game_engine import next_deadline
+            # An aborted exit before the first demo frame must respect
+            # the remaining visual lead, without waiting for audio.
+            assert h.state.game_engine_state.demonstration_index == -1
+            assert not any(h.app.led.output.snapshot().values())
+            remaining = next_deadline(h.state.game_engine_state) - h.app.monotonic_now()
+            assert 0 < remaining <= .450001
+            await h.harness.advance(remaining + .001)
+            await h.app.flush_game_timers()
             assert {int(element) for element, value in h.app.led.output.snapshot().items() if value} == {
                 BUTTON_FILL_ELEMENTS[h.state.game_engine_state.pattern[0]]}
-            from app.foundation.game_engine import next_deadline
             for _ in range(20):
                 if h.state.game_engine_state.phase != 'demonstrate':
                     break

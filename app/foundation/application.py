@@ -3136,9 +3136,14 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                            and previous_state.pickup_ring_pending
                            and previous_state.pending_mode == "fixed_story_playing"
                            and previous_state.active_story_id
-                           and previous_state.active_audio_id == payload.get("response_id") == "WELCOME_RING"
+                           and previous_state.active_audio_id == payload.get("response_id") == "RINGTONE"
                            and previous_state.playback_lease == payload.get("playback_lease")
                            else "")
+        if (event_type == "HandsetLifted" and previous_state and previous_state.mode == "awaiting_handset"
+                and snapshot.get("mode") == "support_menu"):
+            auth_intent = ("lift_selected_support_menu" if previous_state.handset == "down"
+                           and previous_state.pending_mode == "support_menu"
+                           and decision["reason"] == "voice_open_pending_activity" else "")
         authorization = self.transition_authorizer.authorize(
             previous_state.mode if previous_state is not None else "idle",
             str(snapshot.get("mode") or "idle"),
@@ -3764,6 +3769,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             sync_stop and not local_safety_batch
             and getattr(getattr(self.led, "exhibition_effects", None), "_dark_standby", False)
         )
+        pickup_lights = getattr(self.led, "exhibition_effects", None)
+        if (getattr(pickup_lights, "pickup_active", False) and
+                (state_owner is None or state_owner.handset != "up" or state_owner.safety_severity != "none"
+                 or (event.event_type in {"ButtonPressed", "ButtonHeld", "ButtonLongHeld", "SessionCancel",
+                                          "SessionReset", "HardwareDisconnected"} and takes_ownership))):
+            pickup_lights.end_pickup(restore=bool(state_owner and state_owner.handset == "up"
+                and state_owner.safety_severity == "none" and event.event_type.startswith("Button")))
         for effect_index, effect in enumerate(effects):
             if not still_current():
                 return stale_result()
@@ -3833,6 +3845,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 else:
                     effect["resolution"] = "profile_ready_lighting_unavailable"
             elif kind == "lighting_wave_intent":
+                if effect.get("pattern") == "handset_join" and callable(getattr(pickup_lights, "start_pickup", None)):
+                    effect["lighting_effect"] = pickup_lights.start_pickup(
+                        now=self.monotonic_now(), button=effect.get("button"),
+                        home=state_owner.mode in {"root_menu", "menu_ready"},
+                        keep_controls=state_owner.mode in {"game_active", "wellbeing_check"})
+                    effect["resolution"] = "handset_join_started"
+                    continue
                 if (effect.get("pattern") == "silent_menu_fill"
                         and getattr(self.settings, "venue_context", "clinical") == "clinical"):
                     # Hold ticks already drove the wave. The following ROOT_MENU

@@ -59,13 +59,13 @@ async def test_fixed_pickup_revalidates_own_slot_and_never_goes_silent_playing(t
             file.rename(file.with_suffix(".temporarily-offline"))
         await edge(0,False)
         second=lease(h)
-        assert second["content_id"]=="WELCOME_RING" and enabled(h)==[7]
-        assert first["playback_lease"]!=second["playback_lease"]
+        assert second["content_id"]=="RINGTONE" and enabled(h)==[7]
+        assert first == second
         if fault=="hash-after-lift":
             file.write_bytes(file.read_bytes()+b"x")
         elif fault=="rights-after-lift":
             registry.stories[wanted]["rights_status"]="unverified"
-        await stale(h,first)
+        await stale(h,dict(first,playback_id="old-pickup"))
         result=await h.done(second)
         after=lease(h)
         print("QUIET-STORY="+json.dumps(dict(fault=fault,slot=slot,phase=h.state.mode,reason=result["reason"],
@@ -162,9 +162,9 @@ async def test_empty_chooser_and_failed_feedback_preserve_back_and_reject_stale_
         first=lease(h)
         await edge(0,False)
         pickup=lease(h)
-        assert pickup['content_id']=='WELCOME_RING'
-        # Do not use an old RINGTONE or claim a caller-authored authorization.
-        bad={**pickup,'playback_lease':first['playback_lease']}
+        assert pickup == first and pickup['content_id']=='RINGTONE'
+        # Reject the old token even when a caller claims graph authorization.
+        bad={**pickup,'playback_lease':'superseded'}
         rejected=await terminal(h,bad,'AudioCompleted',intent='fixed_story_pickup_unavailable')
         assert not any(item.get('type') in {'play_fixed_story','dialogue_prompt'} for item in rejected.get('outputs', []))
         assert h.state.mode=='awaiting_handset' and lease(h)==pickup

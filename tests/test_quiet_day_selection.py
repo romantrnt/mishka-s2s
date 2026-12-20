@@ -42,7 +42,7 @@ async def pickup(h, join):
         assert h.state.active_audio_id == 'RINGTONE' and not h.app.bounded_s2s.tts.texts
     await h.simulator.action({'action': 'handset', 'state': 'up'})
     assert h.state.handset == 'up' and h.app.sessions.get('stand').handset_up
-    assert h.state.active_audio_id == 'WELCOME_RING'
+    assert h.state.active_audio_id == 'RINGTONE'
     await h.done()
 
 

@@ -11,52 +11,49 @@ from app.foundation.domain import Event
     ([1], "game_menu"), ([5], "wellbeing_check"),
     ([7], "schedule_weather"), ([1, 3], "game_active"),
 ])
-async def test_lift_does_not_replace_visual_activity_controls(buttons, expected_mode):
-    app, *_ = build_application(settings=Settings(profile="mock", runtime_mode="clinical"), background_scheduler=False)
-    sid = "visual-join"
-    sequence = 0
-
-    async def send(kind, payload=None):
-        nonlocal sequence
-        sequence += 1
-        return await app.receive_async(Event(kind, sid, sequence, 1., "test", payload or {},
-                                             f"join:{sequence}", 1.))
-
+async def test_lift_does_not_replace_visual_activity_controls(tmp_path, buttons, expected_mode):
+    from test_handset_menu_refresh import buffered_stand, silent_entry
+    h = buffered_stand(tmp_path)
     try:
+        await silent_entry(h)
         for button in buttons:
-            await send("ButtonPressed", {"button_id": button})
-            await send("ButtonReleased", {"button_id": button})
-        state = app.canonical_runtime.sessions[sid]
-        assert state.mode == expected_mode
-        assert state.handset == "down"
+            await h.key(button)
+        state = h.state
+        assert state.mode == expected_mode and state.handset == "down"
         if expected_mode == "game_active":
-            # The current visual sequence has an actual lit demonstration;
-            # free_lights intentionally has no static target between presses.
             assert state.active_game_id == "repeat_pattern"
+            assert not any(h.app.led.output.snapshot().values())
+            await h.harness.advance(.451)
+            await h.app.flush_game_timers()
             assert state.game_engine_state.phase == "demonstrate"
-        before = dict(app.led.output.snapshot())
-        assert any(before.values()), "visual controls must be visible before voice joins"
-        result = await send("HandsetLifted")
-        assert result["canonical_state"]["mode"] == expected_mode
-        assert result["canonical_state"]["handset"] == "up"
-        after = dict(app.led.output.snapshot())
+        before = {k for k, value in h.app.led.output.snapshot().items() if value}
+        assert before
+        result = await h.simulator.action({"action": "handset", "state": "up"})
+        assert result["reason"] == "panel_handset_lifted" and state.handset == "up"
+        assert state.active_audio_id == "WELCOME_RING" and state.mode == expected_mode
+        active = {k for k, value in h.app.led.output.snapshot().items() if value}
         if expected_mode in {"game_active", "wellbeing_check"}:
-            assert after == before
+            assert active == before | {"4"}
         else:
-            assert all(after[element] for element, value in before.items() if value)
-            assert len(state.scene_menu_descriptor["buttons"]) > 1
+            assert active == {"13", "14"}
+        await h.harness.advance(.361)
+        h.app.led.advance_effects(h.harness.clock.now())
+        after = {k for k, value in h.app.led.output.snapshot().items() if value}
+        assert before <= after
+        result = await h.done()
+        assert state.mode == expected_mode and not state.pickup_ring_pending
         if expected_mode == "schedule_weather":
-            assert state.active_audio_id == "SECTION_DAY"
-            assert not state.scene_menu_refresh_required
-            lease = dict(app._active_audio[sid])
-            completed = await send("AudioCompleted", dict(response_id=lease["content_id"],
-                **{key: lease[key] for key in ("token", "generation", "playback_id", "playback_lease")}))
-            assert state.scene_menu_phase == "ready" and state.active_audio_id is None
-            assert any(effect.get("type") == "capture_open" for effect in completed["outputs"])
+            assert state.active_audio_id == "MENU_DAY" and not state.scene_menu_refresh_required
+        elif expected_mode == "game_menu":
+            assert state.active_audio_id == "MENU_GAME"
+        elif expected_mode == "wellbeing_check":
+            assert state.active_audio_id == "HELP_INTRO"
         else:
-            assert any(effect.get("type") == "capture_open" for effect in result["outputs"])
+            assert not h.app._active_audio and "button" in state.expected_inputs
+            assert any(e.get("type") == "capture_open" for e in result["outputs"])
     finally:
-        await app._cleanup_session_resources(sid)
+        await h.close()
+
 
 
 @pytest.mark.asyncio

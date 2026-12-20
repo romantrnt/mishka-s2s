@@ -334,6 +334,11 @@ class ExhibitionLightingEngine:
         self._wave_final_breathing: tuple[tuple[int, ...], str, int, bool] | None = None
         self._profile_ready = False
         self._profile_stage_at: float | None = None
+        self._pickup_frames: tuple[tuple[int, ...], ...] = ()
+        self._pickup_at = 0.0
+        self._pickup_stage = -1
+        self._pickup_target: dict[int, LightingCommand] = {}
+        self._pickup_preserve = False
 
     @property
     def task_active(self) -> bool:
@@ -357,11 +362,14 @@ class ExhibitionLightingEngine:
 
     async def _run(self, generation: int) -> None:
         try:
-            while generation == self.generation and self.effect in {"breathing", "wave"}:
+            while generation == self.generation and (self.effect in {"breathing", "wave"} or self.pickup_active):
                 self.advance()
                 # Non-authoritative production wakeup only. The injected
                 # monotonic clock remains the sole effect-time source.
                 wakeup_s = EXHIBITION_BREATHING_TICK_MS / 1000.0
+                if self.pickup_active:
+                    remaining = self._pickup_at + (self._pickup_stage + 1) * .12 - self.monotonic_now()
+                    wakeup_s = min(wakeup_s, max(.001, remaining))
                 if self._profile_ready and self._profile_stage_at is not None:
                     # Wake at the owned stage boundary rather than rounding
                     # every 120 ms dwell up to two 100 ms polling intervals.
@@ -417,8 +425,67 @@ class ExhibitionLightingEngine:
             return
         task.add_done_callback(self._consume_frame_hook_task)
 
+    @property
+    def pickup_active(self) -> bool:
+        return bool(self._pickup_frames)
+
+    def start_pickup(self, *, now: float, button=None, home=False, keep_controls=False):
+        """One short visual acknowledgement, independent of remaining audio.
+
+        Do not sleep or replay a scene to restore it. All subsequent writers
+        update the live destination during the sweep. A game keeps its actual
+        targets; only the handset pictogram pulses over those targets.
+        """
+        if keep_controls:
+            last = self.output.snapshot()
+        self.cancel_effects(clear=False)
+        self._pickup_at = now
+        self._pickup_stage = -1
+        self._pickup_preserve = keep_controls
+        self._pickup_frames = ((PICTOGRAM_ELEMENTS[6],), (), (PICTOGRAM_ELEMENTS[6],)) if keep_controls else (
+            (14, 13), (10, 9), (6, 3, 4, 5) + ((1, 16) if home else ()))
+        anchor = (BUTTON_DIGIT_ELEMENTS[button][1] if button in range(1, 7) else PICTOGRAM_ELEMENTS[6])
+        self._pickup_target = {e: LightingCommand(e, int(last[str(e)] if keep_controls else e == anchor),
+                                                   0, follow_fill=False) for e in LIGHTING_ELEMENT_IDS}
+        self._advance_pickup(now)
+        self._schedule(self.generation)
+        return self.snapshot()
+
+    def end_pickup(self, *, restore=True):
+        if not self.pickup_active:
+            return
+        self._pickup_frames = ()
+        target, self._pickup_target = self._pickup_target, {}
+        if restore:
+            self.output.set_elements(tuple(target.values()))
+            self._notify_frame({"effect": "handset_join_finished"})
+
+    def _advance_pickup(self, now):
+        stage = int(((now - self._pickup_at) * 1000 + 1e-6) // 120)
+        if stage >= len(self._pickup_frames):
+            self.end_pickup()
+        elif stage > self._pickup_stage:
+            self._pickup_stage = stage
+            self._show_pickup()
+
+    def _show_pickup(self):
+        overlay = self._pickup_frames[self._pickup_stage]
+        self.output.set_elements(tuple(
+            c if self._pickup_preserve and c.element_id not in overlay else
+            LightingCommand(c.element_id, int(c.element_id in overlay), 60, follow_fill=False)
+            for c in self._pickup_target.values()))
+        self._notify_frame({"effect": "handset_join", "stage": self._pickup_stage})
+
+    def set_targets(self, commands):
+        if not self.pickup_active:
+            self.output.set_elements(commands)
+            return
+        self._pickup_target.update((c.element_id, c) for c in commands)
+        if self._pickup_preserve:
+            self._show_pickup()
+
     def _emit(self, commands: tuple[LightingCommand, ...], frame: dict[str, object]) -> dict[str, object]:
-        self.output.set_elements(commands)
+        self.set_targets(commands)
         self.frame_count += 1
         self.last_frame = {**frame, "frame_index": self.frame_count, "commands": len(commands)}
         result = dict(self.last_frame)
@@ -447,7 +514,7 @@ class ExhibitionLightingEngine:
         self._cancel_task()
         self._breathing_gate = None
         invalidate = getattr(self.output, "invalidate_pending", None)
-        if callable(invalidate):
+        if callable(invalidate) and not self.pickup_active:
             invalidate()
         self.generation += 1
         self.effect = effect
@@ -661,10 +728,12 @@ class ExhibitionLightingEngine:
         return self.snapshot()
 
     def cancel_effects(self, *, clear: bool = True) -> dict[str, object]:
+        if clear:
+            self.end_pickup(restore=False)
         self._cancel_task()
         self._breathing_gate = None
         invalidate = getattr(self.output, "invalidate_pending", None)
-        if callable(invalidate):
+        if callable(invalidate) and not self.pickup_active:
             invalidate()
         self.generation += 1
         self.effect = "idle"
@@ -689,6 +758,8 @@ class ExhibitionLightingEngine:
         self._wave_final_breathing = None
         self._profile_ready = False
         self._profile_stage_at = None
+        if self.pickup_active:
+            self._schedule(self.generation)
         if clear:
             self.output.clear_all()
             self.frame_count += 1
@@ -911,9 +982,11 @@ class ExhibitionLightingEngine:
         return self.start_standby(now=now)
 
     def advance(self, now: float | None = None, *, force: bool = False) -> dict[str, object] | None:
+        now = self.monotonic_now() if now is None else float(now)
+        if self.pickup_active:
+            self._advance_pickup(now)
         if self.effect in {"idle", "wave_paused"} or self.started_at_monotonic is None:
             return None
-        now = self.monotonic_now() if now is None else float(now)
         elapsed_ms = max(0.0, (now - self.started_at_monotonic) * 1000.0)
         if self.effect == "breathing":
             # The physical board has no brightness/PWM field. Its third CSV
@@ -1097,7 +1170,10 @@ class ExhibitionLightingEngine:
 
     def snapshot(self) -> dict[str, object]:
         frame = dict(self.last_frame or {})
-        return {"active": self.effect != "idle", "effect": self.effect, "generation": self.generation, "clock": "monotonic_injected", "task_active": self.task_active, "scheduler": "background_wakeup" if self.background_scheduler else "manual_fake_clock", "phase": self.breathing_phase if self.effect == "breathing" else self.wave_phase, "breathing_elements": sorted(self._breathing_elements), "breathing_base_elements": sorted(self._breathing_base_elements), "breathing_phase_ms": self._breathing_phase_ms, "wave_stage": self.wave_stage, "wave_phase": self.wave_phase, "wave_loop": self._wave_loop, "wave_stage_ms": self._wave_stage_ms, "frame_count": self.frame_count, "state": frame.get("state"), "transition_ms": frame.get("transition_ms"), "protocol": frame.get("protocol"), "brightness_percent": frame.get("brightness_percent"), "requested_brightness_percent": frame.get("requested_brightness_percent"), "on_slots": frame.get("on_slots"), "pwm_slots": frame.get("pwm_slots"), "elements": list(LIGHTING_ELEMENT_IDS), "last_frame": frame, "last_error": dict(self.last_error) if self.last_error else None}
+        return {"active": self.effect != "idle" or self.pickup_active,
+                "pickup_stage": self._pickup_stage if self.pickup_active else None,
+                "pickup_started_ms": round(self._pickup_at * 1000) if self.pickup_active else None,
+                "effect": self.effect, "generation": self.generation, "clock": "monotonic_injected", "task_active": self.task_active, "scheduler": "background_wakeup" if self.background_scheduler else "manual_fake_clock", "phase": self.breathing_phase if self.effect == "breathing" else self.wave_phase, "breathing_elements": sorted(self._breathing_elements), "breathing_base_elements": sorted(self._breathing_base_elements), "breathing_phase_ms": self._breathing_phase_ms, "wave_stage": self.wave_stage, "wave_phase": self.wave_phase, "wave_loop": self._wave_loop, "wave_stage_ms": self._wave_stage_ms, "frame_count": self.frame_count, "state": frame.get("state"), "transition_ms": frame.get("transition_ms"), "protocol": frame.get("protocol"), "brightness_percent": frame.get("brightness_percent"), "requested_brightness_percent": frame.get("requested_brightness_percent"), "on_slots": frame.get("on_slots"), "pwm_slots": frame.get("pwm_slots"), "elements": list(LIGHTING_ELEMENT_IDS), "last_frame": frame, "last_error": dict(self.last_error) if self.last_error else None}
 
 
 

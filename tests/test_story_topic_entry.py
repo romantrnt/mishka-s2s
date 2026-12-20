@@ -89,7 +89,7 @@ async def request_topic(entry):
     h = entry.h
     assert h.state.mode == 'personal_story_generating'
     cue = dict(h.app._active_audio[h.sid])
-    assert cue['content_id'] == h.state.active_audio_id == 'PHRASE_079'
+    assert cue['content_id'] == h.state.active_audio_id == 'PERSONAL_STORY_STARTING'
     wave = h.app.led.exhibition_effects.snapshot()
     assert wave['active'] and wave['effect'] == 'wave' and wave['wave_loop']
     assert wave['wave_stage_ms'] == 900
@@ -103,7 +103,9 @@ async def request_topic(entry):
     brief = json.loads(prompt.split('Brief: ', 1)[1])
     assert brief['topic_request'] == 'меня и динозавров и инопланетян'
     assert brief['age_band'] == '6-7'
-    assert brief['profile_hints'] == {'age_years': 6, 'grammatical_gender': 'masculine'}
+    # A guest's spoken name is not a card granting a gender hint.
+    assert h.state.grammatical_gender == 'neutral'
+    assert brief['profile_hints'] == {'age_years': 6, 'grammatical_gender': 'neutral'}
     assert 'listener explicitly requested a story about themselves' in prompt
     assert 'NEVER listener_name' not in prompt
     assert not any(handle.response_id == STORY_ID for handle in h.played)
@@ -126,13 +128,13 @@ async def test_normal_guest_self_and_multiple_subjects_keep_one_current_story_ow
         story = dict(h.app._active_audio[h.sid])
         assert story['content_id'] == STORY_ID and h.state.mode == 'personal_story_playing'
         assert [handle.response_id for handle in h.played].count(STORY_ID) == 1
-        await h.send('AudioCompleted', {**cue, 'response_id': 'PHRASE_079'})
+        await h.send('AudioCompleted', {**cue, 'response_id': 'PERSONAL_STORY_STARTING'})
         assert h.app._active_audio[h.sid] == story and h.state.mode == 'personal_story_playing'
         assert (await h.complete())['reason'] == 'personal_story_finished'
         assert h.state.mode == 'root_menu' and h.sid not in h.app._personal_stories
         assert owner.closed
         returned = dict(h.app._active_audio[h.sid])
-        assert returned['content_id'] == h.state.active_audio_id == 'PHRASE_008'
+        assert returned['content_id'] == h.state.active_audio_id == 'SECTION_ROOT'
         assert returned['playback_lease'] != story['playback_lease']
         for _ in range(2):
             await h.send('AudioCompleted', {**story, 'response_id': STORY_ID})
@@ -161,7 +163,7 @@ async def test_normal_guest_self_and_multiple_subjects_keep_one_current_story_ow
         frame = dict(h.app.led.output.snapshot())
         entry.release.set()
         assert (await asyncio.wait_for(task, 3))['reason'] == 'stale_session_generation'
-        await h.send('AudioCompleted', {**cue, 'response_id': 'PHRASE_079'})
+        await h.send('AudioCompleted', {**cue, 'response_id': 'PERSONAL_STORY_STARTING'})
         assert owner.closed
         assert h.app._active_audio.get(h.sid) == current
         state = h.app.canonical_runtime.sessions.get(h.sid)

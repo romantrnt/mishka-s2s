@@ -3146,9 +3146,9 @@ class CanonicalRuntime(SceneMenuMixin):
         target = (state.pending_mode if state.mode == "awaiting_handset" else
                   "information" if state.mode == "schedule_weather" and state.pending_tool else None)
         eligible = target in {"fixed_story_playing", "personal_story_generating", "personal_story_topic", "bear_dialogue", "support_intake", "support_menu", "information"}
-        # The pickup sound is part of the same selection, not a fresh Home.
-        # Keep its source for Back and the same key scope as the first ring.
-        if (invitation and state.mode == "awaiting_handset" and eligible
+        # A lift keeps the same invitation lease, including an in-page Day
+        # choice. Its terminal callback is still the only playback owner.
+        if (invitation and state.mode == invitation["wait_mode"] and eligible
                 and state.audio_open and state.pickup_ring_pending):
             return effects
         if invitation and (state.audio_open or not eligible or state.mode != invitation["wait_mode"]):
@@ -4889,7 +4889,7 @@ class CanonicalRuntime(SceneMenuMixin):
                     clear_audio=True)
             menu_result = self._scene_menu_audio(state, event, response_id)
             if menu_result is not None: return menu_result
-            if response_id == "RINGTONE" and state.handset_invitation:
+            if response_id == "RINGTONE" and state.handset_invitation and not state.pickup_ring_pending:
                 if (state.active_audio_id != response_id or not state.playback_lease
                         or event.payload.get("playback_lease") != state.playback_lease):
                     return self._session_action_noop(state, "handset_ring_stale")
@@ -4903,17 +4903,16 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.state_version += 1
                 return self._decision(state, [], "ringtone_finished" if event.event_type == "AudioCompleted"
                                       else "ringtone_failed", clear_audio=True)
-            if response_id == "WELCOME_RING" and state.pickup_ring_pending:
+            if (state.pickup_ring_pending and (response_id == "WELCOME_RING"
+                    or (response_id == "RINGTONE" and state.handset_invitation and state.audio_open))):
                 if (state.active_audio_id != response_id or not state.playback_lease
                         or event.payload.get("playback_lease") != state.playback_lease):
                     return self._session_action_noop(state, "pickup_ring_stale")
                 state.pickup_ring_pending = False
                 state.audio_status = "finished" if event.event_type == "AudioCompleted" else "failed"
                 state.state_version += 1
-                if state.mode == "awaiting_handset":
-                    # Only this validated terminal event consumes the invitation;
-                    # the deferred action still owns the original item and page.
-                    state.handset_invitation = None
+                # Consume exactly the original item/page, including an in-page tool.
+                state.handset_invitation = None
                 deferred = self._complete_deferred_handset_action(state, monotonic_now)
                 if deferred is not None:
                     return deferred
@@ -5478,18 +5477,27 @@ class CanonicalRuntime(SceneMenuMixin):
                 or state.handset_invitation
                 or (state.mode == "schedule_weather" and state.pending_tool)
             )
-            if (state.handset == "down" and has_deferred):
+            if state.handset == "down" and has_deferred:
                 state.handset = "up"
                 state.interaction_route = "handset"
-                state.pickup_ring_pending = True
-                state.expected_inputs = ["handset_down"]
                 state.state_version += 1
-                effects = [
-                    {"type": "audio_stop"},
-                    {"type": "capture_close"},
-                    {"type": "play_asset", "asset_id": "assets/sounds/welcome_ring.wav", "content_id": "WELCOME_RING"},
-                ]
-                return self._decision(state, effects, "pickup_ring_before_deferred_action")
+                wave = {"type": "lighting_wave_intent", "pattern": "handset_join",
+                        "button": (state.handset_invitation or {}).get("button")}
+                if state.handset_invitation and state.active_audio_id == "RINGTONE" and state.playback_lease:
+                    # The output finishes only the iteration already in progress.
+                    # No new play, token, timer or cancellation on this edge.
+                    state.pickup_ring_pending = True
+                    state.expected_inputs = ["button_7", "handset_down"]
+                    return self._decision(state, [wave, {"type": "capture_close"}],
+                                          "pickup_ring_before_deferred_action")
+                # The presentation finished or failed while still on the cradle.
+                # Revalidate the selection now, without another ring or a timer.
+                state.handset_invitation = None
+                state.pickup_ring_pending = False
+                deferred = self._complete_deferred_handset_action(state, monotonic_now)
+                if deferred is not None:
+                    deferred["effects"].insert(0, wave)
+                    return deferred
             if (state.interaction_route == "panel"
                     and not state.interaction_idle
                     and state.mode not in {"idle", "awaiting_handset"}
@@ -5497,7 +5505,8 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.handset = "up"
                 state.pickup_ring_pending = True
                 state.state_version += 1
-                effects = [{"type": "play_asset", "asset_id": "assets/sounds/welcome_ring.wav", "content_id": "WELCOME_RING"}]
+                effects = [{"type": "lighting_wave_intent", "pattern": "handset_join"},
+                           {"type": "play_asset", "asset_id": "assets/sounds/welcome_ring.wav", "content_id": "WELCOME_RING"}]
                 if state.mode in {"root_menu", "menu_ready"}:
                     effects.append({"type": "lighting_preset", "preset": "ROOT_MENU"})
                 elif state.mode in {"game_menu", "fixed_story_menu", "personal_story_theme", "schedule_weather", "support_menu"}:
@@ -6056,6 +6065,7 @@ class CanonicalRuntime(SceneMenuMixin):
             if (severity != "urgent" and procedure_pain_kind in {"question", "ambiguous"}
                     and state.interaction_open):
                 from .clinic_content import PROCEDURE_PAIN_QUESTION, PROCEDURE_PAIN_CLARIFY
+                state.dialogue_information_kind = None
                 if state.mode == "wellbeing_check" and not state.non_critical_alert_kind:
                     self._record_non_critical_alert(state, "help_shared")
                 content_id = (
@@ -6084,7 +6094,9 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.state_version += 1
                 return self._decision(state, [], "stale_concern_alert")
             if severity == "concern":
-                # Keep ordinary complaints in bear_dialogue without forcing a 5/7 support menu.
+                # An in-flight answer must not outlive the turn even if both
+                # the question and the new concern use the same dialogue node.
+                state.dialogue_information_kind = None
                 state.pending_name = None
                 state.name_confirmation_ready = False
                 state.name_confirmation_attempts = 0

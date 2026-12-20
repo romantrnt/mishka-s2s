@@ -32,7 +32,7 @@ async def test_panel_root_six_owned_intro_never_claims_microphone_and_keeps_butt
                 await h.control('enable_audio', {**h.scope(), 'state_version': h.state.state_version})
                 assert h.state.handset == 'down' and not h.state.audio_open and not played
             await h.simulator.action({'action': 'handset', 'state': 'up'})
-            assert h.state.active_audio_id == 'WELCOME_RING'
+            assert h.state.active_audio_id == 'RINGTONE'
             await h.done()
         assert h.state.mode == 'bear_dialogue' and h.state.active_audio_id == 'DIALOGUE_INTRO'
         assert h.state.expected_inputs == ['speech', 'button_7', 'handset_down']

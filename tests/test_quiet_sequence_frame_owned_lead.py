@@ -146,7 +146,14 @@ async def test_quiet_sequence_clean_fast_taps_retry_lift_and_back(proto):
         assert state().game_engine_state.run_id==run
         assert state().game_engine_state.phase=='demonstrate'
         await advance(.001)
+        # The handset pictogram pulses immediately, without giving a false
+        # first number or consuming the 450 ms all-buttons-dark lead.
+        assert wire.snapshot()=={4}
+        await advance(.125)
         assert wire.snapshot()==set()
+        await advance(.24)
+        assert wire.snapshot()==set()
+        assert state().game_engine_state.run_id==run
         # Leave via the qualified game Back edge, not an optimistic lamp write.
         before=app._game_timer_scopes['stand']
         await tap(7,EXIT_READY_S+.025)

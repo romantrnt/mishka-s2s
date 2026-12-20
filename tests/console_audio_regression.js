@@ -21,7 +21,7 @@ const audioContext = {
       buffer: null, onended: null, started: null, stopped: false,
       connect: () => {},
       start: function(...args) { this.started = args; },
-      stop: function() { this.stopped = true; if (this.onended) this.onended(); },
+      stop: function(at) { this.stopTime = at; this.stopped = true; if (this.onended) this.onended(); },
     };
     sources.push(item);
     return item;
@@ -33,7 +33,7 @@ const context = vm.createContext({
   apiPath: value => value,
   unlockAudio: async () => audioContext,
   audioContext,
-  activeSources: new Set(),
+  activeSources: new Set(), invitationAudio: null,
   activeStoryPlayback: null, publicStoryBuffer: null, personalStoryPlayback: null, personalStoryReceiptTimer: null, stoppedStoryCheckpoint: null, stoppedStoryCheckpointTimer: null,
   window: timerWindow,
   storySpeechGeneration: 1,
@@ -107,7 +107,9 @@ async function run() {
   assert.strictEqual(ofPath("/stand/audio/completed").at(-1).payload.playback_id, "phrase-B");
 
   const ringtone = command("ringtone", "RINGTONE", 0);
-  ringtone.payload.asset_path = "assets/sounds/ringtone.wav";
+  ringtone.payload.asset_path = "RINGTONE";
+  ringtone.payload.ring_windows = Array.from({length:4}, (_, i) =>
+    [(i * 186588 + 4410) / 44100, (i * 186588 + 176400) / 44100]);
   context.storySpeechGeneration = 6;
   await context.playGenericAsset(ringtone, 6);
   assert.strictEqual(ofPath("/stand/audio/lifecycle").at(-1).payload.playback_id, "ringtone");
@@ -117,6 +119,31 @@ async function run() {
   context.storySpeechGeneration = 7;
   sources.at(-1).onended();
   assert.strictEqual(ofPath("/stand/audio/completed").length, ringCompletions, "hangup fences ringtone callback");
+
+  const finishing = {canonical_state:{finishing_ring:"lease-ringtone"}};
+  const oldContextTime = audioContext.currentTime;
+  for (const [start,end] of ringtone.payload.ring_windows) {
+    for (const [cursor,through] of [[start - .03,start - .03],[start,start],[start + .01,end],[end,end],[end+.01,end+.01]]) {
+      const origin = audioContext.currentTime;
+      await context.playGenericAsset(ringtone, 7);
+      const item = sources.at(-1);
+      audioContext.currentTime = origin + cursor;
+      context.finishInvitation({canonical_state:{finishing_ring:"foreign"}});
+      assert(!item.stopped);
+      const before = ofPath("/stand/audio/completed").length;
+      context.finishInvitation(finishing);
+      context.finishInvitation(finishing);
+      assert.strictEqual(item.stopTime, origin + through, "finish current strike only");
+      item.onended();
+      assert.strictEqual(ofPath("/stand/audio/completed").length, before + 1);
+    }
+  }
+  const loading = context.playGenericAsset(ringtone, 7);
+  context.current.canonical_state = finishing.canonical_state;
+  await loading;
+  assert.strictEqual(sources.at(-1).started, null, "lift during fetch admits no strike");
+  delete context.current.canonical_state;
+  audioContext.currentTime = oldContextTime;
 
   // Real wire order: snapshot(stop43, phrase44), then delayed stop43.
   // The duplicate used to invalidate the phrase while its WAV fetch awaited.

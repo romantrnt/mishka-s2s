@@ -257,8 +257,10 @@ function mountPhone() {
       instruction=usb==null ? 'Проверяем подключение телефона по USB.' : usb
         ? 'Режим: '+modeLabel(state.session?.node)+'. Управляйте трубкой и кнопками на телефоне.'
         : 'Телефон не подключён по USB. Подключите устройство или проверьте настройки ниже.';
-      if (usb && state.session?.node === 'game_active' && state.canonical_state?.mode === 'game_active'
-          && state.canonical_state.game_light_rules === true && !media.reloadRequired) {
+      if (usb && !media.reloadRequired && ((state.session?.node === 'game_active'
+          && state.canonical_state?.mode === 'game_active' && state.canonical_state.game_light_rules === true)
+          || (state.session?.handset_up && state.canonical_state?.ring_phase
+              && !['game_active','wellbeing_check'].includes(state.session.node)))) {
         const guide = bridge.interactionGuide(state,media);
         if (guide) instruction = guide[0] + '. ' + guide[1];
       }
@@ -274,6 +276,7 @@ function mountPhone() {
       const hint=bridge.interactionGuide(state,media);
       const tutorial=node?.startsWith('exhibition_menu_');
       const showHint=node==='awaiting_handset'||node==='session_closed'||(node==='bear_dialogue'&&!media.microphone)
+        || Boolean(state.canonical_state?.pending_information_kind || state.canonical_state?.ring_phase)
         || (node==='game_active' && state.canonical_state?.game_light_rules && !state.session.handset_up);
       const prompt=showHint ? hint?.[1] : tutorial ? '' : simulator.prompt?.text;
       const title=guide?.heading && Object.keys(guide.labels).length ? guide.heading : '';
@@ -306,12 +309,14 @@ function mountPhone() {
     $('phone-sound').disabled=enabling||Boolean(sessionPending)||(quiet&&!bridge.sessionActionIsCurrent(sessionScope('enable_audio')));
     $('phone-sound').setAttribute('aria-pressed',String(media.audioReady&&!quiet));
     if(quiet)status=state?.canonical_state?.handset==='down'
-      ? state.canonical_state.mode==='awaiting_handset'
+      ? state.canonical_state.mode==='awaiting_handset'||state.canonical_state.pending_information_kind
         ? 'Подними трубку — начнётся выбранное занятие. Чтобы отменить, нажми стрелочку.'
         : ['fixed_story_menu','personal_story_theme','schedule_weather'].includes(state.canonical_state.mode)
           ? 'Выбери занятие кнопкой. Трубка позвонит; подними её, чтобы начать. Чтобы вернуться, нажми стрелочку.'
           : 'Тихий режим. Можно пользоваться кнопками. Для звука подними трубку.'
       : 'Тихий режим. Можно пользоваться кнопками. Для озвучивания нажми «Включить звук сеанса»; микрофон не нужен.';
+    if(!microphoneError && state?.session?.handset_up && state.canonical_state?.ring_phase)
+      status='Трубка поднята. Звонок заканчивается.';
     if($('phone-media-status').textContent!==status)$('phone-media-status').textContent=status;
     renderInstruction(media);
     if(state)bridge.updateGuide(state);
@@ -352,7 +357,9 @@ function mountPhone() {
       $('phone-connection').dataset.live=String(live&&usbConnected);
       $('phone-connection').dataset.state=!live?'offline':usbConnected?'active':'disconnected';
       $('phone-connection').textContent=!live?'Нет связи':health?.phone_connected==null?'Ожидаем состояние USB':usbConnected?'Телефон подключён':'Телефон не подключён';
-      if($('phone-mode-badge')) $('phone-mode-badge').textContent=live?'Режим: '+modeLabel(state.session?.node):'Режим неизвестен';
+      const finishing=handsetUp && state.canonical_state?.ring_phase==='finishing';
+      if($('phone-mode-badge')) $('phone-mode-badge').textContent=live
+        ? finishing?'Звонок заканчивается':'Режим: '+modeLabel(state.session?.node) : 'Режим неизвестен';
       if($('phone-handset-badge')) $('phone-handset-badge').textContent=!live||state.session?.handset_up==null?'Трубка: нет данных':handsetUp?'Трубка поднята':'Трубка положена';
       if($('phone-open-tools')) $('phone-open-tools').textContent='Диагностика';
       renderAvailability(true,live,health);
@@ -363,7 +370,7 @@ function mountPhone() {
       $('phone-render-notice').textContent='Показаны команды подсветки. Фактический свет и слышимость проверяются на устройстве.';
       for(const button of Object.values(sessionButtons))if(button){button.hidden=true;button.disabled=true;}
       for(const id of ['phone-handset','phone-reset','phone-microphone','phone-sound','phone-input-disconnect','phone-input-reconnect','phone-text','phone-wav','phone-refresh-journal'])$(id).disabled=true;
-      $('phone-prompt').textContent=live?'Текст личных ответов скрыт. Режим: '+modeLabel(state.session?.node):'Нет свежих данных.';
+      $('phone-prompt').textContent=!live?'Нет свежих данных.':finishing?'Трубка поднята. Звонок заканчивается.':'Текст личных ответов скрыт. Режим: '+modeLabel(state.session?.node);
       renderMechanical();renderMedia();if(tools.open)diagnostics();return;
     }
     const isSim=Boolean(simulator)||state?.hardware_mode==='simulator';
@@ -376,7 +383,8 @@ function mountPhone() {
     $('phone-connection').dataset.state=!live?'offline':(admitted&&media.inputReady&&simulator?.admission?.connected)?'active':'disconnected';
     $('phone-connection').textContent=media.authBlocked?'Доступ отклонён · обновите страницу':media.reloadRequired?'Сервис перезапущен · обновите страницу':!live?'Нет связи · переподключение…':!media.inputReady||!simulator?'Ожидание актуального состояния…':!admitted?'Сценарий ещё не готов':!simulator.admission.connected?'Виртуальный ввод отключён':'Симулятор подключён';
     const current=live&&media.inputReady&&simulator&&!media.reloadRequired;
-    if($('phone-mode-badge')) $('phone-mode-badge').textContent=current?'Режим: '+modeLabel(simulator?.session?.node||state?.session?.node):'Режим неизвестен';
+    const finishing=up && state?.canonical_state?.ring_phase==='finishing';
+    if($('phone-mode-badge')) $('phone-mode-badge').textContent=current?finishing?'Звонок заканчивается':'Режим: '+modeLabel(simulator?.session?.node||state?.session?.node):'Режим неизвестен';
     if($('phone-handset-badge')) $('phone-handset-badge').textContent=!current||!simulator.devices?.handset?.state?'Трубка: нет данных':up?'Трубка поднята':'Трубка положена';
     if($('phone-open-tools')) $('phone-open-tools').textContent='Инструменты';
     renderAvailability(false,live,health);
@@ -392,7 +400,7 @@ function mountPhone() {
       button.disabled=!available||pending||(action!=='end'&&Boolean(sessionPending))||!bridge.sessionActionIsCurrent(sessionScope(action));
       button.textContent=pending?{start:'Начинаем…',end:'Завершаем…',skip_interview:'Переходим к занятиям…'}[action]:{start:'Начать',end:'Завершить',skip_interview:'Сразу к занятиям'}[action];
     }
-    $('phone-prompt').textContent=!current?'Нет свежих данных.':simulator?.prompt?.text||'Сейчас нет записанной реплики. Текст личных ответов скрыт.';
+    $('phone-prompt').textContent=!current?'Нет свежих данных.':finishing?'Трубка поднята. Звонок заканчивается.':simulator?.prompt?.text||'Сейчас нет записанной реплики. Текст личных ответов скрыт.';
     const rfidReady=canMutate()&&Boolean(simulator?.devices?.rfid?.available);
     for(const button of document.querySelectorAll('[data-phone-card]'))button.disabled=!rfidReady;
     if(!rfidReady&&$('phone-rfid-result').textContent==='Карта не предъявлена'){

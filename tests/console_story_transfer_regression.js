@@ -21,7 +21,7 @@ const context = vm.createContext({console, AbortController, Map, Set, Date: {now
   authBlocked: false, wsSnapshotReady: true, wsReloadRequired: false, mic: null, micStarting: false,
   audioRetry: null, failedPCMOwner: null, pcmPlaybackError: null, pcmTextAttempt: 0, clearPCMPlaybackError() {}, firstSnapshotRendered: false, lastSpokenCommand: 0, lastResultCount: 0,
   audioReady: true, audioContext, activeSources: new Set(), activeStoryPlayback: null, publicStoryBuffer: null, personalStoryPlayback: null, personalStoryReceiptTimer: null,
-  stoppedStoryCheckpoint: null, stoppedStoryCheckpointTimer: null, storySpeechGeneration: 0,
+  stoppedStoryCheckpoint: null, stoppedStoryCheckpointTimer: null, storySpeechGeneration: 0, invitationAudio: null,
   audioGeneration: 0, minimumPCMGeneration: 0, pendingPCM: [], nextAudioTime: 0,
   audioQueueTail: Promise.resolve(), micInputGain: 1, postQueue: [], activePost: null,
   ws: null, pageLifecycleStopped: false, wsIntentionalClose: false,

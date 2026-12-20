@@ -8,7 +8,7 @@ pytestmark = pytest.mark.asyncio
 
 
 @pytest.mark.parametrize("urgent", [False, True])
-async def test_real_request_preempts_owned_welcome_ring(tmp_path, urgent):
+async def test_real_request_preempts_owned_invitation(tmp_path, urgent):
     async with phone(tmp_path, page_two=True) as (h, tap, edge, advance, events):
         _, first = await select(h, tap, advance, 2)
         ring = await pickup(h, edge, advance, first)
@@ -43,7 +43,7 @@ async def test_permitted_story_continues_after_busy_control_or_optional_ring_fai
             now = h.harness.clock.now()
             result = await h.app.receive_async(Event(
                 "AudioFailed", "stand", h.stand._audio_event_sequence, now, "simulator_audio",
-                {**ring, "response_id": "WELCOME_RING", "error_code": "synthetic"},
+                {**ring, "response_id": "RINGTONE", "error_code": "synthetic"},
                 "synthetic-audio-failure", now,
             ))
         else:

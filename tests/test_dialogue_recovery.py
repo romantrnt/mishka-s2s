@@ -437,7 +437,7 @@ async def test_success_then_two_grouped_failures_and_hangup_during_recovery(tmp_
         assert h.state.pending_mode == 'bear_dialogue' and h.state.active_audio_id == 'RINGTONE'
         assert h.state.playback_lease != first['playback_lease']
         await h.simulator.action({'action': 'handset', 'state': 'up'})
-        assert h.state.active_audio_id == 'WELCOME_RING'
+        assert h.state.active_audio_id == 'RINGTONE'
         await h.done()
         assert h.state.mode == 'bear_dialogue' and h.state.active_audio_id == 'DIALOGUE_INTRO'
         await h.done()

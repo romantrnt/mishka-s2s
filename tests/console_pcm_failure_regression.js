@@ -130,7 +130,7 @@ async function displayedErrorCleanup(){
   if(fresh)h.context.showError(new Error('Другая свежая ошибка'));
   if(boundary==='interrupt')h.context.interruptAudioForInput();
   else{
-   Object.assign(h.context,{current:snapshot(),normalizeState:value=>value,session:()=> 'owner',audioRetry:null,
+   Object.assign(h.context,{current:snapshot(),finishInvitation:()=>{},normalizeState:value=>value,session:()=> 'owner',audioRetry:null,
     suppressPhoneAudio:false,audioReconnectPending:false,authBlocked:false,wsSnapshotReady:true,wsReloadRequired:false,firstSnapshotRendered:true,lastSpokenCommand:0,
     document:{getElementById:h.context.$},validateButtonContract:()=>({valid:true}),cardStatusProjection:()=>({label:'',tone:''}),
     deriveLEDState:()=>({}),normalizeLightingState:()=>({valid:true,state:{}}),

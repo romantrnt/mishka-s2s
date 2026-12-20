@@ -257,8 +257,9 @@ async def test_onhook_day_choice_invites_pickup_and_renders_selected_fact_after_
         assert h.state.mode=='schedule_weather' and h.state.pending_tool=='date'
         assert h.app.audio.commands[-1]['response_id']=='RINGTONE'
         assert h.app.audio.commands[-1]['asset_id']=='assets/sounds/ringtone.wav'
+        before = list(h.app.audio.commands)
         result=await h.send('HandsetLifted')
-        assert h.app.audio.commands[-1]['response_id']=='WELCOME_RING'
+        assert h.app.audio.commands == before and h.state.active_audio_id == 'RINGTONE'
         await h.send('AudioCompleted',h.callback())
         assert h.state.handset=='up' and h.state.mode=='schedule_weather'
         assert h.app.audio.commands[-1]['response_id']=='TYPED_DATE'

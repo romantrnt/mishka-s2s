@@ -570,10 +570,10 @@ class UARTLEDController:
         )
 
     def set_element(self, element_id: int, state: int, transition_ms: int = 0) -> None:
-        self.output.set_element(element_id, state, transition_ms)
+        self.exhibition_effects.set_targets((LightingCommand(element_id, state, transition_ms),))
 
     def set_elements(self, commands) -> None:
-        self.output.set_elements(commands)
+        self.exhibition_effects.set_targets(commands)
 
     def clear_all(self, transition_ms: int = 0) -> None:
         self.exhibition_effects.cancel_effects(clear=False)
@@ -885,7 +885,7 @@ class _HeadlessTurnTakingPlaybackController(SoundDevicePlaybackController):
         return super().readiness()
 
     async def _play_guarded(self, audio, owner_current=None, *, start_position_samples=None, on_started=None,
-                            before_first_content_write=None, _recorded=False):
+                            before_first_content_write=None, _recorded=False, phone_ring=None):
         owner = self._output_started(audio.session_id)
         if isinstance(before_first_content_write, _QuietHintFirstContentWrite):
             before_first_content_write.output_owner = owner
@@ -893,6 +893,8 @@ class _HeadlessTurnTakingPlaybackController(SoundDevicePlaybackController):
             options = {"start_position_samples": start_position_samples}
             if _recorded:
                 options["_recorded"] = True
+            if phone_ring is not None:
+                options["phone_ring"] = phone_ring
             if on_started is not None:
                 options["on_started"] = on_started
             if before_first_content_write is not None:
@@ -3536,14 +3538,14 @@ class HardwareIntegrationStand:
                 raise ValueError("canonical WAV must be mono PCM16")
             if (physical and response_id == "WELCOME_RING" and not offset_ms
                     and getattr(self.application.audio, "recorded_start_callback", False)
-                    and self.settings.venue_context == "clinical"
-                    and self.application.canonical_runtime.sessions[session_id].mode == "voice_welcome"):
-                # Drop only the measured low-level tail of this exact opening WAV.
-                # Selected stories, help and other mid-visit pickups share the full file.
-                import hashlib
-                if hashlib.sha256(rendered).hexdigest() == "6e17b7210579ca5f0f557a2cea3f7f8c4a2a02e1cffbc843ea943654f51bddea":
+                    and self.settings.venue_context == "clinical"):
+                # Both a cold greeting and an unselected quiet menu use the
+                # same strike. Only the cold greeting owns an onboarding timer.
+                from .handset_ring import approved_welcome
+                if approved_welcome(rendered):
                     raw_pcm = raw_pcm[:round(CLINICAL_INTRO_SECONDS * rate) * width]
-                    self.application._active_audio[session_id]["_clinical_intro"] = True
+                    if self.application.canonical_runtime.sessions[session_id].mode == "voice_welcome":
+                        self.application._active_audio[session_id]["_clinical_intro"] = True
             samples = tuple(value / 32768.0 for value in struct.unpack(
                 "<%dh" % (len(raw_pcm) // 2), raw_pcm
             ))
@@ -3568,6 +3570,18 @@ class HardwareIntegrationStand:
             result = None
             if callable(guarded_play):
                 options = self._journal_started_kwargs(guarded_play, journal_handle, current)
+                if (physical and not start_sample and response_id in {"RINGTONE", "WELCOME_RING"}
+                        and isinstance(self.playback, SoundDevicePlaybackController)):
+                    from .handset_ring import RingOutput, invitation_windows
+                    def lifted():
+                        owner = self.application.canonical_runtime.sessions.get(session_id)
+                        return not owner or owner.handset == "up"
+                    invitation = response_id == "RINGTONE"
+                    self._ring_count = getattr(self, "_ring_count", 0) + 1
+                    self._ring_epoch = (session_id, handle.generation)
+                    self._ring_output = options["phone_ring"] = RingOutput(
+                        index=self._ring_count, lifted=lifted if invitation else None,
+                        windows=invitation_windows(rendered) if invitation else ())
                 if response_id == "PHRASE_008" and handle is not None:
                     journal_started = options.get("on_started")
                     def root_started():
@@ -3578,6 +3592,8 @@ class HardwareIntegrationStand:
                                 session_id, token, int(1000 * len(samples) / rate))
                     options["on_started"] = root_started
                 result = await guarded_play(audio, current, start_position_samples=start_sample, **options)
+                if options.get("phone_ring") and current() and getattr(result, "completed", False):
+                    options["phone_ring"].finished()
                 if physical and not isinstance(result, PCMPlaybackResult):
                     raise RuntimeError("physical_asset_progress_unavailable")
             elif physical:
@@ -4229,7 +4245,20 @@ class HardwareIntegrationStand:
             return None
         path = Path(__file__).resolve().parents[2] / "assets" / "sounds" / filename
         try:
-            return path.read_bytes()
+            data = path.read_bytes()
+            if asset_id == "RINGTONE":
+                from .handset_ring import invitation_windows
+                if not invitation_windows(data):
+                    return None
+            elif self.settings.venue_context == "clinical":
+                from .handset_ring import approved_welcome
+                if approved_welcome(data):
+                    target = BytesIO()
+                    with wave.open(BytesIO(data), "rb") as src, wave.open(target, "wb") as dst:
+                        dst.setparams(src.getparams())
+                        dst.writeframes(src.readframes(round(CLINICAL_INTRO_SECONDS * src.getframerate())))
+                    return target.getvalue()
+            return data
         except OSError:
             return None
 
@@ -5739,6 +5768,14 @@ class HardwareIntegrationStand:
             "silent_hold_active", "silent_hold_step", "silent_mode",
             "pending_mode", "pending_game_id",
         ) if key in canonical}
+        if canonical.get("pickup_ring_pending") and canonical.get("handset") == "up":
+            if canonical.get("active_audio_id") == "RINGTONE":
+                canonical_safe["ring_phase"] = "finishing"
+                if self.hardware_mode == "simulator":
+                    # Only the browser that already owns playback needs its lease.
+                    canonical_safe["finishing_ring"] = canonical.get("playback_lease")
+            elif canonical.get("active_audio_id") == "WELCOME_RING":
+                canonical_safe["ring_phase"] = "joining"
         if canonical.get("mode") == "schedule_weather" and canonical.get("pending_tool") in {"date", "weather", "schedule", "card_doctors", "what_next", "where_now"}:
             canonical_safe["pending_information_kind"] = canonical["pending_tool"]
         if canonical.get("mode") == "wellbeing_check" and canonical.get("support_question_kind") in HELP_PROMPTS:
@@ -5844,6 +5881,10 @@ class HardwareIntegrationStand:
                            "generation", "playback_id", "token", "offset_ms", "duration_ms", "content_kind", "asset_id", "asset_path",
                            "audio_status", "asset_status", "story_audio_mode", "checkpoint_request"}
                 result["payload"] = {key: payload[key] for key in allowed if key in payload}
+                if (payload.get("response_id") == "RINGTONE" and payload.get("content_kind") == "asset"
+                        and payload.get("asset_path") == "RINGTONE"):
+                    from .handset_ring import WINDOWS, RATE
+                    result["payload"]["ring_windows"] = [[start / RATE, end / RATE] for start, end in WINDOWS]
             return result
 
         def result_item(item):
@@ -5881,6 +5922,11 @@ class HardwareIntegrationStand:
             "canonical_trace": [self._safe_trace_item(item) for item in source.get("canonical_trace", [])[-50:] if isinstance(item, dict)],
             "audio_status": source.get("audio_status", "idle"),
         }
+        ring = getattr(self, "_ring_output", None)
+        if (ring is not None and canonical.get("interaction_active")
+                and self._ring_epoch == (self.active_session_id,
+                    self.application._session_epochs.get(self.active_session_id, 0))):
+            panel["ring_output"] = dict(ring.stats)
         remote = getattr(self, "remote_devices", None)
         if remote is not None:
             panel["simulator"] = remote.projection(source)

@@ -367,8 +367,8 @@ class SceneMenuMixin:
             and not (e.get('type') == 'lighting_preset' and e.get('preset') in {'GAME_MENU','STORY_MENU','PERSONAL_STORY','SCHEDULE_WEATHER'})]
         # The selected day tool stays on this page. Release its lift-handset
         # animation on pickup without listing the menu or replaying the choice.
-        day_pickup = (reason == 'pickup_ring_before_deferred_action'
-                      and state.mode == 'schedule_weather' and state.audio_open and bool(state.pending_tool))
+        day_pickup = (reason in {'pickup_ring_before_deferred_action', 'typed_info_after_handset'}
+                      and state.mode == 'schedule_weather' and state.audio_open)
         if day_pickup or redraw or reason in {'scene_menu_audio_failed', 'scene_menu_skipped',
                                  'scene_menu_repeat_question', 'scene_menu_finished'}:
             frame = {'type': 'scene_menu_page', 'descriptor': page.as_dict()}
@@ -412,6 +412,7 @@ class SceneMenuMixin:
         )
         if (state.audio_open and (listing_requested or reason != 'story_choice_prompt_failed')
                 and getattr(self,'menu_voice_capable',False)
+                and not state.pickup_ring_pending
                 and not any(e.get('type') in {'speak', 'play_asset', 'play_fixed_story', 'resume_fixed_story',
                     'play_placeholder', 'story_audio_resume', 'speak_dynamic', 'support_question', 'support_response',
                     'play_private_welcome', 'typed_info_request', 'play_personal_story', 'narrate_scene_menu',

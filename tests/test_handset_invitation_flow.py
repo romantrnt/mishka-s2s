@@ -10,7 +10,7 @@ async def test_silent_root_and_story_selection_ring_then_play_exact_story(tmp_pa
  try:
   await h.control('start')
   assert h.stand.panel_snapshot()['session']['enabled_buttons']==list(range(1,8))
-  assert {k for k,v in h.app.led.output.snapshot().items() if v} == {"1","14","16"}
+  assert {k for k,v in h.app.led.output.snapshot().items() if v} == {"1","3","5","6","9","10","13","14","16"}
   await h.key(2)
   assert h.state.mode=='fixed_story_menu'
   assert h.state.scene_menu_descriptor['buttons']==[1,2,3,4,5,7]
@@ -27,7 +27,7 @@ async def test_silent_root_and_story_selection_ring_then_play_exact_story(tmp_pa
   await h.edge(5);await h.edge(5,'release')
   assert h.app._active_audio['stand']['playback_id']==ring['playback_id']
   await h.simulator.action({'action':'handset','state':'up'})
-  assert h.app._active_audio['stand']['content_id']=='WELCOME_RING'
+  assert h.app._active_audio['stand']==ring and h.state.pickup_ring_pending
   await h.done()
   assert h.state.mode=='fixed_story_playing' and h.state.active_story_id==selected
   assert h.app._active_audio['stand']['content_id']==selected
@@ -37,7 +37,8 @@ async def test_silent_root_and_story_selection_ring_then_play_exact_story(tmp_pa
 
 @pytest.mark.asyncio
 async def test_ring_cancel_returns_chooser_and_old_callback_cannot_relaunch(tmp_path):
- h=PanelStand(tmp_path)
+ from test_handset_menu_refresh import buffered_stand
+ h=buffered_stand(tmp_path)
  try:
   await h.control('start');await h.key(2);await h.key(1)
   ring=dict(h.app._active_audio['stand'])
@@ -75,7 +76,7 @@ async def test_day_has_exact_three_stable_choices_and_rings_selected_date(tmp_pa
   await h.key(2)
   assert h.app._active_audio['stand']['content_id']=='RINGTONE' and h.state.pending_tool=='date'
   await h.simulator.action({'action':'handset','state':'up'})
-  assert h.app._active_audio['stand']['content_id']=='WELCOME_RING'
+  assert h.state.active_audio_id=='RINGTONE' and h.state.pickup_ring_pending
   await h.done()
   assert h.state.mode=='schedule_weather' and h.app._active_audio['stand']['content_id']=='TYPED_DATE'
  finally:await h.close()
@@ -85,8 +86,7 @@ async def test_day_has_exact_three_stable_choices_and_rings_selected_date(tmp_pa
 async def test_selected_voice_activity_starts_once_after_lift(tmp_path, button, target):
  h=PanelStand(tmp_path)
  try:
-  if button==3:
-   h.app.audio._private_stream_play=None  # This fixture captures complete PCM only.
+  h.app.audio._private_stream_play=None  # This fixture captures complete PCM only.
   await h.control('start');await h.key(button)
   if button==3:
    assert h.state.mode=='personal_story_theme'
@@ -97,8 +97,7 @@ async def test_selected_voice_activity_starts_once_after_lift(tmp_path, button, 
   await h.done(ring)
   assert h.state.mode=='awaiting_handset' and not h.app._active_audio
   await h.simulator.action({'action':'handset','state':'up'})
-  assert h.app._active_audio['stand']['content_id']=='WELCOME_RING'
-  await h.done()
+  assert not h.state.pickup_ring_pending
   assert h.state.mode==target
   current=dict(h.app._active_audio['stand'])
   assert current['content_id']!='RINGTONE'
@@ -123,7 +122,7 @@ async def test_hangup_during_pickup_ring_cancels_deferred_voice_action(tmp_path,
   assert h.app._active_audio['stand']['content_id']=='RINGTONE'
   await h.simulator.action({'action':'handset','state':'up'})
   ring=dict(h.app._active_audio['stand'])
-  assert ring['content_id']=='WELCOME_RING' and h.state.pickup_ring_pending
+  assert ring['content_id']=='RINGTONE' and h.state.pickup_ring_pending
   await h.simulator.action({'action':'handset','state':'down'})
   await h.done(ring)
   assert not h.app._active_audio

@@ -25,7 +25,7 @@ async def test_completed_invitation_one_request(monkeypatch,tmp_path,band,age,wo
   await h.key(6)
   if entry=='quiet':
    await h.send('HandsetLifted')
-   if h.state.active_audio_id=='WELCOME_RING':await h.done()
+   if h.state.active_audio_id=='RINGTONE':await h.done()
   memory=h.state.dialogue_memory
   assert h.state.active_audio_id=='DIALOGUE_INTRO'
   assert memory.opening_subject[1][0]=='invitation' and not memory.opening_subject[1][2]

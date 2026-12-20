@@ -10,6 +10,17 @@ function guide(mode,substate='',up=true,page=null) {
  context.updateGuide({canonical_state:{mode,substate,scene_menu_descriptor:page},session:{node:mode,state:'ACTIVE',handset_up:up}},{});
  return [fields['guide-title'].textContent,fields['guide-text'].textContent];
 }
+for (const node of ['awaiting_handset','schedule_weather','game_menu','menu_ready']) {
+ const lifted={session:{node,handset_up:true},canonical_state:{mode:node,
+  pending_information_kind:node==='schedule_weather'?'weather':null,
+  ring_phase:['awaiting_handset','schedule_weather'].includes(node)?'finishing':'joining'}};
+ for (const physical of [true,false]) {
+  const s=physical?{...lifted,transport:{hardware:{acceptance:'physical'}}}:lifted;
+  const hint=context.interactionGuide(s,{});
+  assert.strictEqual(hint[0],'Трубка поднята');
+  assert(!hint[1].includes('Подними трубку'));
+ }
+}
 const page=(scene,items,buttons=[1,2,5,6,7])=>({scene,items,buttons});
 assert(!guide('game_active')[0].includes('5'));
 assert(guide('game_active','game_exit_confirmation')[1].includes('6 — продолжить игру. 7 — закончить игру.'));

@@ -63,6 +63,17 @@ async function staleUnlock(){
  assert.strictEqual(h.context.current.simulator.epoch,31,'late audio response cannot revive the ended visit');
 }
 function quietDayHint(){
+ for(const node of ['schedule_weather','awaiting_handset']){
+  const h=setup(),value=h.state({quiet:false,node,version:2});
+  value.session.handset_up=true;value.simulator.devices.handset.state='up';
+  value.simulator.prompt={text:'Подними трубку.'};
+  if(node==='schedule_weather')value.canonical_state.pending_information_kind='date';
+  value.canonical_state.ring_phase='finishing';
+  h.context.render(value);
+  assert.match(h.fields['phone-instruction'].textContent,/Звонок закончится/);
+  assert.match(h.fields['phone-mode-badge'].textContent,/Звонок заканчивается/);
+  assert.match(h.fields['phone-prompt'].textContent,/Трубка поднята/);
+ }
  const h=setup(),value=h.state({node:'schedule_weather'});value.canonical_state.pending_information_kind='date';h.context.render(value);
  assert.match(h.fields['phone-instruction'].textContent,/Подними трубку.*выбранный вопрос.*нажми стрелочку/);
  assert.doesNotMatch(h.fields['phone-instruction'].textContent,/Включить звук/);

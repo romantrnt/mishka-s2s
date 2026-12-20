@@ -78,6 +78,8 @@ async def test_pickup_without_selection_relights_the_current_chooser_and_hangup_
         assert (h.state.scene_menu_generation, h.state.game_entry_seed) == (scene_generation, game_seed)
         assert h.stand.panel_snapshot()["session"]["enabled_buttons"] == up_buttons
         assert h.app._active_audio["stand"]["content_id"] == "WELCOME_RING"
+        assert actual_lit(h) == {13, 14}
+        await h.harness.advance(.38)
         assert actual_lit(h) == chooser_lights(up_buttons), {
             "reason": result.get("reason"), "actual_lit": sorted(actual_lit(h)),
             "expected_lit": sorted(chooser_lights(up_buttons)),
@@ -176,6 +178,8 @@ async def test_pickup_in_root_or_local_help_keeps_its_controls_and_hangup_clears
             enabled if root_button is None else [7])
         assert h.app.led.exhibition_effects.breathing_phase != "handset_required"
         if root_button is None:
+            assert actual_lit(h) == {13, 14}
+            await h.harness.advance(.38)
             assert all(h.app.led.output.snapshot()[str(element)] for element in BUTTON_FILL_ELEMENTS.values())
         assert h.app._active_audio["stand"]["content_id"] == "WELCOME_RING"
         await h.done()
@@ -193,7 +197,7 @@ async def test_pickup_in_root_or_local_help_keeps_its_controls_and_hangup_clears
 @pytest.mark.asyncio
 @pytest.mark.parametrize("identity", [False, True])
 @pytest.mark.parametrize("root_button,mode", [(4, "support_menu"), (6, "bear_dialogue")])
-async def test_pickup_for_ask_or_talk_replaces_only_its_invitation_and_hangup_revokes_old_audio(
+async def test_pickup_for_ask_or_talk_keeps_its_invitation_and_hangup_revokes_old_audio(
         tmp_path, identity, root_button, mode):
     h = buffered_stand(tmp_path, identity=identity)
     try:
@@ -206,8 +210,8 @@ async def test_pickup_for_ask_or_talk_replaces_only_its_invitation_and_hangup_re
         await h.simulator.action({"action": "handset", "state": "up"})
         assert h.state.mode == "awaiting_handset" and h.state.pending_mode == mode
         welcome = dict(h.app._active_audio["stand"])
-        assert welcome["content_id"] == "WELCOME_RING"
-        await h.done(ring)
+        assert welcome == ring
+        await h.done(dict(ring, playback_id="superseded"))
         assert h.app._active_audio["stand"] == welcome and h.state.mode == "awaiting_handset"
         await h.done(welcome)
         assert h.state.mode == mode and h.state.audio_open and h.state.pending_mode is None
