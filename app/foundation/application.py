@@ -5507,7 +5507,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                         and decision['reason'] == 'typed_info_after_handset'))))
                                 for item in previous_state.scene_menu_descriptor.get('items', ()) if isinstance(item, dict))):
                         request_scope = 'configured_point'
-                    if state_owner.mode == "support_intake" and is_information_dialogue(state_owner.mode, state_owner.safety_severity):
+                    if (is_information_dialogue(state_owner.mode, state_owner.safety_severity)
+                            and state_owner.dialogue_information_kind == tool_kind):
                         await self._set_dialogue_lighting_phase(event.session_id, "processing", current=still_current)
                         if not still_current():
                             return stale_result()
@@ -5538,7 +5539,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         return stale_result()
                     if audio is None:
                         raise ScheduleWeatherProviderError("typed_information_audio_unavailable")
-                    if state_owner.mode == "support_intake" and is_information_dialogue(state_owner.mode, state_owner.safety_severity):
+                    if (is_information_dialogue(state_owner.mode, state_owner.safety_severity)
+                            and state_owner.dialogue_information_kind == tool_kind):
                         await self._set_dialogue_lighting_phase(event.session_id, "output", current=audio_current)
                         if not audio_current():
                             return stale_result()
