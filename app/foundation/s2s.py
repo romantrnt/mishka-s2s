@@ -4910,7 +4910,7 @@ class BoundedConversationEngine:
                 and not (execution_required and execution_kind in {"riddle", "joke", "wordplay"})
                 and not return_allowed):
             response_contract = replace(response_contract, catalogue=False, speech_only=True, allow_return=False)
-        from .system_prompt import (conversation_style, unclear_reference, empty_agreement, ungrounded_address,
+        from .system_prompt import (conversation_style, unclear_reference, clarifies_reference, empty_agreement, ungrounded_address,
                                     simpler_reply_requested, unhelpful_rephrase, opening_reply, social_reply, topic_echo_reply,
                                     drop_generic_invitation, conversation_focus, social_repair, grounded_rewording)
         history = self._bound_history(context.history)
@@ -5452,8 +5452,7 @@ class BoundedConversationEngine:
                             r"\b(?:тебе (?:уже )?[а-яё0-9 -]{1,32} (?:год|года|лет)|"
                             r"(?:ты (?:уже |ещ[её] )?|^)(?:малыш(?:ка)?|дошкольни[кц]а?))\b",
                             raw_spoken, re.I))
-                        or (clarify_reference and (not re.fullmatch(r'[^.!?]+\?', raw_spoken.strip())
-                            or re.search(r'\b(?:они|им|их|ними|них)\b', raw_spoken, re.I)))):
+                        or (clarify_reference and not clarifies_reference(raw_spoken, text))):
                     raise ResponseValidationError("dialogue_empty_or_unclear")
                 if response_contract.young and len(re.findall(r'[.!?]+', raw_spoken)) > 2:
                     raise ValueError("age_word_budget_exceeded")

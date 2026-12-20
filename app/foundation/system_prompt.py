@@ -74,14 +74,30 @@ def _confirmed_subject(words, history):
     if (not check.rstrip().endswith("?") or any(c in source + check for c in '«»"“”')
             or not re.fullmatch(r"(?:(?:мишка|здоровяк) )?они (?:друзья|дружат)", _reply_words(source))):
         return False
-    question = re.sub(r"[, ]+", " ", check.casefold().strip())
-    proposed = re.fullmatch(r"(?:а )?(?:ты )?(?:про нас(?: с тобой)?|(?:спрашиваешь )?"
-                            r"(?:друзья|дружим) ли мы(?: с тобой)?)\?", question)
-    if proposed and re.fullmatch(r"да(?: именно| конечно)?|(?:да )?(?:я )?про нас", words):
+    kind = _reference_question(check)
+    if kind == "proposed" and re.fullmatch(r"да(?: именно| конечно)?|(?:да )?(?:я )?про нас", words):
         return True
-    opened = re.fullmatch(r"(?:а )?(?:(?:ты )?(?:про кого|о ком)(?: (?:ты )?спрашиваешь)?|"
-                          r"кого (?:ты )?имеешь в виду)\?", question)
-    return bool((proposed or opened) and re.fullmatch(r"(?:да )?(?:я )?(?:про|о) нас с тобой", words))
+    return bool(kind and re.fullmatch(r"(?:да )?(?:я )?(?:про|о) нас с тобой", words))
+
+
+def _reference_question(reply):
+    """Keep the meaning of a question consistent with what a later yes can settle."""
+    question = re.sub(r"[, ]+", " ", reply.casefold().strip())
+    if re.fullmatch(r"(?:а )?(?:ты )?(?:про нас(?: с тобой)?|(?:спрашиваешь )?"
+                    r"(?:друзья|дружим) ли мы(?: с тобой)?)\?", question):
+        return "proposed"
+    if re.fullmatch(r"(?:а )?(?:(?:ты )?(?:про кого|о ком)(?: (?:ты )?спрашиваешь)?|"
+                    r"кого (?:ты )?имеешь в виду)\?", question):
+        return "open"
+    return None
+
+
+def clarifies_reference(reply, request):
+    # "Можно рассказать о нём?" repeats the previous subject. A question mark
+    # alone must not turn that or a new topic into a clarification.
+    kind = _reference_question(reply)
+    return bool(kind == "open" or (kind == "proposed"
+                and re.fullmatch(r"(?:(?:мишка|здоровяк) )?они (?:друзья|дружат)", _reply_words(request))))
 
 
 def _cause_cue(words, history, *, young, older):
@@ -171,15 +187,23 @@ def grounded_rewording(focus, reply, *, name=None):
     subject, reference = focus.anchor
     words = _reply_words(reply)
     if subject == "skill":
+        # Keep a relevant question, without an extra demand to answer it.
+        question = re.fullmatch(r"([^?]+\?) Расскажи(?: мне)?(?:, пожалуйста)?[.!]", reply.strip(), re.I)
+        if question:
+            reply = question[1]
+            words = _reply_words(reply)
         # A verbatim echo is no more useful than praise alone.
         # Keep a genuine response or a single relevant question. A title
         # can assume gender, a guessed scene can contradict the visitor.
         if (reply.count("?") > 1 or _only_praise(words, name)
+                or re.search(r"\b" + _FAMILIAR_SKILL + r" значит (?:уметь|делать|научиться)\b", words)
                 or ("?" not in reply and re.fullmatch(r"ты (?:уже |теперь )?умеешь " + _FAMILIAR_SKILL, words))
                 or re.search(r"\b(?:ты (?:теперь |прямо |уже )?|как )(?:настоящ(?:ий|ая)|будто|словно)\b", words)
                 or re.search(r"\bкакие (?:красивые|яркие|чудесные|замечательные) \w+", words)
                 or re.search(r"\bо одн\w+\b", words)):
             return reference
+        if question:
+            return reply
     elif subject in {"sky", "sunset"}:
         # "Scattering" alone gives the same non-answer at noon and
         # sunset. Accept a paraphrase that actually distinguishes them.
@@ -230,15 +254,15 @@ def conversation_focus(text, history, *, name, young, older, clarify=False):
     if _bear_voice_request(words):
         return ConversationFocus(
             "Тебя просят показать собственный голос медвежонка. Дай услышать этот голос. "
-            "Один короткий звук «Грр!» и одна простая фраза. Не растягивай звук и не лай.", "growl")
+            "Закончи простую фразу коротким рычанием, например «Вот так я рычу, грр!» Не растягивай звук и не лай.", "growl")
     # A request about a sound is not permission to play an asset, enter
     # a game or pretend to hear what is in the caller's room.
     if re.fullmatch(r"(?:а )?(?:покажи |расскажи )?как "
                     r"(?:звуч(?:ит|ат)|гуд(?:ит|ят)|шурш(?:ит|ат)|тика(?:ет|ют)|"
                     r"звен(?:ит|ят)|стуч(?:ит|ат)|жужж(?:ит|ат)) [а-я]+", words):
         level = ("Подбери одно короткое знакомое звучание." if young else
-                 "Объясни, откуда берётся звук, или сравни два удара по силе." if older else
-                 "Свяжи звук с одним знакомым движением.")
+                 "Объясни, откуда берётся звук, без нового вопроса." if older else
+                 "Свяжи звук с одним знакомым движением, без сравнений с предметами.")
         return ConversationFocus(
             "Вопрос про звук. Начни с названного предмета и его звучания. " + level +
             " Можно показать ритм короткими словами. Без длинных повторов, игры и обещаний включить запись.")
@@ -278,7 +302,7 @@ def conversation_focus(text, history, *, name, young, older, clarify=False):
                   "Если хочешь узнать больше, спроси об одной приятной части самого дела.")
         return ConversationFocus(
             "Порадуйся тому, что получилось. Вместо повтора слов собеседника подхвати одну деталь этого дела. "
-            "Не повторяй прежнее начало ответа. "
+            "Не повторяй прежнее начало ответа и не проси рассказать ещё после вопроса. "
             "Без титулов, сравнений, догадок о поле, внешности, месте или чувствах собеседника. " + detail,
             anchor=None if "?" in text else _new_skill(words, young=young, older=older))
     if re.match(r"(?:а )?(?:давай )?(?:придумай|придумаем|сочиним|сочини|назови|как (?:бы )?назвать)\b", words):
@@ -309,6 +333,8 @@ def social_repair(kind, reply, *, young, older, retry, request, offer, name):
         # Long spelled-out trills can turn into separate syllables on a
         # Russian voice. Preserve a successful short imitation and its reply.
         performed = re.search(r"\b(?:гр{1,3}|ур{1,3}|р{2,3})\b", words)
+        if performed and performed[0] == words:
+            return "Вот так я рычу, грр!"
         if (not performed or re.search(r"(?i)(?:\b[гуар]р*[- ]р|р{4,}|\b(?:гав|мяу|му|кукареку)\b)", reply)):
             return ("Грр! Я медвежонок." if young else "Грр! Вот мой медвежий голос. А ты как рычишь?"
                     if older else "Грр! Вот так я рычу.")
@@ -336,13 +362,13 @@ def social_repair(kind, reply, *, young, older, retry, request, offer, name):
             or re.fullmatch(r"(?:я )?(?:рад|люблю) дружить и (?:разговаривать|общаться|болтать)(?: по телефону)?", words)
             or re.search(
             r"\b(?:всегда|навсегда|единственн\w*|только (?:твой|с тобой|мой)|никому не|"
-            r"поигра\w*|сыгра\w*|хочешь играть|как ты называешь друзей|рад (?:тебя видеть|видеть тебя))\b", words)
+            r"поигра\w*|сыгра\w*|хочешь играть|(?:можем|будем|давай) (?:вместе )?играть|"
+            r"как ты называешь друзей|рад (?:тебя видеть|видеть тебя))\b", words)
             or ((retry or not empty_agreement(words, name)) and not _bond_answer(words))):
         return ("Давай дружить!" if young else "Да, я рад дружить с тобой. Мне интересны твои идеи!"
                 if older else "Да, давай дружить! Мне интересно тебя слушать.")
-    if kind == "clarify" and retry and (not re.fullmatch(r"[^.!?]+\?", reply.strip())
-                                        or re.search(r"\b(?:они|им|их|ними|них)\b", words)):
-        if re.search(r"\b(?:друзья|дружат|дружить)\b", _reply_words(request)):
+    if kind == "clarify" and retry and not clarifies_reference(reply, request):
+        if re.fullmatch(r"(?:(?:мишка|здоровяк) )?они (?:друзья|дружат)", _reply_words(request)):
             return "Ты про нас с тобой?" if young else "Ты спрашиваешь, дружим ли мы с тобой?"
         return "Ты про кого?"
     return None

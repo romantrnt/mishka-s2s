@@ -297,3 +297,55 @@ async def test_sound_question_after_music_invites_one_safe_description_and_no_ne
 def test_sound_focus_neither_infers_audibility_nor_captures_another_intent(text):
     hint = cue(text)
     assert not hint or "ритм" not in hint.instruction
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("age", [2, 5, 7])
+@pytest.mark.parametrize("wrong", ["Можно рассказать о нём?", "Ты любишь гулять?", "А она?", "Всё хорошо?"])
+async def test_single_previous_subject_is_not_an_answer_to_an_ambiguous_plural(monkeypatch, age, wrong):
+    e, ctx = engine(), visitor(age)
+    ctx.history = [(RIDING, "Как здорово!"),
+                   ("Мне грустно, мой друг уехал.", "Мне жаль. Можно рассказать о нём?")]
+    gate = semantic(e)
+    answers = iter([wrong, wrong, "Да, мы друзья!"])
+    calls = wire(monkeypatch, lambda _: statement(next(answers)))
+    first = await e.run_text_turn("Они друзья?", ctx)
+    question = " ".join(first.chunks)
+    assert not first.fallback_reason and not first.actions
+    assert question.endswith("с тобой?") and question != wrong
+    assert len(calls) == 2 and authorized(gate) == [question]
+    next_turn = await e.run_text_turn("Да, про нас.", ctx)
+    assert " ".join(next_turn.chunks) == "Да, мы друзья!"
+    assert len(calls) == 3 and not next_turn.actions
+
+
+@pytest.mark.parametrize("words,original", [
+    ("Я научилась петь!", "Какую песню ты спела? Расскажи, пожалуйста!"),
+    ("Я научился плавать!", "Как ты плыл? Расскажи, пожалуйста."),
+    ("Я научилась играть на гитаре!", "Как здорово! А как ты начала учиться? Расскажи, пожалуйста."),
+])
+@pytest.mark.asyncio
+async def test_finish_a_question_without_a_second_demand(monkeypatch, words, original):
+    e, ctx = engine(), visitor(7)
+    gate = semantic(e)
+    wire(monkeypatch, statement(original))
+    out = await e.run_text_turn(words, ctx)
+    answer = original.split("?")[0] + "?"
+    assert not out.actions and not out.fallback_reason
+    assert " ".join(out.chunks) == answer and authorized(gate) == [original, answer]
+
+
+@pytest.mark.parametrize("words,reply,expected", [
+    ("Порычи!", "Грр!", "рычу, грр!"),
+    ("Мы друзья?", "Да, мы дружим! Вместе можем играть в лесу.", "дружить с тобой"),
+    ("Мы друзья?", "Да, мы друзья. Как назовём твоего дракона?", "твоего дракона?"),
+    ("Он спит?", "А про кого ты спрашиваешь?", "про кого ты спрашиваешь?"),
+    ("А как звучит барабан?", "Бум! Это стучит барабан.", "Это стучит барабан."),
+])
+@pytest.mark.asyncio
+async def test_keep_the_voice_performance_and_phone_relationship_grounded(monkeypatch, words, reply, expected):
+    e, ctx = engine(), visitor(7)
+    gate = semantic(e)
+    wire(monkeypatch, statement(reply))
+    out = await e.run_text_turn(words, ctx)
+    assert not out.actions and not out.fallback_reason
+    assert expected in " ".join(out.chunks) and authorized(gate) == [" ".join(out.chunks)]
