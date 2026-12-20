@@ -33,27 +33,26 @@ def _adjective_ending(plain: str) -> bool:
             and all(tag.POS in {"ADJF", "PRTF", "NOUN"} for tag in tags))
 
 
-# The legacy Shtorm split sounds plausible inside a sentence, but becomes
-# two separately drawn-out vowels if the entire PCM job is one interjection.
-# Rejoin only this complete, already stressed pronunciation. Keep quoted
-# letters, hyphenated names, connected speech and question intonation intact.
-_SOLO = re.compile(r'([\s«„“"(\[]*)([Оо])-г\+о([\s»“”")\].,!?…]*)')
+# The legacy split makes a drone in isolation. Simply joining it reduces
+# the first vowel to "а" on this voice. Keep both vowels full with a short
+# rising contour. Only match an exact, already marked opening interjection
+# (also before a connected sentence), not a name, quotation mid-story or
+# arbitrary spelling. This is private to the acoustic copy.
+_SURPRISE = re.compile(r'^([\s«„“"(\[]*)([Оо])-г\+о[!?.,…]+(?=$|[\s»“”")\]])')
 
 
 def _solo_contour(text: str) -> str:
-    match = _SOLO.fullmatch(text)
-    if match:
-        text = match[1] + match[2] + "г+о" + match[3]
+    text = _SURPRISE.sub(r"\1+\2г+о?", text, count=1)
     # On very short vowel endings the exclamation contour adds an audible
     # glide. These are whole, unquoted acknowledgements, not a punctuation
     # rewrite of every short answer, name, game cue or excited sentence.
-    if re.fullmatch(r"(?:Аг\+?а|Д\+?а|Ой)!", text, re.I):
+    if re.fullmatch(r"(?:Аг\+?а|Д\+?а|Ой|Алл\+?о|Ур\+?а)!", text, re.I):
         return text[:-1] + "."
     return text
 
 
 def c21_spelling(text: str) -> str:
-    """A final C21-only spelling and isolated interjection pass.
+    """A final C21-only spelling and opening intonation pass.
 
     Work on an already stressed copy. Never add bytes, rewrite source text
     or change a reused audio clip.

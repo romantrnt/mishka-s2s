@@ -8,9 +8,13 @@ from test_experimental_voice import configured
 
 
 @pytest.mark.parametrize("source, expected", [
-    ("О-г+о!", "Ог+о!"), ("о-г+о.", "ог+о."), ("«О-г+о!»", "«Ог+о!»"),
-    ("О-г+о?", "Ог+о?"), ("О-г+о, вот это да!", "О-г+о, вот это да!"),
-    ("О-г+о! Какая башня!", "О-г+о! Какая башня!"),
+    ("О-г+о!", "+Ог+о?"), ("о-г+о.", "+ог+о?"), ("«О-г+о!»", "«+Ог+о?»"),
+    ("О-г+о?", "+Ог+о?"), ("О-г+о, вот это да!", "+Ог+о? вот это да!"),
+    ("О-г+о! Какая башня!", "+Ог+о? Какая башня!"),
+    ("О-г+о... Какой котёнок!", "+Ог+о? Какой котёнок!"),
+    ("О-г+о-го!", "О-г+о-го!"), ("Ах! О-г+о!", "Ах! О-г+о!"),
+    ("Алло!", "Алло."), ("Алл+о!", "Алл+о."), ("Ур+а!", "Ур+а."), ("Ура!", "Ура."),
+    ("Алло! Я здесь!", "Алло! Я здесь!"), ("Ура! Вот и мы!", "Ура! Вот и мы!"),
     ("Аг+а!", "Аг+а."), ("Ага?", "Ага?"), ("Д+а!", "Д+а."), ("Ой!", "Ой."),
     ("Ой, котёнок!", "Ой, котёнок!"), ("Да! Давай!", "Да! Давай!"),
     ("О-го-го!", "О-го-го!"), ("Ит+ого!", "Ит+ого!"), ("Анна-Мария!", "Анна-Мария!"),
@@ -22,7 +26,7 @@ from test_experimental_voice import configured
      "Ого. Лего. Мн+ого, немн+ого, д+орого, стр+ого, уб+ого."),
     ("Логотип Л+его, кл+ичка Флам+инго, Макс-Л+его.", "Логотип Л+его, кл+ичка Флам+инго, Макс-Л+его."),
 ])
-def test_interjection_is_a_whole_job_and_adjectives_require_a_dictionary(source, expected):
+def test_opening_interjection_and_dictionary_adjectives_are_acoustic_copies(source, expected):
     rendered = render.c21_spelling(source)
     assert rendered == expected
     assert render.c21_spelling(rendered) == rendered
@@ -44,7 +48,7 @@ async def test_legacy_split_only_removed_on_c21_final_wire(configured, continuat
     raw = "Ого!"
     prepared = prepare_provider_tts_text("shtorm_ru", raw)
     assert prepared == "О-г+о!"
-    expected = "Ог+о!" if continuation else "О-г+о!"
+    expected = "+Ог+о?" if continuation else "О-г+о!"
     try:
         for i, text in enumerate((raw, prepared), 1):
             assert provider._spoken_request_text(text) == expected
