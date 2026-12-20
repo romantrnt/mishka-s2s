@@ -13,13 +13,18 @@ from test_panel_session_actions import PanelStand
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("authorized", [False, True])
-async def test_silent_root_three_projects_five_public_story_labels_without_visit_data(tmp_path, authorized):
+@pytest.mark.parametrize("capable", [False, True])
+async def test_silent_root_three_projects_five_public_story_labels_without_visit_data(tmp_path, authorized, capable):
     h = PanelStand(tmp_path, identity=authorized)
     try:
         if authorized:
             await h.ready()
         await h.control("start")
         await h.menu()
+        if capable:
+            from test_handset_ring_output import install_story_fixture
+            install_story_fixture(h)
+        buttons = [1, 2, 3, 4, 5, 6, 7] if capable else [1, 2, 3, 4, 5, 7]
         h.state.display_name = "Синтетик"
         h.state.interests = ["PRIVATE_INTEREST_SENTINEL"]
         h.state.personal_story_seed = "PRIVATE_SEED_SENTINEL"
@@ -32,11 +37,11 @@ async def test_silent_root_three_projects_five_public_story_labels_without_visit
         expected = [{"slot": item["slot"], "title": titles[item["id"]]}
                     for item in h.state.scene_menu_descriptor["items"]]
         assert page == {"scene": "personal_story_theme", "items": expected,
-                        "buttons": [1, 2, 3, 4, 5, 6, 7], "page": 0, "page_count": 1}
+                        "buttons": buttons, "page": 0, "page_count": 1}
         assert len(page["items"]) == 5
-        assert panel["session"]["enabled_buttons"] == [1, 2, 3, 4, 5, 6, 7]
+        assert panel["session"]["enabled_buttons"] == buttons
         assert [button["id"] for button in panel["simulator"]["devices"]["buttons"]
-                if button["enabled"]] == [1, 2, 3, 4, 5, 6, 7]
+                if button["enabled"]] == buttons
         public = json.dumps(panel, ensure_ascii=False)
         for private in ("Синтетик", "PRIVATE_INTEREST_SENTINEL", "PRIVATE_SEED_SENTINEL",
                         "personal_story_selection", "personal_story_seed", "display_name", "interests"):

@@ -8,7 +8,7 @@ from test_panel_session_actions import PanelStand
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("identity", [False, True])
-async def test_browser_sound_enables_current_quiet_panel_visit_without_lifting(tmp_path, identity):
+async def test_browser_sound_cannot_unmute_quiet_panel_visit_without_lifting(tmp_path, identity):
     h = PanelStand(tmp_path, identity=identity)
     try:
         if identity:
@@ -18,8 +18,9 @@ async def test_browser_sound_enables_current_quiet_panel_visit_without_lifting(t
         assert h.state.silent_mode and h.state.handset == "down"
         old = h.scope()
         result = await h.control("enable_audio", {**old, "state_version": h.state.state_version})
-        assert result["reason"] == "panel_audio_enabled", result
-        assert h.state.audio_open and not h.state.silent_mode
+        assert result["reason"] == "panel_audio_unavailable", result
+        assert not h.state.audio_open and h.state.silent_mode
+        assert "enable_audio" not in h.stand.panel_snapshot()["simulator"]["session"]["session_actions"]
         assert h.state.interaction_route == "panel" and h.state.handset == "down"
         assert not h.app.sessions.get("stand").handset_up
         assert not h.stand._headless_audio_accepting()
@@ -28,7 +29,7 @@ async def test_browser_sound_enables_current_quiet_panel_visit_without_lifting(t
 
 
 @pytest.mark.asyncio
-async def test_sound_button_resumes_pending_dialogue_and_late_action_cannot_reopen_end(tmp_path):
+async def test_only_lift_resumes_pending_dialogue_and_late_action_cannot_reopen_end(tmp_path):
     h = PanelStand(tmp_path)
     try:
         await h.control("start")
@@ -37,9 +38,15 @@ async def test_sound_button_resumes_pending_dialogue_and_late_action_cannot_reop
         assert h.state.mode == "awaiting_handset" and h.state.pending_mode == "bear_dialogue"
         scope = {**h.scope(), "state_version": h.state.state_version}
         result = await h.control("enable_audio", scope)
-        assert result["reason"] == "panel_audio_pending_started", result
+        assert result["reason"] == "panel_audio_unavailable", result
+        assert h.state.mode == "awaiting_handset" and h.state.pending_mode == "bear_dialogue"
+        ring = dict(h.app._active_audio["stand"])
+        assert ring["content_id"] == "RINGTONE" and h.state.handset == "down"
+        await h.simulator.action({"action": "handset", "state": "up"})
+        assert h.state.pickup_ring_pending and h.app._active_audio["stand"] == ring
+        await h.done(ring)
         assert h.state.mode == "bear_dialogue" and h.state.pending_mode is None
-        assert h.state.active_audio_id == "DIALOGUE_INTRO" and h.state.handset == "down"
+        assert h.state.active_audio_id == "DIALOGUE_INTRO" and h.state.handset == "up"
         await h.control("end")
         result = await h.control("enable_audio", scope)
         assert result["error"]["code"] == "stale_simulator_epoch"
@@ -69,9 +76,9 @@ async def enable(h):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("selection", ["fixed", "authored", "quiz", "word"])
-@pytest.mark.parametrize("join", ["sound", "lift"])
-async def test_quiet_selected_story_or_game_waits_then_resumes_exact_choice(tmp_path, selection, join):
+@pytest.mark.parametrize("selection", ["fixed", "authored", "free_lights", "catch_light", "repeat_pattern", "find_pair", "press_together"])
+@pytest.mark.parametrize("try_sound", [False, True])
+async def test_quiet_selection_is_an_invitation_or_a_real_silent_game(tmp_path, selection, try_sound):
     h = PanelStand(tmp_path)
     streams = []
     # This application test captures the owned output port; browser transport
@@ -84,17 +91,38 @@ async def test_quiet_selected_story_or_game_waits_then_resumes_exact_choice(tmp_
         assert not h.app._active_audio and not h.stand._interaction_audio_accepting()
         renderer = h.app.bounded_s2s.tts
         assert not renderer.texts
-        slot = {"fixed": 1, "authored": 1, "quiz": 2, "word": 5}[selection]
+        games = ("free_lights", "catch_light", "repeat_pattern", "find_pair", "press_together")
+        slot = games.index(selection) + 1 if selection in games else 1
         chosen = h.state.scene_menu_descriptor["items"][slot - 1]["id"]
         await h.key(slot)
-        assert h.state.mode == "awaiting_handset"
-        assert not renderer.texts and not h.app._personal_stories
-        if join == "sound":
-            await enable(h)
-            assert h.state.handset == "down" and not h.app.sessions.get("stand").handset_up
+        game = selection in games
+        if game:
+            assert h.state.mode == "game_active"
+            assert h.state.active_game_id == chosen == selection
+            run_id = h.state.game_engine_state.run_id
+            assert not h.app._active_audio and not getattr(h.app, "_game_prewarm_tasks", {})
         else:
-            await h.simulator.action({"action": "handset", "state": "up"})
-            assert h.state.handset == "up" and h.app.sessions.get("stand").handset_up
+            assert h.state.mode == "awaiting_handset"
+            ring = dict(h.app._active_audio["stand"])
+            assert ring["content_id"] == "RINGTONE"
+        assert not renderer.texts and not h.app._personal_stories
+        if try_sound:
+            assert (await enable(h))["reason"] == "panel_audio_unavailable"
+            assert h.state.handset == "down" and not h.app.sessions.get("stand").handset_up
+        await h.simulator.action({"action": "handset", "state": "up"})
+        assert h.state.handset == "up" and h.app.sessions.get("stand").handset_up
+        if game:
+            assert h.state.mode == "game_active" and h.state.active_game_id == chosen
+            assert h.state.game_engine_state.run_id == run_id
+            # The lift gets one joint wave/ring, not a spoken game restart.
+            assert h.app._active_audio["stand"]["content_id"] == "WELCOME_RING"
+            assert h.state.pickup_ring_pending
+            await h.done()
+            assert h.state.game_engine_state.run_id == run_id and not h.state.pickup_ring_pending
+            assert not h.app._active_audio and not renderer.texts
+            return
+        assert h.state.pickup_ring_pending and h.app._active_audio["stand"] == ring
+        await h.done(ring)
         assert h.state.pending_mode is None and h.state.pending_story_theme is None
         if selection == "fixed":
             assert h.state.mode == "fixed_story_playing" and h.state.active_story_id == chosen
@@ -103,8 +131,6 @@ async def test_quiet_selected_story_or_game_waits_then_resumes_exact_choice(tmp_
             handle, stream = streams[-1]
             first, _ = await anext(stream)
             assert first.samples and first.token == handle.token and first.session_id == "stand"
-        else:
-            assert h.state.mode == "game_active" and h.state.active_game_id == chosen
         assert h.app._active_audio
     finally:
         await h.close()
@@ -116,15 +142,22 @@ async def test_quiet_help_day_stay_usable_without_audio_or_microphone(tmp_path):
     try:
         await h.control("start")
         await h.key(5)
-        assert h.state.mode == "wellbeing_check" and h.state.support_question_kind == "pain_or_discomfort"
+        assert h.state.mode == "wellbeing_check" and h.state.support_alert_kind == "help_button"
         assert not h.app._active_audio and not h.stand._interaction_audio_accepting()
+        assert h.stand.panel_snapshot()["session"]["enabled_buttons"] == [7]
         await h.key(1)
-        assert h.state.support_question_kind == "fear" and not h.app._active_audio
-        await h.key(1)
+        assert h.state.mode == "wellbeing_check" and not h.app._active_audio
+        await h.key(7)
         assert h.state.mode == "root_menu"
+        assert h.stand.operator.snapshot()["alert"] is None
+        # A second immediate Back is bounce, not selection of My Day.
+        assert (await h.key(7))["reason"] == "submenu_back_bounce_ignored"
+        assert h.state.mode == "root_menu"
+        h.harness.clock.advance(.7)
         await h.key(7)
         await h.key(1)
-        assert h.state.mode == "schedule_weather" and not h.app._active_audio
+        assert h.state.mode == "schedule_weather" and h.state.pending_tool == "schedule"
+        assert h.app._active_audio["stand"]["content_id"] == "RINGTONE"
         assert not h.app.bounded_s2s.tts.texts
         assert not h.stand.panel_snapshot()["simulator"]["microphone"]["eligible"]
     finally:
@@ -158,13 +191,17 @@ async def test_audio_enable_rechecks_readiness_after_delay_and_rejects_idle_and_
 
 
 @pytest.mark.asyncio
-async def test_sound_enable_replays_current_menu_once_and_duplicate_does_not_extend_idle(tmp_path):
-    h = PanelStand(tmp_path)
+async def test_lift_plays_current_menu_once_and_duplicate_enable_does_not_extend_idle(tmp_path):
+    from test_handset_menu_refresh import buffered_stand
+    h = buffered_stand(tmp_path)
     try:
         await h.control("start")
         await h.key(2)
         assert not h.app._active_audio
-        await enable(h)
+        assert (await enable(h))["reason"] == "panel_audio_unavailable"
+        await h.simulator.action({"action": "handset", "state": "up"})
+        assert h.app._active_audio["stand"]["content_id"] == "WELCOME_RING"
+        await h.done()
         assert h.state.scene_menu_phase == "narrating"
         lease = dict(h.app._active_audio["stand"])
         owner = dict(h.app._engagement_owners["stand"])

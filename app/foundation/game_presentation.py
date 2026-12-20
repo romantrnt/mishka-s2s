@@ -610,7 +610,10 @@ class GamePresentationMixin:
     def _schedule_game_prompt_prewarm(self, session_id: str, state) -> None:
         self._cancel_game_prewarm(session_id)
         engine_state = getattr(state, "game_engine_state", None)
-        if engine_state is None or not getattr(state, "interaction_open", False):
+        # A light-only round never consumes a spoken introduction. Do not
+        # occupy the voice worker before a later pickup or a different action.
+        if (engine_state is None or not getattr(state, "audio_open", False)
+                or getattr(engine_state, "quiet_start", False)):
             return
         effect = self.canonical_runtime.describe_game_prompt(state)
         # Match the dispatcher's recorded-asset key. Only warm synthesized segments.
