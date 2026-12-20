@@ -4892,7 +4892,7 @@ class BoundedConversationEngine:
             response_contract = replace(response_contract, catalogue=False, speech_only=True, allow_return=False)
         from .system_prompt import (conversation_style, unclear_reference, empty_agreement, ungrounded_address,
                                     simpler_reply_requested, unhelpful_rephrase, opening_reply, social_reply, topic_echo_reply,
-                                    drop_generic_invitation)
+                                    drop_generic_invitation, conversation_focus, social_repair)
         history = self._bound_history(context.history)
         rephrase = (initiative_semantics and not current_inline and not inline_kind
                     and not game_offer_repair and simpler_reply_requested(text, history))
@@ -4901,6 +4901,16 @@ class BoundedConversationEngine:
         opening_topic = getattr(context, "_opening_topic", None)
         prior_playback = getattr(context, "_interrupted_chat_prefix", None) if initiative_semantics else None
         clarify_reference = short_reference and not (opening_topic or prior_playback)
+        focus = None
+        if (initiative_semantics and not context.guided_conversation and not previous_initiative
+                and not (attention_turn or greeting_turn or inline_kind or inline_stop
+                         or return_allowed or game_offer_repair or rephrase or prior_playback)):
+            focus = conversation_focus(text, history, name=context.profile.display_name,
+                                       young=response_contract.young, older=response_contract.allow_explanation,
+                                       clarify=clarify_reference)
+            if focus and focus.speech:
+                response_contract = replace(response_contract, catalogue=False, initiatives=False,
+                                            authored_stories=False, speech_only=True, allow_return=False)
         if (initiative_semantics and not context.guided_conversation and not previous_initiative
                 and not inline_kind and not game_offer_repair and social_reply(text, "")):
             response_contract = replace(response_contract, catalogue=False, initiatives=False,
@@ -5025,6 +5035,11 @@ class BoundedConversationEngine:
             messages.append({"role": "system", "content":
                 "Предыдущий ответ был прерван. Учитывай только завершённый звуковой фрагмент, если он есть. "
                 "Не выдумывай остаток. Если неясно, о чём вопрос, кратко уточни. Отвечай на последнюю реплику."})
+        if focus:
+            messages.append({"role": "system", "content":
+                "Сейчас в разговоре. " + focus.instruction +
+                (" Только ответ словами в формате say." if focus.speech else "") +
+                " Соблюдай формат ответа и все правила безопасности."})
         messages.append({"role": "user", "content": text})
         if attention_turn:
             messages.insert(-1, {"role": "system", "content":
@@ -5287,6 +5302,17 @@ class BoundedConversationEngine:
                     if activity_rejected or any(action.value in {"offer_game", "open_catalog", "play_story", "request_information"} for action in actions):
                         raise ValueError("game_offer_mixed_with_speech")
                     raw_spoken += item.value
+                    # The structured bridge delivered a single, closed, schema-checked
+                    # say object. Keep the original output check and validate any
+                    # replacement through the same independent semantic + PCM gate.
+                    if structured and focus and focus.speech and not spoken_chars:
+                        self.output_safety.validate(raw_spoken, self.config.max_response_chars)
+                        repaired = social_repair(focus.speech, raw_spoken, young=response_contract.young,
+                            older=response_contract.allow_explanation, retry=continuation_repair, request=text,
+                            offer=unbound_game_offer(raw_spoken), name=context.profile.display_name)
+                        if repaired and not ungrounded_address(raw_spoken, text, history):
+                            raw_spoken = repaired
+                            item = replace(item, value=repaired)
                     greeting_kind = greeting_response_kind(raw_spoken, context.profile.display_name) if greeting_scope else None
                     if greeting_kind and (not greeting_turn or (context.greeting_exchanged and greeting_kind != "repeat")):
                         stripped = (strip_unsolicited_greeting(raw_spoken, context.profile.display_name)
