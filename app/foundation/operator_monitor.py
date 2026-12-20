@@ -146,8 +146,10 @@ class OperatorMonitor:
                        "runtime": enum(runtime, RUNTIME_STATES),
                        "handset": enum(health.get("handset"), {"up", "down"}),
                        "hardware_mode": enum(health.get("hardware_mode"), {"physical", "simulator"}),
-                       "venue_context": enum(health.get("venue_context"), {"exhibition", "clinical"}, "clinical"),
-                       "phone_connected": bool(health.get("phone_connected")) if "phone_connected" in health else None}
+                       "venue_context": enum(health.get("venue_context"), {"exhibition", "clinical"}, "clinical")}
+        # A failed audio direction does not imply a missing USB phone.
+        for key in ("phone_connected", "audio_input_ready", "audio_output_ready"):
+            safe_health[key] = health[key] if type(health.get(key)) is bool else None
         for key in ("audio", "hid", "lighting"):
             source = health.get(key)
             safe_health[key] = enum(source.get("status") if isinstance(source, dict) else None, STATUSES)

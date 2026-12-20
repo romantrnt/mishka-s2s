@@ -63,6 +63,27 @@ const text=node=>node.textContent+' '+node.children.map(text).join(' ');
  await get('operator-refresh').listeners.click();await flush();
  assert.strictEqual(get('operator-primary-state').textContent,'Телефон не подключён');
  assert.strictEqual(get('operator-venue-badge').textContent,'Клиника «Наше Здоровье» · Санкт-Петербург');
+ // A failed microphone is not evidence that the whole phone was disconnected.
+ const ok={hardware_mode:'physical',phone_connected:false,handset:'down',hid:'active',
+     runtime:'DEGRADED',audio:'available',lighting:'available',audio_input_ready:true,audio_output_ready:true};
+ for(const [change,expected] of [[{audio_input_ready:false},'микрофон'],[{audio_output_ready:false},'динамик'],
+   [{hid:'input_desynchronized'},'кнопки и трубку'],[{lighting:'unavailable'},'подсветку']]){
+  response={...payload(5,null),mode:'idle',health:{...ok,...change},items:[]};
+  await get('operator-refresh').listeners.click();await flush();
+  assert.strictEqual(get('operator-primary-state').textContent,'Телефон не готов');
+  assert(get('operator-alert-text').textContent.includes(expected));
+  assert(!text(get('operator-health')).includes('Не подключён по USB'));
+  assert(!text(get('operator-health')).includes('PRIVATE'));
+ }
+ response={...payload(5,null),mode:'awaiting_handset',health:{...ok,phone_connected:true,runtime:'READY',pickup_hint:null},items:[]};
+ await get('operator-refresh').listeners.click();await flush();
+ assert.strictEqual(get('operator-primary-state').textContent,'Ждём подъёма трубки');
+ assert.match(get('operator-handset-state').textContent,/выбор сохранён/i);
+ response={...payload(5,{kind:'urgent_safety'}),mode:'safety_stop',health:{...ok,audio_input_ready:false},items:[]};
+ await get('operator-refresh').listeners.click();await flush();
+ assert(get('operator-alert-title').textContent.includes('Подойдите к ребёнку'));
+ assert.doesNotMatch(get('operator-alert-text').textContent,/микрофон|питание/);
+ assert.match(get('operator-primary-state').textContent,/активна.*ограничения/);
  response={...payload(6,null),mode:'idle',health:{hardware_mode:'physical',phone_connected:true,runtime:'READY',handset:'down',audio:'available',hid:'active',lighting:'available',lit_channels:1,venue_context:'exhibition'},items:[]};
  await get('operator-refresh').listeners.click();await flush();
  assert.strictEqual(get('operator-primary-state').textContent,'Ожидание');

@@ -284,7 +284,8 @@ def public_view_snapshot(value):
     health["handset"] = bounded(source.get("handset"), {"up", "down"})
     health["hardware_mode"] = bounded(source.get("hardware_mode"), {"physical", "simulator"})
     health["pickup_hint"] = bounded(source.get("pickup_hint"), {"reseat_handset"})
-    health["phone_connected"] = source.get("phone_connected") if type(source.get("phone_connected")) is bool else None
+    for key in ("phone_connected", "audio_input_ready", "audio_output_ready"):
+        health[key] = source[key] if type(source.get(key)) is bool else None
     lit = source.get("lit_channels")
     health["lit_channels"] = lit if type(lit) is int and 0 <= lit <= 18 else None
     def alert(item, kinds):

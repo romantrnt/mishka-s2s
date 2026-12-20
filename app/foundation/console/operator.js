@@ -422,32 +422,57 @@
     const physicalIdle=h.hardware_mode==='physical'&&h.handset==='down'
       &&!active&&!ncActive&&['idle','session_closed','awaiting_handset'].includes(data.mode);
     const warming=physicalIdle&&['BOOTING','WARMING_UP'].includes(h.runtime);
-    const readyIdle=physicalIdle&&h.runtime==='READY'&&h.phone_connected===true&&h.hid==='active';
+    const healthy=h.phone_connected===true && h.runtime==='READY' && h.status!=='degraded'
+      && h.hid==='active' && h.audio_input_ready!==false && h.audio_output_ready!==false
+      && h.audio!=='unavailable' && h.lighting!=='unavailable';
+    const readyIdle=physicalIdle&&healthy;
+    const waiting=readyIdle&&data.mode==='awaiting_handset'&&h.pickup_hint!=='reseat_handset';
     const reseat=readyIdle&&h.pickup_hint==='reseat_handset';
-    const legacyIdle=readyIdle&&!Object.hasOwn(h,'pickup_hint');
+    const legacyIdle=readyIdle&&!waiting&&!Object.hasOwn(h,'pickup_hint');
     const handsetLabel=reseat?'Проверьте контакт':legacyIdle?'Ожидание снятия':label(statuses,h.handset);
-    const phoneLabel=h.hardware_mode==='simulator'?'Симулятор (не физический телефон)':(h.phone_connected===true?'Подключён по USB':(h.phone_connected===false?'Не подключён по USB (ожидание)':'Неизвестно')),fields=[['Телефон',phoneLabel],['Контур',label(statuses,h.runtime)],['Трубка',handsetLabel],['Звук',label(statuses,h.audio)],['Кнопки',label(statuses,h.hid)],['Подсветка',label(statuses,h.lighting)],['Каналы света',Number.isInteger(h.lit_channels)&&h.lit_channels>=0&&h.lit_channels<=18?`${h.lit_channels} из 18`:'Неизвестно']];
+    const physical=h.hardware_mode==='physical';
+    const failed=[];
+    if(h.audio_input_ready===false) failed.push('микрофон');
+    if(h.audio_output_ready===false || h.audio==='unavailable') failed.push('динамик');
+    if(h.hid && !['unknown','active','simulated'].includes(h.hid)) failed.push('кнопки и трубку');
+    if(h.lighting==='unavailable') failed.push('подсветку');
+    const disconnected=physical&&h.phone_connected===false&&['device_disconnected','device_unavailable'].includes(h.hid)
+      &&h.audio==='unavailable'&&h.lighting==='unavailable';
+    const phoneLabel=h.hardware_mode==='simulator'?'Симулятор (не физический телефон)':
+      disconnected?'Нет связи с устройствами':h.phone_connected===true?'Подключён по USB':
+      h.phone_connected===false?'Не готов':'Неизвестно';
+    const fields=[['Телефон',phoneLabel],['Контур',label(statuses,h.runtime)],['Трубка',handsetLabel],['Звук',label(statuses,h.audio)],['Кнопки',label(statuses,h.hid)],['Подсветка',label(statuses,h.lighting)],['Каналы света',Number.isInteger(h.lit_channels)&&h.lit_channels>=0&&h.lit_channels<=18?`${h.lit_channels} из 18`:'Неизвестно']];
+    if(physical){
+      const directions=[['Микрофон',h.audio_input_ready],['Динамик',h.audio_output_ready]]
+        .filter(([,ready])=>typeof ready==='boolean')
+        .map(([name,ready])=>[name,ready?'Доступен':'Недоступен']);
+      if(directions.length===2)fields.splice(3,1,...directions);
+      else fields.splice(4,0,...directions);
+    }
     $('operator-health').replaceChildren(...fields.map(([a,b])=>{const div=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=a;dd.textContent=b;div.append(dt,dd);return div;}));
     const put=(id,val)=>{const el=$(id);if(el&&el.textContent!==val)el.textContent=val;};
     put('operator-health-title','Состояние компонентов');
     const isIdleMode=m=>['idle','session_closed','awaiting_handset','profile_ready','unknown'].includes(m);
-    const disconnected=h.hardware_mode!=='simulator'&&h.phone_connected===false;
-    const sessionActive=!disconnected&&(h.handset==='up'||(typeof data.mode==='string'&&!isIdleMode(data.mode)));
+    const sessionActive=h.handset==='up'||(typeof data.mode==='string'&&!isIdleMode(data.mode));
     const missing=!h.runtime || h.runtime==='unknown' || (h.hardware_mode==='physical'&&h.phone_connected==null);
-    const limited=h.runtime==='DEGRADED'||h.status==='degraded';
+    const limited=h.runtime==='DEGRADED'||h.status==='degraded'||(physical&&(h.phone_connected===false||failed.length>0));
     const primaryEl=$('operator-primary-state');
     if(primaryEl) {
       primaryEl.textContent=warming?'Идёт запуск':reseat?'Проверьте трубку':
-        disconnected?'Телефон не подключён':missing?'Нет данных об устройстве':
+        waiting?'Ждём подъёма трубки':missing?'Нет данных об устройстве':
+        disconnected&&!sessionActive?'Телефон не подключён':
+        limited&&physical&&!sessionActive&&h.phone_connected===false?'Телефон не готов':
         limited?(sessionActive?'Сессия активна · есть ограничения':'Проверьте готовность'):
         sessionActive?'Сессия активна':'Ожидание';
-      primaryEl.dataset.state=warming?'idle':(reseat||disconnected||missing||limited)?'disconnected':sessionActive?'active':'idle';
+      primaryEl.dataset.state=warming?'idle':(reseat||disconnected||missing||limited)?'disconnected':sessionActive||waiting?'active':'idle';
       if(!active&&!ncActive && (disconnected||missing||limited)) {
         put('operator-alert-text',disconnected?'Проверьте USB и питание телефона.':
-          missing?'Дождитесь данных об устройстве или обновите панель.':'Откройте «Компоненты и технические логи» и проверьте состояние устройства.');
+          missing?'Дождитесь данных об устройстве или обновите панель.':
+          physical&&failed.length?'Проверьте '+failed.join(', ')+'.':'Проверьте состояние компонентов телефона.');
       }
     }
     put('operator-handset-state',warming?'Дождитесь готовности, затем снимите трубку':
+      waiting?'Выбор сохранён. Снимите трубку на телефоне.':
       reseat?'Положите трубку на 2–3 с, затем снимите снова':
       legacyIdle?'Если трубка уже снята, положите её на 2–3 с и снимите снова':
       h.handset==='up'?'Трубка поднята':h.handset==='down'?'Трубка положена':'Трубка: неизвестно');
