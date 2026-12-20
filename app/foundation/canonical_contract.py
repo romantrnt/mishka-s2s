@@ -3268,7 +3268,13 @@ class CanonicalRuntime(SceneMenuMixin):
             if all(e.get('type') not in audio_types
                    or (e.get('phrase_id') or e.get('content_id')) in replaceable for e in effects):
                 effects = [e for e in effects if e.get('type') not in audio_types]
-                effects.extend([{'type': 'capture_close'}, self._root_menu_prompt(state)])
+                # The Day route already closed capture. Preserve its position
+                # relative to lighting without publishing two closes.
+                last_capture = next((e['type'] for e in reversed(effects)
+                                     if e.get('type') in {'capture_open', 'capture_close'}), None)
+                if last_capture != 'capture_close':
+                    effects.append({'type': 'capture_close'})
+                effects.append(self._root_menu_prompt(state))
         if state.mode != "bear_dialogue" or not state.interaction_open or state.safety_severity != "none":
             state.activity_notice_target = None
             state.pending_initiative = None
