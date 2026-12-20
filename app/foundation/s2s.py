@@ -4912,7 +4912,8 @@ class BoundedConversationEngine:
             response_contract = replace(response_contract, catalogue=False, speech_only=True, allow_return=False)
         from .system_prompt import (conversation_style, unclear_reference, clarifies_reference, empty_agreement, ungrounded_address,
                                     simpler_reply_requested, unhelpful_rephrase, opening_reply, social_reply, topic_echo_reply,
-                                    drop_generic_invitation, conversation_focus, social_repair, grounded_rewording)
+                                    drop_generic_invitation, conversation_focus, social_repair, grounded_rewording,
+                                    unsupported_sound_claim)
         history = self._bound_history(context.history)
         rephrase = (initiative_semantics and not current_inline and not inline_kind
                     and not game_offer_repair and simpler_reply_requested(text, history))
@@ -5447,6 +5448,8 @@ class BoundedConversationEngine:
                     and all(action.value == "led" for action in actions)):
                 if (empty_agreement(raw_spoken, context.profile.display_name)
                         or ungrounded_address(raw_spoken, text, history)
+                        or (unsupported_sound_claim(focus, raw_spoken)
+                            and not (structured and not actions and deferred_chunks and focus.anchor[1]))
                         or (rephrase and unhelpful_rephrase(raw_spoken, history[-1][1]))
                         or (ceiling_only and re.search(
                             r"\b(?:тебе (?:уже )?[а-яё0-9 -]{1,32} (?:год|года|лет)|"
@@ -5542,7 +5545,8 @@ class BoundedConversationEngine:
                         # rejected initial candidate must never be turned into an
                         # approval. No pre-stream, acknowledgement or second action.
                         candidate = " ".join(deferred_chunks)
-                        corrected = grounded_rewording(focus, candidate, name=context.profile.display_name)
+                        corrected = grounded_rewording(focus, candidate, name=context.profile.display_name,
+                                                       previous=history[-1][1] if history else "")
                         if corrected and corrected != candidate:
                             try:
                                 decision = await self.response_validator.validate(

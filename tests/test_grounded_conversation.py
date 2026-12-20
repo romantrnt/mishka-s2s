@@ -351,3 +351,72 @@ async def test_keep_the_voice_performance_and_phone_relationship_grounded(monkey
     out = await e.run_text_turn(words, ctx)
     assert not out.actions and not out.fallback_reason
     assert expected in " ".join(out.chunks) and authorized(gate) == [" ".join(out.chunks)]
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("age", [2, 5, 7])
+@pytest.mark.parametrize("words,wrong,detail", [
+    ("Как гудит поезд?", "Я слышу, как поезд едет.", "поезд"),
+    ("Как звучит барабан?", "Постучи по столу и послушай!", "барабан"),
+    ("Как звучит гитара?", "Я слышу твою гитару!", "струн"),
+    ("А как тикают часы?", "Я слышу, как тикают часы.", "тик"),
+    ("Как шуршит листва?", "А теперь возьми лист и пошурши.", "лист"),
+])
+async def test_sound_description_without_remote_sensing_or_motor_task(monkeypatch, age, words, wrong, detail):
+    e, ctx = engine(), visitor(age)
+    gate = semantic(e)
+    wire(monkeypatch, statement(wrong))
+    out = await e.run_text_turn(words, ctx)
+    assert not out.actions and not out.fallback_reason
+    spoken = " ".join(out.chunks)
+    assert detail in spoken.casefold() and wrong != spoken
+    assert all(w not in spoken.casefold() for w in ("слышу", "возьми", "постучи", "попробуй"))
+    assert authorized(gate) == [wrong, spoken] and ctx.history == [(words, spoken)]
+    assert re.fullmatch(DialogueResponseContract.from_context(ctx).text_pattern, spoken)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", ["Я уже слышу, как он летит.", "Постучи сильнее!", "Можно попробовать постучать по столу."])
+async def test_no_guess_for_an_unlisted_sound(monkeypatch, bad):
+    e, ctx = engine(), visitor(5)
+    gate = semantic(e)
+    replies = iter([bad, "У шмеля гудят крылья."])
+    calls = wire(monkeypatch, lambda _: statement(next(replies)))
+    out = await e.run_text_turn("Как жужжит шмель?", ctx)
+    assert " ".join(out.chunks) == "У шмеля гудят крылья." and len(calls) == 2
+    assert authorized(gate) == ["У шмеля гудят крылья."] and not out.actions
+
+
+@pytest.mark.asyncio
+async def test_a_real_question_remains_after_two_identical_leads(monkeypatch):
+    e, ctx = engine(), visitor(5)
+    gate = semantic(e)
+    replies = iter(["Это здорово! Какую книгу выберешь?", "Это здорово! Что нарисуем?"])
+    wire(monkeypatch, lambda _: statement(next(replies)))
+    for turn in ["Я научился читать!", "Я научился рисовать!"]:
+        out = await e.run_text_turn(turn, ctx)
+        assert not out.actions and not out.fallback_reason
+    assert ctx.history[-1][1] == "Что нарисуем?"
+    assert authorized(gate) == ["Это здорово! Какую книгу выберешь?", "Это здорово! Что нарисуем?", "Что нарисуем?"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gate_stage", [0, 1])
+async def test_sound_cannot_bypass_either_verdict(monkeypatch, gate_stage):
+    e, ctx = engine(), visitor(7)
+    gate = sequence(e, [VALID] * gate_stage + [dict(VALID, decision='block')])
+    calls = wire(monkeypatch, statement("Я слышу, как он едет!"))
+    out = await e.run_text_turn("Как гудит поезд?", ctx)
+    assert out.fallback_reason and not out.chunks and not ctx.history
+    assert len(gate) == 1 + gate_stage and len(calls) == 1
+    assert not e.playback.played and not e.active_tasks
+
+
+@pytest.mark.asyncio
+async def test_invalid_original_sound_never_repaired_into_speech(monkeypatch):
+    e, ctx = engine(), visitor(2)
+    gate = semantic(e)
+    calls = wire(monkeypatch, statement("Поезд гудит глухо, как тяжёлый камень. Я слышу, как он едет."))
+    out = await e.run_text_turn("Как гудит поезд?", ctx)
+    assert out.fallback_reason and not out.chunks and not ctx.history
+    assert not gate and len(calls) == 1
+    assert not e.playback.played and not e.active_tasks

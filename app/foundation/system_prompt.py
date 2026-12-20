@@ -188,18 +188,53 @@ def _only_praise(words, name):
     return bool(parts & praise) and parts <= praise | {"это", "как", "ты", "вот", "же", "очень", "так"}
 
 
-def grounded_rewording(focus, reply, *, name=None):
+def _sound_reference(noun, *, young, older):
+    # Curated physical descriptions for a failed answer only. Never turn
+    # an arbitrary noun supplied by the caller into prompt or spoken text.
+    examples = {
+        "поезд": ("Поезд гудит, ту-ту!", "Колёса поезда стучат по рельсам, тук-тук.",
+                  "Поезд гудит протяжно. А колёса стучат, когда проезжают стыки рельсов."),
+        "барабан": ("Барабан стучит, бум-бум!", "Палочка ударяет по барабану, бум!",
+                    "Барабан звучит гулко. Когда палочка ударяет по натянутой поверхности, она дрожит и двигает воздух."),
+        "гитара": ("У гитары звонкие струны!", "На гитаре трогают струну, и она звенит.",
+                   "У гитары дрожат струны. Деревянный корпус помогает им звучать громче."),
+        "часы": ("Часы тикают, тик-так!", "Часы идут, тик-так, тик-так.",
+                 "Тик-так! В механических часах крошечное колёсико поворачивается по чуть-чуть."),
+        "листва": ("Ветер шевелит листья, и они шуршат.", "Листья трутся друг о друга и тихонько шуршат.",
+                   "Ветер качает ветки. Листья задевают друг друга, и получается шорох."),
+    }
+    sounds = examples.get(noun)
+    return sounds[0 if young else 2 if older else 1] if sounds else ""
+
+
+def unsupported_sound_claim(focus, reply):
+    """The phone can describe a sound. It cannot ask to make one and measure it."""
+    if not focus or not focus.anchor or focus.anchor[0] != "sound":
+        return False
+    return bool(re.search(
+        r"\b(?:(?:я |мне )?(?:слышу|слышал[а]?|слышно)|возьми|постучи|пошурши|хлопни|ударь|"
+        r"(?:попробуй|давай|можно|попробовать|можешь) (?:постучать|стучать|хлопать|пошуршать|ударить))\b",
+        _reply_words(reply)))
+
+
+def grounded_rewording(focus, reply, *, name=None, previous=""):
     """Correct an ill-formed cause or a made-up achievement. No action, claim of help or new topic."""
     if not focus or not focus.anchor:
         return None
     subject, reference = focus.anchor
     words = _reply_words(reply)
+    if subject == "sound" and unsupported_sound_claim(focus, reply):
+        return reference or None
     if subject == "skill":
         # Keep a relevant question, without an extra demand to answer it.
         question = re.fullmatch(r"([^?]+\?) Расскажи(?: мне)?(?:, пожалуйста)?[.!]", reply.strip(), re.I)
         if question:
             reply = question[1]
             words = _reply_words(reply)
+        lead, _, rest = reply.partition("! ")
+        if rest and _only_praise(_reply_words(lead), name) and previous.startswith(lead + "! "):
+            if re.fullmatch(r"[^.!?]+\?", rest) and not _only_praise(_reply_words(rest), name):
+                return rest
         # A verbatim echo is no more useful than praise alone.
         # Keep a genuine response or a single relevant question. A title
         # can assume gender, a guessed scene can contradict the visitor.
@@ -273,7 +308,9 @@ def conversation_focus(text, history, *, name, young, older, clarify=False):
                  "Свяжи звук с одним знакомым движением, без сравнений с предметами.")
         return ConversationFocus(
             "Вопрос про звук. Начни с названного предмета и его звучания. " + level +
-            " Можно показать ритм короткими словами. Без длинных повторов, игры и обещаний включить запись.")
+            " Можно показать ритм короткими словами. Не утверждай, будто слышишь звук вокруг. "
+            "Не задавай физических упражнений. Без игры и обещаний включить запись.",
+            anchor=("sound", _sound_reference(words.rsplit(" ", 1)[-1], young=young, older=older)))
     if name and _reply_words(name) and words in {"меня зовут " + _reply_words(name), "я " + _reply_words(name)}:
         level = ("Одной простой фразой скажи, что тебе приятно знакомство." if young else
                  "Поделись, как ещё можно назвать тебя в сказочном лесу." if older else
