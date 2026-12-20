@@ -1039,6 +1039,7 @@ class HardwareIntegrationStand:
         self._headless_capture_baseline = self._headless_capture_state = None
         self._headless_capture_discontinuities = self._headless_quarantined_frames = 0
         self._headless_output_epoch = 0
+        self._panel_pcm_owner = None
         self._headless_output_owners: set[Any] = set()
         self._headless_output_resume_at = 0.0
         self._headless_audio_status: dict[str, Any] = {"state": "not_started"}
@@ -3090,6 +3091,7 @@ class HardwareIntegrationStand:
                 return
             journal_handle = self._journal_playback_capture(handle)
             self.playback.active_token = handle.token
+            self._panel_pcm_owner = (handle, asyncio.current_task())
             diagnostic("private_pcm_started")
             play_stream = getattr(self.playback, "play_stream", None)
             if not callable(play_stream):
@@ -3197,6 +3199,8 @@ class HardwareIntegrationStand:
                 except Exception:
                     pass
         finally:
+            if self._panel_pcm_owner and self._panel_pcm_owner[1] is asyncio.current_task():
+                self._panel_pcm_owner = None
             aclose = getattr(stream_aiter, "aclose", None)
             if callable(aclose):
                 closing = asyncio.ensure_future(aclose())
@@ -3301,6 +3305,7 @@ class HardwareIntegrationStand:
                 return
             journal_handle = self._journal_playback_capture(handle)
             self.playback.active_token = handle.token
+            self._panel_pcm_owner = (handle, asyncio.current_task())
             diagnostic("private_pcm_started")
             play_owned = getattr(self.playback, "play_owned_pcm", None)
             if not callable(play_owned):
@@ -3372,6 +3377,8 @@ class HardwareIntegrationStand:
                 except Exception:
                     pass
         finally:
+            if self._panel_pcm_owner and self._panel_pcm_owner[1] is asyncio.current_task():
+                self._panel_pcm_owner = None
             if started_cue:
                 story_owner.cue_finished.set()
 
@@ -5444,8 +5451,11 @@ class HardwareIntegrationStand:
         runtime = getattr(app, "canonical_runtime", None)
         state = getattr(runtime, "sessions", {}).get(sid)
         if (not lease and state is not None and state.interaction_open and state.audio_open
-                and state.mode == "schedule_weather" and state.playback_lease
-                and state.audio_status == "queued" and (state.active_audio_id or "").startswith("TYPED_")):
+                and state.playback_lease and state.audio_status == "queued"
+                and (state.active_audio_id or "").startswith("TYPED_")
+                and (state.mode == "schedule_weather" or (
+                    is_information_dialogue(state.mode, state.safety_severity)
+                    and state.dialogue_information_kind))):
             return "preparing"
         if lease:
             if (state is not None and state.interaction_open and state.playback_lease
@@ -5454,7 +5464,25 @@ class HardwareIntegrationStand:
                     and app._session_epochs.get(sid, 0) == lease.get("generation")
                     and lease.get("status") in {"queued", "playing", "paused", "finished",
                                                "failed", "unavailable", "cancelled"}):
+                # Observe output without injecting graph events or opening capture.
+                owner = getattr(self, "_panel_pcm_owner", None)
+                if (lease["status"] == "queued" and owner and state.audio_open
+                        and owner[0] == PlaybackHandle(sid, lease.get("generation"),
+                            lease.get("playback_id"), state.playback_lease,
+                            state.active_audio_id, lease.get("token"))
+                        and isinstance(self.playback, SoundDevicePlaybackController)
+                        and self.playback.content_written_for(sid, owner[0].token, owner[1])):
+                    return "playing"
                 return lease["status"]
+        elif (state is not None and state.interaction_open and state.audio_open
+              and isinstance(getattr(self, "playback", None), SoundDevicePlaybackController)):
+            # Ordinary generated speech belongs to the bounded turn's queue,
+            # with no separate recorded-asset lease.
+            queue = getattr(getattr(app, "bounded_s2s", None), "active_queues", {}).get(sid)
+            worker = getattr(queue, "worker", None)
+            if (worker in self._headless_output_owners and not worker.done()
+                    and not worker.cancelling() and self.playback.content_written_for(sid, queue.token)):
+                return "playing"
         # Keep terminal diagnostics and effects with their own delivery path.
         effects = getattr(app, "last_canonical_effects", ()) or ()
         return next((e["audio_status"] for e in reversed(effects) if e.get("audio_status")

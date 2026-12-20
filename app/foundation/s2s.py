@@ -2544,6 +2544,7 @@ class SoundDevicePlaybackController:
         self.trailing_silence_ms = max(0, int(trailing_silence_ms))
         self.active_token = 0
         self._stream = None
+        self._content_write = None
         self._generation = 0
         self._io_future: asyncio.Task[Any] | None = None
         self._play_lock = asyncio.Lock()
@@ -2672,6 +2673,16 @@ class SoundDevicePlaybackController:
             frontend.reset("output_status")
         return underflowed
 
+    def content_written_for(self, sid, token, task=None):
+        """A current request wrote content. Not a claim of human audibility."""
+        receipt = self._content_write
+        if receipt is None:
+            return False
+        stream, writer, source, written_token, generation = receipt
+        return (self._stream is stream and not writer.done() and not writer.cancelling()
+                and (task is None or writer is task) and source == sid
+                and written_token == token == self.active_token and generation == self._generation)
+
     async def _close_stream(self, stream, *, drain: bool = False) -> None:
         async with self._close_lock:
             if self._stream is not stream:
@@ -2707,6 +2718,7 @@ class SoundDevicePlaybackController:
                 raise
             finally:
                 if self._stream is stream:
+                    self._content_write = None
                     self._stream = None
 
     async def play(self, audio):
@@ -2865,6 +2877,8 @@ class SoundDevicePlaybackController:
                         return outcome()
                     if count == 0:
                         break
+                    if not written:
+                        self._content_write = (stream, task, audio.session_id, audio.token, generation)
                     written += count
                     self.position_samples = offset + written  # Legacy diagnostics only.
                 completed = current()
@@ -3029,6 +3043,10 @@ class SoundDevicePlaybackController:
                             write(part)
                             written += len(part)
                             stats["pcm_written_samples"] = written
+                            if written == len(part):
+                                # One immutable observation after content, never the pad.
+                                # The operator must not stall the playback worker.
+                                self._content_write = (stream, task, audio.session_id, first_token, generation)
                             if written == len(part) and on_first_pcm_written is not None:
                                 # Do not stall DAC refill or count the leading silence.
                                 loop.call_soon_threadsafe(first_pcm_written)
