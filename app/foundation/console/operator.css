@@ -14,6 +14,8 @@
 .operator-alert { position: sticky; top: 0; z-index: 20; border-left: 4px solid var(--line); padding: 14px 16px; }
 .operator-alert[data-active="false"]:not([data-level="non_critical"]) { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; border-left-color: var(--ok); padding: 8px 14px; }
 .operator-alert[data-active="false"]:not([data-level="non_critical"]) .operator-alert-text { margin: 0; font-size: 12px; color: var(--muted); }
+.operator-alert[data-active="false"][data-device="limited"] { border-left-color: var(--warn); background: #fff8e8; }
+.operator-alert[data-active="false"][data-device="limited"] .operator-alert-text { color: var(--ink); font-size: 13px; }
 .operator-alert[data-active="true"] { border-color: var(--bad); border-left-width: 6px; background: #fff4f1; }
 .operator-alert[data-level="non_critical"] { border-color: var(--warn); border-left-width: 6px; background: #fff8e8; }
 .operator-alert[data-stale="true"]:not([data-active="true"]) { border-color: var(--warn); background: #fff8e8; }

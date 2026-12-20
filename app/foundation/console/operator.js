@@ -44,7 +44,10 @@
     headless_audio:'Звук телефона',headless_audio_capture:'Микрофон телефона',headless_audio_processing:'Обработка звука',
   };
   const label = (map, key, fallback='Неизвестно') => Object.hasOwn(map, key) ? map[key] : fallback;
-  const clock = value => new Date(value * 1000).toLocaleTimeString('ru-RU', {hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  const localClock = new Intl.DateTimeFormat('ru-RU', {
+    timeZone:'Europe/Moscow', hour:'2-digit',minute:'2-digit',second:'2-digit'
+  });
+  const clock = value => localClock.format(new Date(value * 1000));
   let cursor=0,stream='',items=[],stopped=false;
   const statusPoll={timer:null,request:null},journalPoll={timer:null,request:null};
   let journalSignature='',journalVisit='',journalEventsSignature='',journalFilter='all',lastSampledAt=null;
@@ -156,7 +159,7 @@
 
   function journalRow(item, sig) {
     const li=document.createElement('li'),time=document.createElement('time'),body=document.createElement('div');
-    const stamp=new Date(item.at);time.textContent=stamp.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',second:'2-digit'});time.dateTime=stamp.toISOString();
+    const stamp=new Date(item.at);time.textContent=localClock.format(stamp);time.dateTime=stamp.toISOString();
     const head=document.createElement('div');head.className='operator-row-head';
     const title=document.createElement('span');title.className='operator-row-title';
     const sigSlot=document.createElement('div');sigSlot.className='operator-row-detail';sigSlot.hidden=true;
@@ -231,7 +234,7 @@
       const li=document.createElement('li');li.className='operator-significant-item';li.dataset.level=entry.level;
       const meta=document.createElement('div');meta.className='operator-significant-meta';
       const stamp=new Date(entry.at);const time=document.createElement('time');
-      time.textContent=stamp.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',second:'2-digit'});time.dateTime=stamp.toISOString();
+      time.textContent=localClock.format(stamp);time.dateTime=stamp.toISOString();
       meta.append(makeBadge(entry.badge,entry.level),time);
       const quote=document.createElement('p');quote.className='operator-significant-quote';quote.textContent=entry.text;
       const reason=document.createElement('p');reason.className='operator-significant-reason';reason.textContent=entry.reason;
@@ -317,6 +320,11 @@
   const helpLabel = kind => kind === 'help_button' ? 'Ребёнок нажал помощь' : 'Открыт раздел помощи';
   const noticeLabel = kind => kind === 'help_shared' ? 'Ребёнок заговорил в разделе помощи'
     : kind === 'child_complaint' ? 'Обращение: жалоба ребёнка' : 'Обращение: возможный дискомфорт';
+  function lightLabel(h) {
+    if(h.lighting!=='unavailable') return label(statuses,h.lighting);
+    return label({checking:'Идёт проверка',write_timeout:'Запись не завершилась',transport:'Ошибка связи'},
+      h.lighting_check,label(statuses,h.lighting));
+  }
   function describe(item) {
     const d=item.data || {};
     const episode=Number.isSafeInteger(item.episode) ? ' №'+item.episode : '';
@@ -331,7 +339,7 @@
     if(item.kind==='alert_ended') return ['Сигнал'+episode+' больше не активен','Режим или сеанс завершён. Подтверждения помощи взрослого нет.'];
     if(item.kind==='reset') return ['Сброс сеанса','История технических событий сохранена до перезапуска процесса.'];
     if(item.kind==='started') return ['Технический буфер запущен','Здесь сохраняются только технические события.'];
-    if(item.kind==='health') return ['Состояние компонентов изменилось',`Контур: ${label(statuses,d.runtime)}. Трубка: ${label(statuses,d.handset)}. Звук: ${label(statuses,d.audio)}. Ввод: ${label(statuses,d.hid)}. Подсветка: ${label(statuses,d.lighting)}.`];
+    if(item.kind==='health') return ['Состояние компонентов изменилось',`Контур: ${label(statuses,d.runtime)}. Трубка: ${label(statuses,d.handset)}. Звук: ${label(statuses,d.audio)}. Ввод: ${label(statuses,d.hid)}. Подсветка: ${lightLabel(d)}.`];
     return ['Техническое событие',''];
   }
   function row(item) {
@@ -441,7 +449,7 @@
     const phoneLabel=h.hardware_mode==='simulator'?'Симулятор (не физический телефон)':
       disconnected?'Нет связи с устройствами':h.phone_connected===true?'Подключён по USB':
       h.phone_connected===false?'Не готов':'Неизвестно';
-    const fields=[['Телефон',phoneLabel],['Контур',label(statuses,h.runtime)],['Трубка',handsetLabel],['Звук',label(statuses,h.audio)],['Кнопки',label(statuses,h.hid)],['Подсветка',label(statuses,h.lighting)],['Каналы света',Number.isInteger(h.lit_channels)&&h.lit_channels>=0&&h.lit_channels<=18?`${h.lit_channels} из 18`:'Неизвестно']];
+    const fields=[['Телефон',phoneLabel],['Контур',label(statuses,h.runtime)],['Трубка',handsetLabel],['Звук',label(statuses,h.audio)],['Кнопки',label(statuses,h.hid)],['Подсветка',lightLabel(h)],['Задано каналов',h.lighting==='unavailable'?'Нет данных':Number.isInteger(h.lit_channels)&&h.lit_channels>=0&&h.lit_channels<=18?`${h.lit_channels} из 18`:'Неизвестно']];
     if(physical){
       const directions=[['Микрофон',h.audio_input_ready],['Динамик',h.audio_output_ready]]
         .filter(([,ready])=>typeof ready==='boolean')
@@ -456,22 +464,44 @@
     const sessionActive=h.handset==='up'||(typeof data.mode==='string'&&!isIdleMode(data.mode));
     const missing=!h.runtime || h.runtime==='unknown' || (h.hardware_mode==='physical'&&h.phone_connected==null);
     const limited=h.runtime==='DEGRADED'||h.status==='degraded'||(physical&&(h.phone_connected===false||failed.length>0));
+    // A hardware safety stop can outlast the fault. Do not invite a
+    // second pickup or show an interrupted visit as an active conversation.
+    const stopped=physical&&data.mode==='safety_stop'&&!active&&!ncActive;
+    const lightIssue=physical&&!active&&!ncActive&&!disconnected&&!missing&&h.lighting==='unavailable'
+      &&['checking','write_timeout','transport'].includes(h.lighting_check);
+    const lightPending=lightIssue&&h.lighting_check==='checking';
+    const needsHangup=stopped&&healthy&&h.handset==='up';
+    if((ncActive||provisional)&&physical&&(limited||data.mode==='safety_stop')) {
+      put('operator-alert-text',provisional?'Открыт раздел помощи. Проверьте, нужна ли помощь ребёнку.':
+        'Обратите внимание на ребёнка. Работа телефона прервана.');
+    }
+    alertEl.dataset.device=(!active&&!ncActive&&physical&&(lightIssue||stopped||(!warming&&limited)))?'limited':'';
     const primaryEl=$('operator-primary-state');
     if(primaryEl) {
-      primaryEl.textContent=warming?'Идёт запуск':reseat?'Проверьте трубку':
+      primaryEl.textContent=lightPending?'Проверяем подсветку':lightIssue?'Сбой подсветки':
+        needsHangup?'Сеанс остановлен':stopped&&disconnected?'Телефон не подключён':
+        stopped&&!missing&&limited?'Телефон не готов':
+        warming?'Идёт запуск':reseat?'Проверьте трубку':
         waiting?'Ждём подъёма трубки':missing?'Нет данных об устройстве':
         disconnected&&!sessionActive?'Телефон не подключён':
         limited&&physical&&!sessionActive&&h.phone_connected===false?'Телефон не готов':
         limited?(sessionActive?'Сессия активна · есть ограничения':'Проверьте готовность'):
         sessionActive?'Сессия активна':'Ожидание';
-      primaryEl.dataset.state=warming?'idle':(reseat||disconnected||missing||limited)?'disconnected':sessionActive||waiting?'active':'idle';
-      if(!active&&!ncActive && (disconnected||missing||limited)) {
+      primaryEl.dataset.state=lightIssue||stopped?'disconnected':warming?'idle':
+        (reseat||disconnected||missing||limited)?'disconnected':sessionActive||waiting?'active':'idle';
+      if(lightIssue) {
+        put('operator-alert-text',lightPending?'Дождитесь конца проверки подсветки.':
+          (h.lighting_check==='write_timeout'?'Телефон не успел передать команды подсветки. ':'')+
+          'Проверьте питание и кабель подсветки. Телефон повторит проверку сам.');
+      } else if(needsHangup) {
+        put('operator-alert-text','Сначала положите трубку. Дождитесь режима ожидания перед новым разговором.');
+      } else if(!active&&!ncActive && (disconnected||missing||limited)) {
         put('operator-alert-text',disconnected?'Проверьте USB и питание телефона.':
           missing?'Дождитесь данных об устройстве или обновите панель.':
           physical&&failed.length?'Проверьте '+failed.join(', ')+'.':'Проверьте состояние компонентов телефона.');
       }
     }
-    put('operator-handset-state',warming?'Дождитесь готовности, затем снимите трубку':
+    put('operator-handset-state',needsHangup?'Положите трубку':warming&&!lightIssue?'Дождитесь готовности, затем снимите трубку':
       waiting?'Выбор сохранён. Снимите трубку на телефоне.':
       reseat?'Положите трубку на 2–3 с, затем снимите снова':
       legacyIdle?'Если трубка уже снята, положите её на 2–3 с и снимите снова':
@@ -480,7 +510,7 @@
     put('operator-venue-badge','Клиника «Наше Здоровье» · Санкт-Петербург');
     if($('operator-status-bar')) $('operator-status-bar').dataset.stale='false';
     lastSampledAt=Number.isFinite(data.sampled_at)&&data.sampled_at>0&&data.sampled_at<1e12?data.sampled_at:null;
-    $('operator-updated').textContent=lastSampledAt?`Обновлено ${clock(lastSampledAt)}`:'Время снимка неизвестно';
+    $('operator-updated').textContent=lastSampledAt?`Обновлено ${clock(lastSampledAt)} МСК`:'Время снимка неизвестно';
     $('operator-connection').textContent='На связи';$('operator-connection').classList.remove('offline');$('operator-error').hidden=true;
     renderItems();
   }
@@ -504,9 +534,9 @@
     $('operator-connection').textContent='Нет связи';$('operator-connection').classList.add('offline');
     if($('operator-primary-state')) {$('operator-primary-state').textContent='Нет связи';$('operator-primary-state').dataset.state='offline';}
     if($('operator-status-bar')) $('operator-status-bar').dataset.stale='true';
-    setText('operator-updated',lastSampledAt?`Последний снимок ${clock(lastSampledAt)} · данные устарели`:'Нет свежих данных');
+    setText('operator-updated',lastSampledAt?`Последний снимок ${clock(lastSampledAt)} МСК · данные устарели`:'Нет свежих данных');
     const alert=$('operator-alert');
-    alert.dataset.stale='true';
+    alert.dataset.stale='true';alert.dataset.device='';
     setText('operator-health-title',lastSampledAt?'Состояние компонентов · данные устарели':'Состояние компонентов · нет свежих данных');
     setText('operator-handset-state','Положение трубки неизвестно');
     setText('operator-mode','Режим неизвестен');

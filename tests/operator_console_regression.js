@@ -26,7 +26,7 @@ const text=node=>node.textContent+' '+node.children.map(text).join(' ');
  assert(text(get('operator-timeline')).includes('Нажата кнопка 7'));
  assert(text(get('operator-timeline')).includes('Доставка и помощь не подтверждены'));
  assert.strictEqual(get('operator-connection').textContent,'На связи');
- assert.strictEqual(get('operator-updated').textContent,'Обновлено '+new Date(1700000005*1000).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',second:'2-digit'}),'sample time must use the same server clock as event times');
+ assert.strictEqual(get('operator-updated').textContent,'Обновлено 01:13:25 МСК','sample time must use the same server clock as event times');
  assert(requests.every(r=>(r.url.startsWith('/stand/operator?')||r.url==='/stand/operator/session-journal')&&!r.options.method));
  assert(requests.every(r=>r.options.credentials==='same-origin'&&r.options.cache==='no-store'));
  get('operator-filter').value='alerts';get('operator-filter').listeners.change();
@@ -74,6 +74,40 @@ const text=node=>node.textContent+' '+node.children.map(text).join(' ');
   assert(get('operator-alert-text').textContent.includes(expected));
   assert(!text(get('operator-health')).includes('Не подключён по USB'));
   assert(!text(get('operator-health')).includes('PRIVATE'));
+ }
+ const stalled={...ok,lighting:'unavailable',lighting_check:'write_timeout',
+   audio_input_ready:false,audio_output_ready:false,audio:'unavailable',lit_channels:7};
+ for (const [check,title,action] of [
+  ['checking','Проверяем подсветку',/Дождитесь/],
+  ['write_timeout','Сбой подсветки',/передать команды/],
+  ['transport','Сбой подсветки',/кабель/],
+  ['PRIVATE','Телефон не готов',/подсветку/],
+ ]) {
+  response={...payload(5,null),health:{...stalled,lighting_check:check},items:[]};
+  await get('operator-refresh').listeners.click();await flush();
+  assert.strictEqual(get('operator-primary-state').textContent,title);
+  assert.match(get('operator-alert-text').textContent,action);
+  assert.strictEqual(get('operator-alert').dataset.device,'limited');
+  assert.doesNotMatch(get('operator-handset-state').textContent,/снимите/i);
+  assert.doesNotMatch(text(get('operator-health')),/7 из 18|PRIVATE/);
+  if(check!=='PRIVATE')assert.doesNotMatch(get('operator-alert-text').textContent,/микрофон|динамик/);
+ }
+ response={...payload(5,null),health:{...ok,handset:'up',runtime:'READY',phone_connected:true},items:[]};
+ await get('operator-refresh').listeners.click();await flush();
+ assert.strictEqual(get('operator-primary-state').textContent,'Сеанс остановлен');
+ assert.strictEqual(get('operator-handset-state').textContent,'Положите трубку');
+ for(const [alert,notice,title] of [
+  [{kind:'help_requested'},null,/Подойдите к ребёнку/],
+  [{kind:'urgent_safety'},null,/Подойдите к ребёнку/],
+  [{kind:'help_button'},null,/нажал помощь/],
+  [null,{kind:'child_complaint'},/жалоба ребёнка/],
+ ]) {
+  response={...payload(5,alert),health:stalled,non_critical_alert:notice,items:[]};
+  await get('operator-refresh').listeners.click();await flush();
+  assert.match(get('operator-alert-title').textContent,title);
+  assert.strictEqual(get('operator-alert').dataset.device,'');
+  assert.doesNotMatch(get('operator-alert-text').textContent,/кабель|питание|продолжает работу|не заблокирован/);
+  assert.doesNotMatch(get('operator-handset-state').textContent,/положите|снимите/i);
  }
  response={...payload(5,null),mode:'awaiting_handset',health:{...ok,phone_connected:true,runtime:'READY',pickup_hint:null},items:[]};
  await get('operator-refresh').listeners.click();await flush();
