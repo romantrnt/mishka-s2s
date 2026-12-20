@@ -87,9 +87,13 @@ async def test_synthetic_legacy_mechanic_uses_real_application_output(game):
             assert app.led.output.snapshot() == lit([1,3])
             await send('ButtonReleased', 1)
             assert app.led.output.snapshot() == lit([3])
+        # Home-only help must not consume a child's extra game key.
+        run = state.game_engine_state
         await send('ButtonPressed', 5)
-        assert state.mode == 'wellbeing_check'
-        assert state.game_engine_state is None
+        await send('ButtonReleased', 5)
+        assert state.mode == 'game_active' and state.support_alert_kind is None
+        assert state.game_engine_state.round == run.round
+        assert state.game_engine_state.game_id == game
     finally:
         await app._cleanup_session_resources('realgame')
 

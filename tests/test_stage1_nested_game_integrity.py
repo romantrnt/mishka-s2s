@@ -160,6 +160,10 @@ async def test_real_root_offer_each_game_returns_exact_caller_by_buttons(game, p
         assert h.state.mode == "root_menu"
         assert h.app._active_audio[h.sid]['content_id'] == 'SECTION_ROOT'
         await h.terminal()
+        # The direct route to 6 skipped the first spoken Home list. It still
+        # belongs to Home, never to the game or the returned conversation.
+        assert h.app._active_audio[h.sid]['content_id'] == 'PHRASE_008'
+        await h.terminal()
         assert not h.app._active_audio
     finally:
         await h.close()

@@ -69,7 +69,7 @@ async def test_handset_up_quiz_and_odd_one_out_rotate_praise_without_consecutive
             await h.complete()  # PHRASE_020
             await h.complete()  # GAME_PROMPT round 0
             heard_praise = []
-            for _ in range(4):
+            for _ in range(len(PRAISE_PHRASES)):
                 ch = current_challenge(h.state.game_engine_state)
                 res = await h.button(ch.answer)
                 rel = await h.release(ch.answer)
