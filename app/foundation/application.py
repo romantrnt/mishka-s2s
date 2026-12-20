@@ -3678,7 +3678,18 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         # The stored reference identifies this context generation, not a patient or card.
         record.last_activity_at = self.now()
         record.state = Lifecycle.ENDED if snapshot.get("mode") in {"soft_end", "session_closed"} else Lifecycle.ACTIVE
-        if interaction_stopped or prelift_expired:
+        # A loose button edge on the cradle is not a new visit. Preserve
+        # the event sequence, including the real six-hold progress, without
+        # starting a five-minute active session on a rejected idle edge.
+        quiet_edge = (event.event_type in {"ButtonPressed", "ButtonReleased", "ButtonHeld", "ButtonLongHeld"}
+                      and snapshot.get("mode") == "idle" and snapshot.get("handset") == "down"
+                      and snapshot.get("substate") in {"idle", "silent_hold_cancelled"}
+                      and not any(snapshot.get(k) for k in (
+                          "interaction_active", "silent_hold_active", "silent_mode",
+                          "pending_mode", "pending_game_id", "active_game_id", "active_audio_id",
+                          "pending_tool", "profile_ref", "identity_request_id", "support_alert_kind"))
+                      and snapshot.get("safety_severity") == "none")
+        if interaction_stopped or prelift_expired or quiet_edge:
             record.state = Lifecycle.IDLE
         # Keep the same mutable effect objects visible while a playback adapter
         # reports its asynchronous lifecycle.
