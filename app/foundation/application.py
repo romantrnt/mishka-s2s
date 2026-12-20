@@ -3120,7 +3120,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         prelift_expired = bool(event.event_type == "IdentityReadyExpired" and decision["reason"] == "identity_expired"
                               and previous_state is not None and previous_state.mode == "profile_ready")
         interaction_stopped = decision["reason"] == "interaction_idle"
-        sync_stop = (exhibition_reset or prelift_expired or interaction_stopped
+        # A guest who replaces the phone during the first ring is back in
+        # idle too. Cancel the welcome wave before waiting for native audio.
+        welcome_aborted = decision["reason"] == "exhibition_standby" and event.event_type == "HandsetPlaced"
+        sync_stop = (exhibition_reset or prelift_expired or interaction_stopped or welcome_aborted
                      or (session_action_authorized and event.event_type == "SessionCancel"))
         self.last_canonical_state = dict(snapshot)
         self.last_canonical_event = {"type": event_type, "source": event.source, "sequence": event.sequence, "session_id": event.session_id, "timestamp": event.timestamp, "monotonic_timestamp": accepted_monotonic, "correlation_id": event.correlation_id, "payload": dict(payload)}
@@ -3579,6 +3582,14 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     for element in LIGHTING_ELEMENT_IDS)))
             else:
                 def clear_lighting():
+                    # Only an admitted technical stop can require a dark frame.
+                    # A stale replug must never darken a superseding alert.
+                    if (exhibition_reset and decision["reason"] == "local_safety_closed"
+                            and event.source == "physical_hotplug" and _action_guard is not None
+                            and getattr(getattr(self.led, "exhibition_effects", None), "_dark_standby", False)):
+                        arm = getattr(getattr(self.led, "output", None), "require_next_dark", None)
+                        if callable(arm):
+                            arm()
                     if callable(cancel_effects):
                         cancel_effects(clear=True)
                     else:

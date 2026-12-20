@@ -5431,6 +5431,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 return self._decision(state, [
                     {"type": "audio_stop"}, {"type": "capture_close"},
                     {"type": "welcome_timer_cancelled", "deadline_monotonic": state.welcome_deadline_monotonic},
+                    {"type": "standby_started"},
                 ], "exhibition_standby")
             state.dialogue_memory.suspend(now)
             if state.mode == "game_active" and state.active_game_id in {"quiz", "odd_one_out", "word_game"}:

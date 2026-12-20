@@ -18,6 +18,7 @@ import struct
 import threading
 import time
 import wave
+import weakref
 from collections import deque
 from io import BytesIO
 from http.cookies import SimpleCookie
@@ -1031,6 +1032,7 @@ class HardwareIntegrationStand:
         self._usb_attach_task = None
         self._admits_physical_users = None
         self._hid_generation = 0
+        self._lost_hook = None
         self._hid_status: dict[str, Any] = {"state": "not_started", "generation": 0}
         self._lighting_status: dict[str, Any] = {"state": "starting"}
         self.audio_input = None
@@ -2365,6 +2367,61 @@ class HardwareIntegrationStand:
                 and cur.safety_severity == "none" and not cur.support_alert_kind
                 and not cur.non_critical_alert_kind)
 
+    def _missing_hangup(self):
+        """Only the exact interrupted visit, with a new synchronized phone reader."""
+        loss = getattr(self, "_lost_hook", None)
+        if not loss or self._hid_generation <= loss[0] or self._capture_hid_fault is not None:
+            return False
+        cur = self.application.canonical_runtime.sessions.get(self.active_session_id)
+        if (cur is None or loss[1]() is not cur or cur.mode != "safety_stop"
+                or cur.substate != "hardware_disconnected" or cur.handset != "up"
+                or cur.safety_severity != "none" or cur.support_alert_kind or cur.non_critical_alert_kind):
+            return False
+        try:
+            diag = _hid_diagnostics(self.input_adapter)
+        except Exception:
+            return False
+        synced = diag.get("initial_level_sync") or {}
+        return (synced.get("status") == "synced" and synced.get("space_pressed") is True
+                and diag.get("physical_ready") is True and diag.get("reader_alive") is True
+                and diag.get("input_desynchronized") is False
+                and callable(getattr(self.input_adapter, "confirmed_on_hook", None))
+                and self._handset_physical_edge_serial == getattr(self, "_hook_at_open", None))
+
+    async def _settle_interrupted_visit(self, *, missing):
+        # A re-opened hook already down cannot emit another down edge. Only
+        # retire an interrupted visit, never start one or acknowledge a call.
+        generation, reader = self._hid_generation, self.input_adapter
+        sid, app = self.active_session_id, self.application
+        edge = self._handset_physical_edge_serial
+        output = self.lighting_output
+        stopped = app.canonical_runtime.sessions.get(sid)
+
+        def current():
+            if (self._closed or self.active_session_id != sid or self.input_adapter is not reader
+                    or self._hid_generation != generation or self._capture_hid_fault is not None
+                    or self._handset_physical_edge_serial != edge or self.lighting_output is not output
+                    or app.canonical_runtime.sessions.get(sid) is not stopped):
+                return False
+            if not missing:
+                return self._recoverable_hardware_stop()
+            return (self._missing_hangup() and self._usb.live("hid") and reader.confirmed_on_hook())
+
+        if missing:
+            if not current():
+                return False
+            await asyncio.sleep(self.HANDSET_DOWN_SETTLE_S)
+        if not current() or not self._physical_endpoints_ready():
+            return False
+        self._physical_sequence += 1
+        result = await app.receive_async(Event(
+            "HandsetPlaced" if missing else "SessionReset", sid, self._physical_sequence, time.time(),
+            "physical_hotplug", {}, f"hotplug:{self._physical_sequence}"), _action_guard=current)
+        if result.get("reason") != "local_safety_closed":
+            return False
+        self._lost_hook = None
+        return await self._settle_clinical_lighting(output)
+
     async def _clinical_hardware_once(self):
         usb = self._usb
         # A Windows attachment is not proof of a usable Linux endpoint.
@@ -2409,18 +2466,9 @@ class HardwareIntegrationStand:
         if not lighting_ok or not self._physical_endpoints_ready():
             self._startup_state = "degraded"
             return
-        if self._recoverable_hardware_stop():
-            # Reset enqueues a separate dark frame. Hold admission until
-            # that frame has drained too, even after the graph returns idle.
-            output = self.lighting_output
-            arm = getattr(output, "require_next_dark", None)
-            if callable(arm) and uses_dark_standby():
-                arm()
-            self._physical_sequence += 1
-            await self.application.receive_async(Event(
-                "SessionReset", self.active_session_id, self._physical_sequence, time.time(),
-                "physical_hotplug", {}, f"hotplug:{self._physical_sequence}"))
-            if not await self._settle_clinical_lighting(output):
+        missing = self._missing_hangup()
+        if missing or self._recoverable_hardware_stop():
+            if not await self._settle_interrupted_visit(missing=missing):
                 self._startup_state = "degraded"
                 return
         self._startup_state = "ready"
@@ -2541,6 +2589,7 @@ class HardwareIntegrationStand:
             hid = usb.require("hid") if usb else None
             if usb:
                 self.input_adapter.verify_fd = lambda fd: usb.check_fd("hid", hid, fd)
+                self._hook_at_open = self._handset_physical_edge_serial
             self.input_adapter.open()
             if usb:
                 try:
@@ -3906,11 +3955,16 @@ class HardwareIntegrationStand:
             # Ingress was already fenced by _on_hid_error. Commit the fault
             # transition before waiting for any native capture-driver cleanup.
             self._hid_cleanup_sequence = getattr(self, "_hid_cleanup_sequence", 0) + 1
+            before = (self.application.canonical_runtime.sessions.get(sid)
+                      if getattr(self, "_usb", None) else None)
             sequence = self._hid_cleanup_sequence
             result = await self.application.receive_async(Event(
                 "HardwareDisconnected", sid, sequence, time.time(), "physical_hid_loss",
                 {}, f"hid-loss:{generation}:{sequence}",
             ))
+            if (before is not None and result.get("reason") == "hardware_disconnected"
+                    and before.handset == "up" and before is self.application.canonical_runtime.sessions.get(sid)):
+                self._lost_hook = (generation, weakref.ref(before))
             for effect in result.get("outputs", []):
                 if any(isinstance(effect.get(key), dict)
                        and effect[key].get("status") in {"failed", "timed_out", "timeout"}
@@ -5363,7 +5417,7 @@ class HardwareIntegrationStand:
 
     def physical_hardware_ready(self) -> bool:
         """Live host-side controls/audio readiness, not acoustic/firmware acceptance."""
-        if getattr(self, "_usb", None) and self._recoverable_hardware_stop():
+        if getattr(self, "_usb", None) and (self._recoverable_hardware_stop() or self._missing_hangup()):
             # A pickup here would only change the hook, without a greeting.
             return False
         return self._physical_endpoints_ready()

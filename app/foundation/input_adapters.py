@@ -97,6 +97,25 @@ class KeyboardHIDInputAdapter:
         request = (2 << 30) | (size << 14) | (ord("E") << 8) | 0x18
         return request, size
 
+    def confirmed_on_hook(self) -> bool:
+        """Re-read this verified descriptor for cleanup only. Never emit an edge."""
+        with self._lock:
+            if (not self.is_ready() or self._fd is None or self._desynchronized
+                    or self._unknown_level_blocked or self._initial_level_sync.get("status") != "synced"
+                    or self._initial_level_sync.get("space_pressed") is not True
+                    or self._pressed != {self.KEY_SPACE} or self.KEY_SPACE in self._last_edge):
+                return False
+            request, size = self._ev_iocgkey()
+            bitmap = bytearray(size)
+            try:
+                fcntl.ioctl(self._fd, request, bitmap, True)
+            except (OSError, ValueError):
+                return False
+            return (self.is_ready() and not self._desynchronized and self.KEY_SPACE not in self._last_edge
+                    and self._pressed == {self.KEY_SPACE}
+                    and {code for code in self.SUPPORTED_KEY_CODES
+                         if bitmap[code // 8] & (1 << (code % 8))} == {self.KEY_SPACE})
+
     def _sync_initial_levels(self) -> None:
         fd = self._fd
         if fd is None:
