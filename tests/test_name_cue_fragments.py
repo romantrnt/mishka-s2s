@@ -23,7 +23,7 @@ async def test_actual_name_entry_keeps_cue_provenance_before_commit(route, text)
                 assert h.state.pending_name == 'Зо' and h.state.active_audio_id == 'NAME_CONFIRMATION'
             else:
                 assert h.state.pending_name is None and h.state.active_audio_id == 'NAME_BUTTON_HINT'
-                assert h.render.texts[-1] == 'Назови только имя. Чтобы пропустить, нажми любую кнопку.'
+                assert h.render.texts[-1] == 'Назови только имя. Или нажми любую кнопку.'
     finally:
         await h.close()
 
@@ -39,7 +39,7 @@ async def test_compact_missing_or_broken_cue_never_becomes_a_name(route, text):
         assert h.state.display_name is None and h.state.pending_name is None
         assert not h.state.dialogue_memory.bounded_turns
         assert h.state.active_audio_id == 'NAME_BUTTON_HINT'
-        assert h.render.texts[-1] == 'Назови только имя. Чтобы пропустить, нажми любую кнопку.'
+        assert h.render.texts[-1] == 'Назови только имя. Или нажми любую кнопку.'
     finally:
         await h.close()
 

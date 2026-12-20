@@ -694,10 +694,10 @@ class OwnedSpeechMixin:
                     return None
                 validation = await engine.response_validator.validate_trusted(text)
             elif effect.get('content_id') == 'NAME_BUTTON_HINT':
-                from .canonical_contract import NAME_FRAGMENT_HINT
+                from .canonical_contract import NAME_FRAGMENT_HINT, NAME_SKIP_HINT
                 allowed_hints = {
                     engine.normalizer.normalize(item) for item in (
-                        "Имя можно не говорить. Чтобы пропустить, нажми любую кнопку.",
+                        NAME_SKIP_HINT,
                         NAME_FRAGMENT_HINT,
                         "Давай без имени.",
                     )

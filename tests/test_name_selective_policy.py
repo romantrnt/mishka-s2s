@@ -97,7 +97,7 @@ async def test_confirmation_stale_terminal_and_fast_post_terminal_correction():
         await speech(h,'recognized_pcm','Меня зовут Саша Синтетический',.99)
         assert h.state.display_name=='Саша' and h.state.active_audio_id=='PHRASE_108'
         assert h.state.dialogue_memory.bounded_turns==[{'kind':'name','value':'Саша'}]
-        assert h.render.texts.count('Я верно услышал: Рома? Скажи да или поправь меня. Чтобы пропустить имя, нажми любую кнопку.')==1
+        assert h.render.texts.count('Я верно услышал: Рома? Скажи да или поправь меня. Без имени — нажми любую кнопку.')==1
         current=h.state.active_audio_id
         await h.send('AudioCompleted',dict(response_id='NAME_CONFIRMATION',**{k:old[k] for k in ('token','generation','playback_id','playback_lease')}))
         assert h.state.active_audio_id==current

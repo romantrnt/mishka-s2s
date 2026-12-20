@@ -195,7 +195,7 @@ async def test_actual_app_owned_hint_tts_input_skip_and_age_interrupt():
     try:
         await h.name()
         assert h.played[-1].response_id == 'NAME_BUTTON_HINT'
-        assert h.render.texts == ['Имя можно не говорить. Чтобы пропустить, нажми любую кнопку.']
+        assert h.render.texts == ['Имя можно не говорить. Просто нажми любую кнопку.']
         assert {int(key) for key, value in h.app.led.output.snapshot().items() if value} == set(BUTTON_FILL_ELEMENTS.values())
         old = dict(h.app._active_audio[h.sid])
         assert (await h.button(7))['reason'] == 'exhibition_name_skipped_to_age'
@@ -258,7 +258,7 @@ async def test_hint_keeps_mandatory_validation_and_never_plays_blocked_text():
         assert not checked
         h.clock[0] += 5.
         await h.app.flush_dialogue_hints()
-        assert checked == ['Имя можно не говорить. Чтобы пропустить, нажми любую кнопку.']
+        assert checked == ['Имя можно не говорить. Просто нажми любую кнопку.']
         assert not h.render.texts and not h.played
         assert h.state.mode == 'exhibition_name_capture' and h.state.active_audio_id is None
         assert {'button_5', 'button_7'} <= set(h.state.expected_inputs)

@@ -4508,7 +4508,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     candidate = state_owner.pending_name
                     if not candidate or state_owner.mode != "exhibition_name_capture":
                         return stale_result()
-                    prompt_text = f"Я верно услышал: {candidate}? Скажи да или поправь меня. Чтобы пропустить имя, нажми любую кнопку."
+                    prompt_text = f"Я верно услышал: {candidate}? Скажи да или поправь меня. Без имени — нажми любую кнопку."
                 elif effect["content_id"] == "DIALOGUE_GOODBYE":
                     # Keep the panel owner in step with the real render, including
                     # cancellation during a slow first synthetic chunk.

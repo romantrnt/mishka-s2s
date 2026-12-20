@@ -38,8 +38,9 @@ from .identity import can_adopt_profile_in_visit
 RAM_TTL_SECONDS = 300
 GAME_MEMORY_EXIT_REASONS = frozenset({"game_completed", "word_game_finished",
     "game_exited_by_long_button", "game_exited_by_button", "game_exited_by_voice"})
-INITIATIVE_CONTROLS = 'Чтобы вернуться к разговору, нажми стрелочку. Чтобы начать, скажи «да» или нажми один.'
-NAME_FRAGMENT_HINT = "Назови только имя. Чтобы пропустить, нажми любую кнопку."
+INITIATIVE_CONTROLS = 'Назад — нажми стрелочку. Для начала скажи «да» или нажми один.'
+NAME_FRAGMENT_HINT = "Назови только имя. Или нажми любую кнопку."
+NAME_SKIP_HINT = "Имя можно не говорить. Просто нажми любую кнопку."
 SHORT_GAME_BACK_HINT = "Чтобы вернуться к играм, нажми стрелочку."
 GAME_MEMORY_MAX_ROUNDS = 1_000_000
 GAME_MEMORY_RUN_ID = re.compile(r"[0-9a-f]{32}")
@@ -1806,7 +1807,7 @@ class CanonicalRuntime(SceneMenuMixin):
         return decision
 
     def _exhibition_name_hint(self, state: CanonicalState, reason: str,
-                              text="Имя можно не говорить. Чтобы пропустить, нажми любую кнопку.") -> dict[str, Any]:
+                              text=NAME_SKIP_HINT) -> dict[str, Any]:
         state.mode = "exhibition_name_capture"
         state.expected_inputs = ["speech", "button_5", "button_7", "audio_completed", "handset_down"]
         state.state_version += 1

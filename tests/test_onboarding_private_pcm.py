@@ -36,7 +36,7 @@ async def test_private_slot_pcm_has_current_owner_no_shared_cache_or_private_out
         assert any(e.get('source')=='voice' and e.get('text')==('Кажется, Ома' if kind=='name' else '4.5') for e in events)
         if kind=='name':
             assert any(e['kind']=='output' and e.get('text')==
-                'Я верно услышал: Ома? Скажи да или поправь меня. Чтобы пропустить имя, нажми любую кнопку.'
+                'Я верно услышал: Ома? Скажи да или поправь меня. Без имени — нажми любую кнопку.'
                 for e in events)
         else:
             assert all('Ома' not in e.get('text','') for e in events if e['kind']=='output')
