@@ -151,7 +151,7 @@ async def test_day_choice_edges_keep_hold_and_old_audio_guards_then_back_reset_a
         panel = h.stand.panel_snapshot()
         assert panel["canonical_state"].get("mode") != "fixed_story_menu"
         assert "scene_menu_descriptor" not in panel["canonical_state"]
-        assert panel["session"]["enabled_buttons"] == list(range(1, 8))
+        assert panel["session"]["enabled_buttons"] == [6]  # A fresh hold, not a visit.
     finally:
         await h.close()
 

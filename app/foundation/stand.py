@@ -5047,7 +5047,9 @@ class HardwareIntegrationStand:
     def _enabled_buttons(self, session):
         """Derive affordances from the canonical mode, never from obsolete JSON."""
         if session is None:
-            return list(range(1, 8))
+            # A cold start has no visit yet. Presses do not select Home
+            # items until a real lift, panel start, or completed hold.
+            return [6]
         mode = str(session.current_node or "idle")
         state = self.application.canonical_runtime.sessions.get(session.session_id)
         if (state is not None and state.mode == mode and not state.interaction_open and state.handset == "down"
@@ -5452,8 +5454,11 @@ class HardwareIntegrationStand:
         lease = getattr(app, "_active_audio", {}).get(sid)
         runtime = getattr(app, "canonical_runtime", None)
         state = getattr(runtime, "sessions", {}).get(sid)
-        if (not lease and state is not None and state.interaction_open and state.audio_open
+        # A drained invitation can still be in the completion callback
+        # while the next answer is being rendered. Match by lease.
+        if (state is not None and state.interaction_open and state.audio_open
                 and state.playback_lease and state.audio_status == "queued"
+                and (not lease or lease.get("playback_lease") != state.playback_lease)
                 and (state.active_audio_id or "").startswith("TYPED_")
                 and (state.mode == "schedule_weather" or (
                     is_information_dialogue(state.mode, state.safety_severity)
@@ -5832,7 +5837,10 @@ class HardwareIntegrationStand:
             elif canonical.get("active_audio_id") == "WELCOME_RING":
                 canonical_safe["ring_phase"] = "joining"
         if canonical.get("mode") == "schedule_weather" and canonical.get("pending_tool") in {"date", "weather", "schedule", "card_doctors", "what_next", "where_now"}:
-            canonical_safe["pending_information_kind"] = canonical["pending_tool"]
+            # Report the visible menu item even when the same key resolves
+            # to a different source inside this visit.
+            tool = canonical["pending_tool"]
+            canonical_safe["pending_information_kind"] = "schedule" if tool == "card_doctors" else tool
         if canonical.get("mode") == "wellbeing_check" and canonical.get("support_question_kind") in HELP_PROMPTS:
             canonical_safe["support_question"] = ("listen" if canonical["support_question_kind"] == "listen" else "clarify")
         if canonical.get("mode") == "support_intake" and canonical.get("support_question_kind") == "sharing":

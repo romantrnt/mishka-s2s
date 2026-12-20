@@ -192,6 +192,10 @@ async def test_synthetic_personal_schedule_has_the_same_key_but_no_private_panel
         await tap(1)
         ring = lease(h)
         assert h.state.pending_tool == 'card_doctors'
+        # The observer needs the public choice, never its private resolver.
+        panel = h.stand.panel_snapshot()['canonical_state']
+        assert panel['pending_information_kind'] == 'schedule'
+        assert 'card_doctors' not in json.dumps(panel)
         await advance(.65)
         await tap(1)
         assert lease(h) == ring
