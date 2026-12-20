@@ -73,3 +73,37 @@ async def test_pending_answer_supersedes_drained_invitation_on_panel(tmp_path, m
         assert lease(h) == answer
         await h.done(answer)
         assert h.stand.panel_snapshot()["audio_status"] == "idle"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slot", [2, 4, 5, 1, 3])
+async def test_keyboard_game_shows_real_actions_instead_of_a_noop_or_a_stuck_selector(tmp_path, slot):
+    from app.foundation.game_engine import game_answer_buttons
+    h = PanelStand(tmp_path)
+    try:
+        await h.control("start")
+        await h.key(1)
+        await h.edge(slot)
+        await h.edge(slot, "release")
+        assert h.state.mode == "game_active"
+        engine = h.state.game_engine_state
+        run_id = engine.run_id
+        expected = sorted({*game_answer_buttons(engine), 7})
+        if slot in (2, 4, 5):
+            assert expected == [1, 2, 3, 4, 7]
+        elif slot == 1:
+            assert expected == list(range(1, 8))
+        for lifted in (False, True):
+            if lifted:
+                await h.simulator.action({"action": "handset", "state": "up"})
+            snapshot = h.stand.panel_snapshot()
+            assert snapshot["session"]["enabled_buttons"] == expected
+            assert [b["id"] for b in snapshot["simulator"]["devices"]["buttons"] if b["enabled"]] == expected
+            assert h.state.game_engine_state.run_id == run_id
+            assert not h.state.game_engine_state.held
+        if slot in (2, 4, 5):
+            await h.key(7)
+            assert h.state.mode == "game_menu"
+            assert h.stand.panel_snapshot()["session"]["enabled_buttons"] == [1, 2, 3, 4, 5, 7]
+    finally:
+        await h.close()

@@ -5094,6 +5094,15 @@ class HardwareIntegrationStand:
             if state is None or state.mode != mode or state.safety_severity != "none":
                 return []
             return [button for button in (6, 7) if f"button_{button}" in state.expected_inputs]
+        if mode == "game_active" and state is not None and state.mode == mode:
+            if state.substate == "game_exit_confirmation":
+                return [6, 7]
+            engine = state.game_engine_state
+            if engine and engine.quiet_start and engine.game_id == state.active_game_id:
+                # The silent rules survive a lift mid-game. Never make a
+                # game answer (including a playable seven) into a menu key.
+                from .game_engine import game_answer_buttons
+                return sorted({*game_answer_buttons(engine), 7})
         if mode in {"bear_dialogue", "support_intake"}:
             state = self.application.canonical_runtime.sessions.get(session.session_id)
             if state is None or state.mode != mode or state.safety_severity == "urgent":
