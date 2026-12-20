@@ -93,7 +93,9 @@ async def test_generic_child_play_request_gets_real_receipt_but_never_model_ridd
     try:
         result = await e.run_text_turn('Давай поиграем', context)
         assert [(a.value, a.params) for a in result.actions] == [('open_catalog', {'catalog': 'games'})]
-        assert result.activity_request.notice_code == 'riddles_unavailable'
+        # Generic permission reaches the real chooser before the model can
+        # invent a request for riddles. Only explicit requests earn a notice.
+        assert result.activity_request.notice_code is None and not model.calls
         assert activity_request_matches(result.activity_request, 'Давай поиграем', result.actions[0], context)
         assert not tts.texts and not e.playback.played and len(requests) == 1
     finally:

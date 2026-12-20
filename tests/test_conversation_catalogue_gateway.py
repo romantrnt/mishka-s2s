@@ -149,7 +149,7 @@ async def test_ready_catalogue_repeats_only_for_a_current_explicit_request(answe
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('change', ['none', 'failure', 'choice', 'descriptor', 'entry'])
+@pytest.mark.parametrize('change', ['none', 'failure', 'choice', 'asset_failed', 'descriptor', 'entry'])
 async def test_clarification_actual_stand_pcm_rechecks_catalogue_receipt_after_drain(change):
     from app.foundation.config import Settings
     from app.foundation.domain import PlaybackHandle
@@ -185,6 +185,12 @@ async def test_clarification_actual_stand_pcm_rechecks_catalogue_receipt_after_d
         stand.playback = Playback('error' if change == 'failure' else 'success')
         output = HeadlessAudioOutput()
         output.on_pcm_play = stand._headless_pcm_play
+        assets = []
+        def play_asset(content, path, token, offset, handle):
+            assets.append((content, handle.response_id, offset))
+            if change == 'asset_failed' and content == 'fixed_aibolit_v1':
+                raise OSError('synthetic unavailable recording')
+        output.on_asset_play = play_asset
         h.app.audio = output
         previous = asyncio.create_task(previous_audio())
         await asyncio.sleep(0)
@@ -201,9 +207,14 @@ async def test_clarification_actual_stand_pcm_rechecks_catalogue_receipt_after_d
             {'content_id':'CATALOGUE_CLARIFY', 'playback_lease':lease['playback_lease']},
             lease['token'], lambda:True) is None
         assert not semantic_requests
-        if change == 'choice':
+        if change in {'choice', 'asset_failed'}:
             await h.key(1)
-            assert h.state.active_story_id == 'fixed_aibolit_v1'
+            assert assets[0] == ('fixed_aibolit_v1', 'fixed_aibolit_v1', 0)
+            if change == 'choice':
+                assert h.state.active_story_id == 'fixed_aibolit_v1'
+            else:
+                assert not h.state.active_story_id
+                assert h.state.mode == 'fixed_story_menu'
         elif change == 'descriptor':
             # Keep the exact lease to isolate its admitted descriptor guard.
             h.state.scene_menu_descriptor = {**h.state.scene_menu_descriptor, 'page':999}
@@ -219,7 +230,11 @@ async def test_clarification_actual_stand_pcm_rechecks_catalogue_receipt_after_d
             assert h.state.mode == 'fixed_story_menu' and h.state.scene_menu_phase == 'ready'
             assert h.state.active_audio_id is None and h.state.session_id not in h.app._active_audio
         elif change == 'choice':
-            assert h.state.mode == 'fixed_story_playing'
+            assert h.state.mode == 'fixed_story_playing' and len(assets) == 1
+        elif change == 'asset_failed':
+            assert h.state.mode == 'fixed_story_menu'
+            assert h.state.active_audio_id == 'PHRASE_067'
+            assert sum(entry[0] == 'fixed_aibolit_v1' for entry in assets) == 1
     finally:
         release.set()
         if previous:

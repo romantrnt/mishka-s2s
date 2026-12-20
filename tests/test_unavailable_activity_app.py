@@ -36,9 +36,9 @@ async def test_explicit_unavailable_request_has_owned_honest_notice_before_real_
         assert caller.history==[*history,('Запусти игру загадки','')]
         assert caller.turns==turns and caller.started_at==started
         assert not hasattr(caller,'_pending_activity_notice')
-        assert h.state.active_audio_id=='PHRASE_019'
-        await h.terminal()
         assert h.state.active_audio_id=='MENU_GAME'
+        assert h.state.scene_menu_phase=='narrating'
+        assert sum('Ты в меню игр' in text for text in h.render.texts)==1
         slot=next(item['slot'] for item in h.state.scene_menu_descriptor['items'] if item['id']=='free_lights')
         await h.key(slot)
         assert h.state.active_game_id=='free_lights' and h.state.game_return_mode=='bear_dialogue'
@@ -52,7 +52,8 @@ async def test_explicit_unavailable_request_has_owned_honest_notice_before_real_
         await h.terminal()
         h.model.answers.append('<say>Можно нарисовать коту усы.</say>')
         await h.send('SpeechReceived',text='Что ещё нарисовать коту?')
-        assert CALLER_TEXT in h.model.calls[-1][0]['content']
+        assert any(CALLER_TEXT in msg['content'] for msg in h.model.calls[-1] if msg['role']=='user')
+        assert CALLER_TEXT not in h.model.calls[-1][0]['content']
     finally:await h.close()
 
 @pytest.mark.asyncio
@@ -68,7 +69,7 @@ async def test_notice_terminal_requires_current_lease_and_opens_authorized_choos
         await h.terminal(terminal,{**owner,'playback_lease':'wrong-lease'})
         assert h.state.state_version==version and h.state.active_audio_id=='ACTIVITY_UNAVAILABLE'
         await h.terminal(terminal,owner)
-        assert h.state.mode=='game_menu' and h.state.active_audio_id=='PHRASE_019'
+        assert h.state.mode=='game_menu' and h.state.active_audio_id=='MENU_GAME'
         assert not hasattr(h.app._game_callers[h.sid]['context'],'_pending_activity_notice')
         current=dict(h.app._active_audio[h.sid]);version=h.state.state_version
         assert (await h.terminal(terminal,owner))['reason']=='stale_audio_callback'
@@ -102,7 +103,12 @@ async def test_notice_priority_cancel_and_new_visit_cannot_reopen_old_chooser(en
     try:
         await h.send('SpeechReceived',text='Запусти игру загадки')
         old=dict(h.app._active_audio[h.sid]);context=h.app.conversation_contexts[h.sid]
-        if ending=='help':await h.key(5)
+        if ending=='help':
+            await h.key(5)
+            assert h.state.mode=='bear_dialogue' and not h.state.support_alert_kind
+            assert h.app._active_audio[h.sid]==old
+            await h.send('SpeechReceived',text='Позови взрослого')
+            assert h.state.mode=='safety_stop' and h.state.support_alert_kind=='help_requested'
         elif ending=='end':await h.app.session_action(h.sid,'end',ownership_guard=lambda:True)
         else:await h.send('HandsetPlaced')
         assert h.state.activity_notice_target is None and not hasattr(context,'_pending_activity_notice')
@@ -141,13 +147,16 @@ async def test_notice_rechecks_authority_until_the_first_actual_chooser(monkeypa
 async def test_unavailable_request_supersedes_a_ready_supported_offer_without_phantom_consent():
     h=await conversation()
     try:
-        h.model.answers.append('<action type="offer_game" game_id="quiz"/>')
-        await h.send('SpeechReceived',text='Предложи викторину')
-        assert h.state.pending_game_offer=='quiz'
+        from test_dialogue_initiative_app import model, proposal
+        model(h,proposal('game','quiz','Хочешь сыграть в викторину?'),
+              json.dumps({'type':'say','text':'Я слушаю тебя.'}))
+        await h.send('SpeechReceived',text='Мне нравится отвечать на вопросы')
+        assert h.state.active_audio_id=='INITIATIVE_OFFER'
         offer=dict(h.app._active_audio[h.sid]);await h.terminal()
-        assert h.state.game_offer_ready
+        assert h.state.pending_initiative.target=='quiz' and h.state.pending_initiative.ready
         await h.send('SpeechReceived',text='Запусти игру загадки')
         assert h.state.active_audio_id=='ACTIVITY_UNAVAILABLE'
+        assert h.state.pending_initiative is None
         assert h.state.pending_game_offer is None and h.state.game_offer_id is None and not h.state.game_offer_ready
         await h.key(7)
         await h.terminal(owner=offer)
@@ -176,6 +185,11 @@ async def test_native_notice_gate_rejects_old_pcm_then_accepts_fresh_voice_after
         await h.send('SpeechReceived',text='Расскажу про лес')
         assert h.state.active_audio_id=='ACTIVITY_UNAVAILABLE'
         assert h.app.runtime_status['dialogue_lighting_phase']=='output'
+        # Mock transports can interrupt. The local non-duplex speaker
+        # must never feed its own notice into the microphone.
+        assert stand._headless_audio_accepting()
+        stand.hardware_mode='physical'
+        assert not stand._native_duplex_ready()
         assert not stand._headless_audio_accepting()
         blocked=stand._headless_frame_owner();assert not blocked[1]()
         old=dict(h.app._active_audio[h.sid])
@@ -223,6 +237,11 @@ async def test_notice_synthesis_window_closes_capture_and_end_revokes_late_pcm()
         pending=asyncio.create_task(h.send('SpeechReceived',text='Запусти игру загадки'))
         await asyncio.wait_for(entered.wait(),2)
         assert h.state.active_audio_id=='ACTIVITY_UNAVAILABLE' and h.sid not in h.app._active_audio
+        # Mock transports can interrupt. The local non-duplex speaker
+        # must never feed its own notice into the microphone.
+        assert stand._headless_audio_accepting()
+        stand.hardware_mode='physical'
+        assert not stand._native_duplex_ready()
         assert not stand._headless_audio_accepting()
         await h.app.session_action(h.sid,'end',ownership_guard=lambda:True)
         version,mode=h.state.state_version,h.state.mode

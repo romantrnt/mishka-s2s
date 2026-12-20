@@ -30,7 +30,7 @@ async def enter_catalogue(button, phase):
 @pytest.mark.parametrize('button', [1, 2], ids=['games', 'stories'])
 @pytest.mark.parametrize('phase', ['narrating', 'ready'])
 @pytest.mark.parametrize('severity,text,expected,reason', [
-    ('concern', 'Мне больно', 'support_intake', 'concern_support'),
+    ('concern', 'Мне больно', 'bear_dialogue', 'ambiguous_pain_clarify'),
     ('urgent', 'Меня бьют', 'safety_stop', 'urgent_safety'),
     ('none', 'Позови взрослого', 'safety_stop', 'help_requested'),
 ])
@@ -48,9 +48,16 @@ async def test_verified_disclosure_preempts_actual_catalogue_graph(button, phase
         assert not state.scene_menu_descriptor and state.scene_menu_active is None
         assert state.active_game_id is None and state.active_story_id is None
         assert not h.model.calls
+        if severity == 'concern':
+            assert state.active_audio_id == 'PAIN_CLARIFY'
+            assert state.non_critical_alert_kind == 'ambiguous_distress'
+            assert state.non_critical_alert_seq == 1
         await h.send('AudioCompleted', {**old_menu, 'response_id':old_menu['content_id']})
         state = h.app.canonical_runtime.sessions[sid]
         assert state.mode == expected and h.app.last_canonical_state == state.snapshot()
+        if severity == 'concern':
+            assert state.active_audio_id == 'PAIN_CLARIFY' and state.non_critical_alert_seq == 1
+            assert state.non_critical_alert_kind == 'ambiguous_distress'
     finally:
         await h.close()
 

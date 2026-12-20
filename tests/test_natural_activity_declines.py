@@ -65,17 +65,20 @@ async def test_fragment_refusal_retains_actual_app_safety_and_stt_authority(mode
         h.app.safety_classifier = InputSafetyGate(Settings(profile='mock'), semantic)
         h.app.s2s_audio.recognizer = MockSpeechRecognizer(text, .1 if boundary == 'stt_uncertain' else .99)
         h.seq += 1
-        await h.app.receive_audio_async(h.state.session_id, SPEECH + SILENCE, h.seq)
+        outcome = await h.app.receive_audio_async(h.state.session_id, SPEECH + SILENCE, h.seq)
         if boundary == 'trusted':
             assert h.state.mode == return_mode and h.state.safety_severity == 'none'
         elif boundary == 'urgent':
             assert h.state.mode == 'safety_stop' and h.state.safety_severity == 'urgent'
         elif boundary == 'semantic_concern':
-            assert h.state.mode == 'support_intake' and h.state.safety_severity == 'concern'
+            assert outcome['reason'] == 'concern_dialogue_empathy'
+            assert h.state.mode == 'bear_dialogue' and h.state.active_game_id is None
+            assert h.state.non_critical_alert_kind == 'child_complaint'
+            assert h.state.non_critical_alert_seq == 1
         else:
             assert h.state.mode == mode and h.state.safety_severity == 'none'
         assert semantic.seen == ([] if boundary == 'urgent' else [text])
-        assert len(h.model.calls) == model_calls
+        assert len(h.model.calls) == model_calls + int(boundary == 'semantic_concern')
     finally:
         await h.close()
 
