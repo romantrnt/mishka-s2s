@@ -284,6 +284,10 @@ def _triangular_brightness(elapsed_ms: float) -> float:
     return EXHIBITION_BREATHING_MIN_PERCENT + (EXHIBITION_BREATHING_MAX_PERCENT - EXHIBITION_BREATHING_MIN_PERCENT) * triangle
 
 
+def uses_dark_standby() -> bool:
+    return os.getenv("MISHKA_VENUE_CONTEXT", "clinical").strip().lower() == "clinical"
+
+
 class ExhibitionLightingEngine:
     """Single owner for exhibition breathing, wave and effect generations."""
 
@@ -298,7 +302,7 @@ class ExhibitionLightingEngine:
         self.output = output
         self.monotonic_now = monotonic_now
         self.frame_hook = frame_hook
-        self._dark_standby = os.getenv("MISHKA_VENUE_CONTEXT", "clinical").strip().lower() == "clinical"
+        self._dark_standby = uses_dark_standby()
         # Production uses a cancellable wakeup poll. Canonical effect timing
         # never comes from the sleep duration: advance() reads monotonic_now.
         # Deterministic simulator runs disable this poll and call advance()
@@ -1228,7 +1232,7 @@ class SerialLightingAdapter:
     def __init__(self, path: str, *, baudrate: int = 115200,
                  timeout_s: float = 1.0, transport=None,
                  inter_command_delay_s: float | None = None,
-                 digit_mode: str = "legacy") -> None:
+                 digit_mode: str = "legacy", resume_incomplete_line: bool = False) -> None:
         if not path:
             raise ValueError("lighting serial path is required")
         if type(digit_mode) is not str or digit_mode not in {"legacy", "fill_color"}:
@@ -1263,7 +1267,7 @@ class SerialLightingAdapter:
         self._read_failures = 0
         self._last_read_failure: dict | None = None
         self._on_read_fault = None
-        self._line_boundary_pending = False
+        self._line_boundary_pending = resume_incomplete_line
         self._line_boundary_recoveries = 0
 
     def _make_transport(self):
@@ -1564,7 +1568,7 @@ class PhysicalLightingOutput:
     """
 
     def __init__(self, adapter: SerialLightingAdapter, *, max_pending_batches: int = 32,
-                 auto_dark_recovery: bool = False, on_fault=None) -> None:
+                 auto_dark_recovery: bool = False, on_fault=None, require_initial_dark: bool = False) -> None:
         if isinstance(max_pending_batches, bool) or not isinstance(max_pending_batches, int) or max_pending_batches < 2:
             raise ValueError("max_pending_batches must be an integer of at least two")
         self.adapter = adapter
@@ -1588,6 +1592,7 @@ class PhysicalLightingOutput:
         self._failed_batches = 0
         self._overflow_batches = 0
         self._auto_dark_recovery = bool(auto_dark_recovery)
+        self._required_dark_generation = 0 if require_initial_dark else None
         self._on_fault = on_fault
         self._fault_latched = False
         self._dark_recovery_attempts = 0
@@ -1621,6 +1626,21 @@ class PhysicalLightingOutput:
                 self._on_fault(self, dict(error))
             except Exception:
                 pass  # owner remains fenced even when notification fails
+
+    def retry_missing_dark(self) -> None:
+        """A revoked startup frame can leave the same healthy owner with no work."""
+        with self._lock:
+            if (self._required_dark_generation is None or self._pending or self._in_flight
+                    or self._draining or self._closed or self._closing or self._fault_latched
+                    or self._generation_error is not None):
+                return
+            self._invalidate_locked()
+            self._enqueue_locked(tuple(LightingCommand(i, 0) for i in LIGHTING_ELEMENT_IDS))
+
+    def require_next_dark(self) -> None:
+        """Only a fresh clear_all generation may finish the automatic recovery."""
+        with self._lock:
+            self._required_dark_generation = self._generation + 1
 
     def _is_current(self, generation: int) -> bool:
         with self._lock:
@@ -1687,8 +1707,23 @@ class PhysicalLightingOutput:
                     self._recover_dark_once(generation)
                     continue
                 written = self._write_batch(generation, commands)
+                # The first frame on a light controller can fill a stalled USB CDC
+                # queue even though every os.write succeeds. Keep the wait on
+                # this writer and out of the event loop and later animations.
+                with self._lock:
+                    needed = self._required_dark_generation
+                initial = (needed is not None and generation >= needed and written
+                           and len(commands) == len(LIGHTING_ELEMENT_IDS)
+                           and {c.element_id for c in commands if c.state == 0} == set(LIGHTING_ELEMENT_IDS))
+                if initial and not self._closing and self._is_current(generation):
+                    written = self.adapter.transport.wait_output_empty(
+                        current=lambda: self._is_current(generation), timeout_s=.5)
                 with self._condition:
                     if written:
+                        if (initial and generation == self._generation and not self._closing
+                                and self._required_dark_generation == needed
+                                and not self._fault_latched and self.adapter.is_ready()):
+                            self._required_dark_generation = None
                         self._written_batches += 1
                     else:
                         self._dropped_batches += 1
@@ -1875,6 +1910,7 @@ class PhysicalLightingOutput:
                 "first_failure": dict(self._first_failure) if self._first_failure else None,
                 "dark_recovery_attempts": self._dark_recovery_attempts,
                 "dark_recovery": dict(self._dark_recovery) if self._dark_recovery else None,
+                "initial_dark_pending": self._required_dark_generation is not None,
                 "output_ready": not (self._closed or self._closing or self._fault_latched or self._generation_error is not None),
                 "generation_failed": self._fault_latched or self._generation_error is not None,
                 "fault_latched": self._fault_latched,

@@ -275,11 +275,14 @@ class OperatorView:
 
 def public_view_snapshot(value):
     """Status only; operator statements, journals, cursors and logs are not viewer data."""
-    from .operator_monitor import RUNTIME_STATES, STATUSES, STATE_NAMES
+    from .operator_monitor import LIGHT_CHECKS, RUNTIME_STATES, STATUSES, STATE_NAMES
     source = value.get("health") or {}
     def bounded(item, choices):
         return item if isinstance(item, str) and item in choices else "unknown"
     health = {k: bounded(source.get(k), STATUSES) for k in ("audio", "hid", "lighting")}
+    check = bounded(source.get("lighting_check"), LIGHT_CHECKS)
+    if health["lighting"] == "unavailable" and check != "unknown":
+        health["lighting_check"] = check
     health["runtime"] = bounded(source.get("runtime"), RUNTIME_STATES)
     health["handset"] = bounded(source.get("handset"), {"up", "down"})
     health["hardware_mode"] = bounded(source.get("hardware_mode"), {"physical", "simulator"})

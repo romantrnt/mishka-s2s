@@ -16,6 +16,7 @@ COMPONENTS = frozenset({
     "raw_uart", "phrase_audio", "story_audio", "shutdown",
     "headless_audio", "headless_audio_capture", "headless_audio_processing",
 })
+LIGHT_CHECKS = frozenset({"checking", "write_timeout", "transport"})
 STATUSES = frozenset({
     "ready", "degraded", "available", "unavailable", "simulated", "active",
     "stopped", "not_started", "device_unavailable", "device_disconnected",
@@ -153,6 +154,10 @@ class OperatorMonitor:
         for key in ("audio", "hid", "lighting"):
             source = health.get(key)
             safe_health[key] = enum(source.get("status") if isinstance(source, dict) else None, STATUSES)
+        source = health.get("lighting")
+        check = enum(source.get("check"), LIGHT_CHECKS, None) if isinstance(source, dict) else None
+        if safe_health["lighting"] == "unavailable" and check:
+            safe_health["lighting_check"] = check
         targets = lighting if isinstance(lighting, dict) else {}
         safe_health["lit_channels"] = sum(type(targets.get(str(i))) is int and targets[str(i)] == 1 for i in range(18))
         component_health = {key: value for key, value in safe_health.items() if key != "lit_channels"}

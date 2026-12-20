@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from array import array
+import fcntl
 import json
 import os
 import pty
@@ -174,19 +176,26 @@ class PosixSerialTransport:
             try:
                 check(self.fd)
             except Exception:
-                os.close(self.fd)
-                self.fd = None
+                # Never flush or configure a rejected descriptor.
+                fd, self.fd = self.fd, None
+                os.close(fd)
                 raise
-        # The old CDC output may be stalled: setraw's default TCSAFLUSH
-        # waits for it to drain before our explicit queue discard below.
-        tty.setraw(self.fd, when=termios.TCSANOW)
-        attrs=termios.tcgetattr(self.fd); speed=self.BAUD[self.baud]
-        attrs[0] &= ~(termios.IXON | termios.IXOFF | termios.IXANY)
-        attrs[1] &= ~termios.OPOST
-        attrs[2] |= termios.CLOCAL | termios.CREAD
-        attrs[2] &= ~getattr(termios, "CRTSCTS", 0)
-        attrs[4]=speed; attrs[5]=speed; termios.tcsetattr(self.fd,termios.TCSANOW,attrs)
-        termios.tcflush(self.fd, termios.TCIOFLUSH)
+        try:
+            # The old CDC output may be stalled: setraw's default TCSAFLUSH
+            # waits for it to drain before our explicit queue discard below.
+            tty.setraw(self.fd, when=termios.TCSANOW)
+            attrs=termios.tcgetattr(self.fd); speed=self.BAUD[self.baud]
+            attrs[0] &= ~(termios.IXON | termios.IXOFF | termios.IXANY)
+            attrs[1] &= ~termios.OPOST
+            attrs[2] |= termios.CLOCAL | termios.CREAD
+            attrs[2] &= ~getattr(termios, "CRTSCTS", 0)
+            attrs[4]=speed; attrs[5]=speed; termios.tcsetattr(self.fd,termios.TCSANOW,attrs)
+            termios.tcflush(self.fd, termios.TCIOFLUSH)
+        except Exception:
+            # A verified endpoint can vanish during any termios syscall.
+            self.close()
+            raise
+
     def write(self, raw: bytes):
         if self.fd is None: raise RuntimeError("serial transport is closed")
         view=memoryview(raw); deadline=time.monotonic()+1.0
@@ -196,6 +205,24 @@ class PosixSerialTransport:
                 written=os.write(self.fd,view); view=view[written:]
             except BlockingIOError:
                 select.select([], [self.fd], [], min(0.05, max(0.0, deadline-time.monotonic())))
+
+    def wait_output_empty(self, *, current, timeout_s: float) -> bool:
+        """Bounded Linux TTY queue check on the sole writer, never a board ACK."""
+        fd = self.fd
+        if fd is None:
+            raise RuntimeError("serial transport is closed")
+        queued = array("i", [0])
+        deadline = time.monotonic() + timeout_s
+        while current() and self.fd == fd:
+            fcntl.ioctl(fd, termios.TIOCOUTQ, queued)
+            if queued[0] == 0:
+                return self.fd == fd and current()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("lighting output queue did not drain")
+            time.sleep(min(.01, remaining))
+        return False
+
     def read_available(self) -> bytes:
         if self.fd is None: raise RuntimeError("serial transport is closed")
         # Raw nonblocking TTY reads can return b"" both when idle and on

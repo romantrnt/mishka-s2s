@@ -44,6 +44,7 @@ from .help_commands import HELP_AUDIO, HELP_PROMPTS, owns_prompt
 from .led_contract import BUTTON_LED_COLORS, button_contract, canonical_led_state, canonical_led_state_from_lighting, fixed_button_colors
 from .lighting import (
     LightingFaultLatchedError,
+    uses_dark_standby,
     BUTTON_OUTPUT_ELEMENTS,
     FakeLightingOutput,
     PhysicalLightingOutput,
@@ -1121,7 +1122,9 @@ class HardwareIntegrationStand:
                     except Exception:
                         self.lighting_serial.close()
                         raise
-                self.lighting_output = PhysicalLightingOutput(self.lighting_serial, auto_dark_recovery=True, on_fault=self._on_lighting_fault)
+                self.lighting_output = PhysicalLightingOutput(
+                    self.lighting_serial, auto_dark_recovery=True, on_fault=self._on_lighting_fault,
+                    require_initial_dark=bool(self._usb) and uses_dark_standby())
                 self._lighting_status = {"state": "available", "backend": "physical_serial_lighting"}
             except Exception as exc:
                 self.lighting_serial = None
@@ -2185,6 +2188,19 @@ class HardwareIntegrationStand:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
+    async def _settle_clinical_lighting(self, output) -> bool:
+        """Wait only on the new owner's submitted standby, without opening a second port."""
+        flush = getattr(output, "flush", None)
+        if callable(flush):
+            try:
+                await asyncio.to_thread(flush, timeout_s=1.6)
+            except (ConnectionError, TimeoutError):
+                return False
+        return (not self._closed and self.lighting_output is output
+                and not self._physical_output_faulted()
+                and not self._lighting_diagnostics().get("initial_dark_pending")
+                and self._usb.live("lighting"))
+
     async def _recover_lighting_locked(self) -> bool:
         if self.hardware_mode != "physical":
             return True
@@ -2196,6 +2212,10 @@ class HardwareIntegrationStand:
         )
         usb = getattr(self, "_usb", None)
         if lighting_ready and (not usb or usb.live("lighting")):
+            if usb and self._lighting_diagnostics().get("initial_dark_pending"):
+                output = self.lighting_output
+                output.retry_missing_dark()
+                return await self._settle_clinical_lighting(output)
             return True
         device_path = getattr(self.settings, "lighting_device", "")
         if not device_path or not Path(device_path).exists():
@@ -2227,11 +2247,18 @@ class HardwareIntegrationStand:
         self._lighting_fault = None
         try:
             light = usb.require("lighting") if usb else None
+            # A failed terminal dark write may leave part of a CSV line in
+            # the same controller. Carry only this framing bit, never an old
+            # target, and only across a verified rebind to the same endpoint.
+            resume = bool(usb and getattr(usb, "bound", {}).get("lighting") == light
+                          and old_output is not None and hasattr(old_output, "diagnostics")
+                          and old_output.diagnostics().get("framing_recovery_pending"))
             serial_adapter = SerialLightingAdapter(
                 device_path,
                 baudrate=self.settings.lighting_baudrate,
                 timeout_s=self.settings.lighting_timeout_s,
                 digit_mode=self.settings.lighting_digit_mode,
+                resume_incomplete_line=resume,
             )
             if usb:
                 serial_adapter.verify_fd = lambda fd: usb.check_fd("lighting", light, fd)
@@ -2242,7 +2269,9 @@ class HardwareIntegrationStand:
                 except Exception:
                     serial_adapter.close()
                     raise
-            new_output = PhysicalLightingOutput(serial_adapter, auto_dark_recovery=True, on_fault=self._on_lighting_fault)
+            new_output = PhysicalLightingOutput(
+                serial_adapter, auto_dark_recovery=True, on_fault=self._on_lighting_fault,
+                require_initial_dark=bool(usb) and uses_dark_standby())
             self.lighting_serial = serial_adapter
             self.lighting_output = new_output
             if hasattr(self, "application") and hasattr(self.application, "led"):
@@ -2254,6 +2283,8 @@ class HardwareIntegrationStand:
                 if callable(reset_to_standby):
                     reset_to_standby(now=self.application.monotonic_now())
             self._lighting_status = {"state": "available", "backend": "physical_serial_lighting"}
+            if usb and not await self._settle_clinical_lighting(new_output):
+                return False
             logger.info("physical lighting recovered via hotplug")
             return True
         except Exception as exc:
@@ -2323,6 +2354,12 @@ class HardwareIntegrationStand:
             self._startup_state = "degraded"
             return False
 
+    def _recoverable_hardware_stop(self):
+        cur = self.application.canonical_runtime.sessions.get(self.active_session_id)
+        return (cur is not None and cur.mode == "safety_stop" and cur.handset == "down"
+                and cur.safety_severity == "none" and not cur.support_alert_kind
+                and not cur.non_critical_alert_kind)
+
     async def _clinical_hardware_once(self):
         usb = self._usb
         # A Windows attachment is not proof of a usable Linux endpoint.
@@ -2356,22 +2393,32 @@ class HardwareIntegrationStand:
         if self._closed:
             return
         lighting_ok = await self._recover_lighting_locked()
+        if not lighting_ok and self._physical_output_faulted():
+            # No new capture or speaker owner on a failed light generation.
+            self._startup_state = "degraded"
+            return
         if not hid_ok:
             await self._start_hardware_locked()
         elif not self._audio_bound:
             self._start_headless_audio_capture()
-        if not lighting_ok or not self.physical_hardware_ready():
+        if not lighting_ok or not self._physical_endpoints_ready():
             self._startup_state = "degraded"
             return
-        self._startup_state = "ready"
-        cur = self.application.canonical_runtime.sessions.get(self.active_session_id)
-        if (cur is not None and cur.mode == "safety_stop" and not cur.support_alert_kind
-                and cur.safety_severity == "none" and cur.handset == "down"):
-            # Never synthesize a hang-up or acknowledge an operator alert.
+        if self._recoverable_hardware_stop():
+            # Reset enqueues a separate dark frame. Hold admission until
+            # that frame has drained too, even after the graph returns idle.
+            output = self.lighting_output
+            arm = getattr(output, "require_next_dark", None)
+            if callable(arm) and uses_dark_standby():
+                arm()
             self._physical_sequence += 1
             await self.application.receive_async(Event(
                 "SessionReset", self.active_session_id, self._physical_sequence, time.time(),
                 "physical_hotplug", {}, f"hotplug:{self._physical_sequence}"))
+            if not await self._settle_clinical_lighting(output):
+                self._startup_state = "degraded"
+                return
+        self._startup_state = "ready"
 
     async def _hardware_hotplug_loop(self) -> None:
         from .runtime_env import attach_wsl_usb
@@ -2438,6 +2485,13 @@ class HardwareIntegrationStand:
         if self.hardware_mode != "physical":
             return
         if getattr(self, "_lighting_fault", None) is not None:
+            # The first dark write is asynchronous. It can fail between
+            # constructing the physical stand and the ASGI lifespan. Keep
+            # diagnostics and the monitored rebind path alive in that case.
+            if (getattr(self, "_usb", None) and not self._hid_generation
+                    and self.settings.allow_degraded_hardware):
+                self._startup_state = "degraded"
+                return
             raise RuntimeError("lighting fault requires a new hardware lifecycle")
         pending_loss = getattr(self, "_hid_loss_future", None)
         if pending_loss is not None:
@@ -3754,6 +3808,11 @@ class HardwareIntegrationStand:
             task.cancel(); task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
         self._headless_audio_status = {"state": "unavailable", "error_code": "lighting_unavailable"}
         try:
+            # Losing light before the first visitor must not manufacture
+            # an ACTIVE stop session that then prevents startup maintenance.
+            # The hardware latch and audio cleanup apply in both cases.
+            if getattr(self, "_usb", None) and sid not in app.canonical_runtime.sessions:
+                return
             # A lighting-device failure is a generic hardware fault, not an
             # invented HID edge. This transition preserves any urgent incident.
             await app._receive_canonical_event(Event("HardwareDisconnected", sid,
@@ -5284,7 +5343,7 @@ class HardwareIntegrationStand:
         output_diagnostics = getattr(self.lighting_output, "diagnostics", None)
         if callable(output_diagnostics):
             output = output_diagnostics()
-            for key in ("output_ready", "generation_failed", "pending_batches", "in_flight",
+            for key in ("output_ready", "initial_dark_pending", "generation_failed", "pending_batches", "in_flight",
                         "max_pending_batches", "submitted_batches", "written_batches",
                         "dropped_batches", "failed_batches", "overflow_batches", "generation",
                         "last_failure", "first_failure", "dark_recovery_attempts", "dark_recovery", "fault_latched"):
@@ -5299,6 +5358,12 @@ class HardwareIntegrationStand:
 
     def physical_hardware_ready(self) -> bool:
         """Live host-side controls/audio readiness, not acoustic/firmware acceptance."""
+        if getattr(self, "_usb", None) and self._recoverable_hardware_stop():
+            # A pickup here would only change the hook, without a greeting.
+            return False
+        return self._physical_endpoints_ready()
+
+    def _physical_endpoints_ready(self) -> bool:
         if self.hardware_mode != "physical" or self._closed or self._physical_output_faulted():
             return False
         try:
@@ -5311,8 +5376,8 @@ class HardwareIntegrationStand:
                 self._hid_status.get("state") == "active"
                 and hid.get("physical_ready")
                 and self.lighting_serial is not None
-                and self._lighting_diagnostics().get("ready")
-                and self._lighting_diagnostics().get("output_ready", True)
+                and (light := self._lighting_diagnostics()).get("ready")
+                and light.get("output_ready", True) and not light.get("initial_dark_pending")
                 and self.playback.readiness().get("ready")
                 and self.audio_input is not None
                 and self.audio_input.is_ready()
@@ -5345,8 +5410,10 @@ class HardwareIntegrationStand:
             hid_state = "simulated"
         lighting_state = str(getattr(self, "_lighting_status", {}).get("state") or "unavailable")
         lighting_runtime = self._lighting_diagnostics()
+        light_check = None
         if self.hardware_mode == "physical" and self.lighting_serial is not None and (
                 not lighting_runtime.get("ready", False) or not lighting_runtime.get("output_ready", True)
+                or lighting_runtime.get("initial_dark_pending", False)
                 or lighting_runtime.get("owner_fault_latched", False)):
             # A serial adapter can open successfully and fail later while a
             # USB CDC device is busy.  Readiness must reflect the live
@@ -5380,6 +5447,15 @@ class HardwareIntegrationStand:
                 hid_status["semantic_input_accepted"] = False
             if not usb.live("lighting") or self.lighting_serial is None:
                 lighting_state = "unavailable"
+            elif lighting_state == "unavailable":
+                # Do not diagnose a missing speaker when the safety stop
+                # has revoked audio after a light-controller write failure.
+                if self._physical_output_faulted():
+                    last = lighting_runtime.get("last_failure") or {}
+                    light_check = ("write_timeout" if last.get("cause_type") == "TimeoutError"
+                                   and last.get("stage") == "output_batch_write" else "transport")
+                elif lighting_runtime.get("initial_dark_pending"):
+                    light_check = "checking"
             worker = self._headless_audio_task
             capture_running = worker is not None and not worker.done()
             degraded = degraded or not hardware_ready
@@ -5405,7 +5481,7 @@ class HardwareIntegrationStand:
                 "audio_fault": self._headless_audio_status.get("error_code")} if usb else {}),
             "audio": {"status": audio_state, "provider": audio.get("provider")},
             "hid": {"status": hid_state, "generation": int(hid_status.get("generation") or 0), "semantic_input_accepted": bool(hid_status.get("semantic_input_accepted", self.hardware_mode != "physical" or hid_state == "active")), "initial_level_sync": hid_status.get("initial_level_sync", {"status": "simulated" if self.hardware_mode != "physical" else "not_attempted"}), "physical_ready": bool(self.hardware_mode == "physical" and hid_state == "active" and live_hid.get("physical_ready", False)), "restart_allowed": bool(self.hardware_mode == "physical" and hid_state in {"device_unavailable", "initial_level_unavailable", "device_disconnected", "input_desynchronized", "reader_exception", "dispatch_failure", "stopped"})},
-            "lighting": {"status": lighting_state},
+            "lighting": {"status": lighting_state, **({"check": light_check} if light_check else {})},
             "content": {
                 "status": content_status,
                 "catalog_version": voice.get("catalog_version"),

@@ -36,3 +36,19 @@ def test_non_boolean_component_states_are_never_claimed_or_exported(unsafe):
     for view in (OperatorMonitor().snapshot(health=health), public_view_snapshot({"health": health})):
         assert not any(view["health"].get(k) is not None for k in health)
         assert "PRIVATE" not in str(view)
+
+
+@pytest.mark.parametrize("value", ["write_timeout", "checking", "transport", "PRIVATE", ["PRIVATE"], 4, None])
+def test_only_known_light_checks_during_unavailability_in_both_views(value):
+    op = OperatorMonitor()
+    op.state({"mode": "safety_stop", "support_alert_kind": "help_requested"})
+    expected = value if value in ("write_timeout", "checking", "transport") else None
+    for status in ("unavailable", "available"):
+        snapshot = op.snapshot(health={"lighting": {"status": status, "check": value, "path": "PRIVATE"}})
+        for view in (snapshot, public_view_snapshot(snapshot)):
+            assert view["health"].get("lighting_check") == (expected if status == "unavailable" else None)
+            assert view["alert"]["kind"] == "help_requested"
+            assert "PRIVATE" not in str(view)
+    partial = public_view_snapshot({"health": {"lighting": "unavailable", "lighting_check": value}})
+    assert partial["health"].get("lighting_check") == expected
+    assert "PRIVATE" not in str(partial)
