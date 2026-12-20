@@ -593,8 +593,10 @@ class UARTLEDController:
             base_elements=base_elements, stage_duration_ms=stage_duration_ms, preserve_current=preserve_current, follow_fill=follow_fill,
         )
 
-    def start_game_ripple(self, origin_button: int, *, now: float | None = None, stage_duration_ms: int = 140):
-        return self.exhibition_effects.start_game_ripple(origin_button, now=now, stage_duration_ms=stage_duration_ms)
+    def start_game_ripple(self, origin_button: int, *, now: float | None = None, stage_duration_ms: int = 140,
+                          next_commands=()):
+        return self.exhibition_effects.start_game_ripple(origin_button, now=now, stage_duration_ms=stage_duration_ms,
+                                                         next_commands=next_commands)
 
     def start_standby(self, *, now: float | None = None):
         return self.exhibition_effects.start_standby(now=now)
@@ -5803,6 +5805,11 @@ class HardwareIntegrationStand:
             if canonical.get("game_audio_stage") in ("idle", "starting", "prompt", "playing", "prompt_failed"):
                 canonical_safe["game_audio_stage"] = canonical["game_audio_stage"]
             game = canonical.get("game_engine_state")
+            if (isinstance(game, dict) and game.get("quiet_start") is True
+                    and canonical_safe.get("active_game_id") in {"free_lights", "catch_light", "repeat_pattern",
+                                                                  "find_pair", "press_together"}):
+                # Guide only. Do not expose the drawing, pattern, answer or keys held.
+                canonical_safe["game_light_rules"] = True
             round_number = game.get("round") if isinstance(game, dict) else None
             if type(round_number) is int and 0 <= round_number < 8:
                 canonical_safe["game_round"] = round_number

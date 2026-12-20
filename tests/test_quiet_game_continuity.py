@@ -1,0 +1,311 @@
+"""Follow physical HID edges, the application, and the serial wire of the old handset."""
+import pytest
+
+from app.foundation.game_engine import desired_buttons
+from app.foundation.lighting import BUTTON_FILL_ELEMENTS as FILL, BUTTON_DIGIT_ELEMENTS as DIGIT
+from test_quiet_game_feedback_owner import phone
+
+pytestmark = pytest.mark.asyncio
+
+
+def levels(wire):
+    # fill_color may project an indicator as 2. Only a white 1 is a separate numeral.
+    channels = {i: 0 for i in range(18)}
+    indicators = {ch for _, ch in DIGIT.values()} | {4, 17}
+    for line in wire.lines:
+        assert line.endswith(b"\n") and b"\r" not in line
+        ch, value, duration = map(int, line.split(b","))
+        assert ch in channels and duration >= 0
+        assert value in (0, 1) or (value == 2 and ch in indicators)
+        channels[ch] = value
+    return channels
+
+
+def fills(wire):
+    current = levels(wire)
+    return {b for b, ch in FILL.items() if current[ch]}
+
+
+def digits(wire):
+    current = levels(wire)
+    return {b for b, (_, ch) in DIGIT.items() if current[ch] == 1}
+
+
+async def choose(slot, tap, advance):
+    await tap(1)
+    await advance(.20)
+    assert (await tap(slot))[0]['reason'] == 'game_started'
+
+
+@pytest.mark.parametrize('protocol', ['legacy', 'fill_color'])
+@pytest.mark.parametrize('runtime', ['clinical', 'exhibition'])
+async def test_quiet_paint_is_visible_after_ripple_and_owned_by_one_game(protocol, runtime):
+    async with phone(protocol, runtime_mode=runtime) as (_, wire, state, edge, advance, tap, silence):
+        await choose(1, tap, advance)
+        await advance(2)
+        assert digits(wire) == set(range(1, 8))
+        for button, expected in [(2, {2}), (1, {1, 2}), (2, {1}), (7, {1, 7}), (1, {7}), (7, set())]:
+            await tap(button)
+            await advance(2)
+            assert fills(wire) == expected
+            assert digits(wire) == (set() if expected else set(range(1, 8)))
+            await silence()
+        await tap(4)
+        await tap(7, 1.6)
+        await advance(2)
+        assert state().mode == 'game_menu' and fills(wire) == set(range(1, 6))
+        assert state().game_engine_state is None
+        await tap(1)
+        await advance(2)
+        assert not fills(wire) and digits(wire) == set(range(1, 8))
+
+
+@pytest.mark.parametrize('runtime', ['clinical', 'exhibition'])
+async def test_catch_stops_marching_in_circles_but_waits_for_a_slow_child(runtime):
+    async with phone(runtime_mode=runtime) as (_, wire, state, edge, advance, tap, silence):
+        await choose(2, tap, advance)
+        run = state().game_engine_state.run_id
+        seen = []
+        for step in range(12):
+            await advance(.55)
+            expected, = desired_buttons(state().game_engine_state)
+            assert fills(wire) == {expected}
+            seen.append(expected)
+            if step == 4:
+                await advance(5.)
+                moved, = desired_buttons(state().game_engine_state)
+                assert moved != expected and fills(wire) == {moved}
+                await advance(7.)
+                assert fills(wire) == {moved}
+                expected = moved
+            assert (await tap(expected))[0]['reason'] == 'game_progress'
+            assert state().game_engine_state.round == step + 1
+            assert state().game_engine_state.run_id == run
+            await silence()
+        assert seen[:4] == [1, 2, 3, 4] and seen[4:] != seen[:4] * 2
+        await tap(7)
+        await advance(8.)
+        assert state().mode == 'game_menu' and fills(wire) == set(range(1, 6))
+        assert state().game_engine_state is None
+
+
+@pytest.mark.parametrize('protocol', ['legacy', 'fill_color'])
+async def test_two_lights_collects_six_different_pairs_without_simultaneous_press(protocol):
+    async with phone(protocol) as (_, wire, state, edge, advance, tap, silence):
+        await choose(4, tap, advance)
+        seen = set()
+        for i in range(6):
+            await advance(.55)
+            a, b = desired_buttons(state().game_engine_state)
+            assert fills(wire) == {a, b}
+            if i == 0:
+                assert abs(a-b) > 1
+            seen.add(frozenset((a, b)))
+            assert (await tap(b))[0]['reason'] == 'game_pair_partial'
+            await advance(.5)
+            assert fills(wire) == {a} and digits(wire) == {b}
+            await tap(b)
+            await advance(.6)
+            assert fills(wire) == {a} and digits(wire) == {b}
+            assert (await tap(a))[0]['reason'] == 'game_progress'
+            await silence()
+        assert len(seen) == 6
+        assert state().game_engine_state.round == 6
+
+
+@pytest.mark.parametrize('protocol', ['legacy', 'fill_color'])
+async def test_together_shows_anchor_and_pulsing_partner_no_sequential_score(protocol):
+    async with phone(protocol) as (h, wire, state, edge, advance, tap, silence):
+        await choose(5, tap, advance)
+        seen = set()
+        for i in range(6):
+            await advance(.50)
+            a, b = desired_buttons(state().game_engine_state)
+            assert abs(a-b) == 1
+            seen.add((a,b))
+            await tap(a)
+            await tap(b)
+            assert state().game_engine_state.round == i
+            await edge(a, True)
+            await advance(1.15)
+            assert fills(wire) == {a}
+            if not i:
+                await tap(3)
+                assert fills(wire) == {a} and state().game_engine_state.round == 0
+            await advance(1.05)
+            assert fills(wire) == {a, b}
+            assert (await edge(b, True))['reason'] == 'game_progress'
+            await advance(.08)
+            await edge(a, False)
+            await edge(b, False)
+            await advance(.60)
+            assert state().game_engine_state.round == i + 1
+            await silence()
+        assert len(seen) == 3
+
+
+@pytest.mark.parametrize('runtime', ['clinical','exhibition'])
+async def test_sequence_grows_from_previous_cues_and_retry_replays_without_new_answer(runtime):
+    async with phone(runtime_mode=runtime) as (_, wire, state, edge, advance, tap, silence):
+        await choose(3, tap, advance)
+        async def watch():
+            observed = []
+            last = set()
+            for _ in range(90):
+                e = state().game_engine_state
+                if e.phase == 'playing':
+                    assert tuple(observed) == e.pattern
+                    return e.pattern
+                lit = fills(wire)
+                if len(lit) == 1 and lit != last:
+                    observed.append(next(iter(lit)))
+                last = lit
+                await advance(.1)
+            pytest.fail('demonstration failed to return control')
+        pair = await watch()
+        assert len(pair) == 2
+        await tap(1 if pair[0] != 1 else 2)
+        assert await watch() == pair
+        await edge(pair[0], True)
+        await advance(.1)
+        if pair[0] == 7:
+            assert state().game_engine_state.answer_index == 0 and not digits(wire)
+        else:
+            assert fills(wire) == {pair[0]}
+        await edge(pair[0], False)
+        await advance(.1)
+        assert fills(wire) == set(range(1, 8)) and digits(wire) == {pair[0]}
+        await tap(pair[1])
+        await advance(.40)
+        triple = await watch()
+        assert len(triple) == 3 and triple[:2] == pair
+        assert state().game_engine_state.round == 1
+        await silence()
+
+
+async def test_slot_two_then_one_moves_once_and_accepts_an_already_in_flight_catch():
+    async with phone('fill_color', runtime_mode='exhibition') as (h, wire, state, edge, advance, tap, silence):
+        await choose(2, tap, advance)
+        assert (await tap(1))[0]['reason'] == 'game_progress'
+        await advance(.55)
+        assert fills(wire) == {2}
+        game = state().game_engine_state
+        assert game.hop_at is not None
+        await advance(game.hop_at - h.clock.now() + .03)
+        assert fills(wire) != {2} and len(fills(wire)) == 1
+        assert (await tap(2))[0]['reason'] == 'game_progress'
+        assert state().game_engine_state.run_id == game.run_id
+        assert state().game_engine_state.round == 2
+        await silence()
+
+
+async def test_slow_catch_does_not_score_an_old_target_after_grace_or_demand_a_fast_press():
+    async with phone() as (_, wire, state, edge, advance, tap, silence):
+        await choose(2, tap, advance)
+        await tap(1)
+        await advance(5.)
+        moved, = fills(wire)
+        assert moved not in (1, 2)
+        await advance(1.)
+        assert (await tap(2))[0]['reason'] == 'game_retry'
+        await advance(10.)
+        assert fills(wire) == {moved}
+        assert (await tap(moved))[0]['reason'] == 'game_progress'
+        assert state().game_engine_state.round == 2
+        await silence()
+
+
+@pytest.mark.parametrize("slot", range(1, 6))
+async def test_impatient_two_then_one_never_finishes_or_becomes_help(slot):
+    async with phone("fill_color", runtime_mode="exhibition") as (h, wire, state, edge, advance, tap, silence):
+        await choose(slot, tap, advance)
+        engine = state().game_engine_state
+        for b in (2, 1):
+            await tap(b)
+            await silence()
+        await advance(.65)
+        current = state().game_engine_state
+        assert state().mode == "game_active" and current.run_id == engine.run_id
+        assert current.phase in {"playing", "demonstrate"}
+        panel = h.stand.panel_snapshot()["canonical_state"]
+        assert panel["game_light_rules"] is True
+        assert not {"pattern", "painted", "found", "game_engine_state"}.intersection(panel)
+        if slot == 1:
+            await advance(1.)
+            assert fills(wire) == {1, 2}
+        elif slot == 2:
+            assert current.round == 1 and fills(wire) == {2}
+        elif slot == 3:
+            assert current.phase == "demonstrate" and not current.answer_index
+        elif slot == 4:
+            assert digits(wire) == {1} and fills(wire) == {3}
+        else:
+            assert current.round == 0 and fills(wire) == {1, 2}
+        await tap(7, 1.6)
+        await advance(4.)
+        assert state().mode == "game_menu" and state().game_engine_state is None
+        assert "game_light_rules" not in h.stand.panel_snapshot()["canonical_state"]
+        await silence()
+
+
+@pytest.mark.parametrize("slot", [1, 2, 3, 4, 5])
+async def test_exit_and_lift_do_not_leak_the_previous_game_into_a_new_visit(slot):
+    async with phone("fill_color", runtime_mode="exhibition") as (h, wire, state, edge, advance, tap, silence):
+        await choose(slot, tap, advance)
+        await tap(1)
+        original = state().game_engine_state
+        await edge(0, False)
+        assert state().game_engine_state.run_id == original.run_id
+        assert state().game_engine_state.game_id == original.game_id
+        await edge(0, True)
+        await advance(6.)
+        assert not h.stand.application._active_audio and not fills(wire) and not digits(wire)
+        await tap(6, 5.2)
+        await choose(slot, tap, advance)
+        fresh = state().game_engine_state
+        assert fresh.run_id != original.run_id and fresh.round == 0
+        assert not fresh.painted and not fresh.found and not fresh.down_times
+        await silence()
+
+
+async def test_seven_as_a_pattern_step_is_scoreable_only_after_release(monkeypatch):
+    import uuid
+    from app.foundation.game_engine import begin_demonstration, start
+    # Select a valid random seed with seven as the opening cue, not a patched game state.
+    game = start("repeat_pattern", sequence=0, now=0, selection_button=3, age_band="4-5",
+                 immersive=True, quiet_start=True)
+    from dataclasses import replace
+    seed = next(i for i in range(200) if begin_demonstration(replace(game, seed=i), 0).pattern[0] == 7)
+    async with phone("fill_color") as (h, wire, state, edge, advance, tap, silence):
+        real = uuid.uuid4
+        def seeded():
+            return uuid.UUID(int=(real().int >> 64 << 64) | seed)
+        with monkeypatch.context() as patch:
+            patch.setattr(uuid, "uuid4", seeded)
+            await choose(3, tap, advance)
+        assert state().game_engine_state.pattern[0] == 7
+        for _ in range(40):
+            if state().game_engine_state.phase == "playing":
+                break
+            await advance(.1)
+        assert state().game_engine_state.phase == "playing"
+        await edge(7, True)
+        await advance(.15)
+        assert not digits(wire) and state().game_engine_state.answer_index == 0
+        await edge(7, False)
+        assert state().game_engine_state.answer_index == 1 and digits(wire) == {7}
+        await advance(.15)  # Release and the next press are distinct HID edges.
+        await tap(7, 1.6)
+        assert state().mode == "game_menu" and state().game_engine_state is None
+        await silence()
+
+
+async def test_wrong_light_after_first_find_keeps_the_marker():
+    async with phone('fill_color') as (_, wire, state, edge, advance, tap, silence):
+        await choose(4, tap, advance)
+        await tap(1)
+        assert (await tap(2))[0]['reason'] == 'game_retry'
+        await advance(.6)
+        assert fills(wire) == {3} and digits(wire) == {1}
+        assert (await tap(3))[0]['reason'] == 'game_progress'
+        await silence()

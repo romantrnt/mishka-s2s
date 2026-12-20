@@ -42,7 +42,8 @@ body[data-phone] .key-7 { left: 67.7%; top: 70.9%; width: 21%; height: 51.1%; --
 body[data-phone] .phone-stage[data-renderer="three"] .phone-key { background: transparent!important; border: 0!important; color: transparent; box-shadow: none!important; filter: none!important; min-width: 44px; min-height: 44px; }
 .phone-stage[data-renderer="three"] .phone-key svg, .phone-stage[data-renderer="three"] .phone-key span { visibility: hidden; }
 body[data-phone] .phone-stage[data-renderer="three"] .phone-key:focus-visible { outline: 3px solid #fff; box-shadow: 0 0 0 5px #08778b!important; }
-.phone-render-notice { position: absolute; bottom: 4px; left: 8px; right: 8px; margin: 0; text-align: center; color: var(--muted); font-size: 12px; pointer-events: none; }
+.phone-render-notice { margin: 6px 0; color: var(--muted); line-height: 1.4; font-size: 13px; }
+.phone-render-notice:empty, .phone-conversation #phone-context:empty { display: none; }
 
 .phone-conversation { position: relative; text-align: left; padding: 4px 0; min-width: 0; }
 .phone-conversation h1 { font-size: 20px; font-weight: 700; line-height: 1.3; margin: 0 0 6px; overflow-wrap: anywhere; }

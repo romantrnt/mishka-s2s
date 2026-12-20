@@ -207,3 +207,10 @@ tests/test_menu_layout_refresh_session_memory.py
 tests/test_panel_interaction_route.py
 tests/test_immersive_game_runtime.py
 tests/test_immersive_game_routing.py
+
+# Group 11
+tests/test_quiet_game_continuity.py
+tests/test_game_natural_completion.py
+tests/test_game_success_feedback.py
+tests/test_real_game_engine.py
+tests/test_stage1_nested_game_integrity.py

@@ -4517,9 +4517,14 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 if effect.get("animation") == "ripple":
                     ripple = getattr(self.led, "start_game_ripple", None)
                     if callable(ripple):
-                        effect["lighting_effect"] = ripple(int(effect["origin_button"]), now=self.monotonic_now(),
-                            **({"stage_duration_ms": self._runtime_effect_value("lighting.game_ripple_stage_ms", 140)}
-                               if getattr(self, "runtime_controls", None) is not None else {}))
+                        kwargs = {}
+                        engine = state_owner.game_engine_state
+                        if engine and engine.quiet_start and engine.game_id == "free_lights":
+                            kwargs["next_commands"] = game_light_frame(
+                                engine.painted or range(1, 8), "colors" if engine.painted else "digits")
+                        if getattr(self, "runtime_controls", None) is not None:
+                            kwargs["stage_duration_ms"] = self._runtime_effect_value("lighting.game_ripple_stage_ms", 140)
+                        effect["lighting_effect"] = ripple(int(effect["origin_button"]), now=self.monotonic_now(), **kwargs)
                         effect["resolution"] = "game_ripple_started"
                 elif effect.get("animation") == "success":
                     effects_engine = getattr(self.led, "exhibition_effects", None)
@@ -4580,7 +4585,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     effects_engine = getattr(self.led, "exhibition_effects", None)
                     start_retry = getattr(effects_engine, "start_game_retry_blink", None)
                     if callable(start_retry):
-                        next_cmds = game_light_frame(effect.get("next_buttons", ()), effect.get("display", "colors"))
+                        next_cmds = game_light_frame(effect.get("next_buttons", ()), effect.get("display", "colors"),
+                                                     collected=effect.get("collected", ()))
                         kwargs = {"next_commands": next_cmds, "now": self.monotonic_now()}
                         if getattr(self, "runtime_controls", None) is not None:
                             kwargs["stage_duration_ms"] = self._runtime_effect_value("lighting.game_retry_stage_ms", 90)
@@ -4698,9 +4704,11 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                             if type(button) is int and button in BUTTON_FILL_ELEMENTS
                         )
                         if fill_elements:
+                            steady = tuple(BUTTON_FILL_ELEMENTS[b] for b in effect.get("steady", ()))
                             effect["lighting_effect"] = self.led.start_breathing(
                                 now=self.monotonic_now(),
-                                elements=fill_elements,
+                                elements=tuple(e for e in fill_elements if e not in steady),
+                                base_elements=steady,
                                 phase="press_together",
                                 preserve_current=False, **self._runtime_breathing_options(),
                             )
@@ -4726,7 +4734,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 desired = {element_id: 0 for element_id in LIGHTING_ELEMENT_IDS}
                 for element_id, state in commands:
                     desired[int(element_id)] = int(state)
-                frame = (game_light_frame(effect.get("buttons", ()), effect.get("display", "digits"))
+                frame = (game_light_frame(effect.get("buttons", ()), effect.get("display", "digits"),
+                                          collected=effect.get("collected", ()))
                     if preset == "GAME_OUTPUT" else preset_frame(
                         preset, desired, 140 if preset == "GAME_EXIT_HOLD" else 0))
                 if choice_frame or back_frame:

@@ -656,6 +656,14 @@ function gameGuidance(){
   show(id,'playing','instruction');check(/Дослушай Мишку/);
   show(id,'playing','playing','game_exit_confirmation');check(/6 — продолжить игру. 7 — закончить игру./);
  }
+ const silent=show('find_pair');
+ silent.canonical_state.game_light_rules=true;
+ silent.canonical_state.game_seven_action='back';
+ silent.session.handset_up=false;
+ silent.simulator.session.interaction_active=true;
+ silent.simulator.prompt={text:'Старое меню'};
+ context.render(silent);
+ check(/Собери два огонька.*останется цифра.*нажми стрелочку/);
  show('catch_light');check(/Нажми светящуюся кнопку/);
  show('find_pair');check(/две светящиеся кнопки по очереди/);
  show('press_together');check(/обе светящиеся кнопки вместе/);

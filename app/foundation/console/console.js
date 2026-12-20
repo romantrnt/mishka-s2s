@@ -241,7 +241,7 @@ function buttonGuide(state) {
     else if (scene.game_exit_hold?.phase === 'ready') add(7,'Можно отпустить стрелочку');
     else if (action === 'back') add(7,'Назад к играм');
     else if (action === 'play' || action === 'hold') {
-      const short = action === 'play' && ({quiz:'Коротко — ответ семь. ',free_lights:'Коротко — зажечь огонёк. ',
+      const short = action === 'play' && ({quiz:'Коротко — ответ семь. ',free_lights:scene.game_light_rules ? 'Коротко — зажечь или стереть огонёк. ' : 'Коротко — зажечь огонёк. ',
         repeat_pattern:'Коротко — повторить огонёк. '})[scene.active_game_id];
       add(7,(short || '') + 'Удерживать для выхода из игры');
     }
@@ -1798,7 +1798,9 @@ function speakCommands(state) {
 }
 
 function interactionGuide(state, media) {
-  if (state?.transport?.hardware?.acceptance === 'physical' && !state.simulator) {
+  const lightGame = state?.session?.node === 'game_active' && state.canonical_state?.mode === 'game_active'
+    && state.canonical_state.game_light_rules === true;
+  if (state?.transport?.hardware?.acceptance === 'physical' && !state.simulator && !lightGame) {
     return ['Физический телефон · наблюдение', 'Сценарий: ' + (state.session?.node || 'ожидание') + '. Управляйте трубкой и кнопками на устройстве. Звук — через динамик платы.'];
   }
   if (state?.session?.node === 'awaiting_handset' && state?.simulator?.session?.interaction_route === 'panel') {
@@ -1838,7 +1840,7 @@ function interactionGuide(state, media) {
       ? 'Карта принята. Нажми «Начать» (без звука) или подними трубку.'
       : 'Карта принята. Подними трубку, чтобы начать.'];
   }
-  if (!interactionActive(state)) return state?.simulator?.session?.session_actions?.includes('start')
+  if (!lightGame && !interactionActive(state)) return state?.simulator?.session?.session_actions?.includes('start')
     ? ['Начнём?', 'Нажми «Начать» (без звука), держи 6, пока не загорятся все кнопки, или подними трубку.'] : null;
   const node = state.session.node;
   const page = state.canonical_state?.scene_menu_descriptor;
@@ -1861,6 +1863,19 @@ function interactionGuide(state, media) {
     const title = {free_lights: 'Живой свет', quiz: 'Вопросы Мишки', repeat_pattern: 'Повтори огоньки',
       odd_one_out: 'Выбери лишнее', word_game: 'Игра в слова', catch_light: 'Поймай огонёк', find_pair: 'Два огонька', press_together: 'Нажми вместе'}[game.active_game_id] || 'Игра';
     if (game.game_exit_hold?.phase === 'ready') return [title, 'Игра завершена. Можно отпустить стрелочку.'];
+    if (lightGame && !game.game_exit_hold && game.game_audio_stage === 'playing') {
+      const back = game.game_seven_action === 'back' ? ' Чтобы вернуться к играм, нажми стрелочку.'
+        : ' Чтобы выйти, удерживай стрелочку, пока не загорятся все кнопки.';
+      const hint = {
+        free_lights: 'Рисуй огоньками на кнопках 1–7. Нажми, чтобы зажечь, и ещё раз, чтобы стереть.',
+        catch_light: 'Нажми на огонёк. Если он прыгнет, подожди — он остановится.',
+        find_pair: 'Собери два огонька по очереди. На месте первого останется цифра.',
+        press_together: 'Держи один огонёк и нажми второй, который мигает.',
+        repeat_pattern: game.game_phase === 'demonstrate' ? 'Смотри, как загораются огоньки. Потом повтори их по порядку.'
+          : 'Теперь твоя очередь. Нажимай по порядку. Цифра покажет последний верный ход.',
+      }[game.active_game_id];
+      if (hint) return [title, hint + back];
+    }
     if (game.game_seven_action === 'back') {
       if (game.game_exit_hold?.phase === 'pending') return [title, 'Отпусти стрелочку, чтобы вернуться к играм.'];
       const hint = game.game_audio_stage === 'prompt_failed' ? 'Нажми 5, чтобы повторить инструкцию.'

@@ -108,6 +108,12 @@ class GameState:
     seven_gesture_generation: int = 0
     short_back_to_menu: bool = False
     waiting_quiet_first_frame: bool = False
+    # Set once at entry. Raising the handset must not replace the current puzzle.
+    quiet_start: bool = False
+    painted: tuple[int, ...] = ()
+    hop_at: float | None = None
+    previous_target: int | None = None
+    previous_until: float = 0.0
 
 @dataclass(frozen=True)
 class GameTransition:
@@ -142,6 +148,38 @@ def game_answer_buttons(state: GameState, *, include_narrowed: bool = True) -> t
     return BUTTONS
 
 
+def _light_pair(state: GameState) -> tuple[int, int]:
+    if not state.quiet_start:
+        return state.target, BUTTONS[(BUTTONS.index(state.target) + 1) % len(BUTTONS)]
+    if state.game_id == 'press_together':
+        # Reachable with two fingers. The first two chords share no key.
+        chords = ((1, 2), (3, 4), (2, 3))
+        return chords[state.round % len(chords)]
+    # Two separated islands first. Then cover every pair once per set,
+    # including the outside pair which is never required as a chord.
+    pairs = [(1, 3), (2, 4), (1, 4), (2, 3), (3, 4), (1, 2)]
+    cycle, index = divmod(state.round, len(pairs))
+    if cycle:
+        rng = random.Random(state.seed + 101 * cycle)
+        rng.shuffle(pairs)
+        # Alternate the kind of pair at the seam so it never repeats.
+        first = next(i for i, (a, b) in enumerate(pairs) if b - a > 1)
+        pairs[0], pairs[first] = pairs[first], pairs[0]
+        last = next(i for i, (a, b) in enumerate(pairs) if b - a == 1)
+        pairs[-1], pairs[last] = pairs[last], pairs[-1]
+    return pairs[index]
+
+
+def _next_firefly(state: GameState, count: int) -> int:
+    if count < len(BUTTONS) and BUTTONS[count] not in {state.target, state.previous_target}:
+        return BUTTONS[count]
+    choices = [b for b in BUTTONS if b not in {state.target, state.previous_target}]
+    # Break the opening walk even when the seed would produce another 1-2-3-4.
+    if count == len(BUTTONS) and 1 in choices:
+        choices.remove(1)
+    return random.Random(state.seed + count * 101).choice(choices)
+
+
 def desired_buttons(state: GameState) -> tuple[int, ...]:
     challenge = current_challenge(state)
     if challenge is not None and state.phase in {'awaiting_prompt', 'playing'}:
@@ -158,14 +196,15 @@ def desired_buttons(state: GameState) -> tuple[int, ...]:
     if state.game_id == 'visual_free_play':
         return state.held
     if state.game_id in {'find_pair', 'press_together'}:
-        pair = (state.target, BUTTONS[(BUTTONS.index(state.target) + 1) % len(BUTTONS)])
+        pair = _light_pair(state)
         return tuple(button for button in pair if button not in state.found)
     return (state.target,)
 
 
 def start(game_id: str, *, sequence: int, now: float, selection_button: int, held_buttons: tuple[int, ...] = (), run_id: str = "",
           response_window_s: float = 18., first_hint_s: float = 18., hint_limit: int = 2,
-          age_band: str = '3-5', level: int = 0, seed: int = 0, immersive: bool = False) -> GameState:
+          age_band: str = '3-5', level: int = 0, seed: int = 0, immersive: bool = False,
+          quiet_start: bool = False) -> GameState:
     if game_id not in {spec.game_id for spec in (*AVAILABLE_GAME_SPECS, *IMMERSIVE_GAME_SPECS)}:
         raise ValueError('unavailable game')
     if not math.isfinite(now):
@@ -179,7 +218,8 @@ def start(game_id: str, *, sequence: int, now: float, selection_button: int, hel
     state = GameState(game_id, held=held, last_sequence=sequence, last_time=now,
                       run_id=run_id, response_window_s=response_window_s, first_hint_s=first_hint_s,
                       hint_limit=hint_limit, age_band=normalize_band(age_band),
-                      level=max(0, int(level)), seed=int(seed), immersive=immersive)
+                      level=max(0, int(level)), seed=int(seed), immersive=immersive,
+                      quiet_start=quiet_start and immersive)
     if game_id in {'quiz', 'odd_one_out'}:
         deck = build_deck(game_id, state.age_band, seed=state.seed)
         if not deck:
@@ -195,8 +235,15 @@ def start(game_id: str, *, sequence: int, now: float, selection_button: int, hel
 def _progress(state: GameState) -> GameTransition:
     count = state.round + 1
     complete = count >= state.rounds and not state.immersive
+    firefly = state.quiet_start and state.game_id == 'catch_light'
+    target = _next_firefly(state, count) if firefly else BUTTONS[count % len(BUTTONS)]
+    # Show the first-time player that the game continues after their first catch.
+    # Each moved light waits indefinitely. There is no speed requirement.
+    delay = {'1-3': 4.5, '4-5': 3.5}.get(state.age_band, 2.8)
+    hop_at = state.last_time + delay if firefly and (count == 1 or count >= len(BUTTONS)) else None
     state = replace(state, round=count, round_generation=state.round_generation + 1,
-                    target=BUTTONS[count % len(BUTTONS)], phase='completed' if complete else 'playing',
+                    target=target, hop_at=hop_at, previous_target=None, previous_until=0.,
+                    phase='completed' if complete else 'playing',
                     found=(), down_times=(), hold_ready=False, hints_emitted=0,
                     level=state.level + int(state.immersive))
     state = (begin_demonstration(state, state.last_time)
@@ -282,6 +329,8 @@ def _apply_game_button(state: GameState, button: int, now: float,
     if button not in game_answer_buttons(state):
         return GameTransition(state, desired_buttons(state), 'ignored')
     if state.game_id == 'free_lights':
+        if state.quiet_start:
+            state = replace(state, painted=tuple(sorted(set(state.painted) ^ {button})))
         return GameTransition(state, (), 'free_play', wave_origin=button)
     if state.game_id == 'visual_free_play':
         return GameTransition(state, desired_buttons(state), 'free_play')
@@ -297,6 +346,8 @@ def _apply_game_button(state: GameState, button: int, now: float,
         state = replace(state, answer_index=index)
         return GameTransition(state, desired_buttons(state), 'sequence_partial')
     if state.game_id == 'find_pair':
+        if state.quiet_start and button in state.found:
+            return GameTransition(state, desired_buttons(state), 'pair_partial')
         if button not in desired_buttons(state):
             return GameTransition(state, desired_buttons(state), 'retry')
         state = replace(state, found=tuple(sorted(set(state.found) | {button})))
@@ -309,8 +360,9 @@ def _apply_game_button(state: GameState, button: int, now: float,
         return GameTransition(state, desired_buttons(state), 'waiting_overlap')
     if state.game_id == 'hold_light':
         return GameTransition(state, desired_buttons(state), 'holding' if button == state.target else 'retry')
-    if button != state.target:
-        return GameTransition(state, desired_buttons(state), 'retry')
+    if button != state.target and not (state.quiet_start and state.game_id == 'catch_light'
+                                       and button == state.previous_target and now <= state.previous_until):
+        return GameTransition(replace(state, hop_at=None), desired_buttons(state), 'retry')
     return _progress(state)
 
 
@@ -405,6 +457,7 @@ def advance(state: GameState, *, edge: str, button: int, sequence: int, now: flo
 def pause(state: GameState) -> GameState:
     """Invalidate timing evidence while preserving actual down-edge guards."""
     return replace(state, down_times=(), hold_ready=False, response_deadline=None, hint_deadline=None, demonstration_deadline=None,
+                   hop_at=None, previous_target=None, previous_until=0.,
                    timer_generation=state.timer_generation + 1)
 
 
@@ -440,7 +493,7 @@ def next_deadline(state: GameState) -> float | None:
             return state.seven_exit_down_at + EXIT_READY_S
         rec = _exit_recognition_s(state)
         return state.seven_exit_down_at + rec + state.seven_exit_step * (EXIT_READY_S - rec) / 6
-    due = [x for x in (state.response_deadline, state.hint_deadline, state.demonstration_deadline) if x is not None]
+    due = [x for x in (state.response_deadline, state.hint_deadline, state.demonstration_deadline, state.hop_at) if x is not None]
     if state.game_id == 'hold_light' and state.phase == 'playing' and not state.hold_ready:
         started = dict(state.down_times).get(state.target)
         if started is not None and state.target in state.held:
@@ -461,6 +514,14 @@ def timer_step(state: GameState, now: float) -> GameTransition:
         state = replace(state, seven_exit_phase='committed' if ready else 'progress', seven_exit_step=step,
                         timer_generation=state.timer_generation + 1)
         return GameTransition(state, (), 'exit_requested' if ready else 'exit_progress')
+    if state.hop_at is not None and now >= state.hop_at:
+        current = state.target
+        state = replace(state, hop_at=None, timer_generation=state.timer_generation + 1)
+        if not state.held:
+            choices = tuple(b for b in BUTTONS if b != current and (state.round != 1 or b != 1))
+            target = random.Random(state.seed + state.round * 997).choice(choices)
+            state = replace(state, target=target, previous_target=current, previous_until=now + .45)
+        return GameTransition(state, desired_buttons(state), 'light_hop')
     if state.phase == 'demonstrate':
         if state.demonstration_on:
             state = replace(state, demonstration_on=False, demonstration_deadline=now + .3,
@@ -511,8 +572,15 @@ def begin_demonstration(state: GameState, now: float) -> GameState:
     if state.immersive:
         pool = game_answer_buttons(state)
         cap = 3 if state.age_band == '1-3' else 5 if state.age_band == '4-5' else 7
-        length = min(cap, 2 + state.level // 2)
-        rng = random.Random(state.seed + state.level * 104729)
+        if state.quiet_start:
+            # Grow the same tune by one light. After the age-specific cap,
+            # begin a fresh two-light phrase. Mistakes replay the exact phrase.
+            group, offset = divmod(state.round, cap - 1)
+            length = 2 + offset
+            rng = random.Random(state.seed + group * 104729)
+        else:
+            length = min(cap, 2 + state.level // 2)
+            rng = random.Random(state.seed + state.level * 104729)
         pattern = []
         for _ in range(length):
             choices = tuple(b for b in pool if not pattern or b != pattern[-1])

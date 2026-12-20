@@ -557,7 +557,7 @@ class ExhibitionLightingEngine:
         return self.snapshot()
 
     def start_game_ripple(self, origin_button: int, *, now: float | None = None,
-                          stage_duration_ms: int = 140) -> dict[str, object]:
+                          stage_duration_ms: int = 140, next_commands: tuple[LightingCommand, ...] = ()) -> dict[str, object]:
         """A bounded two-front ripple in logical button order, never PWM."""
         if type(stage_duration_ms) is not int or not 80 <= stage_duration_ms <= 400:
             raise ValueError("ripple stage must be an integer in [80, 400]")
@@ -569,8 +569,12 @@ class ExhibitionLightingEngine:
         # The previous ring remains as a tail while the new front fades in.
         groups = tuple(tuple(dict.fromkeys(ring + (rings[index - 1] if index else ())))
                        for index, ring in enumerate(rings)) + (rings[-1], ())
-        self.start_wave(now=now, groups=groups, hold_on_complete=False,
-                                stage_duration_ms=stage_duration_ms, preserve_current=True, follow_fill=False)
+        # Retain the child's drawing underneath the moving front. A new game,
+        # standby or another press owns a new generation and cancels this return.
+        painted = tuple(c.element_id for c in next_commands if c.state and c.element_id in EXHIBITION_FILL_ELEMENTS)
+        self.start_wave(now=now, groups=groups, hold_on_complete=False, base_elements=painted,
+                        stage_duration_ms=stage_duration_ms, preserve_current=True, follow_fill=False)
+        self._wave_final_commands = tuple(next_commands) or None
         self.wave_phase = "game_ripple"
         return self.snapshot()
 

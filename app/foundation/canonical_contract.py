@@ -2206,6 +2206,23 @@ class CanonicalRuntime(SceneMenuMixin):
                   "display":getattr(challenge, 'display', 'digits') if challenge else 'colors'}
         if engine and engine.game_id == "press_together" and len(buttons) >= 2:
             effect["pattern"] = "simultaneous"
+        if engine and engine.quiet_start:
+            if engine.game_id == "free_lights":
+                effect["buttons"] = list(engine.painted or range(1, 8))
+                effect["display"] = "colors" if engine.painted else "digits"
+            elif engine.game_id == "find_pair" and engine.found:
+                effect["collected"] = list(engine.found)
+            elif engine.game_id == "press_together":
+                anchors = [b for b in buttons if b in dict(engine.down_times)]
+                if len(anchors) == 1:
+                    effect["steady"] = anchors
+            elif engine.game_id == "repeat_pattern" and engine.phase == "playing" and engine.answer_index:
+                # Keep the last confirmed tap visible until the next step. Seven
+                # commits on release, so no unconfirmed tap can reveal a cue.
+                last = engine.pattern[engine.answer_index - 1]
+                effect["collected"] = [last]
+                if last in dict(engine.down_times):
+                    effect["buttons"] = [last]
         if engine and engine.waiting_quiet_first_frame and engine.phase == 'demonstrate' and not buttons:
             effect["initial_quiet_sequence_lead"] = True
         return effect
@@ -2644,7 +2661,8 @@ class CanonicalRuntime(SceneMenuMixin):
             held_buttons=tuple(state.accepted_buttons_down), run_id=uuid.uuid4().hex,
             response_window_s=policy.game_response_window_ms / 1000., first_hint_s=policy.first_hint_after_seconds,
             hint_limit=policy.repeat_count, age_band=state.age_band,
-            level=state.game_progress.get(selected.game_id, 0), seed=state.game_entry_seed, immersive=True)
+            level=state.game_progress.get(selected.game_id, 0), seed=state.game_entry_seed, immersive=True,
+            quiet_start=not state.audio_open)
         quiet_sequence_start = selected.game_id == "repeat_pattern" and not state.audio_open
         if quiet_sequence_start:
             # Unlike the spoken path, initial quiet entry has no owned audio
@@ -2996,10 +3014,17 @@ class CanonicalRuntime(SceneMenuMixin):
                     )
                 )
             )
+            # A stray key while the correct first button is held must not
+            # reset the partner's breathing clock or cancel that steady anchor.
+            preserve_anchor = (retry_blink and engine.quiet_start and engine.game_id == "press_together"
+                and "steady" in self._game_lighting(engine)
+                and self._game_lighting(engine) == self._game_lighting(outcome.state))
             noop_release = (
                 event.event_type == "ButtonReleased"
                 and outcome.status in {"released", "ignored", "waiting_overlap"}
                 and desired_buttons(outcome.state) == desired_buttons(engine)
+                and (not engine.quiet_start or engine.game_id not in {"repeat_pattern", "press_together"}
+                     or self._game_lighting(engine) == self._game_lighting(outcome.state))
             )
             if outcome.wave_origin is not None:
                 effects.append({"type":"game_lighting", "animation":"ripple", "origin_button":outcome.wave_origin})
@@ -3019,7 +3044,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 if engine.game_id == "press_together" and len(nxt) >= 2:
                     eff["next_pattern"] = "simultaneous"
                 effects.append(eff)
-            elif retry_blink:
+            elif retry_blink and not preserve_anchor:
                 nxt = list(desired_buttons(outcome.state))
                 eff = {
                     "type": "game_lighting",
@@ -3028,10 +3053,12 @@ class CanonicalRuntime(SceneMenuMixin):
                     "next_buttons": nxt,
                     "display": "colors",
                 }
+                if engine.quiet_start and engine.game_id == "find_pair" and engine.found:
+                    eff["collected"] = list(engine.found)
                 if engine.game_id == "press_together" and len(nxt) >= 2:
                     eff["next_pattern"] = "simultaneous"
                 effects.append(eff)
-            elif (engine.game_id != 'free_lights' and not noop_release
+            elif (engine.game_id != 'free_lights' and not noop_release and not preserve_anchor
                     and not (not state.audio_open and state.handset == "down"
                              and event.event_type == "ButtonPressed"
                              and outcome.status == "ignored"
@@ -4219,7 +4246,7 @@ class CanonicalRuntime(SceneMenuMixin):
             if getattr(engine, 'immersive', False) and outcome.speech_text and state.audio_open:
                 return self._decision(state, [{'type':'audio_stop'}, {'type':'capture_close'},
                     self._game_prompt(state, outcome.speech_text, outcome.feedback_id)], 'game_' + outcome.status)
-            if outcome.status in {"sequence_demonstration", "sequence_input"}:
+            if outcome.status in {"sequence_demonstration", "sequence_input", "light_hop"}:
                 effects.append(self._game_lighting(outcome.state))
             # Do not replace an instruction still playing or fabricate audio
             # on the silent clinical on-hook visual path.

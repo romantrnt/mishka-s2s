@@ -257,6 +257,11 @@ function mountPhone() {
       instruction=usb==null ? 'Проверяем подключение телефона по USB.' : usb
         ? 'Режим: '+modeLabel(state.session?.node)+'. Управляйте трубкой и кнопками на телефоне.'
         : 'Телефон не подключён по USB. Подключите устройство или проверьте настройки ниже.';
+      if (usb && state.session?.node === 'game_active' && state.canonical_state?.mode === 'game_active'
+          && state.canonical_state.game_light_rules === true && !media.reloadRequired) {
+        const guide = bridge.interactionGuide(state,media);
+        if (guide) instruction = guide[0] + '. ' + guide[1];
+      }
     } else if(media.reloadRequired) instruction='Сервис перезапущен. Обновите страницу, чтобы продолжить.';
     else if(!simulator) instruction='Подключение к телефону…';
     else if(!connected()) instruction='Соединение с телефоном потеряно';
@@ -268,7 +273,8 @@ function mountPhone() {
       const node=state.session.node;
       const hint=bridge.interactionGuide(state,media);
       const tutorial=node?.startsWith('exhibition_menu_');
-      const showHint=node==='awaiting_handset'||node==='session_closed'||(node==='bear_dialogue'&&!media.microphone);
+      const showHint=node==='awaiting_handset'||node==='session_closed'||(node==='bear_dialogue'&&!media.microphone)
+        || (node==='game_active' && state.canonical_state?.game_light_rules && !state.session.handset_up);
       const prompt=showHint ? hint?.[1] : tutorial ? '' : simulator.prompt?.text;
       const title=guide?.heading && Object.keys(guide.labels).length ? guide.heading : '';
       const tutorialHint=(node==='exhibition_menu_repeat_listen'?'Скажите «да» или «нет». ':'')+
@@ -352,7 +358,7 @@ function mountPhone() {
       renderAvailability(true,live,health);
       $('phone-context').textContent=!live?'Ожидаем новые данные от телефона.':physical && health?.phone_connected==null
         ? 'Физический телефон · звук через динамик платы. Статус USB ещё не получен.'
-        : physical?(usbConnected?'Физический телефон · звук через динамик платы':'Физический телефон не подключён по USB'):'Управление с этого экрана недоступно';
+        : physical?(usbConnected?'':'Физический телефон не подключён по USB'):'Управление с этого экрана недоступно';
       $('phone-tools-intro').textContent='Наблюдение за физическим устройством. Виртуальные кнопки, RFID и журнал симулятора здесь недоступны.';
       $('phone-render-notice').textContent='Показаны команды подсветки. Фактический свет и слышимость проверяются на устройстве.';
       for(const button of Object.values(sessionButtons))if(button){button.hidden=true;button.disabled=true;}

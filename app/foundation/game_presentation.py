@@ -56,8 +56,11 @@ def game_light_commands(buttons, display="digits"):
     return tuple((element, 1) for element in sorted(elements))
 
 
-def game_light_frame(buttons, display="digits"):
+def game_light_frame(buttons, display="digits", *, collected=()):
     active = dict(game_light_commands(buttons, display))
+    # A found light is now a numeral, distinct from the remaining colour target.
+    if collected:
+        active.update(game_light_commands(collected, "digits"))
     # A colour answer must not expose its numeric label through fill-color projection.
     return tuple(LightingCommand(element, int(element in active), 140,
                                  follow_fill=display != "colors" or not active)
