@@ -164,6 +164,7 @@ def _new_skill(words, *, young, older):
         extra = "Что оказалось интереснее, скользить или грести?" if older else "Тебе нравится плескаться?"
     elif skill.startswith("играть на ") or skill == "петь":
         answer = ("Любимую песню можно петь по-своему!" if skill == "петь" else
+                  "Любимые песни можно " + skill + "!" if young else
                   "Как здорово " + skill + " любимые песни!")
         extra = "Какую мелодию хочется разучить следующей?" if older else "А какая песня тебе нравится?"
     elif " на " in skill:
@@ -314,6 +315,23 @@ def grounded_rewording(focus, reply, *, name=None, previous=""):
         if question:
             reply = question[1]
             words = _reply_words(reply)
+        # An invented judgement needs the whole alternative, including
+        # the age-appropriate invitation to imagine a new possibility.
+        if re.search(r"\bкакие (?:красивые|яркие|чудесные|замечательные) \w+", words):
+            return reference
+        # The caller reported an ability, not a particular performance.
+        # Don't invent an object (or ask for a report about our own example).
+        # One real question with a comment is fine. A second assignment isn't.
+        after_question = _reply_words(reply.partition("?")[2])
+        second_task = re.search(
+            r"\b(?:расскажи|опиши|поделись|покажи|напой|спой|сыграй|продемонстрируй|назови)\b",
+            after_question)
+        assumed_result = re.search(
+            r"\b(?:у тебя (?:уже )?получил(?:ся|ась|ось|ись)|получил(?:ся|ась|ось|ись) у тебя|"
+            r"(?:какого цвета|как выгляд\w*|какие|какая|какой) (?:у тебя |же )?"
+            r"тво[яийею]\b(?: \w+){0,2} (?:рисун\w+|картин\w+|медвеж\w+|игруш\w+|поделк\w+))\b", words)
+        if second_task or assumed_result:
+            return reference.partition("!")[0] + "!"
         lead, _, rest = reply.partition("! ")
         bare_praise = _only_praise(_reply_words(lead), name)
         # A new achievement is not necessarily an answer to the last
@@ -334,7 +352,6 @@ def grounded_rewording(focus, reply, *, name=None, previous=""):
                 or re.search(r"\b" + _FAMILIAR_SKILL + r" значит (?:уметь|делать|научиться)\b", words)
                 or ("?" not in reply and re.fullmatch(r"ты (?:уже |теперь )?умеешь " + _FAMILIAR_SKILL, words))
                 or re.search(r"\b(?:ты (?:теперь |прямо |уже )?|как )(?:настоящ(?:ий|ая)|будто|словно)\b", words)
-                or re.search(r"\bкакие (?:красивые|яркие|чудесные|замечательные) \w+", words)
                 or re.search(r"\bо одн\w+\b", words)):
             return reference
         if question:
@@ -439,7 +456,8 @@ def conversation_focus(text, history, *, name, young, older, clarify=False):
         detail = ""
         if skill:
             idea = skill[1].partition("!")[0]
-            detail = " Например, можно развить эту мысль. " + idea + "!"
+            detail = " Возможность на будущее, не факт из рассказа. " + idea + "!"
+            detail += " Не приписывай собеседнику результат из примера."
         if young or (history and history[-1][1].rstrip().endswith("?")):
             detail += " Сейчас поделись одной радостной мыслью об этом деле без нового вопроса."
         elif older:
@@ -448,7 +466,7 @@ def conversation_focus(text, history, *, name, young, older, clarify=False):
             detail += " Если хочешь узнать больше, спроси об одной приятной части дела."
         return ConversationFocus(
             "Порадуйся тому, что получилось. Начни с самого дела, без общей оценки. "
-            "Не повторяй прежнее начало ответа и не проси рассказать ещё после вопроса. "
+            "Не повторяй прежнее начало ответа. Без просьб рассказать, спеть или показать. "
             "Без титулов и догадок о поле, месте или чувствах собеседника." + detail,
             anchor=skill)
     if re.match(r"(?:а )?(?:давай )?(?:придумай|придумаем|сочиним|сочини|назови|как (?:бы )?назвать)\b", words):

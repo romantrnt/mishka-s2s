@@ -454,6 +454,68 @@ async def test_enthusiasm_and_new_skills_do_not_become_a_repeated_interview(monk
     assert not e.active_tasks and not e.active_queues
 
 
+@pytest.mark.parametrize("age", [2, 5, 7])
+@pytest.mark.asyncio
+async def test_success_is_not_a_report_about_an_invented_result(monkeypatch, age):
+    e, ctx = engine(), visitor(age)
+    gate = semantic(e)
+    turns = [
+        ("Я научилась читать!", "Какие слова ты прочитала? Расскажи о самом интересном!", "читать|книг"),
+        ("Я научился рисовать!", "Какие у тебя получились медвежата? Расскажи об одном!", "рисов|нарис"),
+        ("Я научилась плавать!", ("Как ты плыла? Расскажи о самом весёлом!" if age < 4 else
+                                 "Какие движения ты делала в воде? Расскажи о самом весёлом!"), "вод|скольз"),
+        ("Я научилась петь!", "Какую песню ты споёшь? Расскажи о любимой строчке!", "песн|петь"),
+        ("Я научился рисовать!", "А какого цвета твои медвежата?", "рисов|нарис"),
+    ]
+    choices = iter([row[1] for row in turns])
+    calls = wire(monkeypatch, lambda _: statement(next(choices)))
+    for text, offered, idea in turns:
+        assert re.fullmatch(DialogueResponseContract.from_context(ctx).text_pattern, offered)
+        out = await e.run_text_turn(text, ctx)
+        reply = " ".join(out.chunks)
+        assert out.chunks and not out.actions and not out.fallback_reason
+        assert re.search(idea, reply.lower()) and "?" not in reply and "расскажи" not in reply.lower()
+        assert reply != offered and authorized(gate)[-2:] == [offered, reply]
+        assert ctx.history[-1] == (text, reply)
+        assert re.fullmatch(DialogueResponseContract.from_context(ctx).text_pattern, reply)
+    assert len(calls) == len(turns)
+    assert not e.active_queues and not e.active_tasks
+
+
+@pytest.mark.parametrize("text,output,detail", [
+    ("Я научился рисовать!", "Какие у тебя получились медвежата?", "рисов"),
+    ("Я научился плавать!", "Как тебе в воде? Покажи, как ты плывёшь!", "вод"),
+    ("Я научилась играть на гитаре!", "Как здорово! Ты играешь любимые песни? Расскажи, как научилась.", "гитар"),
+    ("Я научилась петь!", "Что ты уже спела? А теперь напой мне что-нибудь.", "петь"),
+    ("Я научилась шить!", "Как выглядит твоя новая игрушка?", "шить"),
+])
+@pytest.mark.asyncio
+async def test_no_second_task_or_unreported_result_after_a_new_skill(monkeypatch, text, output, detail):
+    e, ctx = engine(), visitor(7)
+    gate = semantic(e)
+    wire(monkeypatch, statement(output))
+    res = await e.run_text_turn(text, ctx)
+    reply = ' '.join(res.chunks)
+    assert res.chunks and not res.actions and not res.fallback_reason
+    assert authorized(gate) == [output, reply] and output != reply
+    assert detail in reply.lower() and '?' not in reply
+
+
+@pytest.mark.parametrize("text,kind", [
+    ("Я научилась петь!", "С песней даже скучное утро веселее!"),
+    ("Я научилась читать!", "Какую историю выберешь? Я люблю про снег."),
+    ("Я научился рисовать!", "А как бы ты нарисовал летний дождь?"),
+    ("Я научилась рисовать!", "Можешь нарисовать медвежонка с веснушками!"),
+    ("Я научилась рисовать!", "Какие цвета тебе хочется смешать?"),
+])
+@pytest.mark.asyncio
+async def test_true_question_or_shared_possibility_is_not_an_assignment(monkeypatch, text, kind):
+    e, ctx = engine(), visitor(5)
+    gate = semantic(e)
+    wire(monkeypatch, statement(kind))
+    res = await e.run_text_turn(text, ctx)
+    assert " ".join(res.chunks) == kind and authorized(gate) == [kind]
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('second', ['Это замечательно!', 'Молодец, Саша!', 'Круто!'])
 async def test_keep_a_useful_followup_without_the_same_praise_in_disguise(monkeypatch, second):
