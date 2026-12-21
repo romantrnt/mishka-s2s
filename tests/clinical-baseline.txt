@@ -339,3 +339,8 @@ tests/test_story_repair_wire_budget.py
 tests/test_story_button_projection.py
 tests/test_demo_story_integration.py
 tests/test_story_voice_control_integrity.py
+
+# Group 21
+tests/test_deferred_pickup_lighting.py
+tests/test_story_duration_cap_streaming.py
+tests/test_weather_refresh_backoff.py
