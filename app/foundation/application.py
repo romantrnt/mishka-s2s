@@ -3794,7 +3794,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                  or (event.event_type in {"ButtonPressed", "ButtonHeld", "ButtonLongHeld", "SessionCancel",
                                           "SessionReset", "HardwareDisconnected"} and takes_ownership))):
             pickup_lights.end_pickup(restore=bool(state_owner and state_owner.handset == "up"
-                and state_owner.safety_severity == "none" and event.event_type.startswith("Button")))
+                and state_owner.safety_severity == "none" and event.event_type.startswith("Button")), hold=False)
         for effect_index, effect in enumerate(effects):
             if not still_current():
                 return stale_result()
@@ -3868,7 +3868,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     effect["lighting_effect"] = pickup_lights.start_pickup(
                         now=self.monotonic_now(), button=effect.get("button"),
                         home=state_owner.mode in {"root_menu", "menu_ready"},
-                        keep_controls=state_owner.mode in {"game_active", "wellbeing_check"})
+                        keep_controls=state_owner.mode in {"game_active", "wellbeing_check"},
+                        sustain=bool(effect.get("sustain")))
                     effect["resolution"] = "handset_join_started"
                     continue
                 if (effect.get("pattern") == "silent_menu_fill"

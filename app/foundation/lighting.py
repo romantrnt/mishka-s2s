@@ -346,6 +346,7 @@ class ExhibitionLightingEngine:
         self._pickup_stage = -1
         self._pickup_target: dict[int, LightingCommand] = {}
         self._pickup_preserve = False
+        self._pickup_sustain = False
 
     @property
     def task_active(self) -> bool:
@@ -436,8 +437,8 @@ class ExhibitionLightingEngine:
     def pickup_active(self) -> bool:
         return bool(self._pickup_frames)
 
-    def start_pickup(self, *, now: float, button=None, home=False, keep_controls=False):
-        """One short visual acknowledgement, independent of remaining audio.
+    def start_pickup(self, *, now: float, button=None, home=False, keep_controls=False, sustain=False):
+        """Visual pickup acknowledgement; sustains the chosen cue during a deferred ring.
 
         Do not sleep or replay a scene to restore it. All subsequent writers
         update the live destination during the sweep. A game keeps its actual
@@ -449,23 +450,54 @@ class ExhibitionLightingEngine:
         self._pickup_at = now
         self._pickup_stage = -1
         self._pickup_preserve = keep_controls
+        self._pickup_sustain = bool(sustain) and not keep_controls
         self._pickup_frames = ((PICTOGRAM_ELEMENTS[6],), (), (PICTOGRAM_ELEMENTS[6],)) if keep_controls else (
             (14, 13), (10, 9), (6, 3, 4, 5) + ((1, 16) if home else ()))
-        anchor = (BUTTON_DIGIT_ELEMENTS[button][1] if button in range(1, 7) else PICTOGRAM_ELEMENTS[6])
-        self._pickup_target = {e: LightingCommand(e, int(last[str(e)] if keep_controls else e == anchor),
-                                                   0, follow_fill=False) for e in LIGHTING_ELEMENT_IDS}
+        if keep_controls:
+            sustained = ()
+        elif self._pickup_sustain:
+            if button == 6:
+                sustained = BUTTON_WAVE_ELEMENTS[6]
+            elif button in range(1, 6):
+                sustained = BUTTON_DIGIT_ELEMENTS[button] + (PICTOGRAM_ELEMENTS[6],)
+            else:
+                sustained = (BUTTON_FILL_ELEMENTS[6], PICTOGRAM_ELEMENTS[6], COMPENSATION_ELEMENTS[6])
+        else:
+            anchor = (BUTTON_DIGIT_ELEMENTS[button][1] if button in range(1, 7) else PICTOGRAM_ELEMENTS[6])
+            sustained = (anchor,)
+        transition_ms = 120 if self._pickup_sustain else 0
+        self._pickup_target = {e: LightingCommand(e, int(last[str(e)] if keep_controls else e in sustained),
+                                                   transition_ms, follow_fill=False) for e in LIGHTING_ELEMENT_IDS}
         self._advance_pickup(now)
         self._schedule(self.generation)
         return self.snapshot()
 
-    def end_pickup(self, *, restore=True):
+    def end_pickup(self, *, restore=True, hold=True):
         if not self.pickup_active:
             return
         self._pickup_frames = ()
         target, self._pickup_target = self._pickup_target, {}
+        sustain, self._pickup_sustain = self._pickup_sustain, False
         if restore:
             self.output.set_elements(tuple(target.values()))
-            self._notify_frame({"effect": "handset_join_finished"})
+            if hold and sustain and self.effect == "idle":
+                active = sorted(c.element_id for c in target.values() if c.state)
+                self.effect = "wave_hold"
+                self.wave_phase = "handset_join"
+                self.frame_count += 1
+                self.last_frame = {
+                    "effect": "handset_join_hold",
+                    "phase": "handset_join",
+                    "active_elements": active,
+                    "held": True,
+                    "transition_ms": 120,
+                    "protocol": "binary_transition",
+                    "frame_index": self.frame_count,
+                    "commands": len(target),
+                }
+                self._notify_frame(dict(self.last_frame))
+            else:
+                self._notify_frame({"effect": "handset_join_finished"})
 
     def _advance_pickup(self, now):
         stage = int(((now - self._pickup_at) * 1000 + 1e-6) // 120)
@@ -483,16 +515,20 @@ class ExhibitionLightingEngine:
             for c in self._pickup_target.values()))
         self._notify_frame({"effect": "handset_join", "stage": self._pickup_stage})
 
-    def set_targets(self, commands):
+    def set_targets(self, commands, *, from_effect: bool = False):
         if not self.pickup_active:
+            if not from_effect and self.effect == "wave_hold" and self.wave_phase == "handset_join":
+                self.effect = "idle"
+                self.wave_phase = "idle"
             self.output.set_elements(commands)
             return
+        self._pickup_sustain = False
         self._pickup_target.update((c.element_id, c) for c in commands)
         if self._pickup_preserve:
             self._show_pickup()
 
     def _emit(self, commands: tuple[LightingCommand, ...], frame: dict[str, object]) -> dict[str, object]:
-        self.set_targets(commands)
+        self.set_targets(commands, from_effect=True)
         self.frame_count += 1
         if frame.get("phase") != "press_together":
             self._pair_held_digit, self._pair_overrides = None, {}
@@ -1045,7 +1081,7 @@ class ExhibitionLightingEngine:
         now = self.monotonic_now() if now is None else float(now)
         if self.pickup_active:
             self._advance_pickup(now)
-        if self.effect in {"idle", "wave_paused"} or self.started_at_monotonic is None:
+        if self.effect in {"idle", "wave_paused", "wave_hold"} or self.started_at_monotonic is None:
             return None
         elapsed_ms = max(0.0, (now - self.started_at_monotonic) * 1000.0)
         if self.effect == "breathing":

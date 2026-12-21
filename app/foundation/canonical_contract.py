@@ -5422,7 +5422,8 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.mode = "root_menu"
                 state.expected_inputs = ["button", "handset_up"]
                 state.state_version += 1
-                return self._decision(state, [{"type": "audio_stop"}, {"type": "capture_close"}],
+                return self._decision(state, [{"type": "audio_stop"}, {"type": "capture_close"},
+                                              {"type": "lighting_preset", "preset": "ROOT_MENU"}],
                                       "pickup_ring_cancelled", clear_audio=True)
             if state.mode == "voice_welcome" and state.welcome_status == "pending":
                 state.welcome_status = "cancelled"
@@ -5499,7 +5500,7 @@ class CanonicalRuntime(SceneMenuMixin):
                     # No new play, token, timer or cancellation on this edge.
                     state.pickup_ring_pending = True
                     state.expected_inputs = ["button_7", "handset_down"]
-                    return self._decision(state, [wave, {"type": "capture_close"}],
+                    return self._decision(state, [{**wave, "sustain": True}, {"type": "capture_close"}],
                                           "pickup_ring_before_deferred_action")
                 # The presentation finished or failed while still on the cradle.
                 # Revalidate the selection now, without another ring or a timer.

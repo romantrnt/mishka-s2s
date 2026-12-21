@@ -92,3 +92,15 @@ for (const [phase, mode, title] of [
 context.renderAudioStatus({audio_status:'idle',effects:[],session:{handset_up:false}});
 assert(fields['audio-state'].textContent.includes('IDLE'));
 assert(!fields['effects-summary'].textContent.includes('Звонок'));
+const lightSrc=source.slice(source.indexOf('function renderLightingElements('),source.indexOf('function renderAudioStatus('));
+const lightFields={};
+const lightCtx=vm.createContext({
+  LIGHTING_ELEMENT_IDS:[...Array(18).keys()],
+  elementKind:id=>String(id),
+  document:{createElement:()=>({className:'',title:'',innerHTML:''})},
+  $:id=>(lightFields[id] ||= {replaceChildren(){},append(){},textContent:''}),
+  current:{lighting_effects:{effect:'wave_hold',phase:'handset_join',last_frame:{active_elements:[2,3,4,5]}}},
+});
+vm.runInContext(lightSrc,lightCtx);
+lightCtx.renderLightingElements(Object.fromEntries([...Array(18).keys()].map(i=>[i,[2,3,4,5].includes(i)?1:0])));
+assert.strictEqual(lightFields['wave-state'].textContent,'WAVE HELD · PICKUP');

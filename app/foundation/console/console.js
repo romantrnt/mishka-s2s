@@ -1426,7 +1426,7 @@ function renderLightingElements(lighting) {
   const waveLabel = waveRunning
     ? 'WAVE ' + (Number(lightingEffect.wave_stage || 0) + 1) + '/' + (lightingEffect.last_frame?.wave_total_stages || 7)
     : waveHeld
-      ? 'WAVE HELD · ' + (heldElements.length === 14 ? 'DIGITS' : 'ALL')
+      ? 'WAVE HELD · ' + (lightingEffect.phase === 'handset_join' ? 'PICKUP' : heldElements.length === 14 ? 'DIGITS' : 'ALL')
       : LIGHTING_ELEMENT_IDS.every(id => lighting[id] === 0) ? 'LIGHTS OFF' : 'WAVE IDLE';
   if ($('wave-state')) {
     $('wave-state').textContent = wave?.active
