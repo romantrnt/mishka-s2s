@@ -339,9 +339,22 @@ def grounded_rewording(focus, reply, *, name=None, previous=""):
             r"(?:к|ко|до|за|через|в|на|далеко|дальше|один|одна|реку|озеро|море|залив))\b", words)
         if expedition and re.search(r"\b(?:теперь|уже|можно|можешь|давай|попробуй|сможешь|вперед)\b", words):
             return reference.partition("!")[0] + "!"
-        if second_task or assumed_result:
+        # The microphone carried a statement of ability, not an example
+        # to rate. Do not turn a possibility into evidence of hearing it.
+        perception = bool(re.search(r"\bя (?:уже |прямо )?(?:слышу|вижу)\b", words))
+        for sentence in re.findall(r"[^.!?]+(?:[.!?]|$)", reply):
+            if sentence.endswith("?"):
+                continue
+            line = _reply_words(sentence)
+            if (re.search(r"\b(?:тво[яиейю]|у тебя)\b", line)
+                    and re.search(r"\b(?:песн|голос|рисун|картин|поделк|игруш|музык|мелоди|пени[ея]|танец)", line)
+                    and re.search(r"\b(?:звучит|красив|прекрасн|ярк|чудесн|замечательн|мил[аоы])", line)
+                    and not re.search(r"\b(?:будет|может|могла|если|представим|получится)\b", line)):
+                perception = True
+        if second_task or assumed_result or perception:
             return reference.partition("!")[0] + "!"
-        if tuple(words.split()[:2]) in focus.previous_skill_starts and "?" not in reply:
+        if tuple(words.split()[:2]) in focus.previous_skill_starts and ("?" not in reply or
+                (not _only_praise(_reply_words(reply.partition("!")[0]), name) and "!" in reply)):
             return reference.partition("!")[0] + "!"
         if "?" not in reference and "?" in reply and re.match(r"^(?:какие|какую|как ты|что ты)\b", words):
             return reference

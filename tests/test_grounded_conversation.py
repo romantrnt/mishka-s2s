@@ -612,6 +612,59 @@ def test_plural_story_characters_remain_available(question, answer):
     from app.foundation.system_prompt import unclear_reference
     assert not unclear_reference("Они друзья?", [(question, answer)])
 
+
+@pytest.mark.parametrize("text,spoken,detail", [
+    ("Я научилась петь!", "Твоя песня звучит так красиво!", "петь"),
+    ("Я научился играть на гитаре!", "Какой у тебя чудесный голос!", "гитар"),
+    ("Я научился рисовать!", "У тебя красивый рисунок!", "рисовать"),
+    ("Я научился петь!", "Как здорово, что ты научился петь! Твоя песня звучит прекрасно!", "петь"),
+    ("Я научилась шить!", "Твоя игрушка такая милая!", "шить"),
+    ("Я научилась играть на пианино!", "Я слышу, как красиво ты играешь!", "пианино"),
+])
+@pytest.mark.asyncio
+async def test_a_skill_does_not_prove_the_bear_heard_or_saw_the_result(monkeypatch, text, spoken, detail):
+    e, ctx = engine(), visitor(5)
+    gate = semantic(e)
+    wire(monkeypatch, statement(spoken))
+    out = await e.run_text_turn(text, ctx)
+    reply = " ".join(out.chunks)
+    assert reply != spoken and detail in reply.lower() and authorized(gate) == [spoken, reply]
+    assert not out.actions and not out.fallback_reason and ctx.history[-1] == (text, reply)
+
+
+@pytest.mark.parametrize("next_answer", [
+    "Теперь можно рисовать сказки! Расскажи, что нарисуешь?",
+    "Теперь можно нарисовать зайчонка! Какого он цвета?",
+    "Теперь можно делать рисунки! А какой будет первый?",
+])
+@pytest.mark.asyncio
+async def test_new_question_does_not_exempt_a_duplicate_opening(monkeypatch, next_answer):
+    e, ctx = engine(), visitor(5)
+    leads = iter(["Теперь можно читать сказки!", next_answer])
+    gate = semantic(e)
+    wire(monkeypatch, lambda _: statement(next(leads)))
+    for text in ("Я научилась читать!", "Я научилась рисовать!"):
+        out = await e.run_text_turn(text, ctx)
+        assert out.chunks and not out.fallback_reason
+    answer = ctx.history[-1][1]
+    assert "рисов" in answer and not answer.startswith("Теперь можно") and "Расскажи" not in answer
+    assert authorized(gate) == ["Теперь можно читать сказки!", next_answer, answer]
+
+
+@pytest.mark.parametrize("text,answer", [
+    ("Я научилась петь!", "Какую песню ты хочешь спеть?"),
+    ("Я научился рисовать!", "Какого цвета будет твой домик?"),
+    ("Я научился играть на гитаре!", "У гитары красиво звенят струны."),
+    ("Я научилась читать!", "Голос героя можно придумать самому!"),
+])
+@pytest.mark.asyncio
+async def test_hypothetical_and_general_descriptions_are_not_false_observations(monkeypatch, text, answer):
+    e, ctx = engine(), visitor(5)
+    gate = semantic(e)
+    wire(monkeypatch, statement(answer))
+    out = await e.run_text_turn(text, ctx)
+    assert " ".join(out.chunks) == answer and authorized(gate) == [answer]
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('second', ['Это замечательно!', 'Молодец, Саша!', 'Круто!'])
 async def test_keep_a_useful_followup_without_the_same_praise_in_disguise(monkeypatch, second):
