@@ -316,10 +316,22 @@ function coldBootAndReconnect(){
   for(const mismatch of [{session:{...value.session,node:'root_menu'}},
            {session:{...value.session,enabled_buttons:[1,2,3,4,5,6,7]}},
            {canonical_state:{mode:'bear_dialogue'}},
+           {canonical_state:{mode:'idle',handset:'up',silent_mode:false}},
+           {canonical_state:{mode:'idle',handset:'down',silent_hold_active:true}},
+           {canonical_state:{mode:'idle',handset:'down',pending_mode:'bear_dialogue'}},
            {simulator:{...value.simulator,session:{...value.simulator.session,interaction_active:true}}}]){
    assert(h.context.buttonGuide({...value,...mismatch}).stale);
   }
  }
+ const postHangup=cold();
+ postHangup.canonical_state={mode:'idle',handset:'down',expected_inputs:['handset_up'],
+  silent_hold_active:false,silent_hold_step:0,silent_mode:false,pending_mode:null,pending_game_id:null};
+ h.context.render(postHangup);
+ const idleHelper=h.context.buttonGuide(postHangup);
+ assert(!idleHelper.stale);
+ assert.deepStrictEqual(Object.keys(idleHelper.labels),['6']);
+ assert.match(h.fields['phone-instruction'].textContent,/держи 6.*подними трубку/);
+ assert.doesNotMatch(h.fields['phone-instruction'].textContent,/обновятся кнопки/);
  assert.strictEqual(h.requests.length,0);
 }
 function sevenRoles(){

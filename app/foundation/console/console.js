@@ -179,11 +179,15 @@ function buttonGuide(state, observer = false) {
   };
   let heading = '', back = false;
   const backKey = (text='Назад') => { add(7,text); back = Boolean(labels[7]); };
-  // Before the first visit the canonical session doesn't exist yet. Require both
-  // snapshots and the exact handset/button state. All mismatches stay closed.
+  // Before the first visit and right after an exhibition hangup reset, the
+  // session stands idle with button 6 ready for silent entry. Require both
+  // snapshots and exact idle handset/button state; all mismatches stay closed.
+  const idleScene = Object.keys(scene).length === 0
+    || (scene.mode === 'idle' && scene.handset === 'down' && scene.silent_mode !== true
+        && scene.silent_hold_active !== true && !scene.pending_mode && !scene.support_alert);
   if (node === null && state.session.state === 'NONE' && state.session.handset_up === false
       && sim?.session?.node === null && sim.session.state === 'NONE' && sim.session.interaction_active === false
-      && sim.devices?.handset?.state === 'down' && Object.keys(scene).length === 0
+      && sim.devices?.handset?.state === 'down' && idleScene
       && Array.isArray(enabled) && enabled.length === 1 && enabled[0] === 6) {
     add(6,'Удерживать для тихого старта');
     return {labels, heading, stale:!labels[6]};
