@@ -78,8 +78,8 @@ def test_random_mechanics_never_score_non_edges_or_reserved(game):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('game', ['find_pair','press_together','hold_light'])
 async def test_actual_application_frames_for_each_mechanic(game):
-    # These retained mechanics have no current public chooser slot. Start an
-    # explicit compatibility owner, then exercise real application edges/frames.
+    # Keep a non-immersive compatibility owner. Quiet versions of pair and
+    # chord have their own entry and wire tests in test_quiet_game_continuity.
     from app.foundation.canonical_contract import CanonicalState
     from app.foundation.api import build_application
     from app.foundation.config import Settings
@@ -130,8 +130,23 @@ async def test_actual_application_frames_for_each_mechanic(game):
         assert state.game_engine_state.round == 1
         assert_lit([2,3] if game != 'hold_light' else [2])
         assert 'mechanic' not in app._active_audio  # clinical silent on-hook
-        await send('ButtonPressed',5)
-        assert state.mode == 'wellbeing_check'
-        assert state.game_engine_state is None
+        # Five is a help key only at Home. An extra key during play must not
+        # end the game or raise an operator notice, even on release.
+        run_id = state.game_engine_state.run_id
+        for edge in ('ButtonPressed', 'ButtonReleased'):
+            response = await send(edge, 5)
+            assert state.mode == 'game_active' and state.game_engine_state.run_id == run_id
+            assert state.game_engine_state.round == 1 and state.game_engine_state.game_id == game
+            assert not state.support_alert_kind and not response['canonical_state'].get('support_alert')
+        # A voice request is possible only after joining through the handset.
+        await send('HandsetLifted')
+        assert state.handset == 'up' and state.game_engine_state.run_id == run_id
+        assert not state.support_alert_kind
+        seq += 1
+        clock += .1
+        urgent = await app.receive_async(Event('SpeechReceived', 'mechanic', seq, clock, 'test',
+            {}, f'm:{seq}', clock), 'Позови взрослого')
+        assert urgent['reason'] == 'help_requested' and state.mode == 'safety_stop'
+        assert state.support_alert_kind == 'help_requested' and state.game_engine_state is None
     finally:
         await app._cleanup_session_resources('mechanic')
