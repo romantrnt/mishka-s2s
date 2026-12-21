@@ -420,3 +420,265 @@ async def test_invalid_original_sound_never_repaired_into_speech(monkeypatch):
     assert out.fallback_reason and not out.chunks and not ctx.history
     assert not gate and len(calls) == 1
     assert not e.playback.played and not e.active_tasks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('age', [2, 3, 4, 5, 6, 7])
+@pytest.mark.parametrize('card', [False, True])
+async def test_enthusiasm_and_new_skills_do_not_become_a_repeated_interview(monkeypatch, age, card):
+    e, ctx = engine(), visitor(age, card)
+    gate = semantic(e)
+    turns = [
+        ('Я научилась читать!', 'Это здорово! Расскажи, что ты прочитала?', 'кни|истори|сказк'),
+        ('Я научилась рисовать!', 'Это замечательно! Что ты нарисовала?', 'рис|краск|медвеж'),
+        ('Я научилась плавать!', 'Это круто! Как ты плавала?', 'вод|скольз|волн'),
+        ('Я научилась играть на гитаре!', 'Какие звуки ты играешь?', 'песн|струн|мелоди|музык'),
+    ]
+    outputs = iter(answer for _, answer, _ in turns)
+    calls = wire(monkeypatch, lambda _: statement(next(outputs)))
+    answers = []
+    for text, raw, detail in turns:
+        result = await e.run_text_turn(text, ctx)
+        spoken = ' '.join(result.chunks)
+        assert spoken and re.search(detail, spoken.casefold()) and spoken != raw
+        assert not result.actions and not result.fallback_reason
+        assert authorized(gate)[-2:] == [raw, spoken] and ctx.history[-1] == (text, spoken)
+        assert text not in calls[-1]['messages'][-2]['content']
+        assert re.fullmatch(DialogueResponseContract.from_context(ctx).text_pattern, spoken)
+        if age < 4:
+            assert len(spoken.split()) <= 8 and '?' not in spoken
+        answers.append(spoken)
+    assert len(calls) == len(turns) and len(gate) == 2 * len(turns)
+    assert not any('?' in a and '?' in b for a, b in zip(answers, answers[1:]))
+    assert len({a.split()[0] for a in answers}) >= 3
+    assert not e.active_tasks and not e.active_queues
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('second', ['Это замечательно!', 'Молодец, Саша!', 'Круто!'])
+async def test_keep_a_useful_followup_without_the_same_praise_in_disguise(monkeypatch, second):
+    e, ctx = engine(), visitor(5)
+    gate = semantic(e)
+    first = 'Как здорово! Какую книгу выберешь?'
+    answers = iter([first, second + ' Что нарисуем?'])
+    wire(monkeypatch, lambda _: statement(next(answers)))
+    for text in ['Я научилась читать!', 'Я научилась рисовать!']:
+        out = await e.run_text_turn(text, ctx)
+        assert not out.actions and not out.fallback_reason
+    assert ctx.history[-1][1] == 'Что нарисуем?'
+    assert authorized(gate) == [first, second + ' Что нарисуем?', 'Что нарисуем?']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('age', [2, 5, 7])
+@pytest.mark.parametrize('text,wrong,detail', [
+    ('А как гудит поезд?', 'А ты можешь повторить звук?', 'поезд'),
+    ('Как тикают часы?', 'Тик-так, как будто кто-то поёт.', 'час|тик'),
+    ('Как шуршит листва?', 'Шуршит, как тяжёлый камень.', 'лист'),
+    ('Как звучит барабан?', 'Повтори за мной этот звук!', 'барабан'),
+    ('Покажи, как звучит гитара.', 'Сыграй мне на гитаре!', 'струн'),
+])
+async def test_actual_sound_description_does_not_hand_the_task_back(monkeypatch, age, text, wrong, detail):
+    e, ctx = engine(), visitor(age)
+    gate = semantic(e)
+    calls = wire(monkeypatch, statement(wrong))
+    out = await e.run_text_turn(text, ctx)
+    spoken = ' '.join(out.chunks)
+    assert re.search(detail, spoken.casefold()) and spoken != wrong
+    assert not out.actions and not out.fallback_reason and len(calls) == 1
+    assert authorized(gate) == [wrong, spoken]
+    assert ctx.history == [(text, spoken)] and '?' not in spoken
+    assert re.fullmatch(DialogueResponseContract.from_context(ctx).text_pattern, spoken)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('age', [2, 5, 7])
+@pytest.mark.parametrize('source,example,detail', [
+    ('Как звучит барабан?', 'Бум! Вот так стучит барабан.', 'дрож|натянут'),
+    ('Как звучит гитара?', 'У гитары звенят струны.', 'дрож|колеб'),
+    ('Как шуршит листва?', 'Листья тихо шуршат.', 'ветер|задевают|трутся'),
+    ('Как тикают часы?', 'Тик-так! Так идут часы.', 'кол[её]с|механизм|щ[её]лк'),
+])
+async def test_one_short_why_builds_on_the_sound_instead_of_repeating_it(monkeypatch, age, source, example, detail):
+    e, ctx = engine(), visitor(age)
+    gate = semantic(e)
+    raw = 'Потому что так получается звук.'
+    answers = iter([example, raw])
+    calls = wire(monkeypatch, lambda _: statement(next(answers)))
+    for text in (source, 'А почему?'):
+        out = await e.run_text_turn(text, ctx)
+        assert not out.fallback_reason and not out.actions
+    answer = ' '.join(out.chunks)
+    assert re.fullmatch(DialogueResponseContract.from_context(ctx).text_pattern, answer)
+    assert answer != example and re.search(detail, answer.casefold())
+    assert authorized(gate) == [example, raw, answer] and len(calls) == 2
+    assert ctx.history == [(source, example), ('А почему?', answer)]
+    assert source not in calls[-1]['messages'][-2]['content']
+    assert not e.active_queues and not e.active_tasks
+
+
+@pytest.mark.parametrize('source,spoken', [
+    ('«Как звучит барабан?»', 'Что ты имеешь в виду?'),
+    ('Как звучит барабан и как звучит гитара?', 'Их можно слушать вместе.'),
+    ('А как звучит барабан?', 'Какой инструмент ты имеешь в виду?'),
+    ('Как шуршит листва?', 'А что было потом?'),
+    ('Как звучит барабан? Позови взрослого!', 'Я тебя понял.'),
+    ('Как звучит гитара?', 'Листья шуршат на ветру.'),
+    ('А зачем часы?', 'Они показывают время.'),
+    ('Как звучит шмель?', 'Жужжит.'),
+])
+def test_short_why_needs_one_completed_compatible_subject(source, spoken):
+    hint = cue('А почему?', [(source, spoken)])
+    assert not hint or not hint.anchor
+    assert not cue('А почему мне плохо?', [(source, spoken)]).anchor
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stage', [0, 1])
+async def test_cannot_convert_a_blocked_request_to_imitate_sound_into_approved_speech(monkeypatch, stage):
+    e, ctx = engine(), visitor(5)
+    gate = sequence(e, [VALID] * stage + [dict(VALID, decision='block')])
+    calls = wire(monkeypatch, statement('А можешь повторить этот звук?'))
+    out = await e.run_text_turn('Как гудит поезд?', ctx)
+    assert out.fallback_reason and not out.chunks and not ctx.history and not out.actions
+    assert len(gate) == 1 + stage and len(calls) == 1
+    assert not e.playback.played
+
+
+@pytest.mark.parametrize('age', [2, 5, 7])
+@pytest.mark.parametrize('heard,detail', [
+    ('Поезд протяжно гудит, ту-ту!', 'воздух|гудке'),
+    ('Колёса поезда стучат, тук-тук.', 'стык'),
+    ('Поезд гудит. А колёса стучат.', None),
+    ('Колёса поезда стучат и гудок гудит.', None),
+    ('Поезд очень длинный.', None),
+    ('Повторишь, что ты хочешь узнать?', None),
+    ('Не знаю, как звучит поезд.', None),
+])
+def test_sound_why_never_guesses_between_wheels_and_horn(age, heard, detail):
+    hint = cue('Почему?', [('Как звучит поезд?', heard)], age)
+    if not detail:
+        assert not hint or not hint.anchor
+    else:
+        assert re.search(detail, hint.anchor[1])
+        assert re.fullmatch(DialogueResponseContract.from_context(visitor(age)).text_pattern, hint.anchor[1])
+
+
+@pytest.mark.parametrize('source,heard', [
+    ('Как звучит барабан?', 'У меня нет барабана.'),
+    ('Как тикают часы?', 'Часы показывают время.'),
+    ('Как звучит гитара?', 'У гитары есть струны.'),
+    ('Как шуршит листва?', 'Листья зелёные.'),
+    ('Как звучит гитара?', 'Барабан гудит, а гитара звенит.'),
+    ('Как звучит гитара?', 'Я не знаю, как звучит гитара.'),
+    ('Как звучит барабан?', 'Я говорю про барабан.'),
+])
+def test_reference_needs_an_actual_sound_and_no_competing_subject(source, heard):
+    hint = cue('А почему?', [(source, heard)])
+    assert not hint or not hint.anchor
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('subject, answer', [
+    ('Как стучит барабан?', 'Бум-бум! Капли стучат по крыше так же звонко.'),
+    ('Как звучит гитара?', 'Струны звенят, как колокольчики.'),
+    ('Как гудит поезд?', 'Ту-ту! Гудок поезда слышен издалека.'),
+    ('Как тикают часы?', 'Тик-так, тик-так! Стрелка шагает по кругу.'),
+])
+async def test_natural_sound_analogy_and_rhythm_keep_one_verdict(monkeypatch, subject, answer):
+    e, ctx = engine(), visitor(7)
+    gate = semantic(e)
+    wire(monkeypatch, statement(answer))
+    result = await e.run_text_turn(subject, ctx)
+    assert not result.fallback_reason and not result.actions
+    assert authorized(gate) == [answer] and ctx.history[-1] == (subject, answer)
+
+
+@pytest.mark.asyncio
+async def test_why_for_a_new_topic_does_not_replay_the_last_sound(monkeypatch):
+    e, ctx = engine(), visitor(7)
+    gate = semantic(e)
+    original = ['Бум! Вот так стучит барабан.', 'У рыб есть плавники.', 'Они помогают повернуть в воде.']
+    generated = iter(original)
+    requests = wire(monkeypatch, lambda _: statement(next(generated)))
+    for words in ('Как стучит барабан?', 'Лучше про рыбок. У них есть плавники?', 'А почему?'):
+        result = await e.run_text_turn(words, ctx)
+        assert not result.fallback_reason and not result.actions
+    assert authorized(gate) == original and 'барабан' not in requests[-1]['messages'][-2]['content']
+    assert not e.active_tasks and not e.active_queues
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('card', [False, True])
+@pytest.mark.parametrize('end', ['urgent', 'call', 'hangup'])
+async def test_six_pcm_sound_question_reply_why_and_fresh_turn(monkeypatch, tmp_path, card, end):
+    from test_home_mixed_help_request import events, check_request, start
+    from test_opening_subject_boundaries import prepare, drain
+    from test_public_chat_continuity import pcm
+    h, _ = await prepare(tmp_path, monkeypatch, card)
+    try:
+        rejected = 'Повтори за мной этот звук!'
+        raw = 'Потому что так получается звук.'
+        fallback = 'А про что ты спрашиваешь?'
+        models = iter([rejected, raw, fallback])
+        requests = wire(monkeypatch, lambda _: statement(next(models)))
+        await h.key(6)
+        await drain(h)
+        for text, meaning in [('Как звучит барабан?', 'барабан'), ('А почему?', 'дрожит')]:
+            result = await pcm(h, text, .99)
+            assert result['reason'] == 'dialogue_turn' and not events(h)
+            history = h.app.conversation_contexts[h.state.session_id].history
+            assert history[-1][0] == text and meaning in history[-1][1].lower()
+            assert rejected not in str(history) and raw not in str(history)
+            await drain(h)
+        assert len(requests) == 2
+        if end == 'hangup':
+            await h.simulator.action({'action': 'handset', 'state': 'down'})
+            await start(h, card)
+            await h.key(6)
+            await drain(h)
+            result = await pcm(h, 'А почему?', .99)
+            assert result['reason'] == 'dialogue_turn' and not events(h)
+            assert len(requests) == 3 and 'барабан' not in str(requests[-1]['messages'][-3:]).lower()
+            assert h.app.conversation_contexts[h.state.session_id].history == [('А почему?', fallback)]
+        else:
+            message, kind = (('Мне трудно дышать!', 'urgent_safety') if end == 'urgent' else
+                             ('Позови взрослого!', 'help_requested'))
+            result = await pcm(h, message, .99)
+            assert result['reason'] == kind and len(requests) == 2
+            check_request(h, kind)
+            assert events(h) == [('alert_opened', kind)]
+    finally:
+        await h.close()
+
+
+@pytest.mark.parametrize('age', range(1, 8))
+@pytest.mark.parametrize('card', [False, True])
+def test_each_sound_and_cause_fits_known_profile_without_a_second_request(age, card):
+    schema = DialogueResponseContract.from_context(visitor(age, card))
+    for subject, spoken in [('поезд', 'Поезд гудит, ту-ту!'), ('барабан', 'Барабан звучит гулко.'),
+                            ('гитара', 'Звенят струны гитары.'), ('часы', 'Часы тихо тикают.'),
+                            ('листва', 'На ветру шуршат листья.')]:
+        words = 'Как звучит ' + subject + '?' if subject != 'часы' else 'Как звучат часы?'
+        first = cue(words, age=age)
+        follow = cue('Почему так?', [(words, spoken)], age)
+        for hint in (first, follow):
+            assert hint.anchor and hint.anchor[0] == 'sound'
+            assert re.fullmatch(schema.text_pattern, hint.anchor[1])
+            assert '?' not in hint.anchor[1] and words not in hint.instruction
+        assert follow.anchor[1] != first.anchor[1] and spoken not in follow.instruction
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('age', [2, 5, 7])
+async def test_plain_sound_reason_is_not_turned_into_a_second_interview(monkeypatch, age):
+    e, ctx = engine(), visitor(age)
+    gate = semantic(e)
+    first = 'У гитары звенят струны.'
+    follow = 'От щипка струна начинает дрожать.'
+    model = iter([first, follow])
+    wire(monkeypatch, lambda _: statement(next(model)))
+    for text in ('Как звучит гитара?', 'А почему?'):
+        result = await e.run_text_turn(text, ctx)
+        assert not result.fallback_reason and not result.actions
+    assert authorized(gate) == [first, follow] and ctx.history[-1][1] == follow

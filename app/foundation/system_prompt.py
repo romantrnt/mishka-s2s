@@ -64,6 +64,7 @@ class ConversationFocus:
     instruction: str
     speech: str = ""  # A whole social act, with no other request.
     anchor: tuple[str, str] | None = None
+    explaining_sound: bool = False
 
 
 def _confirmed_subject(words, history):
@@ -159,10 +160,11 @@ def _new_skill(words, *, young, older):
         answer = "Можно рисовать целую семью медвежат!"
         extra = "Как показать на рисунке, что медвежонок бежит?" if older else "Какого цвета будет нос?"
     elif skill == "плавать":
-        answer = "Ты умеешь плавать и скользить по воде!" if young else "Как приятно плавать и скользить по воде!"
+        answer = "По воде можно скользить, как рыбка!" if young else "Как приятно плавать и скользить по воде!"
         extra = "Что оказалось интереснее, скользить или грести?" if older else "Тебе нравится плескаться?"
     elif skill.startswith("играть на ") or skill == "петь":
-        answer = "Как здорово " + skill + " любимые песни!"
+        answer = ("Любимую песню можно петь по-своему!" if skill == "петь" else
+                  "Как здорово " + skill + " любимые песни!")
         extra = "Какую мелодию хочется разучить следующей?" if older else "А какая песня тебе нравится?"
     elif " на " in skill:
         answer = "Здорово " + skill + "!"
@@ -189,16 +191,16 @@ def _only_praise(words, name):
 
 
 def _sound_reference(noun, *, young, older):
-    # Curated physical descriptions for a failed answer only. Never turn
+    # Curated physical descriptions, for guidance and for repair. Never turn
     # an arbitrary noun supplied by the caller into prompt or spoken text.
     examples = {
-        "поезд": ("Поезд гудит, ту-ту!", "Колёса поезда стучат по рельсам, тук-тук.",
-                  "Поезд гудит протяжно. А колёса стучат, когда проезжают стыки рельсов."),
+        "поезд": ("Поезд гудит, ту-ту!", "Поезд гудит, ту-ту! Так он предупреждает, что едет.",
+                  "Поезд гудит протяжно, ту-ту! Его гудок слышен издалека."),
         "барабан": ("Барабан стучит, бум-бум!", "Палочка ударяет по барабану, бум!",
-                    "Барабан звучит гулко. Когда палочка ударяет по натянутой поверхности, она дрожит и двигает воздух."),
-        "гитара": ("У гитары звонкие струны!", "На гитаре трогают струну, и она звенит.",
-                   "У гитары дрожат струны. Деревянный корпус помогает им звучать громче."),
-        "часы": ("Часы тикают, тик-так!", "Часы идут, тик-так, тик-так.",
+                    "Барабан звучит гулко, бум-бум! После удара гул постепенно стихает."),
+        "гитара": ("У гитары звонкие струны!", "У гитары звенит струна, если её задеть.",
+                   "У гитары звенят струны. Тонкая струна обычно звучит выше толстой."),
+        "часы": ("Часы тикают, тик-так!", "В часах щёлкает колёсико, тик-так.",
                  "Тик-так! В механических часах крошечное колёсико поворачивается по чуть-чуть."),
         "листва": ("Ветер шевелит листья, и они шуршат.", "Листья трутся друг о друга и тихонько шуршат.",
                    "Ветер качает ветки. Листья задевают друг друга, и получается шорох."),
@@ -207,14 +209,81 @@ def _sound_reference(noun, *, young, older):
     return sounds[0 if young else 2 if older else 1] if sounds else ""
 
 
+_SOUND_QUESTION = re.compile(
+    r"(?:а )?(?:покажи |расскажи )?как "
+    r"(?:звуч(?:ит|ат)|гуд(?:ит|ят)|шурш(?:ит|ат)|тика(?:ет|ют)|"
+    r"звен(?:ит|ят)|стуч(?:ит|ат)|жужж(?:ит|ат)) ([а-я]+)")
+
+
+def _sound_why(words, history, *, young, older):
+    """Only explain a sound just described aloud. A question or a new topic ends it."""
+    if not history or words not in {"почему", "а почему", "отчего", "а отчего", "почему так", "а почему так"}:
+        return None
+    question, spoken = history[-1]
+    if not spoken or "?" in spoken or any(c in question + spoken for c in '«»"“”'):
+        return None
+    prior = _SOUND_QUESTION.fullmatch(re.sub(r"^(?:мишка|здоровяк) ", "", _reply_words(question)))
+    if not prior:
+        return None
+    # The subject is proven by both sides of the turn. Prefer what the child
+    # already heard over a new example, particularly for trains (horn vs wheels).
+    noun, answer = prior[1], _reply_words(spoken)
+    if re.search(r"\b(?:не (?:знаю|слыш\w*|могу)|непонятно|уточни)\b", answer):
+        return None
+    evidence = {
+        "поезд": (r"поезд|гудок|колес\w*|ту ту", r"гуд|стуч|стук|ту ту|тук тук"),
+        "барабан": (r"барабан\w*|бум", r"стуч|гулк|громк|стук|бум|барабанит"),
+        "гитара": (r"гитар\w*|струн\w*", r"звен|звон|бренч|звуч|дрож|играет"),
+        "часы": (r"часы|часах|тик так|тикают", r"тик|щелк"),
+        "листва": (r"лист\w*", r"шурш|шорох|шелест|шумят"),
+    }
+    subjects = {key for key, (subject, _) in evidence.items()
+                if re.search(r"\b(?:" + subject + r")\b", answer)}
+    if subjects != {noun} or not re.search(r"\b(?:" + evidence[noun][1] + ")", answer):
+        return None
+    if noun == "поезд":
+        wheels = bool(re.search(r"\b(?:стуч|стук|тук тук)", answer))
+        horn = bool(re.search(r"\b(?:гуд|ту ту)", answer))
+        if wheels and not horn:
+            facts = ("Колёса стучат на стыках рельсов.",
+                     "Между рельсами бывает маленький зазор. Колёса стучат на стыках.",
+                     "На стыке рельсов бывает крошечный зазор. Колесо перекатывается через него, и слышен стук.")
+        elif horn and not wheels:
+            facts = ("В гудке дрожит воздух.",
+                     "Воздух в гудке дрожит. Так получается громкий гудок.",
+                     "В гудке дрожит воздух. Громкий звук разносится далеко и предупреждает о поезде.")
+        else:
+            return None  # two different possible sounds
+    elif noun == "барабан":
+        facts = ("От удара верх барабана дрожит.",
+                 "Сверху у барабана туго натянута плёнка. От удара она дрожит и гудит.",
+                 "На барабане натянута мембрана. От удара она дрожит и раскачивает воздух. Так звук доходит до ушей.")
+    elif noun == "гитара":
+        facts = ("Струна дрожит и звенит.",
+                 "Заденешь струну, и она дрожит. Поэтому она звенит.",
+                 "Струна дрожит и передаёт движение корпусу гитары. Он раскачивает больше воздуха, и звук становится громче.")
+    elif noun == "часы":
+        facts = ("Внутри часов щёлкает колёсико.",
+                 "Маленькое колёсико в часах движется рывками. Получается тихое тиканье.",
+                 "Механизм часов то останавливает зубчатое колёсико, то отпускает. Каждый раз слышен тихий щелчок.")
+    elif noun == "листва":
+        facts = ("Ветер шевелит листья, они трутся.",
+                 "Ветер качает ветку. Листья задевают друг друга, вот и шорох.",
+                 "Ветер качает сразу много листьев. Они трутся друг о друга, и отдельные тихие звуки сливаются в шорох.")
+    else:
+        return None
+    return facts[0 if young else 2 if older else 1]
+
+
 def unsupported_sound_claim(focus, reply):
     """The phone can describe a sound. It cannot ask to make one and measure it."""
     if not focus or not focus.anchor or focus.anchor[0] != "sound":
         return False
     return bool(re.search(
         r"\b(?:(?:я |мне )?(?:слышу|слышал[а]?|слышно)|возьми|постучи|пошурши|хлопни|ударь|"
-        r"(?:попробуй|давай|можно|попробовать|можешь) (?:постучать|стучать|хлопать|пошуршать|ударить))\b",
-        _reply_words(reply)))
+        r"повтори(?: ка)? (?:за мной|звук|этот звук|ритм)|сыграй|напой|изобрази|"
+        r"(?:попробуй|давай|можно|попробовать|можешь) (?:постучать|стучать|хлопать|пошуршать|"
+        r"ударить|повторить|сыграть|напеть|изобразить))\b", _reply_words(reply)))
 
 
 def grounded_rewording(focus, reply, *, name=None, previous=""):
@@ -223,8 +292,22 @@ def grounded_rewording(focus, reply, *, name=None, previous=""):
         return None
     subject, reference = focus.anchor
     words = _reply_words(reply)
-    if subject == "sound" and unsupported_sound_claim(focus, reply):
-        return reference or None
+    if subject == "sound":
+        if unsupported_sound_claim(focus, reply):
+            return reference or None
+        if focus.explaining_sound:
+            if (words == _reply_words(previous) or "?" in reply
+                    or re.search(r"\b(?:так получается звук|делает звук|просто так|потому что так)\b", words)):
+                return reference
+        elif reference:
+            comparison = re.search(r"(?:\b(?:словно|будто|похож\w* на)\b|, как )(.+)", reply.casefold())
+            # Keep an audible image (a bell, rain, footsteps). A comparison
+            # that supplies no sound is a poor substitute for the description.
+            if comparison and not re.search(
+                r"\b(?:звон|колоколь|дожд|капл|шаг|шум|стук|ветер|шорох|шурш|шелест|гром|"
+                r"эхо|тикан|стуч|песн|музык|барабан|свист|гуд|струн|шепот|плеск|скрип|хлоп)",
+                _reply_words(comparison[1])):
+                return reference
     if subject == "skill":
         # Keep a relevant question, without an extra demand to answer it.
         question = re.fullmatch(r"([^?]+\?) Расскажи(?: мне)?(?:, пожалуйста)?[.!]", reply.strip(), re.I)
@@ -232,9 +315,18 @@ def grounded_rewording(focus, reply, *, name=None, previous=""):
             reply = question[1]
             words = _reply_words(reply)
         lead, _, rest = reply.partition("! ")
-        if rest and _only_praise(_reply_words(lead), name) and previous.startswith(lead + "! "):
-            if re.fullmatch(r"[^.!?]+\?", rest) and not _only_praise(_reply_words(rest), name):
-                return rest
+        bare_praise = _only_praise(_reply_words(lead), name)
+        # A new achievement is not necessarily an answer to the last
+        # question. Give space instead of asking for another performance.
+        if (re.fullmatch(r"(?:а )?расскажи(?: мне)? (?:что|как|какую) ты .+", _reply_words(rest or reply))
+                or re.fullmatch(r"(?:а )?какие звуки ты играешь", _reply_words(rest or reply))
+                or (bare_praise and re.fullmatch(
+                    r"(?:а )?(?:что ты (?:нарисовал|прочитал|спел)а?|как ты (?:плавал|танцевал|рисовал|пел)а?|"
+                    r"какая песня)", _reply_words(rest)))):
+            return reference.partition("!")[0] + "!"
+        if (rest and bare_praise and _only_praise(_reply_words(re.split(r"[.!?]", previous, 1)[0]), name)
+                and re.fullmatch(r"[^.!?]+\?", rest) and not _only_praise(_reply_words(rest), name)):
+            return rest
         # A verbatim echo is no more useful than praise alone.
         # Keep a genuine response or a single relevant question. A title
         # can assume gender, a guessed scene can contradict the visitor.
@@ -300,17 +392,18 @@ def conversation_focus(text, history, *, name, young, older, clarify=False):
             "Закончи простую фразу коротким рычанием, например «Вот так я рычу, грр!» Не растягивай звук и не лай.", "growl")
     # A request about a sound is not permission to play an asset, enter
     # a game or pretend to hear what is in the caller's room.
-    if re.fullmatch(r"(?:а )?(?:покажи |расскажи )?как "
-                    r"(?:звуч(?:ит|ат)|гуд(?:ит|ят)|шурш(?:ит|ат)|тика(?:ет|ют)|"
-                    r"звен(?:ит|ят)|стуч(?:ит|ат)|жужж(?:ит|ат)) [а-я]+", words):
-        level = ("Подбери одно короткое знакомое звучание." if young else
-                 "Объясни, откуда берётся звук, без нового вопроса." if older else
-                 "Свяжи звук с одним знакомым движением, без сравнений с предметами.")
+    source = _SOUND_QUESTION.fullmatch(words)
+    explanation = _sound_why(words, history, young=young, older=older)
+    if source or explanation:
+        reference = explanation or _sound_reference(source[1], young=young, older=older)
+        detail = " Назови одну причину уже описанного звука." if explanation else " Начни со звучания самого предмета."
+        if reference:
+            detail += " Опирайся на эту мысль. " + reference
         return ConversationFocus(
-            "Вопрос про звук. Начни с названного предмета и его звучания. " + level +
-            " Можно показать ритм короткими словами. Не утверждай, будто слышишь звук вокруг. "
-            "Не задавай физических упражнений. Без игры и обещаний включить запись.",
-            anchor=("sound", _sound_reference(words.rsplit(" ", 1)[-1], young=young, older=older)))
+            "Вопрос про звук." + detail + " Можно передать ритм короткими словами. "
+            "Без сравнений с предметами и встречных вопросов. Не говори, что слышишь что-то вокруг. "
+            "Не проси повторить звук. Не предлагай игру или запись.",
+            anchor=("sound", reference), explaining_sound=bool(explanation))
     if name and _reply_words(name) and words in {"меня зовут " + _reply_words(name), "я " + _reply_words(name)}:
         level = ("Одной простой фразой скажи, что тебе приятно знакомство." if young else
                  "Поделись, как ещё можно назвать тебя в сказочном лесу." if older else
@@ -342,14 +435,22 @@ def conversation_focus(text, history, *, name, young, older, clarify=False):
                                  "Не предлагай молчать или развлечься вместо ответа.")
     if re.search(r"\b(?:я (?:сам |сама )?(?:научил(?:ся|ась)|смогла?|выиграла?|сделала?|построила?)|"
                  r"у меня получилось)\b", words):
-        detail = ("Поделись одним простым радостным открытием про это дело." if young else
-                  "Если это к месту, спроси один раз, как удалось научиться." if older else
-                  "Если хочешь узнать больше, спроси об одной приятной части самого дела.")
+        skill = None if "?" in text else _new_skill(words, young=young, older=older)
+        detail = ""
+        if skill:
+            idea = skill[1].partition("!")[0]
+            detail = " Например, можно развить эту мысль. " + idea + "!"
+        if young or (history and history[-1][1].rstrip().endswith("?")):
+            detail += " Сейчас поделись одной радостной мыслью об этом деле без нового вопроса."
+        elif older:
+            detail += " Если это к месту, спроси один раз, как удалось научиться."
+        else:
+            detail += " Если хочешь узнать больше, спроси об одной приятной части дела."
         return ConversationFocus(
-            "Порадуйся тому, что получилось. Вместо повтора слов собеседника подхвати одну деталь этого дела. "
+            "Порадуйся тому, что получилось. Начни с самого дела, без общей оценки. "
             "Не повторяй прежнее начало ответа и не проси рассказать ещё после вопроса. "
-            "Без титулов, сравнений, догадок о поле, внешности, месте или чувствах собеседника. " + detail,
-            anchor=None if "?" in text else _new_skill(words, young=young, older=older))
+            "Без титулов и догадок о поле, месте или чувствах собеседника." + detail,
+            anchor=skill)
     if re.match(r"(?:а )?(?:давай )?(?:придумай|придумаем|сочиним|сочини|назови|как (?:бы )?назвать)\b", words):
         return ConversationFocus("Вместе придумываете. Первым предложи свой конкретный вариант. "
                                  "Начни с самой идеи. Для имени сразу произнеси придуманное имя. "
