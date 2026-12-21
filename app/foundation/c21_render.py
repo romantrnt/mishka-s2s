@@ -150,12 +150,25 @@ def clean_terminal(pcm, previous=()):
         return False
     # Join the low-energy parts of the same sound. The last isolated event
     # must be extremely short and begin after >= 100 ms of genuine silence.
-    first = int(active[-1])
-    end = first + 1
-    for i in reversed(active[:-1]):
-        if first - i > 4:
-            break
-        first = int(i)
+    def last_cluster(indices):
+        first = int(indices[-1])
+        end = first + 1
+        for i in reversed(indices[:-1]):
+            if first - i > 4:
+                break
+            first = int(i)
+        return first, end
+
+    first, end = last_cluster(active)
+    # A second, barely audible decoder residue can hide the preceding
+    # bump. Skip just one detached cluster of at most 50 ms below -55 dBFS.
+    # Keep the original length, spectrum, silence and guard requirements
+    # for the bump itself. Never skip a syllable or a long release.
+    if end - first <= 10 and np.max(power[first:end]) < 10 ** -5.5:
+        earlier = active[active < first]
+        if not len(earlier):
+            return False
+        first, end = last_cluster(earlier)
     if first < 21 or end - first > 18 or len(power) - end > 42:
         return False
     if np.any(power[first-21:first-1] > 1e-7):

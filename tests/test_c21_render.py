@@ -73,6 +73,52 @@ def test_consonants_release_pauses_breaths_and_sustained_voices_survive(tail):
     assert np.array_equal(x, before)
 
 
+@pytest.mark.parametrize("duration", [240, 320, 400, 625])
+@pytest.mark.parametrize("trailing", [.0016, .0020])
+def test_short_low_bump_before_a_quiet_decoder_residue(duration, trailing):
+    source = np.r_[signal(750), silence(230), signal(85, 124), silence(75),
+                   signal(35, 1752, trailing), silence(20)]
+    whole, part = source.copy(), source[-duration * 48:].copy()
+    prefix = source[:-len(part)].copy()
+    assert render.clean_terminal(whole)
+    assert render.clean_terminal(part, prefix)
+    assert np.array_equal(whole, np.r_[prefix, part])
+    assert len(whole) == len(source) and np.array_equal(whole[:970 * 48], source[:970 * 48])
+    assert not np.any(whole[980 * 48:])
+
+
+@pytest.mark.parametrize("before,ms,freq,after,trail", [
+    (40, 85, 124, 35, .0016),    # no preceding pause
+    (230, 105, 124, 35, .0016),  # sustained voicing
+    (230, 85, 820, 35, .0016),   # consonant or breath
+    (230, 85, 124, 35, .0035),   # a second sound above the residual floor
+    (230, 65, 124, 75, .0016),   # sustained quiet release
+    (230, 85, 124, 35, .13),     # a real following syllable
+    (230, 5, 124, 35, .0016),    # not an end-of-buffer click
+])
+def test_do_not_trim_a_legitimate_sound_just_because_it_is_followed_by_noise(before, ms, freq, after, trail):
+    waveform = np.r_[signal(620), silence(before), signal(ms, freq), silence(55),
+                     signal(after, 1450, trail), silence(20)]
+    original = waveform.copy()
+    assert not render.clean_terminal(waveform)
+    assert np.array_equal(original, waveform)
+
+
+@pytest.mark.parametrize("rest", [25, 35, 45])
+def test_skip_only_one_quiet_fragment_and_never_change_a_previous_block(rest):
+    # Once a candidate turns out to be another soft residue, stop. Two
+    # separate quiet sounds are not evidence about an earlier sound.
+    source = np.r_[signal(625), silence(200), signal(50, 119), silence(30),
+                   signal(15, 390, .0017), silence(rest), signal(20, 1240, .0019)]
+    original = source.copy()
+    assert not render.clean_terminal(source)
+    assert np.array_equal(original, source)
+    prefix = np.r_[signal(610), silence(240), signal(55, 118)].astype(np.float32)
+    old = prefix.copy()
+    partial = np.r_[silence(85), signal(25, 1200, .0017), silence(30)]
+    assert not render.clean_terminal(partial, prefix) and np.array_equal(old, prefix)
+
+
 @pytest.mark.parametrize("terminal_ms", [240, 253, 320, 400, 537])
 @pytest.mark.parametrize("rest,expected", [(155, True), (215, False)])
 def test_native_only_uses_the_same_terminal_window_as_a_whole_utterance(terminal_ms, rest, expected):
@@ -87,8 +133,9 @@ def test_native_only_uses_the_same_terminal_window_as_a_whole_utterance(terminal
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('continuation', [True, False])
+@pytest.mark.parametrize('with_noise', [False, True])
 async def test_full_block_and_native_worker_receive_the_same_text_and_deliver_same_pcm(
-        configured, continuation):
+        configured, continuation, with_noise):
     provider, manifest, worker = configured('shtorm_ru')
     await provider.close()
     manifest_prompt(manifest, mode='continuation_only' if continuation else None)
@@ -97,6 +144,8 @@ async def test_full_block_and_native_worker_receive_the_same_text_and_deliver_sa
     # An unfinished sentence and its legitimate internal rest must survive.
     original = np.r_[signal(1100), silence(300), signal(1200), silence(175),
                      signal(60, 120), silence(165)]
+    if with_noise:
+        original[-55 * 48:-20 * 48] = signal(35, 1752, .0018)
     assert len(original) == 144000
     worker.with_suffix('.samples').write_bytes(original.astype('<f4').tobytes())
     source = worker.read_text().replace(
