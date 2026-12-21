@@ -327,3 +327,15 @@ tests/test_game_conversation_memory.py
 tests/test_game_after_concern.py
 tests/test_child_button_access.py
 tests/test_menu_stt_phase.py
+
+# Group 20
+tests/test_pending_stt_phase.py
+tests/test_stage1_entry_integrity.py
+tests/test_guest_self_introduction.py
+tests/test_story_child_structure.py
+tests/test_story_self_volume_repair.py
+tests/test_story_creation_integration.py
+tests/test_story_repair_wire_budget.py
+tests/test_story_button_projection.py
+tests/test_demo_story_integration.py
+tests/test_story_voice_control_integrity.py

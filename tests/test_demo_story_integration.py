@@ -1,7 +1,7 @@
 import asyncio
 import pytest
 from test_scene_menu_runtime import Harness
-from app.foundation.personal_story import STORY_ID
+from app.foundation.personal_story import STORY_ID, PersonalStoryService
 
 
 def setup():
@@ -17,7 +17,9 @@ async def test_button_three_reentry_keeps_five_choices_and_button_four_preserves
         await h.button(3);await h.release(3)
         assert h.state.mode=='personal_story_theme'
         first=h.state.scene_menu_descriptor.copy()
-        assert len(first['items'])==5 and first['buttons']==[1,2,3,4,5,6,7]
+        # The renderer plays authored clips but has no admitted story generator.
+        assert not PersonalStoryService(h.app.bounded_s2s).capable()
+        assert len(first['items'])==5 and first['buttons']==[1,2,3,4,5,7]
         assert (await h.button(7))['state']=='root_menu'
         await h.release(7);await h.button(3);await h.release(3)
         assert h.state.scene_menu_descriptor==first
