@@ -516,6 +516,70 @@ async def test_true_question_or_shared_possibility_is_not_an_assignment(monkeypa
     res = await e.run_text_turn(text, ctx)
     assert " ".join(res.chunks) == kind and authorized(gate) == [kind]
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("age", [2, 5, 7])
+@pytest.mark.parametrize("card", [False, True])
+async def test_new_skills_are_neither_travel_advice_nor_the_same_prompt_again(monkeypatch, age, card):
+    e, ctx = engine(), visitor(age, card)
+    gate = semantic(e)
+    seq = [
+        ("Я научилась читать!", "Теперь можно читать сказки!", "кни|читать"),
+        ("Я научилась рисовать!", "Теперь можно рисовать целую семью медвежат!", "рисов|карандаш"),
+        ("Я научилась плавать!", "Теперь можно плыть к острову с ягодами!", "вод|скольз"),
+        ("Я научилась петь!", "Теперь можно спеть свою любимую песню!", "песн|петь"),
+    ]
+    replies = iter(item[1] for item in seq)
+    wire(monkeypatch, lambda _: statement(next(replies)))
+    starts = []
+    for turn, raw, idea in seq:
+        result = await e.run_text_turn(turn, ctx)
+        reply = ' '.join(result.chunks)
+        assert reply and not result.fallback_reason and not result.actions
+        assert 'остров' not in reply and re.search(idea, reply.lower())
+        assert authorized(gate)[-1] == reply and ctx.history[-1] == (turn, reply)
+        assert re.fullmatch(DialogueResponseContract.from_context(ctx).text_pattern, reply)
+        starts.append(reply.split()[:2])
+    assert starts.count(['Теперь', 'можно']) <= 1
+    assert len({tuple(x) for x in starts}) >= 3
+
+
+@pytest.mark.parametrize("age,text,answer,topic", [
+    (5, RIDING, "Это здорово! Я рад за тебя, Саша!", "велосипед"),
+    (7, "Я научился плавать!", "Как приятно! Ты молодец, что освоил это!", "вод"),
+    (7, "Я научилась играть на гитаре!", "Как здорово! Это замечательно, что ты научилась играть на гитаре!", "песн"),
+    (2, "Я научился читать!", "Какие слова ты прочитал?", "сказк"),
+    (5, "Я научилась плавать!", "Можно переплыть реку!", "вод"),
+    (5, "Я научилась кататься на роликах!", "Теперь можно прокатиться до магазина!", "ролик"),
+    (7, "Я научился плавать!", "Давай поплывём к другому берегу!", "вод"),
+])
+@pytest.mark.asyncio
+async def test_recognise_the_achievement_without_a_destination_or_empty_echo(monkeypatch, age, text, answer, topic):
+    e, ctx = engine(), visitor(age)
+    gate = semantic(e)
+    wire(monkeypatch, statement(answer))
+    result = await e.run_text_turn(text, ctx)
+    reply = " ".join(result.chunks)
+    assert result.chunks and not result.actions and not result.fallback_reason
+    assert topic in reply.casefold() and authorized(gate) == [answer, reply] and reply != answer
+    assert re.fullmatch(DialogueResponseContract.from_context(ctx).text_pattern, reply)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text,answer", [
+    ("Я научился читать!", "Теперь можно читать сказки!"),
+    ("Я научилась плавать!", "В воде легко скользить вперёд."),
+    ("Я научилась рисовать!", "Если захочешь, нарисуй остров с горами!"),
+    ("Я научилась играть на гитаре!", "Я рад за тебя! Струны так звонко поют."),
+    ("Я научился плавать!", "А тебе нравится плавать на спине?"),
+])
+async def test_keep_a_good_reply_about_the_actual_skill(monkeypatch, text, answer):
+    e, ctx = engine(), visitor(7)
+    gate = semantic(e)
+    wire(monkeypatch, statement(answer))
+    result = await e.run_text_turn(text, ctx)
+    assert " ".join(result.chunks) == answer and authorized(gate) == [answer]
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('second', ['Это замечательно!', 'Молодец, Саша!', 'Круто!'])
 async def test_keep_a_useful_followup_without_the_same_praise_in_disguise(monkeypatch, second):

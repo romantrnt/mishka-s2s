@@ -65,6 +65,7 @@ class ConversationFocus:
     speech: str = ""  # A whole social act, with no other request.
     anchor: tuple[str, str] | None = None
     explaining_sound: bool = False
+    previous_skill_starts: tuple[tuple[str, str], ...] = ()
 
 
 def _confirmed_subject(words, history):
@@ -330,8 +331,28 @@ def grounded_rewording(focus, reply, *, name=None, previous=""):
             r"\b(?:у тебя (?:уже )?получил(?:ся|ась|ось|ись)|получил(?:ся|ась|ось|ись) у тебя|"
             r"(?:какого цвета|как выгляд\w*|какие|какая|какой) (?:у тебя |же )?"
             r"тво[яийею]\b(?: \w+){0,2} (?:рисун\w+|картин\w+|медвеж\w+|игруш\w+|поделк\w+))\b", words)
+        # React to the achievement. A report about a new skill does
+        # not invite a journey or a challenge, especially near water.
+        expedition = re.search(
+            r"\b(?:(?:(?:по|до|пере|про|у|вы)?плы|плав|(?:по|про|до|у)?ех|"
+            r"(?:по|про|до|у)?кат|отправ|добер|добра)\w* (?:\w+ ){0,2}"
+            r"(?:к|ко|до|за|через|в|на|далеко|дальше|один|одна|реку|озеро|море|залив))\b", words)
+        if expedition and re.search(r"\b(?:теперь|уже|можно|можешь|давай|попробуй|сможешь|вперед)\b", words):
+            return reference.partition("!")[0] + "!"
         if second_task or assumed_result:
             return reference.partition("!")[0] + "!"
+        if tuple(words.split()[:2]) in focus.previous_skill_starts and "?" not in reply:
+            return reference.partition("!")[0] + "!"
+        if "?" not in reference and "?" in reply and re.match(r"^(?:какие|какую|как ты|что ты)\b", words):
+            return reference
+        if "?" not in reply:
+            # Prune the reported skill and a bare congratulation from
+            # the comparison only. Keep any real contribution intact.
+            content = re.sub(r"\b(?:я рад за тебя|как приятно|что ты|что|ты|это|"
+                             r"освоил[аи]?|научил(?:ся|ась))\b", " ", words)
+            content = re.sub(r"\b" + _FAMILIAR_SKILL + r"\b", " ", " ".join(content.split()))
+            if _only_praise(" ".join(content.split()), name):
+                return reference
         lead, _, rest = reply.partition("! ")
         bare_praise = _only_praise(_reply_words(lead), name)
         # A new achievement is not necessarily an answer to the last
@@ -454,11 +475,13 @@ def conversation_focus(text, history, *, name, young, older, clarify=False):
                  r"у меня получилось)\b", words):
         skill = None if "?" in text else _new_skill(words, young=young, older=older)
         detail = ""
+        earlier = ()
         if skill:
+            earlier = tuple(tuple(_reply_words(said).split()[:2]) for source, said in history[-3:]
+                            if "?" not in source and _new_skill(_reply_words(source), young=young, older=older))
             idea = skill[1].partition("!")[0]
-            detail = " Возможность на будущее, не факт из рассказа. " + idea + "!"
-            detail += " Не приписывай собеседнику результат из примера."
-        if young or (history and history[-1][1].rstrip().endswith("?")):
+            detail = " Можно развить эту мысль. " + idea + "!"
+        if young or earlier or (history and history[-1][1].rstrip().endswith("?")):
             detail += " Сейчас поделись одной радостной мыслью об этом деле без нового вопроса."
         elif older:
             detail += " Если это к месту, спроси один раз, как удалось научиться."
@@ -466,9 +489,9 @@ def conversation_focus(text, history, *, name, young, older, clarify=False):
             detail += " Если хочешь узнать больше, спроси об одной приятной части дела."
         return ConversationFocus(
             "Порадуйся тому, что получилось. Начни с самого дела, без общей оценки. "
-            "Не повторяй прежнее начало ответа. Без просьб рассказать, спеть или показать. "
-            "Без титулов и догадок о поле, месте или чувствах собеседника." + detail,
-            anchor=skill)
+            "Не повторяй прежнее начало. Не предлагай куда-то идти, ехать или плыть. "
+            "Не придумывай, что уже сделано. Без заданий, титулов и догадок о поле." + detail,
+            anchor=skill, previous_skill_starts=earlier)
     if re.match(r"(?:а )?(?:давай )?(?:придумай|придумаем|сочиним|сочини|назови|как (?:бы )?назвать)\b", words):
         return ConversationFocus("Вместе придумываете. Первым предложи свой конкретный вариант. "
                                  "Начни с самой идеи. Для имени сразу произнеси придуманное имя. "
