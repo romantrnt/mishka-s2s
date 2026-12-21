@@ -180,10 +180,36 @@ function lightingProjection(){
  assert.strictEqual(keys.get(2).material.color.value,'#8b8b8b','white digit alone never lights the orange fill');
  assert.strictEqual(keys.get(2).material.emissiveIntensity,0);
  assert.strictEqual(keys.get(2).labelMaterial.color.value,'#ffffff');
+ // Fast contact is local to its actual channel. The partner keeps breathing.
+ for(const key of keys.values())key.material.color.clone=()=>key.material.color.value;
+ const paced=vm.runInNewContext('({'+modelSource.slice(start,end)+'})',
+   {keys,CHANNELS:three,Set,up:false,reduced:{matches:false},performance:{now:()=>123},
+    THREE:{Color:class {constructor(value){this.value=value;}}}});
+ const chord={effect:'breathing',phase:'press_together',generation:23,transition_ms:1000,
+   last_frame:{held_digit:15,transition_overrides_ms:{14:40,15:40,10:60,11:60}}};
+ snapshot.devices.lighting={14:1,15:1,13:1};
+ paced.update(snapshot,new Set([1]),chord);
+ assert.strictEqual(keys.get(1).fillFade.duration,40);
+ assert.strictEqual(keys.get(1).labelMaterial.color.value,on);
+ assert.strictEqual(keys.get(2).fillFade.duration,1000);
+ assert.strictEqual(keys.get(3).fillFade.duration,60);
+ paced.update(snapshot,new Set(),{...chord,phase:'day_answer'});
+ assert.strictEqual(keys.get(1).fillFade.duration,1000);
  const controls=new Map([6,7].map(id=>[id,{dataset:{},setAttribute(){}}]));
  const context=vm.createContext({simulator:snapshot,model:null,input:{pressed:()=>new Set()},keys:controls,channels:flat,canMutate:()=>true});
  vm.runInContext(phone.slice(phone.indexOf('function renderMechanical('),phone.indexOf('function cleanup(')),context);
  snapshot.devices.buttons=[6,7].map(id=>({id,enabled:true,pressed:false,color:'unchanged'}));
+ const styles={};
+ controls.set(1,{dataset:{},setAttribute(){},style:{setProperty:(k,v)=>styles[k]=v}});
+ snapshot.devices.buttons.push({id:1,enabled:true,pressed:true});
+ context.state={lighting_effects:chord};
+ context.renderMechanical();
+ assert.strictEqual(styles['--indicator-fade-ms'],'40ms');
+ assert.strictEqual(controls.get(1).dataset.digit,'true');
+ context.state={lighting_effects:{...chord,phase:'day_answer'}};
+ context.renderMechanical();
+ assert.strictEqual(styles['--indicator-fade-ms'],'160ms');
+ context.state=undefined;controls.delete(1);
  const check=(id,fill,digit,symbol,compensation=false)=>{
   const [fillChannel,digitChannel,symbolChannel,compensationChannel]=expected[id];
   snapshot.devices.lighting={[fillChannel]:Number(fill),[digitChannel]:Number(digit),[symbolChannel]:Number(symbol),[compensationChannel]:Number(compensation)};
@@ -681,6 +707,15 @@ function gameGuidance(){
  silent.lighting_effects={effect:'idle'};silent.simulator.journal_cursor=++cursor;
  context.render(silent);
  check(/Один есть.*оставшийся.*нажми стрелочку/);
+ silent.canonical_state.active_game_id='press_together';
+ silent.session.enabled_buttons=[1,2,3,4,7];
+ silent.simulator.devices.lighting={14:1,15:1,13:1};
+ silent.lighting_effects={effect:'breathing',phase:'press_together',breathing_base_elements:[14],breathing_elements:[13]};
+ silent.simulator.journal_cursor=++cursor;
+ context.render(silent);check(/Не отпускай кнопку с цифрой.*нажми стрелочку/);
+ silent.lighting_effects.breathing_base_elements=[];silent.simulator.devices.lighting[15]=0;
+ silent.simulator.journal_cursor=++cursor;
+ context.render(silent);check(/Держи один огонёк.*появится цифра/);
  show('catch_light');check(/Нажми светящуюся кнопку/);
  show('find_pair');check(/две светящиеся кнопки по очереди/);
  show('press_together');check(/обе светящиеся кнопки вместе/);

@@ -169,6 +169,8 @@ function mountPhone() {
     const guide=observer || (canMutate()&&typeof state!=='undefined'&&state?.session ? bridge.buttonGuide?.(state) : null);
     const labels=guide?.labels;
     const scene=typeof state!=='undefined'&&state?.canonical_state;
+    const pair=guide && !guide.stale && scene?.active_game_id==='press_together'
+      ? bridge.currentLightPair?.(state) || [] : [];
     const gameExit=Boolean(guide && !guide.stale && scene?.mode==='game_active'
       && ['play','hold'].includes(scene.game_seven_action));
     model?.update(simulator,pressed,typeof state!=='undefined'?state?.lighting_effects:null);
@@ -179,6 +181,7 @@ function mountPhone() {
       key.disabled=!canMutate()||!canonical?.enabled;
       const back=id===7 && Boolean(guide?.back) && (Boolean(observer)||!key.disabled);
       key.dataset.back=String(back);
+      key.dataset.pair=String(pair.includes(id) && (Boolean(observer)||!key.disabled));
       // Digit seven remains a game answer. The unlit marking above it
       // describes the second action available by holding the button.
       key.dataset.exit=String(id===7 && !back && (Boolean(observer)||!key.disabled) && gameExit);
@@ -193,7 +196,9 @@ function mountPhone() {
       const fades=effect?.effect==='breathing'&&effect?.phase==='handset_required'
         &&effect?.breathing_elements?.some(element=>channels[id].slice(1,3).includes(element));
       key.dataset.invitation=String(Boolean(fades));
-      key.style?.setProperty?.('--indicator-fade-ms', `${fades?effect.transition_ms:160}ms`);
+      const contactMs=effect?.phase==='press_together'
+        ? effect.last_frame?.transition_overrides_ms?.[channels[id][1]] : null;
+      key.style?.setProperty?.('--indicator-fade-ms', `${fades?effect.transition_ms:contactMs??160}ms`);
     }
     const cs=(typeof state!=='undefined'?state?.canonical_state:null)||simulator?.canonical_state;
     if(simulator&&cs?.mode==='game_active'&&cs?.active_game_id==='quiz'&&cs?.game_audio_stage==='playing') {

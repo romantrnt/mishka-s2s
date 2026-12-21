@@ -51,7 +51,18 @@ for(const physical of [false,true]){
  g.active_game_id='press_together';
  Object.assign(fx,{effect:'breathing',phase:'press_together',breathing_base_elements:[14],breathing_elements:[13]});
  assert.match(hint(),/Не отпускай.*пальцем.*нажми стрелочку/);
+ assert.doesNotMatch(hint(),/с цифрой/);
+ frame[14]=1; frame[10]=0;
+ assert.match(hint(),/Не отпускай кнопку с цифрой.*пальцем нажми 2\..*нажми стрелочку/);
+ frame[15]=2; assert.doesNotMatch(hint(),/с цифрой/);
+ frame[15]=1; frame[14]=0; frame[10]=1;
+ fx.breathing_base_elements=[];fx.breathing_elements=[9,10];
+ assert.match(hint(),/Кнопки 3 и 4.*Держи один/);
+ state.session.enabled_buttons=[2,4,7];assert.doesNotMatch(hint(),/Кнопки 3 и 4/);
+ state.session.enabled_buttons=null;assert.doesNotMatch(hint(),/Кнопки 3 и 4/);
+ delete state.session.enabled_buttons;fx.breathing_elements=[13];
  fx.breathing_base_elements=[];assert.doesNotMatch(hint(),/Не отпускай/);
+ assert.match(hint(),/Держи один огонёк.*появится цифра/);
  fx.breathing_base_elements=[13];assert.doesNotMatch(hint(),/Не отпускай/);
  g.game_round=1;g.active_game_id='catch_light';
  assert.match(hint(),/следующий огонёк/);

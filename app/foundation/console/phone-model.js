@@ -212,7 +212,8 @@ export function createPhoneModel(stage, handlers) {
         const fillTargetColor=lit?key.color:'#8b8b8b';
         const fillTargetEmissive=lit?.32:0;
         // The handset invitation fades only the indicated digits, never a previous fill.
-        const transitionMs=effect?.phase==='handset_required'?0:Number(effect?.transition_ms)||0;
+        const overrides=effect?.phase==='press_together' ? effect.last_frame?.transition_overrides_ms : null;
+        const transitionMs=effect?.phase==='handset_required'?0:Number(overrides?.[fill]??effect?.transition_ms)||0;
         if(transitionMs>0&&!reduced.matches) {
           const fTarget=`${lit?1:0}:${effect?.generation||0}:${transitionMs}`;
           if(key.fillFade?.target!==fTarget) {

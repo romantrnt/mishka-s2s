@@ -1985,7 +1985,7 @@ function interactionGuide(state, media) {
         free_lights: 'Рисуй огоньками на кнопках 1–7. Нажми, чтобы зажечь, и ещё раз, чтобы стереть.',
         catch_light: 'Нажми на огонёк. Если он прыгнет, подожди — он остановится.',
         find_pair: 'Собери два огонька по очереди. На месте первого останется цифра.',
-        press_together: 'Держи один огонёк и нажми второй, который мигает.',
+        press_together: 'Держи один огонёк. На нём появится цифра. Не отпуская кнопку, нажми второй огонёк.',
         repeat_pattern: game.game_phase === 'demonstrate' ? 'Смотри, как загораются огоньки. Потом повтори их по порядку.'
           : 'Теперь твоя очередь. Нажимай по порядку. Цифра покажет последний верный ход.',
       }[game.active_game_id];
@@ -2099,6 +2099,23 @@ function interactionGuide(state, media) {
   }[node] || null;
 }
 
+// A breathing pair is still the current target in the dark half of its cycle.
+// Expose only those two public keys, never a future pair or disabled input.
+function currentLightPair(state) {
+  const game=state?.canonical_state, fx=state?.lighting_effects;
+  if (state?.session?.node!=='game_active' || game?.mode!=='game_active' || game.active_game_id!=='press_together'
+      || !game.game_light_rules || game.game_audio_stage!=='playing' || game.game_exit_hold || game.support_alert
+      || fx?.effect!=='breathing' || fx.phase!=='press_together') return [];
+  const steady=fx.breathing_base_elements, pulse=fx.breathing_elements;
+  if (!Array.isArray(steady) || !Array.isArray(pulse) || !pulse.length || steady.length+pulse.length!==2) return [];
+  const pair=[...steady,...pulse].map(e=>[14,13,10,9].indexOf(e)+1);
+  const enabled=state.session.enabled_buttons;
+  if (pair[0]===pair[1] || !pair.every(b=>b && (enabled===undefined || (Array.isArray(enabled) && enabled.includes(b))))) return [];
+  // Physical channel IDs run in the opposite direction. Read the two
+  // numbers left to right until a finger establishes which is first.
+  return steady.length ? pair : pair.sort((a,b)=>a-b);
+}
+
 function lightGameStep(state,game) {
   // Read only public light channels. Don't infer an unseen pair or a future sequence.
   const frame=state.simulator ? state.simulator.devices?.lighting : state.physical_lighting;
@@ -2109,11 +2126,14 @@ function lightGameStep(state,game) {
     if (marks.length===1 && fills.length===1 && marks[0]!==fills[0])
       return 'Один есть! Нажми на оставшийся огонёк.';
   }
-  if (game.active_game_id==='press_together' && fx?.effect==='breathing' && fx.phase==='press_together') {
-    const steady=fx.breathing_base_elements, pulse=fx.breathing_elements;
-    const valid=items=>Array.isArray(items)&&items.length===1&&[14,13,10,9].includes(items[0]);
-    if (valid(steady) && valid(pulse) && steady[0]!==pulse[0])
-      return 'Не отпускай! Другим пальцем нажми на мигающий огонёк.';
+  const [first,second]=currentLightPair(state);
+  if (first) {
+    if (!fx.breathing_base_elements.length)
+      return 'Кнопки '+first+' и '+second+'. Держи один огонёк. Появится цифра. Не отпуская, нажми второй.';
+    const digit=[15,12,11,8][first-1];
+    const marked=frame?.[digit]===1 && frame?.[fx.breathing_base_elements[0]]===1;
+    return (marked ? 'Не отпускай кнопку с цифрой!' : 'Не отпускай!')
+      + ' Другим пальцем нажми '+second+'.';
   }
   if (game.active_game_id==='catch_light' && game.game_round===1)
     return 'Поймали! Теперь лови следующий огонёк. Он подождёт.';
@@ -2790,7 +2810,7 @@ window.MishkaConsole = Object.freeze({
   snapshot: () => current,
   health: () => (typeof healthSnapshot !== 'undefined' ? healthSnapshot : null),
   acceptSnapshot: simulatorSnapshotIsCurrent,
-  post, render, unlockAudio, startMic, clearMic, stopMic, interactionGuide, updateGuide, buttonGuide, interactionActive, sessionActionIsCurrent,
+  post, render, unlockAudio, startMic, clearMic, stopMic, interactionGuide, updateGuide, buttonGuide, currentLightPair, interactionActive, sessionActionIsCurrent,
   cleanup: ({preserveReconnect = false} = {}) => { if (!preserveReconnect) audioReconnectPending = false; suppressPhoneAudio = true; clearMic(); interruptAudioForInput(); },
   media: () => ({ microphone: Boolean(mic), microphoneAccepting: microphoneAccepting(), pending: micStarting, audioReady, audioRetry: Boolean(audioRetry),
     audioRetryReason: audioRetry?.reason, audioRetryMessage: audioRetry ? audioRetryText(audioRetry.reason) : '',
