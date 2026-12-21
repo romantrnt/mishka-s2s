@@ -751,6 +751,7 @@ class WeatherCacheStore:
     FORECAST_REFRESH_S = 43200.0
     OPEN_METEO_REFRESH_S = 86400.0
     OPEN_METEO_RETRY_S = 300.0
+    PRIMARY_RETRY_S = 300.0
     MAX_CURRENT_AGE_S = 5400.0
 
     def __init__(
@@ -771,12 +772,14 @@ class WeatherCacheStore:
         self._data: dict[str, Any] | None = None
         self._provider: YandexWeatherProvider | None = None
         self._open_meteo_retry_at = 0.0
+        self._primary_retry_at = 0.0
 
     def bind_provider(self, provider: YandexWeatherProvider | None) -> None:
         if provider is not self._provider:
             self._data = None
             self._provider = provider
             self._open_meteo_retry_at = 0.0
+            self._primary_retry_at = 0.0
 
     def _configuration_id(self) -> str | None:
         provider = self._provider
@@ -924,15 +927,18 @@ class WeatherCacheStore:
                     self._open_meteo_retry_at = time.monotonic() + self.OPEN_METEO_RETRY_S
                     logger.warning("weather_open_meteo_refresh_failed reason=%s", type(exc).__name__)
             retry_until = getattr(provider, "_retry_after_monotonic", None)
-            if retry_until is not None and time.monotonic() < retry_until and not force:
+            effective_retry = max(float(retry_until or 0.0), self._primary_retry_at)
+            if effective_retry > 0.0 and time.monotonic() < effective_retry and not force:
                 return om_updated
             if not self.should_refresh(now_dt=now, force=force):
                 return om_updated
             try:
                 bundle = await provider.fetch_bundle()
             except Exception as exc:
+                self._primary_retry_at = time.monotonic() + self.PRIMARY_RETRY_S
                 logger.warning("weather_scheduled_refresh_failed reason=%s", type(exc).__name__)
                 return om_updated
+            self._primary_retry_at = 0.0
             if provider is not self._provider or configuration != self._configuration_id():
                 return False
             data = dict(self._load())
