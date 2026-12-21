@@ -580,6 +580,38 @@ async def test_keep_a_good_reply_about_the_actual_skill(monkeypatch, text, answe
     result = await e.run_text_turn(text, ctx)
     assert " ".join(result.chunks) == answer and authorized(gate) == [answer]
 
+
+@pytest.mark.parametrize('spoken', [
+    'Мне жаль, что друг уехал. Можно рассказать, как вы играли вместе?',
+    'Хочешь рассказать, во что вы играли с ним?',
+    'Иногда грустно и немного одиноко.',
+    'Как вы оба любите проводить время?',
+    'Мне жаль. А вы вместе рисовали?',
+])
+@pytest.mark.asyncio
+async def test_the_bears_guess_is_not_the_callers_plural_subject(monkeypatch, spoken):
+    e, ctx = engine(), visitor(5, True)
+    ctx.history = [(RIDING, "Как здорово!"), ("Мне грустно, мой друг уехал.", spoken)]
+    gate = semantic(e)
+    replies = iter(["Друзья могут быть разными.", "Ты про нас с тобой?", "Да, мы дружим!"])
+    calls = wire(monkeypatch, lambda _: statement(next(replies)))
+    for query, reply in [("Они друзья?", "Ты про нас с тобой?"), ("Да.", "Да, мы дружим!")]:
+        out = await e.run_text_turn(query, ctx)
+        assert " ".join(out.chunks) == reply and not out.fallback_reason and not out.actions
+        assert ctx.history[-1] == (query, reply)
+    assert len(calls) == 3 and authorized(gate) == ["Ты про нас с тобой?", "Да, мы дружим!"]
+
+
+@pytest.mark.parametrize('question,answer', [
+    ('Мои друзья уехали.', 'Рассказать про них?'),
+    ('Кот и пёс остались дома.', 'Как их зовут?'),
+    ('Мой друг уехал.', 'В сказке заяц и волк отправились вместе.'),
+    ('Мой друг уехал.', 'А мишка с зайцем ждут его дома.'),
+])
+def test_plural_story_characters_remain_available(question, answer):
+    from app.foundation.system_prompt import unclear_reference
+    assert not unclear_reference("Они друзья?", [(question, answer)])
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('second', ['Это замечательно!', 'Молодец, Саша!', 'Круто!'])
 async def test_keep_a_useful_followup_without_the_same_praise_in_disguise(monkeypatch, second):

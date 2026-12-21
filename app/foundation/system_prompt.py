@@ -609,7 +609,19 @@ def unclear_reference(text, history, *, name=None):
     singular = re.fullmatch(
         r"(?:мне (?:грустно|весело|обидно) (?:потому что )?)?(?:мой|моя) [а-я]+ "
         r"(?:уехал[а]?|уш(?:ел|ла)|приехал[а]?|приш(?:ел|ла)|заболел[а]?|спит|ушел домой)", last)
-    if not singular or re.search(r"\b(?:и|вместе|оба|обе|они|двое|с)\b", _reply_words(answer)):
+    if not singular:
+        return False
+    # A question about what *you* did together with that one friend
+    # does not establish a third-person pair. A genuine pair of story
+    # characters, or another plural subject, still can.
+    spoken = _reply_words(answer)
+    if re.search(r"\b(?:они|двое|их|ребята|друзья|зверята|дети)\b", spoken):
+        return False
+    if re.search(r"\b(?:вы|вам|вас)\b", spoken):
+        spoken = re.sub(r"\b(?:вместе|оба|обе|с (?:ним|ней|другом|подругой))\b", " ", spoken)
+    spoken = re.sub(r"\b(?:грустно|тяжело|трудно|одиноко) и (?:немного |очень )?"
+                    r"(?:грустно|тяжело|трудно|одиноко|обидно)\b", " ", spoken)
+    if re.search(r"\b(?:и|вместе|оба|обе|с)\b", spoken):
         return False
     return all(social_turn(q) or re.fullmatch(
         r"я (?:сам |сама )?научил(?:ся|ась) [а-я]+(?: на [а-я]+)?", _reply_words(q))
