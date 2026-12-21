@@ -312,6 +312,8 @@ class ExhibitionLightingEngine:
         self.effect = "idle"
         self.started_at_monotonic: float | None = None
         self.last_emit_key: tuple | None = None
+        self._pair_overrides: dict[int, int] = {}
+        self._pair_held_digit: int | None = None
         self.wave_stage = -1
         self.frame_count = 0
         self.last_frame: dict[str, object] | None = None
@@ -492,6 +494,8 @@ class ExhibitionLightingEngine:
     def _emit(self, commands: tuple[LightingCommand, ...], frame: dict[str, object]) -> dict[str, object]:
         self.set_targets(commands)
         self.frame_count += 1
+        if frame.get("phase") != "press_together":
+            self._pair_held_digit, self._pair_overrides = None, {}
         self.last_frame = {**frame, "frame_index": self.frame_count, "commands": len(commands)}
         result = dict(self.last_frame)
         self._notify_frame(result)
@@ -500,16 +504,57 @@ class ExhibitionLightingEngine:
     def _all_binary_commands(self, state: int, transition_ms: int = 0) -> tuple[LightingCommand, ...]:
         return tuple(LightingCommand(element_id, state, transition_ms) for element_id in LIGHTING_ELEMENT_IDS)
 
+    def _pair_transitions(self, key: tuple) -> tuple[int | None, dict[int, int]]:
+        """Keep the breathing clock, but separate hand-off and contact from a pulse."""
+        if self.breathing_phase != "press_together":
+            return None, {}
+        steady, pulse = self._breathing_base_elements, self._breathing_elements
+        pair = steady | pulse
+        if (len(pair) != 2 or not pulse or not steady.isdisjoint(pulse)
+                or not pair.issubset(BUTTON_FILL_ELEMENTS.values())):
+            return None, {}
+        channels = {e for fill in pair for e in BUTTON_DIGIT_ELEMENTS[ELEMENT_TO_BUTTON[fill]]}
+        # Old chooser lights and the win wave must not linger for a full breath.
+        overrides = {e: 60 for e in LIGHTING_ELEMENT_IDS if e not in channels}
+        if steady:
+            # During a rise the fill is already targeted on. Give short taps
+            # a visible edge even when identical wire targets are coalesced.
+            fill = next(iter(steady))
+            digit = BUTTON_DIGIT_ELEMENTS[ELEMENT_TO_BUTTON[fill]][1]
+            overrides.update({fill: 40, digit: 40})
+            return digit, overrides
+        # The simulator and transport recovery may re-emit the very same
+        # target. Do not retime a 120 ms arrival to a full second mid-rise.
+        if self.last_emit_key == key:
+            return None, self._pair_overrides
+        if self.last_emit_key is None:
+            previous = self._pair_held_digit
+            if previous in channels:
+                overrides[previous] = 40  # Release into the existing pulse.
+            else:
+                overrides.update({e: 120 for e in channels})
+        return None, overrides
+
     def _binary_commands(
         self, elements: frozenset[int], base_elements: frozenset[int], state: int, transition_ms: int,
-        *, follow_fill: bool = True,
+        *, follow_fill: bool = True, held_digit: int | None = None, overrides: Mapping[int, int] | None = None,
     ) -> tuple[LightingCommand, ...]:
         active = base_elements if state == 0 else elements | base_elements
+        if held_digit is not None:
+            active = active | {held_digit}
+
+        def duration(element_id: int) -> int:
+            if overrides and element_id in overrides:
+                return overrides[element_id]
+            if self.breathing_phase == "handset_required" and element_id not in elements:
+                return 0
+            return transition_ms
+
         return tuple(
             LightingCommand(
                 element_id,
                 1 if element_id in active else 0,
-                transition_ms if self.breathing_phase != "handset_required" or element_id in elements else 0,
+                duration(element_id),
                 follow_fill=(follow_fill or element_id in active or element_id not in INDICATOR_ELEMENTS),
             )
             for element_id in LIGHTING_ELEMENT_IDS
@@ -577,7 +622,8 @@ class ExhibitionLightingEngine:
                        or follow_fill != self._breathing_follow_fill
                        or phase != self.breathing_phase)
             if changed:
-                self._start_generation("breathing", now if duration_changed else self.started_at_monotonic)
+                new_pair = phase == "press_together" and self.breathing_phase != phase
+                self._start_generation("breathing", now if duration_changed or new_pair else self.started_at_monotonic)
             self._breathing_elements = normalized_elements
             self._breathing_base_elements = normalized_base
             self._breathing_phase_ms = phase_duration_ms
@@ -741,6 +787,7 @@ class ExhibitionLightingEngine:
 
     def cancel_effects(self, *, clear: bool = True) -> dict[str, object]:
         if clear:
+            self._pair_held_digit, self._pair_overrides = None, {}
             self.end_pickup(restore=False)
         self._cancel_task()
         self._breathing_gate = None
@@ -1039,13 +1086,17 @@ class ExhibitionLightingEngine:
                     self._breathing_elements |= {element}
                 else:
                     self._breathing_elements -= {element}
+            held_digit, overrides = self._pair_transitions(key)
+            self._pair_held_digit, self._pair_overrides = held_digit, overrides
             self.last_emit_key = key
             return self._emit(
                 self._binary_commands(
                     self._breathing_elements, self._breathing_base_elements, state, transition_ms,
-                    follow_fill=self._breathing_follow_fill,
+                    follow_fill=self._breathing_follow_fill, held_digit=held_digit, overrides=overrides,
                 ),
                 {
+                    **({"held_digit": held_digit} if held_digit is not None else {}),
+                    **({"transition_overrides_ms": {str(e): ms for e, ms in overrides.items()}} if overrides else {}),
                     "effect": "breathing",
                     "phase": self.breathing_phase,
                     "protocol": "binary_transition",

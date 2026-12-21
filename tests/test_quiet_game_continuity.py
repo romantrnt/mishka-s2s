@@ -123,12 +123,15 @@ async def test_together_shows_anchor_and_pulsing_partner_no_sequential_score(pro
             a, b = desired_buttons(state().game_engine_state)
             assert abs(a-b) == 1
             seen.add((a,b))
+            if i % 2:
+                a, b = b, a  # Each neighbour also gets to be the steady key.
             await tap(a)
             await tap(b)
-            assert state().game_engine_state.round == i
+            assert state().game_engine_state.round == i and not digits(wire)
             await edge(a, True)
+            assert digits(wire) == {a}
             await advance(1.15)
-            assert fills(wire) == {a}
+            assert fills(wire) == {a} and digits(wire) == {a}
             if not i:
                 await tap(3)
                 assert fills(wire) == {a} and state().game_engine_state.round == 0
@@ -140,6 +143,7 @@ async def test_together_shows_anchor_and_pulsing_partner_no_sequential_score(pro
             await edge(b, False)
             await advance(.60)
             assert state().game_engine_state.round == i + 1
+            assert not digits(wire)
             await silence()
         assert len(seen) == 3
 
@@ -308,4 +312,97 @@ async def test_wrong_light_after_first_find_keeps_the_marker():
         await advance(.6)
         assert fills(wire) == {3} and digits(wire) == {1}
         assert (await tap(3))[0]['reason'] == 'game_progress'
+        await silence()
+
+@pytest.mark.parametrize('protocol', ['legacy', 'fill_color'])
+@pytest.mark.parametrize('runtime', ['clinical', 'exhibition'])
+@pytest.mark.parametrize('delay', [.02, 1.1])
+async def test_short_chord_has_a_wire_ack_both_on_rise_and_fall(protocol, runtime, delay):
+    # The rising fill already has a target. Mark the actual contact immediately
+    # instead of silently sending an identical frame or awarding a false point.
+    async with phone(protocol, runtime_mode=runtime) as (h, wire, state, edge, advance, tap, silence):
+        await choose(5, tap, advance)
+        await advance(delay)
+        game = state().game_engine_state
+        assert desired_buttons(game) == (1, 2)
+        for button, fill, marker in [(2, 13, 12), (1, 14, 15)]:
+            offset = len(wire.lines)
+            assert (await edge(button, True))['reason'] == 'game_waiting_overlap'
+            pressed = [tuple(map(int, row.split(b','))) for row in wire.lines[offset:]]
+            assert any(ch == marker and v == 1 and ms <= 80 for ch, v, ms in pressed)
+            assert any(ch == fill and v == 1 and ms <= 80 for ch, v, ms in pressed)
+            assert digits(wire) == {button} and button in fills(wire)
+            await advance(.085)
+            offset = len(wire.lines)
+            await edge(button, False)
+            released = [tuple(map(int, row.split(b','))) for row in wire.lines[offset:]]
+            assert any(ch == marker and v != 1 and ms <= 100 for ch, v, ms in released)
+            assert not digits(wire)
+            await advance(.06)
+            assert state().game_engine_state.round == 0 and state().game_engine_state.run_id == game.run_id
+            await silence()
+        await edge(1, True)
+        await advance(1.15)
+        assert fills(wire) == {1} and digits(wire) == {1}
+        await tap(4)
+        assert fills(wire) == {1} and digits(wire) == {1}
+        await advance(1.05)
+        assert fills(wire) == {1, 2} and digits(wire) == {1}
+        assert (await edge(2, True))['reason'] == 'game_progress'
+        await edge(2, False)
+        await edge(1, False)
+        await advance(.7)
+        assert state().game_engine_state.round == 1
+        assert not digits(wire) and fills(wire) == {3, 4}
+        await silence()
+
+
+@pytest.mark.parametrize('protocol', ['legacy', 'fill_color'])
+async def test_chord_release_cannot_light_the_games_chooser_or_next_game(protocol):
+    async with phone(protocol) as (_, wire, state, edge, advance, tap, silence):
+        await choose(5, tap, advance)
+        await edge(2, True)
+        assert digits(wire) == {2}
+        await tap(7)
+        assert state().mode == 'game_menu'
+        await edge(2, False)
+        await advance(2)
+        assert state().mode == 'game_menu' and fills(wire) == set(range(1, 6))
+        await tap(2)
+        await advance(.9)
+        assert state().active_game_id == "catch_light" and not digits(wire)
+        assert fills(wire) == {1} and state().game_engine_state.round == 0
+        await silence()
+
+
+@pytest.mark.parametrize("protocol", ["legacy", "fill_color"])
+@pytest.mark.parametrize("runtime", ["clinical", "exhibition"])
+async def test_chord_opens_without_slow_chooser_ghosts_and_keeps_its_normal_clock(protocol, runtime):
+    async with phone(protocol, runtime_mode=runtime) as (h, wire, state, edge, advance, tap, silence):
+        await tap(1)
+        await advance(.18)
+        assert fills(wire) == set(range(1, 6))
+        offset = len(wire.lines)
+        await tap(5)
+        initial = {int(ch): (int(v), int(ms)) for ch, v, ms in (line.split(b',') for line in wire.lines[offset:])}
+        assert fills(wire) == {1, 2} and not digits(wire)
+        for ch in (6, 7, 8, 9, 10, 11):
+            assert initial[ch][0] == 0 and initial[ch][1] <= 80
+        assert all(initial[ch][1] <= 140 for ch in (12, 13, 14, 15))
+        await edge(1, True)
+        panel = h.stand.panel_snapshot()["lighting_effects"]
+        assert panel["last_frame"]["held_digit"] == 15
+        assert panel["last_frame"]["transition_overrides_ms"]["14"] == 40
+        count = len(wire.lines)
+        await advance(1.05)
+        assert digits(wire) == {1} and fills(wire) == {1}
+        assert b'13,0,1000\n' in wire.lines[count:]
+        await edge(2, True)
+        await edge(2, False)
+        await edge(1, False)
+        await advance(.57)
+        assert state().game_engine_state.round == 1 and fills(wire) == {3, 4}
+        last = {int(ch): (int(v), int(ms)) for ch, v, ms in (line.split(b',') for line in wire.lines)}
+        assert all(last[ch][0] == 0 and last[ch][1] <= 80 for ch in (12, 13, 14, 15))
+        assert all(last[ch][1] <= 140 for ch in (8, 9, 10, 11))
         await silence()
