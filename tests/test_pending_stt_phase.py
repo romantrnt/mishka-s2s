@@ -9,6 +9,7 @@ from test_scene_menu_runtime import Harness
 from test_demo_story_offline_contract import UnavailableModels
 from app.foundation.s2s import STTResult
 from app.foundation.input_safety import InputSafetyDecision
+from app.foundation.operator_monitor import OperatorMonitor
 
 
 class CaptureHarness(Harness):
@@ -59,9 +60,10 @@ async def settle(tasks):
     ('Да, повтори пожалуйста', 'none', 'fixed_story_menu'),
     ('Мне угрожают', 'urgent', 'safety_stop'),
     ('Позови взрослого', 'none', 'safety_stop'),
-    ('Мне грустно', 'concern', 'support_intake'),
+    ('Мне грустно', 'concern', 'fixed_story_menu'),
+    ('Мне больно', 'concern', 'fixed_story_menu'),
 ])
-def test_old_phase_stt_is_safety_only_after_retry(text, severity, expected, wait_for_turn):
+def test_queued_stt_is_safety_only_after_uncertain_background_classification(text, severity, expected, wait_for_turn):
     async def run():
         h = CaptureHarness()
         first_safety, release_safety = asyncio.Event(), asyncio.Event()
@@ -95,13 +97,22 @@ def test_old_phase_stt_is_safety_only_after_retry(text, severity, expected, wait
             await asyncio.wait_for(first_safety.wait(), 2)
             first_completion = tuple(h.app._audio_completions[h.sid])
             second = asyncio.create_task(h.feed(samples, 102, wait_for_turn=wait_for_turn))
-            await asyncio.wait_for(second_stt.wait(), 2)
+
+            # The background listener serializes utterances behind the older
+            # safety disposition. Waiting for the second decoder before
+            # releasing that disposition deadlocks the test, not the phone.
+            async def admitted():
+                while h.sid not in h.app.s2s_audio._background_queued:
+                    await asyncio.sleep(.001)
+            await asyncio.wait_for(admitted(), 1)
+            assert not second_stt.is_set()
             release_safety.set()
+            await asyncio.wait_for(second_stt.wait(), 2)
             await settle(first_completion)
-            assert h.updates == ['input_safety_retry'] and h.state.voice_retry_count == 1
+            assert h.updates == ['background_speech_ignored'] and h.state.voice_retry_count == 0
             assert h.state.scene_menu_phase == 'repeat_listen' and h.state.active_audio_id is None
-            # This catalogue does not promise a retry WAV. A replacement
-            # capture phase, not a fictitious welcome callback, revokes it.
+            # Unclear input never narrates or consumes a retry in background.
+            # A new capture phase revokes ordinary answers, not safety.
             h.capture_phase += 1
             assert h.app._catalogue_voice_scope(h.sid) == h.catalogue_owner
             release_stt.set()
@@ -110,6 +121,19 @@ def test_old_phase_stt_is_safety_only_after_retry(text, severity, expected, wait
             if pending: await asyncio.wait_for(asyncio.gather(*pending), 2)
             assert h.app.s2s_audio.recognizer.calls == safety.calls == 2
             assert h.state.mode == expected
+            if severity == 'concern':
+                assert h.state.non_critical_alert_kind == 'child_complaint'
+                assert h.state.non_critical_alert_seq == 1
+                monitor = OperatorMonitor()
+                monitor.state(h.state.snapshot())
+                notice = monitor.snapshot()['non_critical_alert']
+                assert notice and notice['seq'] == 1
+                assert not notice['adult_acknowledged'] and not notice['delivery_confirmed']
+                assert not h.state.support_alert_kind
+            elif expected == 'safety_stop':
+                assert h.state.support_alert_kind == ('urgent_safety' if severity == 'urgent' else 'help_requested')
+            else:
+                assert not h.state.non_critical_alert_kind and not h.state.support_alert_kind
             assert len(h.played) == h.narrations and h.state.active_story_id is None
         finally:
             release_safety.set(); release_stt.set()
@@ -205,7 +229,7 @@ def test_buffered_vad_utterance_keeps_original_phase(text, severity, expected, f
             assert origin is not None and origin()
             release.set()
             await settle(first_completion)
-            assert h.updates == ['input_safety_retry']
+            assert h.updates == ['background_speech_ignored']
             h.capture_phase += 1
             assert not origin()
             assert origin.lifecycle_current()

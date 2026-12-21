@@ -20,14 +20,17 @@ async def test_old_panel_end_cannot_terminate_fresh_max_context(tmp_path, identi
         old_generation = h.app._session_epochs['stand']
         assert h.state.handset == 'down' and h.state.interaction_open
 
-        assert (await h.ready())['reason'] == 'profile_ready'
+        assert (await h.ready())['reason'] == 'profile_adopted'
         fresh = h.state
         request = fresh.identity_request_id
-        assert fresh is not old_state and request
-        assert h.app._session_epochs['stand'] > old_generation
+        # Late adoption preserves the visit (and its hardware leases). The
+        # identity generation must invalidate the panel's old end request.
+        assert fresh is old_state and request
+        assert h.app._session_epochs['stand'] == old_generation
+        assert h.scope()['context_generation'] > old_scope['context_generation']
         assert h.app._identity_scope_live('stand', 'personalize')
 
-        # Delayed request retains the actual wire scope captured before ready.
+        # Delayed request retains the actual wire scope captured before adoption.
         await h.control('end', old_scope)
         assert h.state is fresh
         assert h.state.identity_request_id == request
@@ -126,7 +129,7 @@ async def test_pending_old_end_rechecks_context_after_application_await(tmp_path
         h.app.expire_identity_leases = expiry
         ending = asyncio.create_task(h.control('end', scope))
         await asyncio.wait_for(entered.wait(), 2)
-        assert (await h.ready())['reason'] == 'profile_ready'
+        assert (await h.ready())['reason'] == 'profile_adopted'
         fresh = h.state
         request = fresh.identity_request_id
         assert request and h.app._identity_scope_live('stand', 'personalize')
