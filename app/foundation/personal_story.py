@@ -37,7 +37,7 @@ _DIAGNOSTIC_REASONS={'begin','render_unavailable','owner_stale','invalid_part','
     'invalid_keys','invalid_plot','invalid_paragraph','duplicate_paragraph','body_limit','contract_rejected',
     'sentence_limit','markup_rejected','blocked','invalid_audio','sample_rate_changed','duration_ceiling',
     'duration_rejected','ready','admission_rejected','jobs_busy','job_started','job_timeout','job_cancelled',
-    'render_none','caller_cancelled','exception','volume_short','volume_rejected','sentence_long','duration_projection','stream_ready'}
+    'render_none','caller_cancelled','exception','volume_short','volume_rejected','sentence_long','duration_projection','stream_ready','ack_done'}
 _DIAGNOSTIC_NUMBERS={'characters','sentences','chunks','samples','rate','jobs','jobs_done','jobs_cancelling',
                      'budget','private_pcm_available','service_capable','generator_capable','validator_capable',
                      'generator_receipt_matches','generator_receipt_observed','validator_receipt_matches',
@@ -692,17 +692,21 @@ class PersonalStoryService:
             sample_count+=len(audio.samples)
             measured_characters+=len(' '.join(re.findall(r'[а-яё]+',block,re.I)))+bool(chunks)
             preflight=(len(chunks) >= 1 and measured_characters >= planned_characters / 4)
+            fraction=(measured_characters/planned_characters) if planned_characters else 1.0
+            remaining_fraction=max(0.0,1.0-fraction)
+            projection=(sample_count/sample_rate*planned_characters/measured_characters) if measured_characters else 0.0
             if not published and preflight and (allow_duration_repair or callable(on_chunk)):
-                projection=sample_count/sample_rate*planned_characters/measured_characters
-                # First-block prosody is not a reliable estimate of a whole story.
-                if projection>upper*1.1:
-                    self._diagnostic('pcm','duration_projection',projected_duration_sec=projection,
+                # First-block prosody is noisy, so allow +10% overshoot at 25%
+                # and tighten linearly to the exact age ceiling by 50% of text.
+                early_over_ratio=1.0+0.10*max(0.0,0.5-fraction)/0.25
+                if projection>upper*early_over_ratio:
+                    self._diagnostic('pcm','duration_projection',projected_duration_sec=round(projection,3),
                         samples=sample_count,rate=sample_rate)
                     if allow_duration_repair:return None,projection
                     return self._reject('pcm','duration_rejected',samples=sample_count,rate=sample_rate),None
             if sample_count>upper*sample_rate:
                 if allow_duration_repair and not published:
-                    return None,sample_count/sample_rate*planned_characters/measured_characters
+                    return None,projection
                 return self._reject('pcm','duration_ceiling',samples=sample_count,rate=sample_rate),None
             final=index==len(blocks)-1
             # A streamed prefix is a commitment to this complete, safety-checked
@@ -712,9 +716,14 @@ class PersonalStoryService:
             if final and not lower<=sample_count/sample_rate<=upper:
                 return self._reject('pcm','duration_rejected',samples=sample_count,rate=sample_rate),None
             chunks.append(audio)
-            if callable(on_chunk) and (published or preflight or final):
+            stream_safe=(
+                preflight
+                and lower*(1.0+0.05*remaining_fraction)<=projection<=upper*(1.0-0.15*remaining_fraction)
+            )
+            if callable(on_chunk) and (published or stream_safe or final):
                 if not published:
-                    self._diagnostic('pcm','stream_ready',samples=sample_count,rate=sample_rate,chunks=len(chunks))
+                    self._diagnostic('pcm','stream_ready',samples=sample_count,rate=sample_rate,
+                        chunks=len(chunks),projected_duration_sec=round(projection,3))
                 for part in chunks[published:]:
                     if not current():return self._reject('pcm','owner_stale'),None
                     if callable(on_text):
@@ -944,6 +953,7 @@ class PersonalStoryMixin:
                 if not current():
                     owner.close()
                     return None
+                service._diagnostic('prepare', 'ack_done')
                 service.prepare_cue_done.set()
             if owner.streaming:
                 first = asyncio.create_task(owner.changed.wait())
