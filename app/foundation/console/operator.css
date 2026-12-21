@@ -1,5 +1,7 @@
+html:has(.operator-console) { scroll-padding-top: calc(96px + env(safe-area-inset-top, 0px)); }
 .operator-console a { color: var(--ink); text-underline-offset: 4px; }
 .operator-console button, .operator-console select { min-height: 44px; font: inherit; }
+.operator-console h2 { text-wrap: balance; }
 .operator-console :focus-visible { outline: 3px solid #b82c23; outline-offset: 3px; }
 
 .operator-workbench { display: flex; flex-direction: column; gap: 16px; max-width: 1340px; margin: 0 auto; padding: 16px 20px 28px; }
@@ -76,8 +78,8 @@
 /* Lower diagnostics */
 .operator-diagnostics-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .operator-health { grid-column: 1 / -1; }
-.operator-health dl { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; margin: 0; }
-.operator-health dl div { border-right: 1px solid var(--soft); padding-right: 10px; }
+.operator-health dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 10px; margin: 0; }
+.operator-health dl div { border: 1px solid var(--soft); padding: 8px 10px; background: var(--paper); }
 .operator-health dt { color: var(--muted); font-size: 11px; }
 .operator-health dd { margin: 3px 0 0; font-weight: 600; font-size: 13px; overflow-wrap: anywhere; }
 .operator-footer { padding: 4px 0 10px; max-width: 95ch; }
