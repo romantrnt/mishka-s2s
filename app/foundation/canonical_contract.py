@@ -5501,33 +5501,39 @@ class CanonicalRuntime(SceneMenuMixin):
                 )
                 state.handset = "up"
                 state.interaction_route = "handset"
-                state.handset_invitation = None
-                state.pickup_ring_pending = False
+                state.pickup_ring_pending = True
+                state.expected_inputs = ["button_7", "handset_down"]
                 state.state_version += 1
-                wave = {"type": "lighting_wave_intent", "pattern": "handset_join",
-                        "button": (invitation or {}).get("button")}
-                # Lifting with a selected action exits quiet wait immediately:
-                # start the pickup wave, cleanly end any in-flight invitation
-                # ring without blocking or starting a second ring, and enter
-                # the chosen mode right away.
-                deferred = self._complete_deferred_handset_action(state, monotonic_now)
-                if deferred is not None:
-                    if had_active_ring:
-                        # The invitation ringtone has no S2S turn to drain.
-                        # Use welcome_ring_stop so physical playback fades out
-                        # cleanly instead of racing with S2S playback.stop().
-                        replaced = False
-                        for eff in deferred["effects"]:
-                            if eff.get("type") == "audio_stop":
-                                eff["type"] = "welcome_ring_stop"
-                                replaced = True
-                        prefix: list[dict[str, Any]] = [wave]
-                        if not replaced:
-                            prefix.append({"type": "welcome_ring_stop"})
-                        deferred["effects"][:0] = prefix
-                    else:
-                        deferred["effects"].insert(0, wave)
-                    return deferred
+                button = (invitation or {}).get("button")
+                wave = {"type": "lighting_wave_intent", "pattern": "handset_join", "button": button}
+                bridge = {
+                    "type": "lighting_pickup_bridge",
+                    "button": button,
+                    "pending_mode": state.pending_mode,
+                }
+                if had_active_ring:
+                    # Reuse the active invitation ringtone: finish only the
+                    # current audible strike (no second ring, no dead tail),
+                    # sweep handset_join into warm destination breathing, then
+                    # open the selected mode when the strike completes.
+                    return self._decision(
+                        state,
+                        [wave, bridge, {"type": "capture_close"}],
+                        "pickup_ring_before_deferred_action",
+                    )
+                # The invitation ringtone already finished or failed while on
+                # the cradle. Play one crisp welcoming strike with the same
+                # coordinated light transition so pickup never feels abrupt.
+                return self._decision(
+                    state,
+                    [
+                        wave,
+                        bridge,
+                        {"type": "capture_close"},
+                        {"type": "play_asset", "asset_id": "assets/sounds/welcome_ring.wav", "content_id": "WELCOME_RING"},
+                    ],
+                    "pickup_ring_before_deferred_action",
+                )
             if (state.interaction_route == "panel"
                     and not state.interaction_idle
                     and state.mode not in {"idle", "awaiting_handset"}
@@ -5799,9 +5805,15 @@ class CanonicalRuntime(SceneMenuMixin):
             if state.mode == "awaiting_handset" and button == 7:
                 source = (state.handset_invitation or {}).get("source", "root_menu")
                 state.menu_pressed_buttons.clear()
-                state.pending_mode = state.pending_game_id = None
+                state.pending_mode = state.pending_game_id = state.pending_story_theme = state.pending_tool = None
                 state.active_story_id = None
+                state.pickup_ring_pending = False
+                state.handset_invitation = None
                 state.mode, state.state_version = source, state.state_version + 1
+                if state.handset == "up":
+                    state.expected_inputs = ["button", "speech", "handset_down"]
+                    return self._decision(state, [{"type": "audio_stop"}, {"type": "capture_open"},
+                        {"type": "lighting_preset", "preset": "ROOT_MENU"}], "handset_wait_cancelled", clear_audio=True)
                 state.expected_inputs = ["button", "handset_up", "handset_down"]
                 return self._decision(state, [{"type": "audio_stop"}, {"type": "capture_close"},
                     {"type": "lighting_preset", "preset": "ROOT_MENU"}], "handset_wait_cancelled", clear_audio=True)
@@ -6005,6 +6017,9 @@ class CanonicalRuntime(SceneMenuMixin):
             if state.mode == "schedule_weather":
                 action = "back" if button==7 else self._menu_selection(state,button)
                 if action == "back":
+                    state.pending_tool = None
+                    state.pickup_ring_pending = False
+                    state.handset_invitation = None
                     if state.activity_return_mode == "bear_dialogue" and state.interaction_open:
                         return self._activity_back(state, "info_back")
                     state.mode, state.state_version = "root_menu", state.state_version + 1
@@ -6019,7 +6034,8 @@ class CanonicalRuntime(SceneMenuMixin):
                     invitation = state.handset_invitation
                     chosen = self._day_kind(state, action)
                     same_ring = (invitation and state.pending_tool == chosen
-                                 and invitation["target"] == chosen and state.active_audio_id == "RINGTONE")
+                                 and invitation["target"] == chosen
+                                 and state.active_audio_id in {"RINGTONE", "WELCOME_RING"})
                     if (state.playback_lease and state.audio_status in {"queued", "playing"}
                             and (same_ring or state.active_audio_id == "TYPED_" + chosen.upper())):
                         return self._session_action_noop(state, "day_choice_pending")

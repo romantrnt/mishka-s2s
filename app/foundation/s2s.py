@@ -2868,7 +2868,10 @@ class SoundDevicePlaybackController:
                             if not n:
                                 return 0
                             started = time.monotonic()
-                        self._write_pcm(stream, samples[written:written + n], audio.sample_rate)
+                        chunk = samples[written:written + n]
+                        if phone_ring is not None:
+                            chunk = phone_ring.shape_chunk(written, chunk, audio.sample_rate)
+                        self._write_pcm(stream, chunk, audio.sample_rate)
                         if phone_ring is not None:
                             phone_ring.wrote(written, n, started)
                         return n
@@ -2881,7 +2884,39 @@ class SoundDevicePlaybackController:
                         self._content_write = (stream, task, audio.session_id, audio.token, generation)
                     written += count
                     self.position_samples = offset + written  # Legacy diagnostics only.
-                completed = current() and not (phone_ring is not None and phone_ring.limit is not None)
+                if (phone_ring is not None and phone_ring.lifted is not None
+                        and phone_ring.limit is not None and not phone_ring.windows
+                        and stream_started and written > 0 and current() and phone_ring.lifted()):
+                    fade = phone_ring.fade_tail(written, samples, audio.sample_rate)
+                    if fade is not None and len(fade) > 0:
+                        def write_fade():
+                            if not current() or not phone_ring.lifted():
+                                return False
+                            started = time.monotonic()
+                            self._write_pcm(stream, fade, audio.sample_rate)
+                            phone_ring.wrote(written, len(fade), started)
+                            return True
+                        if await self._run_io(write_fade):
+                            written += len(fade)
+                            self.position_samples = offset + written
+                if (phone_ring is not None and phone_ring.lifted is not None
+                        and phone_ring.settle_frames > 0 and current() and phone_ring.lifted()):
+                    remaining_settle = int(phone_ring.settle_frames)
+                    step = max(64, int(audio.sample_rate) // 40)
+                    while remaining_settle > 0:
+                        if not current() or not phone_ring.lifted():
+                            break
+                        n_pad = min(step, remaining_settle)
+                        pad = np.zeros((n_pad, 1), dtype=np.float32)
+                        def write_settle(pad=pad):
+                            if not current() or not phone_ring.lifted():
+                                return False
+                            self._write_pcm(stream, pad, audio.sample_rate)
+                            return True
+                        if not await self._run_io(write_settle):
+                            break
+                        remaining_settle -= n_pad
+                completed = current()
                 if completed and self.trailing_silence_ms > 0 and not (phone_ring and phone_ring.limit is not None):
                     tail_count = int(round(audio.sample_rate * self.trailing_silence_ms / 1000.0))
                     if tail_count > 0:
@@ -2896,33 +2931,7 @@ class SoundDevicePlaybackController:
                 raise RuntimeError("local playback unavailable") from exc
             finally:
                 if stream is not None:
-                    drain_close = completed and current()
-                    try:
-                        ring_cursor = phone_ring.stats["frames"] if phone_ring is not None else written
-                        if (not completed and phone_ring is not None and phone_ring.lifted is not None
-                                and stream_started and ring_cursor > 0
-                                and (self.hardware_current is None or self.hardware_current())
-                                and phone_ring.lifted()):
-                            fade = phone_ring.fade_tail(ring_cursor, samples, audio.sample_rate)
-                            if fade is not None and len(fade) > 0:
-                                def write_fade():
-                                    if (self.hardware_current is not None and not self.hardware_current()) or not phone_ring.lifted():
-                                        return False
-                                    started = time.monotonic()
-                                    self._write_pcm(stream, fade, audio.sample_rate)
-                                    phone_ring.wrote(ring_cursor, len(fade), started)
-                                    return True
-                                faded = False
-                                with contextlib.suppress(Exception):
-                                    faded = bool(await self._run_io(write_fade))
-                                if faded and phone_ring.lifted():
-                                    phone_ring.finished()
-                                    drain_close = True
-                            elif phone_ring.lifted():
-                                phone_ring.finished()
-                                drain_close = True
-                    finally:
-                        await self._close_stream(stream, drain=drain_close)
+                    await self._close_stream(stream, drain=completed and current())
 
     async def play_stream(self, chunk_aiter, *, on_chunk=None, owner_current=None, on_first_pcm_written=None):
         """Play an async stream of AudioChunks through a single continuous OutputStream."""

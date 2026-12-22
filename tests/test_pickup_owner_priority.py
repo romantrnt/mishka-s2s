@@ -33,6 +33,7 @@ async def test_real_request_preempts_owned_invitation(tmp_path, urgent):
 async def test_permitted_story_continues_after_busy_control_or_optional_ring_failure(tmp_path, action):
     async with phone(tmp_path, page_two=True) as (h, tap, edge, advance, events):
         source, first = await select(h, tap, advance, 2)
+        ring = await pickup(h, edge, advance, first)
         if action == "hold_one":
             await edge(1, True)
         if action == "short_five":
@@ -40,21 +41,20 @@ async def test_permitted_story_continues_after_busy_control_or_optional_ring_fai
         if action == "playback_failed":
             h.stand._audio_event_sequence += 1
             now = h.harness.clock.now()
-            failed = await h.app.receive_async(Event(
+            result = await h.app.receive_async(Event(
                 "AudioFailed", "stand", h.stand._audio_event_sequence, now, "simulator_audio",
-                {**first, "response_id": "RINGTONE", "error_code": "synthetic"},
+                {**ring, "response_id": "RINGTONE", "error_code": "synthetic"},
                 "synthetic-audio-failure", now,
             ))
-            assert failed["reason"] == "handset_ring_failed"
-            assert h.state.mode == "awaiting_handset" and h.state.pending_mode == "fixed_story_playing"
         else:
-            assert lease(h) == first
-        await edge(0, False)
-        assert events[-1] == "fixed_story_started_after_handset"
+            assert lease(h) == ring
+            result = await h.done(ring)
         if action == "hold_one":
             await edge(1, False)
+        assert result["reason"] == "fixed_story_started_after_handset"
         assert h.state.mode == "fixed_story_playing"
         assert h.state.active_story_id == lease(h)["content_id"] == source[1][1]
         assert h.stand.operator.snapshot()["alert"] is None
         await stale(h, first)
+        await stale(h, ring)
         assert h.state.mode == "fixed_story_playing" and h.state.active_story_id == source[1][1]

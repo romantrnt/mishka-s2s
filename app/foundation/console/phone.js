@@ -430,7 +430,8 @@ function mountPhone() {
       $('phone-connection').dataset.live=String(live&&usbConnected);
       $('phone-connection').dataset.state=!live?'offline':usbConnected?'active':'disconnected';
       $('phone-connection').textContent=!live?(connected()?'Синхронизация…':'Нет связи'):health?.phone_connected==null?'Ожидаем состояние USB':usbConnected?'Телефон подключён':'Телефон не готов';
-      const finishing=handsetUp && state.canonical_state?.ring_phase==='finishing';
+      const finishing=handsetUp && (state.canonical_state?.ring_phase==='finishing'
+        || (state.canonical_state?.ring_phase==='joining' && state.session?.node==='awaiting_handset'));
       if($('phone-mode-badge')) $('phone-mode-badge').textContent=live
         ? finishing?'Звонок заканчивается':'Режим: '+modeLabel(state.session?.node) : 'Режим неизвестен';
       if($('phone-handset-badge')) $('phone-handset-badge').textContent=!live||state.session?.handset_up==null?'Трубка: нет данных':handsetUp?'Трубка поднята':'Трубка положена';
@@ -456,7 +457,8 @@ function mountPhone() {
     $('phone-connection').dataset.state=!live?'offline':(admitted&&media.inputReady&&simulator?.admission?.connected)?'active':'disconnected';
     $('phone-connection').textContent=media.authBlocked?'Доступ отклонён · обновите страницу':media.reloadRequired?'Сервис перезапущен · обновите страницу':!live?'Нет связи · переподключение…':!media.inputReady||!simulator?'Ожидание актуального состояния…':!admitted?'Сценарий ещё не готов':!simulator.admission.connected?'Виртуальный ввод отключён':'Симулятор подключён';
     const current=live&&media.inputReady&&simulator&&!media.reloadRequired;
-    const finishing=up && state?.canonical_state?.ring_phase==='finishing';
+    const finishing=up && (state?.canonical_state?.ring_phase==='finishing'
+      || (state?.canonical_state?.ring_phase==='joining' && (simulator?.session?.node||state?.session?.node)==='awaiting_handset'));
     if($('phone-mode-badge')) $('phone-mode-badge').textContent=current?finishing?'Звонок заканчивается':'Режим: '+modeLabel(simulator?.session?.node||state?.session?.node):'Режим неизвестен';
     if($('phone-handset-badge')) $('phone-handset-badge').textContent=!current||!simulator.devices?.handset?.state?'Трубка: нет данных':up?'Трубка поднята':'Трубка положена';
     if($('phone-open-tools')) $('phone-open-tools').textContent='Инструменты';

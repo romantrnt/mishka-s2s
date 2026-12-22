@@ -1660,19 +1660,52 @@ async function playPhraseAsset(command, generation) {
   $('audio-state').textContent = 'AUDIO: PHRASE / WAV';
 }
 
-// Stop the existing decoded file at the end of the current strike. Use
-// AudioContext time, not wall-clock time since a button command or a fetch.
+// Stop the existing decoded file at the natural end of the current strike.
+// Mirrors RingOutput._compute_pickup_limit using AudioContext time, not wall clock.
 function finishInvitation(state) {
   const ring = invitationAudio;
   if (!ring || ring.generation !== storySpeechGeneration || ring.finishing
       || !ring.lease || state?.canonical_state?.finishing_ring !== ring.lease) return;
   const now = ring.context.currentTime;
-  const elapsed = now - ring.started;
-  // Tolerate sub-frame floating point noise. An exact 100 ms boundary
-  // must not depend on the rounding of (context.currentTime - started).
-  const active = ring.windows.find(([start, end]) => start + 1e-8 < elapsed && elapsed < end - 1e-8);
+  const elapsed = Math.max(0, now - ring.started);
+  const windows = Array.isArray(ring.windows) ? ring.windows : [];
+  const minPostLift = Number(ring.minPostLiftS) || 0.48;
+  const bufferDur = Number(ring.source?.buffer?.duration) || (windows.length ? windows.at(-1)[1] + 2.3 : elapsed);
+  let targetElapsed = elapsed;
+  if (windows.length > 0) {
+    if (elapsed <= windows[0][0] + 1e-8) {
+      targetElapsed = Math.min(windows[0][1], bufferDur);
+    } else {
+      let matched = false;
+      for (let idx = 0; idx < windows.length; idx += 1) {
+        const [start, end] = windows[idx];
+        const nextAttack = idx + 1 < windows.length ? windows[idx + 1][0] : bufferDur;
+        if (start + 1e-8 < elapsed && elapsed < end - 1e-8) {
+          targetElapsed = Math.min(bufferDur, Math.max(end, Math.min(elapsed + minPostLift, nextAttack)));
+          matched = true;
+          break;
+        }
+        if (end - 1e-8 <= elapsed && elapsed <= nextAttack + 1e-8) {
+          targetElapsed = Math.min(elapsed + minPostLift, nextAttack);
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) targetElapsed = Math.min(elapsed, bufferDur);
+    }
+  }
+  const stopAt = Math.max(now, ring.started + targetElapsed);
   ring.finishing = true;
-  ring.source.stop(active ? ring.started + active[1] : now);
+  if (ring.gain && stopAt > now + 0.01) {
+    try {
+      const fadeLen = Math.min(0.06, stopAt - now);
+      const fadeStart = Math.max(now, stopAt - fadeLen);
+      ring.gain.gain.cancelScheduledValues(now);
+      ring.gain.gain.setValueAtTime(ring.gain.gain.value, fadeStart);
+      ring.gain.gain.linearRampToValueAtTime(0, stopAt);
+    } catch (_) {}
+  }
+  ring.source.stop(stopAt);
 }
 
 async function playGenericAsset(command, generation) {
@@ -1708,10 +1741,13 @@ async function playGenericAsset(command, generation) {
   if (assetId === 'RINGTONE') {
     const lease = command.payload.playback_lease;
     // The hook may already be up when unlock/fetch/decode resolves.
-    if (typeof current !== 'undefined' && current?.session?.handset_up) return;
+    // Check matching finishing_ring first so the server callback never deadlocks.
     if (lease && current?.canonical_state?.finishing_ring === lease) { complete(); return; }
+    if (typeof current !== 'undefined' && current?.session?.handset_up) return;
     invitationAudio = {source, gain, context, started: context.currentTime, generation, lease,
-      windows: command.payload.ring_windows || [], finishing: false};
+      windows: command.payload.ring_windows || [],
+      minPostLiftS: Number(command.payload.ring_min_post_lift_s) || 0.48,
+      finishing: false};
   }
   activeSources.add(source);
   source.onended = complete;
@@ -1882,7 +1918,8 @@ function speakCommands(state) {
 
 function interactionGuide(state, media) {
   const phase = state?.session?.handset_up && state.canonical_state?.ring_phase;
-  if (phase === 'finishing' && ['awaiting_handset', 'schedule_weather'].includes(state.session.node)) {
+  if ((phase === 'finishing' || phase === 'joining') && ['awaiting_handset', 'schedule_weather'].includes(state.session.node)
+      && (state.session.node === 'awaiting_handset' || state.canonical_state?.pending_information_kind)) {
     const next = ({bear_dialogue:'начнём разговор', personal_story_topic:'придумаем сказку вместе',
       fixed_story_playing:'начнётся сказка', personal_story_generating:'начнётся сказка',
       support_menu:'откроется меню клиники'})[state.canonical_state.pending_mode]

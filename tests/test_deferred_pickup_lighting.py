@@ -1,8 +1,10 @@
-"""Deterministic fake-time tests for deferred pickup lighting and smooth ring handoff.
+"""Deterministic fake-time tests for organic deferred pickup ritual.
 
-Covers quiet Home button 6 -> RINGTONE -> HandsetLifted (including the observed
-06:41 1.97 s mid-strike pickup and early/gap/late pickups), adjacent deferred
-modes, hangup mid-transition, re-entry, and ordinary non-deferred menu pickup.
+Verifies quiet selection -> RINGTONE -> HandsetLifted across early/mid/late/tail/gap
+and post-ring pickups, coordinated handset_join wave -> destination-aligned breathing
+bridge (zero white bear, zero dark drop), Back-7 cancellation keeping handset up,
+hangup abort, adjacent deferred modes, fill_color wire encoding, and non-overlapping
+physical OutputStream handoff.
 """
 from __future__ import annotations
 
@@ -12,7 +14,14 @@ from contextlib import asynccontextmanager
 import pytest
 
 from app.foundation.domain import Event
-from app.foundation.handset_ring import PICKUP_FADE_MS, RATE
+from app.foundation.handset_ring import (
+    ATTACK,
+    MIN_POST_LIFT_FRAMES,
+    RATE,
+    STRIDE,
+    STRIKE_END,
+    STRIKE_FADE_MS,
+)
 from app.foundation.input_adapters import KeyboardHIDInputAdapter
 from app.foundation.lighting import (
     BUTTON_DIGIT_ELEMENTS,
@@ -94,13 +103,13 @@ async def fill_color_phone(tmp_path):
 
 
 @pytest.mark.parametrize("delay_before_lift_s", [0.05, 1.97, 3.80])
-async def test_quiet_button_6_enters_talk_immediately_without_white_bear_or_ring_wait(
+async def test_quiet_button_6_finishes_current_ring_organically_with_breathing_bridge(
     tmp_path, delay_before_lift_s
 ):
-    """Early, mid-strike (06:41 1.97 s), and late pickups immediately exit silent
-    mode into bear_dialogue, run the 360 ms pickup wave, land directly on Talk
-    breathing (never returning white bear {2,3,4,5} or old menu), and never start
-    a second ring.
+    """Lifting during active RINGTONE immediately recognizes pickup, keeps the
+    existing RINGTONE (no second ring), runs the 360 ms sweep straight into warm
+    BEAR_DIALOGUE breathing ({3, 4} without white digit 6 or dark gap), and opens
+    Talk seamlessly on the exact matching RINGTONE completion.
     """
     async with phone(tmp_path, stream=False) as (h, tap, edge, advance, events):
         wire = h.stand.lighting_output.adapter.transport
@@ -112,14 +121,12 @@ async def test_quiet_button_6_enters_talk_immediately_without_white_bear_or_ring
 
         await advance(delay_before_lift_s)
         await edge(0, False)
-        assert events[-1] == "voice_open_pending_activity"
-        assert h.state.mode == "bear_dialogue"
+        assert events[-1] == "pickup_ring_before_deferred_action"
         assert h.state.handset == "up" and not h.state.silent_mode
-        assert h.state.pending_mode is None and not h.state.pickup_ring_pending
-        assert h.state.handset_invitation is None
-        assert h.state.active_audio_id == "DIALOGUE_INTRO"
+        assert h.state.pickup_ring_pending is True
+        assert lease(h) == ring
         assert not any(e.get("type") == "play_asset" for e in h.app.last_canonical_effects)
-        assert any(e.get("type") == "welcome_ring_stop" for e in h.app.last_canonical_effects)
+        assert h.stand.panel_snapshot()["canonical_state"]["ring_phase"] == "finishing"
 
         # Immediate 3-stage visible sweep: 0, 120, 240 ms.
         assert wire.snapshot() == {14, 13}
@@ -128,19 +135,39 @@ async def test_quiet_button_6_enters_talk_immediately_without_white_bear_or_ring
         await advance(0.12)
         assert wire.snapshot() == {6, 3, 4, 5}
 
-        # At 360 ms, sweep lands directly on BEAR_DIALOGUE breathing ({3, 4}),
-        # never restoring white bear {2, 3, 4, 5} or old quiet menu lighting.
+        # At 360 ms, sweep lands directly on warm BEAR_DIALOGUE preparing breathing
+        # ({3, 4}), never white bear {2,3,4,5}, never dark/gray, never wave_hold.
         await advance(0.12)
         assert not h.app.led.exhibition_effects.pickup_active
         assert wire.snapshot() == {BUTTON_FILL_ELEMENTS[6], PICTOGRAM_ELEMENTS[6]}
         fx = h.stand.panel_snapshot()["lighting_effects"]
-        assert fx["effect"] == "breathing" and fx["phase"] in {"preparing", "output"}
+        assert fx["effect"] == "breathing" and fx["phase"] == "preparing"
+        bridge_gen = fx["generation"]
 
-        # Stale completion/failure callbacks from the ended RINGTONE are ignored.
-        intro = lease(h)
-        for bad in (ring, dict(ring, playback_lease="stale"), dict(ring, content_id="WELCOME_RING")):
+        # While finishing the ring, breathing visibly pulses (not frozen).
+        await advance(0.70)
+        assert wire.snapshot() == {PICTOGRAM_ELEMENTS[6]}
+        assert h.state.pickup_ring_pending is True
+
+        # Foreign / stale callbacks cannot prematurely enter Talk.
+        for bad in (dict(ring, playback_lease="stale"), dict(ring, content_id="WELCOME_RING")):
             assert (await h.done(bad))["reason"] == "stale_exhibition_audio_completion"
             assert (await audio_failed(h, bad))["reason"] == "stale_exhibition_audio_completion"
+        assert h.state.pickup_ring_pending is True and lease(h) == ring
+
+        # Exact matching RINGTONE completion opens Talk seamlessly without white bear or dark drop.
+        done = await h.done(ring)
+        assert done["reason"] == "voice_open_pending_activity"
+        assert h.state.mode == "bear_dialogue" and not h.state.pickup_ring_pending
+        assert h.state.active_audio_id == "DIALOGUE_INTRO"
+        fx_talk = h.stand.panel_snapshot()["lighting_effects"]
+        assert fx_talk["effect"] == "breathing" and fx_talk["phase"] in {"preparing", "output"}
+        assert fx_talk["breathing_elements"] == [BUTTON_FILL_ELEMENTS[6]]
+        assert fx_talk["breathing_base_elements"] == [PICTOGRAM_ELEMENTS[6]]
+
+        # Duplicate completion of the ended ring cannot disturb Talk.
+        intro = lease(h)
+        assert (await h.done(ring))["reason"] == "stale_exhibition_audio_completion"
         assert lease(h) == intro and h.state.mode == "bear_dialogue"
 
 
@@ -148,7 +175,7 @@ async def test_quiet_button_6_enters_talk_immediately_without_white_bear_or_ring
 async def test_handset_down_mid_transition_clears_all_lights_and_allows_clean_reentry(
     tmp_path, cancel_at_s
 ):
-    """Hanging up mid-wave or right after entering clears all 18 channels dark,
+    """Hanging up mid-wave or during the finishing bridge clears all 18 channels dark,
     rejects late callbacks, and lets a fresh silent-entry + pickup succeed.
     """
     async with phone(tmp_path, stream=False) as (h, tap, edge, advance, events):
@@ -178,34 +205,39 @@ async def test_handset_down_mid_transition_clears_all_lights_and_allows_clean_re
         await advance(0.82)
         assert h.state.mode == "menu_ready" and h.state.silent_mode
         await tap(6)
-        assert h.state.mode == "awaiting_handset" and lease(h)["content_id"] == "RINGTONE"
+        ring2 = lease(h)
+        assert h.state.mode == "awaiting_handset" and ring2["content_id"] == "RINGTONE"
         await edge(0, False)
-        assert h.state.mode == "bear_dialogue" and h.state.active_audio_id == "DIALOGUE_INTRO"
+        assert h.state.pickup_ring_pending and lease(h) == ring2
         await advance(0.37)
         assert wire.snapshot() == {BUTTON_FILL_ELEMENTS[6], PICTOGRAM_ELEMENTS[6]}
+        await h.done(ring2)
+        assert h.state.mode == "bear_dialogue" and h.state.active_audio_id == "DIALOGUE_INTRO"
 
 
 @pytest.mark.parametrize("cancel_at_s", [0.10, 0.45])
-async def test_back_button_7_during_or_after_pickup_wave_returns_cleanly(
+async def test_back_button_7_during_pickup_ring_stays_handset_up_and_cancels_cleanly(
     tmp_path, cancel_at_s
 ):
-    """Pressing Back (7) during or right after pickup wave cancels wave and returns cleanly."""
+    """Pressing Back (7) during or after the pickup wave while finishing the ring
+    cancels cleanly into the active UP-handset source menu (never back to silent mode).
+    """
     async with phone(tmp_path, stream=False) as (h, tap, edge, advance, events):
         wire = h.stand.lighting_output.adapter.transport
         await tap(6)
         ring = lease(h)
         await edge(0, False)
-        assert h.state.mode == "bear_dialogue"
+        assert h.state.pickup_ring_pending and h.state.handset == "up"
         await advance(cancel_at_s)
         assert wire.snapshot()
 
         await tap(7)
-        assert h.state.mode == "root_menu" and not h.state.pickup_ring_pending
+        assert h.state.mode in {"root_menu", "menu_ready"} and h.state.handset == "up"
+        assert not h.state.silent_mode and not h.state.pickup_ring_pending
+        assert "speech" in h.state.expected_inputs
         assert not h.app.led.exhibition_effects.pickup_active
-        fx = h.stand.panel_snapshot()["lighting_effects"]
-        assert fx["effect"] != "wave_hold" and fx["phase"] != "handset_join"
         assert (await h.done(ring))["reason"] == "stale_exhibition_audio_completion"
-        assert h.state.mode == "root_menu"
+        assert h.state.mode in {"root_menu", "menu_ready"}
 
     async with phone(tmp_path, stream=False) as (h, tap, edge, advance, events):
         wire = h.stand.lighting_output.adapter.transport
@@ -214,31 +246,36 @@ async def test_back_button_7_during_or_after_pickup_wave_returns_cleanly(
         await tap(1)
         ring = lease(h)
         await edge(0, False)
-        assert h.state.mode == "fixed_story_playing"
+        assert h.state.pickup_ring_pending and h.state.handset == "up"
         await advance(cancel_at_s)
         assert wire.snapshot()
 
         await tap(7)
-        assert h.state.mode in {"fixed_story_menu", "fixed_story_choice_wave"}
-        assert not h.state.pickup_ring_pending
+        assert h.state.mode == "fixed_story_menu" and h.state.handset == "up"
+        assert not h.state.silent_mode and not h.state.pickup_ring_pending
         assert lease(h).get("content_id") != "RINGTONE"
         assert not h.app.led.exhibition_effects.pickup_active
         assert (await h.done(ring))["reason"] == "stale_exhibition_audio_completion"
 
 
-@pytest.mark.parametrize("stop_at,expect_fade", [
-    (4411, True),          # Early pickup right after strike 1 attack
-    (86877, True),         # Exact 06:41:16.929 middle pickup (~1.97 s into strike 1)
-    (176000, True),        # Late pickup near end of strike 1 (< 40 ms remaining)
-    (178000, False),       # Pickup in silence gap after strike 1 (zero fade frames)
+@pytest.mark.parametrize("stop_at,expect_total,expect_settle", [
+    # Pre-attack (<100 ms): finishes Strike 0 cleanly through STRIKE_END (2.60 s)
+    (1, STRIKE_END, 0),
+    # Early mid-strike (~0.10 s): finishes Strike 0 through STRIKE_END (2.60 s), NOT 4.0 s
+    (ATTACK + 1, STRIKE_END, 0),
+    # Exact 06:41:16.929 pickup (~1.97 s): finishes natural decay (~0.63 s remaining)
+    (86877, STRIKE_END, 0),
+    # Very late decay (~2.38 s): glides MIN_POST_LIFT_FRAMES (0.48 s) so light wave settles
+    (105000, None, 0),
+    # Silent inter-strike gap (~3.17 s): glides 0.48 s, NEVER admits Strike 1
+    (140000, None, 0),
+    # Right before Strike 1 (~4.25 s): stops strictly before Strike 1 attack + pads settle
+    (STRIDE + 1000, STRIDE + ATTACK, None),
 ])
-async def test_real_ring_pcm_fades_smoothly_without_holding_transition_or_overlapping(
-    tmp_path, monkeypatch, stop_at, expect_fade
+async def test_real_ring_pcm_finishes_natural_strike_without_dead_tail_or_second_strike(
+    tmp_path, monkeypatch, stop_at, expect_total, expect_settle
 ):
-    """End-to-end HID + real ringtone.wav RingOutput + SoundDevicePlaybackController + UART:
-    picking up enters Talk immediately, smoothly fades active ringtone over <=40 ms without
-    blocking the mode transition, never starts WELCOME_RING, and lands on Talk breathing.
-    """
+    """End-to-end HID + real ringtone.wav RingOutput + SoundDevicePlaybackController + UART."""
     async with phone(tmp_path, stream=False) as (h, tap, edge, advance, events):
         speaker, tasks, wire = connect(h, monkeypatch, stop_at)
         try:
@@ -248,9 +285,8 @@ async def test_real_ring_pcm_fades_smoothly_without_holding_transition_or_overla
             assert await asyncio.to_thread(speaker.reached.wait, 2)
             cursor = speaker.total
             await edge(0, False)
-            # Immediate mode entry — no waiting for RINGTONE completion!
-            assert h.state.mode == "bear_dialogue" and not h.state.pickup_ring_pending
-            assert h.state.active_audio_id == "DIALOGUE_INTRO"
+            assert h.state.handset == "up" and h.state.pickup_ring_pending
+            assert lease(h) == ring
             assert wire.snapshot() == {14, 13}
             await advance(0.12)
             assert wire.snapshot() == {10, 9}
@@ -258,32 +294,44 @@ async def test_real_ring_pcm_fades_smoothly_without_holding_transition_or_overla
             assert wire.snapshot() == {6, 3, 4, 5}
             await advance(0.12)
             assert not h.app.led.exhibition_effects.pickup_active
-            # Lands directly on Talk breathing ({3, 4}), never white bear {2,3,4,5}.
             assert wire.snapshot() == {BUTTON_FILL_ELEMENTS[6], PICTOGRAM_ELEMENTS[6]}
             fx = h.stand.panel_snapshot()["lighting_effects"]
-            assert fx["effect"] == "breathing" and fx["phase"] in {"preparing", "output"}
+            assert fx["effect"] == "breathing" and fx["phase"] == "preparing"
         finally:
             speaker.release.set()
-        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 5)
+        await asyncio.wait_for(asyncio.gather(*tasks), 5)
         assert len(speaker.starts) == 1 and speaker.drained == 1 and not speaker.aborted
-        max_fade = round(RATE * PICKUP_FADE_MS / 1000.0)
         stats = h.stand.panel_snapshot()["ring_output"]
-        if expect_fade:
-            assert 0 < stats["fade_frames"] <= max_fade
-            assert speaker.total == cursor + stats["fade_frames"]
-            # Must NOT have continued playing the full 4-second strike!
-            assert speaker.total < cursor + max_fade + 1
+        assert stats["kind"] == "invitation" and stats["index"] == 1
+        assert stats["lift_frame"] == cursor
+        if expect_total is None:
+            want_audio = cursor + MIN_POST_LIFT_FRAMES
+            assert stats["frames"] == want_audio
+            assert speaker.total == want_audio
+        elif expect_settle is None:
+            # Stopped strictly before Strike 1 attack; zero-padded settle covers shortfall.
+            assert stats["frames"] == expect_total
+            assert stats["settle_frames"] == MIN_POST_LIFT_FRAMES - (expect_total - cursor)
+            assert stats["settle_frames"] > 0
+            assert speaker.total == expect_total + stats["settle_frames"]
         else:
-            assert stats["fade_frames"] == 0
-            assert speaker.total == cursor
+            assert stats["frames"] == expect_total
+            assert speaker.total == expect_total
+            assert stats["settle_frames"] == 0
+        # Smooth tail taper applied when finishing audio frames.
+        max_fade = round(RATE * STRIKE_FADE_MS / 1000.0)
+        assert 0 < stats["fade_frames"] <= max_fade
+        assert h.state.mode == "bear_dialogue" and not h.state.pickup_ring_pending
+        assert h.state.active_audio_id == "DIALOGUE_INTRO"
 
 
 @pytest.mark.parametrize("terminal", ["done", "fail"])
-async def test_previously_finished_ring_enters_talk_immediately_without_second_ring(
-    tmp_path, terminal
+async def test_previously_finished_ring_plays_one_crisp_welcome_strike_and_enters_talk(
+    tmp_path, monkeypatch, terminal
 ):
-    """When RINGTONE already finished or failed while on-hook, lifting enters Talk
-    immediately with zero new ring, runs the 360 ms sweep, and lands on Talk breathing.
+    """When RINGTONE already finished or failed while on-hook, lifting plays ONE
+    crisp WELCOME_RING strike (STRIKE_END = 2.60 s) with the same coordinated
+    wave -> breathing bridge, then enters Talk seamlessly.
     """
     async with phone(tmp_path, stream=False) as (h, tap, edge, advance, events):
         wire = h.stand.lighting_output.adapter.transport
@@ -294,25 +342,31 @@ async def test_previously_finished_ring_enters_talk_immediately_without_second_r
         assert h.state.mode == "awaiting_handset" and not lease(h)
 
         await edge(0, False)
-        assert events[-1] == "voice_open_pending_activity"
-        assert h.state.mode == "bear_dialogue" and not h.state.pickup_ring_pending
-        assert not any(e.get("type") == "play_asset" for e in h.app.last_canonical_effects)
-        assert h.state.active_audio_id == "DIALOGUE_INTRO"
+        assert events[-1] == "pickup_ring_before_deferred_action"
+        assert h.state.handset == "up" and h.state.pickup_ring_pending
+        welcome = lease(h)
+        assert welcome["content_id"] == "WELCOME_RING"
+        assert h.stand.panel_snapshot()["canonical_state"]["ring_phase"] == "joining"
         assert wire.snapshot() == {14, 13}
 
         await advance(0.37)
         assert not h.app.led.exhibition_effects.pickup_active
         fx = h.stand.panel_snapshot()["lighting_effects"]
-        assert fx["effect"] == "breathing" and fx["phase"] in {"preparing", "output"}
+        assert fx["effect"] == "breathing" and fx["phase"] == "preparing"
         assert wire.snapshot() == {BUTTON_FILL_ELEMENTS[6], PICTOGRAM_ELEMENTS[6]}
+
+        done = await h.done(welcome)
+        assert done["reason"] == "voice_open_pending_activity"
+        assert h.state.mode == "bear_dialogue" and not h.state.pickup_ring_pending
+        assert h.state.active_audio_id == "DIALOGUE_INTRO"
 
 
 @pytest.mark.parametrize("route,expected_audio", [((), "SECTION_ROOT"), ((2,), "MENU_FIXED_STORY")])
 async def test_normal_menu_pickup_without_deferred_action_starts_ring_and_wave_together(
     tmp_path, monkeypatch, route, expected_audio
 ):
-    """Normal pickup from quiet menu without a deferred selection starts WELCOME_RING
-    and the visible sweep together, then restores lit menu lights.
+    """Normal pickup from quiet menu without a deferred selection starts one crisp
+    WELCOME_RING strike (STRIKE_END = 2.60 s) and the visible sweep together.
     """
     async with phone(tmp_path, stream=False) as (h, tap, edge, advance, events):
         speaker, tasks, wire = connect(h, monkeypatch, 20000)
@@ -333,7 +387,8 @@ async def test_normal_menu_pickup_without_deferred_action_starts_ring_and_wave_t
         finally:
             speaker.release.set()
         await asyncio.wait_for(asyncio.gather(*tasks), 5)
-        assert len(speaker.starts) == 1 and h.state.active_audio_id == expected_audio
+        assert len(speaker.starts) == 1 and speaker.total == STRIKE_END
+        assert h.state.active_audio_id == expected_audio
 
 
 @pytest.mark.parametrize("route,expected_mode", [
@@ -342,12 +397,13 @@ async def test_normal_menu_pickup_without_deferred_action_starts_ring_and_wave_t
     ((3, 6), "personal_story_theme"),
     ((4,), "support_menu"),
 ])
-async def test_adjacent_deferred_modes_enter_immediately_and_hand_off_lighting_cleanly(
+async def test_adjacent_deferred_modes_keep_bridge_lighting_and_enter_on_ring_completion(
     tmp_path, route, expected_mode
 ):
     """Recorded story (2->1), authored story (3->1), own story (3->6), and clinic
-    support (4) all enter immediately on lift, run the 360 ms wave, never show
-    wave_hold or white bear, and hand off directly to target mode lighting.
+    support (4) all keep the active RINGTONE, run the 360 ms wave into warm
+    breathing bridge lighting (zero white bear, zero wave_hold), and enter the
+    target mode cleanly on matching RINGTONE completion.
     """
     async with phone(tmp_path, card=(route[0] == 3), stream=False) as (h, tap, edge, advance, events):
         if route[0] == 3:
@@ -362,31 +418,35 @@ async def test_adjacent_deferred_modes_enter_immediately_and_hand_off_lighting_c
         assert ring["content_id"] == "RINGTONE"
 
         await edge(0, False)
-        assert h.state.mode == expected_mode and not h.state.pickup_ring_pending
-        assert h.state.active_audio_id not in ("RINGTONE", "WELCOME_RING")
+        assert h.state.handset == "up" and h.state.pickup_ring_pending
+        assert lease(h) == ring
         assert wire.snapshot() == {14, 13}
 
         await advance(0.37)
         assert not h.app.led.exhibition_effects.pickup_active
+        fx_bridge = h.stand.panel_snapshot()["lighting_effects"]
+        assert fx_bridge["effect"] == "breathing" and fx_bridge["phase"] == "pickup_bridge"
+        chosen_btn = route[-1]
+        assert wire.snapshot() == {BUTTON_FILL_ELEMENTS[chosen_btn], PICTOGRAM_ELEMENTS[6]}
+
+        await h.done(ring)
+        assert h.state.mode == expected_mode and not h.state.pickup_ring_pending
+        assert h.state.active_audio_id not in ("RINGTONE", "WELCOME_RING")
         fx_after = h.stand.panel_snapshot()["lighting_effects"]
         assert fx_after["effect"] != "wave_hold" and fx_after["phase"] != "handset_join"
         if expected_mode == "personal_story_theme":
             assert h.state.active_audio_id == "PERSONAL_STORY_TOPIC"
-            assert BUTTON_FILL_ELEMENTS[1] in wire.snapshot()
         elif expected_mode == "fixed_story_playing":
             assert fx_after["effect"] == "wave"
-        elif expected_mode == "support_menu":
-            assert BUTTON_FILL_ELEMENTS[1] in wire.snapshot()
 
-        # Late RINGTONE completion is ignored.
         current = lease(h)
         assert (await h.done(ring))["reason"] == "stale_exhibition_audio_completion"
         assert lease(h) == current and h.state.mode == expected_mode
 
 
-async def test_day_deferred_mode_enters_immediately_and_hands_off_to_day_answer_breathing(tmp_path):
-    """Adjacent Day selection (7->2) enters schedule_weather immediately on lift
-    and hands off after 360 ms to active day_answer breathing.
+async def test_day_deferred_mode_bridges_with_day_answer_breathing_until_ring_completion(tmp_path):
+    """Adjacent Day selection (7->2) keeps the active RINGTONE, runs the 360 ms wave
+    straight into day_answer breathing, and fires TYPED_DATE seamlessly on completion.
     """
     async with phone(tmp_path, stream=False) as (h, tap, edge, advance, events):
         wire = h.stand.lighting_output.adapter.transport
@@ -397,16 +457,19 @@ async def test_day_deferred_mode_enters_immediately_and_hands_off_to_day_answer_
         assert ring["content_id"] == "RINGTONE" and h.state.pending_tool == "date"
 
         await edge(0, False)
-        assert events[-1] == "typed_info_after_handset"
-        assert h.state.mode == "schedule_weather" and not h.state.pickup_ring_pending
-        assert h.state.active_audio_id == "TYPED_DATE"
+        assert events[-1] == "pickup_ring_before_deferred_action"
+        assert h.state.mode == "schedule_weather" and h.state.pickup_ring_pending
+        assert lease(h) == ring
         assert wire.snapshot() == {14, 13}
+
         await advance(0.37)
         fx = h.stand.panel_snapshot()["lighting_effects"]
         assert fx["effect"] == "breathing" and fx["phase"] == "day_answer"
         assert BUTTON_FILL_ELEMENTS[2] in wire.snapshot()
 
-        # Stale ringtone callback cannot disrupt the live answer.
+        await h.done(ring)
+        assert not h.state.pickup_ring_pending
+        assert h.state.active_audio_id == "TYPED_DATE"
         assert (await h.done(ring))["reason"] == "stale_exhibition_audio_completion"
         assert h.state.active_audio_id == "TYPED_DATE"
 
@@ -421,40 +484,47 @@ def _wire_states(wire):
     return states
 
 
-async def test_fill_color_wire_encoding_for_immediate_deferred_pickup(tmp_path):
-    """Deferred pickup in fill_color mode lands directly on target lighting with
-    zero white-bear {2:1, 5:1} leakage and clean wire states.
+async def test_fill_color_wire_encoding_for_organic_deferred_pickup(tmp_path):
+    """Deferred pickup in fill_color mode bridges cleanly with zero white-bear
+    {2: 1, 5: 1} leakage both during the finishing ring and after entering Talk.
     """
     async with fill_color_phone(tmp_path) as (h, tap, edge, advance, wire):
         await tap(6)
+        ring = lease(h)
         await edge(0, False)
-        assert h.state.mode == "bear_dialogue"
+        assert h.state.pickup_ring_pending
         await advance(0.37)
-        # Logical state is BEAR_DIALOGUE breathing: fill 3 + bear emblem 4 only.
         assert {k for k, v in h.app.led.output.snapshot().items() if v} == {"3", "4"}
         states = _wire_states(wire)
-        # Fill 3=1, bear emblem 4=1, digit 2 follows fill (2), comp 5=0 (NO white bear!).
         assert states[3] == 1 and states[4] == 1 and states[5] == 0 and states[2] != 1
         assert all(states[e] == 0 for e in range(18) if e not in {2, 3, 4})
 
-    # Adjacent button 1 (2 -> 1) in fill_color mode enters story_playback_wave directly.
+        await h.done(ring)
+        assert h.state.mode == "bear_dialogue"
+        states_after = _wire_states(wire)
+        assert states_after[3] == 1 and states_after[4] == 1 and states_after[5] == 0 and states_after[2] != 1
+
+    # Adjacent button 1 (2 -> 1) in fill_color mode bridges on button 1 fill + bear emblem 4.
     async with fill_color_phone(tmp_path) as (h, tap, edge, advance, wire):
         await tap(2)
         await advance(0.32)
         await tap(1)
+        ring = lease(h)
         await edge(0, False)
-        assert h.state.mode == "fixed_story_playing"
         await advance(0.37)
         states = _wire_states(wire)
-        assert states[2] != 1 and states[5] == 0
+        assert states[BUTTON_FILL_ELEMENTS[1]] == 1 and states[4] == 1
+        assert states[2] != 1 and states[5] == 0 and states[15] != 1
+        await h.done(ring)
+        assert h.state.mode == "fixed_story_playing"
 
 
-async def test_ringtone_fade_never_overlaps_first_reply_stream_on_physical_speaker(
+async def test_ringtone_finishes_cleanly_before_first_reply_stream_on_physical_speaker(
     tmp_path, monkeypatch
 ):
-    """On physical speaker (SoundDevicePlaybackController), RINGTONE's <=40 ms fade
-    drains and closes its OutputStream strictly before the target mode's first reply
-    opens its OutputStream — zero overlap and zero second ring.
+    """On physical speaker (SoundDevicePlaybackController), RINGTONE finishes its
+    current strike and closes stream #1 strictly before DIALOGUE_INTRO opens
+    stream #2 — zero overlap and zero second ring.
     """
     import sys
     import threading
@@ -536,20 +606,21 @@ async def test_ringtone_fade_never_overlaps_first_reply_stream_on_physical_speak
             await tap(6)
             tasks.update(stand._response_audio_tasks)
             assert await asyncio.to_thread(first_reached.wait, 2)
-            # Lift handset right at the 06:41 (~1.97 s) mark while ringtone is live.
             await edge(0, False)
             tasks.update(stand._response_audio_tasks)
-            assert h.state.mode == "bear_dialogue"
-            assert h.state.active_audio_id == "DIALOGUE_INTRO"
-            # DIALOGUE_INTRO must NOT open stream #2 while RINGTONE still holds stream #1.
+            assert h.state.handset == "up" and h.state.pickup_ring_pending
+            assert h.state.active_audio_id == "RINGTONE"
             assert open_streams == 1 and len(streams) == 1
         finally:
             release_first.set()
         assert await asyncio.to_thread(second_done.wait, 5)
+        tasks.update(stand._response_audio_tasks)
         await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 5)
 
         assert max_open == 1, f"streams overlapped: {timeline}"
         assert len(streams) == 2, f"expected RINGTONE + DIALOGUE_INTRO only: {timeline}"
+        assert streams[0].total == STRIKE_END
         assert streams[0].drained and not streams[0].aborted
         assert streams[1].drained and not streams[1].aborted
         assert timeline.index(("close", 1)) < timeline.index(("open", 2)), timeline
+        assert h.state.mode == "bear_dialogue" and not h.state.pickup_ring_pending

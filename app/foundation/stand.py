@@ -583,10 +583,10 @@ class UARTLEDController:
         self.output.clear_all(transition_ms)
 
     def start_breathing(self, *, now: float | None = None, elements=None, base_elements=None, phase: str = "breathing", preserve_current: bool = False,
-                        phase_duration_ms: int = 1000, entry_rise_ms: int | None = None):
+                        phase_duration_ms: int = 1000, follow_fill: bool = True, entry_rise_ms: int | None = None):
         return self.exhibition_effects.start_breathing(
             now=now, elements=elements, base_elements=base_elements, phase=phase, preserve_current=preserve_current,
-            phase_duration_ms=phase_duration_ms, entry_rise_ms=entry_rise_ms,
+            phase_duration_ms=phase_duration_ms, follow_fill=follow_fill, entry_rise_ms=entry_rise_ms,
         )
 
     def start_wave(self, *, now: float | None = None, groups=None, follow_up_groups=None,
@@ -3667,13 +3667,17 @@ class HardwareIntegrationStand:
             if (physical and response_id == "WELCOME_RING" and not offset_ms
                     and getattr(self.application.audio, "recorded_start_callback", False)
                     and self.settings.venue_context == "clinical"):
-                # Both a cold greeting and an unselected quiet menu use the
-                # same strike. Only the cold greeting owns an onboarding timer.
-                from .handset_ring import approved_welcome
+                # Cold greeting owns the full clinical onboarding intro budget.
+                # Quiet-to-handset transitions use one clean audible strike so
+                # the opening line starts right as the bell resonance decays.
+                from .handset_ring import STRIKE_END, approved_welcome, taper_pcm16_tail
                 if approved_welcome(rendered):
-                    raw_pcm = raw_pcm[:round(CLINICAL_INTRO_SECONDS * rate) * width]
-                    if self.application.canonical_runtime.sessions[session_id].mode == "voice_welcome":
+                    owner = self.application.canonical_runtime.sessions.get(session_id)
+                    if owner is not None and owner.mode == "voice_welcome":
+                        raw_pcm = raw_pcm[:round(CLINICAL_INTRO_SECONDS * rate) * width]
                         self.application._active_audio[session_id]["_clinical_intro"] = True
+                    else:
+                        raw_pcm = taper_pcm16_tail(raw_pcm[:STRIKE_END * width], rate)
             samples = tuple(value / 32768.0 for value in struct.unpack(
                 "<%dh" % (len(raw_pcm) // 2), raw_pcm
             ))
@@ -3709,7 +3713,8 @@ class HardwareIntegrationStand:
                     self._ring_epoch = (session_id, handle.generation)
                     self._ring_output = options["phone_ring"] = RingOutput(
                         index=self._ring_count, lifted=lifted if invitation else None,
-                        windows=invitation_windows(rendered) if invitation else ())
+                        windows=invitation_windows(rendered) if invitation else (),
+                        total_frames=len(samples))
                 if response_id == "PHRASE_008" and handle is not None:
                     journal_started = options.get("on_started")
                     def root_started():
@@ -4402,12 +4407,17 @@ class HardwareIntegrationStand:
                 if not invitation_windows(data):
                     return None
             elif self.settings.venue_context == "clinical":
-                from .handset_ring import approved_welcome
+                from .handset_ring import STRIKE_END, approved_welcome, taper_pcm16_tail
                 if approved_welcome(data):
+                    session = self.application.canonical_runtime.sessions.get(self.active_session_id)
                     target = BytesIO()
                     with wave.open(BytesIO(data), "rb") as src, wave.open(target, "wb") as dst:
                         dst.setparams(src.getparams())
-                        dst.writeframes(src.readframes(round(CLINICAL_INTRO_SECONDS * src.getframerate())))
+                        if session is not None and session.mode != "voice_welcome":
+                            raw = src.readframes(STRIKE_END)
+                            dst.writeframes(taper_pcm16_tail(raw, src.getframerate()))
+                        else:
+                            dst.writeframes(src.readframes(round(CLINICAL_INTRO_SECONDS * src.getframerate())))
                     return target.getvalue()
             return data
         except OSError:
@@ -6114,8 +6124,9 @@ class HardwareIntegrationStand:
                 result["payload"] = {key: payload[key] for key in allowed if key in payload}
                 if (payload.get("response_id") == "RINGTONE" and payload.get("content_kind") == "asset"
                         and payload.get("asset_path") == "RINGTONE"):
-                    from .handset_ring import WINDOWS, RATE
+                    from .handset_ring import MIN_POST_LIFT_MS, WINDOWS, RATE
                     result["payload"]["ring_windows"] = [[start / RATE, end / RATE] for start, end in WINDOWS]
+                    result["payload"]["ring_min_post_lift_s"] = MIN_POST_LIFT_MS / 1000.0
             return result
 
         def result_item(item):

@@ -109,7 +109,8 @@ async function run() {
   const ringtone = command("ringtone", "RINGTONE", 0);
   ringtone.payload.asset_path = "RINGTONE";
   ringtone.payload.ring_windows = Array.from({length:4}, (_, i) =>
-    [(i * 186588 + 4410) / 44100, (i * 186588 + 176400) / 44100]);
+    [(i * 186588 + 4410) / 44100, (i * 186588 + 114660) / 44100]);
+  ringtone.payload.ring_min_post_lift_s = 0.48;
   context.storySpeechGeneration = 6;
   await context.playGenericAsset(ringtone, 6);
   assert.strictEqual(ofPath("/stand/audio/lifecycle").at(-1).payload.playback_id, "ringtone");
@@ -122,8 +123,26 @@ async function run() {
 
   const finishing = {canonical_state:{finishing_ring:"lease-ringtone"}};
   const oldContextTime = audioContext.currentTime;
-  for (const [start,end] of ringtone.payload.ring_windows) {
-    for (const [cursor,through] of [[start - .03,start - .03],[start,start],[start + .01,end],[end,end],[end+.01,end+.01]]) {
+  const windows = ringtone.payload.ring_windows;
+  const minPost = ringtone.payload.ring_min_post_lift_s;
+  for (let idx = 0; idx < windows.length; idx += 1) {
+    const [start, end] = windows[idx];
+    const nextStart = idx + 1 < windows.length ? windows[idx + 1][0] : 100;
+    const cases = idx === 0
+      ? [
+          [start - 0.03, end],
+          [start, end],
+          [start + 0.01, end],
+          [end - 0.15, Math.min(end - 0.15 + minPost, nextStart)],
+          [end + 0.2, Math.min(end + 0.2 + minPost, nextStart)],
+          [nextStart - 0.1, nextStart],
+        ]
+      : [
+          [start + 0.01, end],
+          [end - 0.15, Math.min(end - 0.15 + minPost, nextStart)],
+          [end + 0.2, Math.min(end + 0.2 + minPost, nextStart)],
+        ];
+    for (const [cursor, through] of cases) {
       const origin = audioContext.currentTime;
       await context.playGenericAsset(ringtone, 7);
       const item = sources.at(-1);
@@ -133,15 +152,20 @@ async function run() {
       const before = ofPath("/stand/audio/completed").length;
       context.finishInvitation(finishing);
       context.finishInvitation(finishing);
-      assert.strictEqual(item.stopTime, origin + through, "finish current strike only");
+      assert(Math.abs(item.stopTime - (origin + through)) < 1e-6,
+             `finish current strike organically: got ${item.stopTime - origin}, want ${through}`);
       item.onended();
       assert.strictEqual(ofPath("/stand/audio/completed").length, before + 1);
     }
   }
   const loading = context.playGenericAsset(ringtone, 7);
+  const beforeLoading = ofPath("/stand/audio/completed").length;
+  context.current.session = {node: "awaiting_handset", handset_up: true};
   context.current.canonical_state = finishing.canonical_state;
   await loading;
   assert.strictEqual(sources.at(-1).started, null, "lift during fetch admits no strike");
+  assert.strictEqual(ofPath("/stand/audio/completed").length, beforeLoading + 1, "lift during fetch still completes lease even when handset_up=true");
+  context.current.session = {node: "fixed_story_playing"};
   delete context.current.canonical_state;
   audioContext.currentTime = oldContextTime;
 

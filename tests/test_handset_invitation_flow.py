@@ -27,8 +27,10 @@ async def test_silent_root_and_story_selection_ring_then_play_exact_story(tmp_pa
   await h.edge(5);await h.edge(5,'release')
   assert h.app._active_audio['stand']['playback_id']==ring['playback_id']
   await h.simulator.action({'action':'handset','state':'up'})
+  assert h.app._active_audio['stand']==ring and h.state.pickup_ring_pending
+  await h.done()
   assert h.state.mode=='fixed_story_playing' and h.state.active_story_id==selected
-  assert not h.state.pickup_ring_pending and h.app._active_audio['stand']['content_id']==selected
+  assert h.app._active_audio['stand']['content_id']==selected
   await h.done(ring)
   assert h.state.mode=='fixed_story_playing' and h.app._active_audio['stand']['content_id']==selected
  finally:await h.close()
@@ -72,12 +74,10 @@ async def test_day_has_exact_three_stable_choices_and_rings_selected_date(tmp_pa
   assert [x['id'] for x in h.state.scene_menu_descriptor['items']]==['schedule','date','weather']
   assert h.state.scene_menu_descriptor['buttons']==[1,2,3,7]
   await h.key(2)
-  ring=dict(h.app._active_audio['stand'])
-  assert ring['content_id']=='RINGTONE' and h.state.pending_tool=='date'
+  assert h.app._active_audio['stand']['content_id']=='RINGTONE' and h.state.pending_tool=='date'
   await h.simulator.action({'action':'handset','state':'up'})
-  assert not h.state.pickup_ring_pending
-  assert h.state.mode=='schedule_weather' and h.app._active_audio['stand']['content_id']=='TYPED_DATE'
-  await h.done(ring)
+  assert h.state.active_audio_id=='RINGTONE' and h.state.pickup_ring_pending
+  await h.done()
   assert h.state.mode=='schedule_weather' and h.app._active_audio['stand']['content_id']=='TYPED_DATE'
  finally:await h.close()
 
@@ -97,11 +97,15 @@ async def test_selected_voice_activity_starts_once_after_lift(tmp_path, button, 
   await h.done(ring)
   assert h.state.mode=='awaiting_handset' and not h.app._active_audio
   await h.simulator.action({'action':'handset','state':'up'})
+  assert h.state.pickup_ring_pending and h.state.active_audio_id=='WELCOME_RING'
+  welcome=dict(h.app._active_audio['stand'])
+  await h.done(welcome)
   assert not h.state.pickup_ring_pending
   assert h.state.mode==target
   current=dict(h.app._active_audio['stand'])
-  assert current['content_id']!='RINGTONE'
+  assert current['content_id'] not in {'RINGTONE', 'WELCOME_RING'}
   await h.done(ring)
+  await h.done(welcome)
   assert h.state.handset=='up' and h.state.mode==target
   assert h.app._active_audio['stand']==current
  finally:await h.close()
@@ -119,14 +123,12 @@ async def test_hangup_during_pickup_ring_cancels_deferred_voice_action(tmp_path,
    await h.key(7);await h.key(2)
   else:
    await h.key(6)
-  ring=dict(h.app._active_audio['stand'])
-  assert ring['content_id']=='RINGTONE'
+  assert h.app._active_audio['stand']['content_id']=='RINGTONE'
   await h.simulator.action({'action':'handset','state':'up'})
-  assert not h.state.pickup_ring_pending and h.app._active_audio['stand']['content_id']!='RINGTONE'
-  started=dict(h.app._active_audio['stand'])
+  ring=dict(h.app._active_audio['stand'])
+  assert ring['content_id']=='RINGTONE' and h.state.pickup_ring_pending
   await h.simulator.action({'action':'handset','state':'down'})
   await h.done(ring)
-  await h.done(started)
   assert not h.app._active_audio
   assert h.state is None or not h.state.pickup_ring_pending
  finally:await h.close()

@@ -53,6 +53,7 @@ async def test_panel_observes_only_current_successful_content_write(tmp_path, mo
         await tap(7)
         await tap(2)
         await edge(0, False)
+        await h.done()
         stand = h.stand
         entry = lease(h)
         assert entry["content_id"] == "TYPED_DATE" and entry["status"] == "queued"
@@ -110,6 +111,7 @@ async def test_free_chat_uses_actual_queue_and_releases_owner_on_completion(tmp_
     async with phone(tmp_path, stream=False) as (h, tap, edge, advance, events):
         await tap(6)
         await edge(0, False)
+        await h.done()
         await h.done()
         stand = h.stand
         assert h.state.mode == "bear_dialogue" and not lease(h)

@@ -43,11 +43,10 @@ async def test_only_lift_resumes_pending_dialogue_and_late_action_cannot_reopen_
         ring = dict(h.app._active_audio["stand"])
         assert ring["content_id"] == "RINGTONE" and h.state.handset == "down"
         await h.simulator.action({"action": "handset", "state": "up"})
-        assert not h.state.pickup_ring_pending
+        assert h.state.pickup_ring_pending and h.app._active_audio["stand"] == ring
+        await h.done(ring)
         assert h.state.mode == "bear_dialogue" and h.state.pending_mode is None
         assert h.state.active_audio_id == "DIALOGUE_INTRO" and h.state.handset == "up"
-        await h.done(ring)
-        assert h.state.mode == "bear_dialogue" and h.state.active_audio_id == "DIALOGUE_INTRO"
         await h.control("end")
         result = await h.control("enable_audio", scope)
         assert result["error"]["code"] == "stale_simulator_epoch"
@@ -122,7 +121,8 @@ async def test_quiet_selection_is_an_invitation_or_a_real_silent_game(tmp_path, 
             assert h.state.game_engine_state.run_id == run_id and not h.state.pickup_ring_pending
             assert not h.app._active_audio and not renderer.texts
             return
-        assert not h.state.pickup_ring_pending
+        assert h.state.pickup_ring_pending and h.app._active_audio["stand"] == ring
+        await h.done(ring)
         assert h.state.pending_mode is None and h.state.pending_story_theme is None
         if selection == "fixed":
             assert h.state.mode == "fixed_story_playing" and h.state.active_story_id == chosen
@@ -132,9 +132,6 @@ async def test_quiet_selection_is_an_invitation_or_a_real_silent_game(tmp_path, 
             first, _ = await anext(stream)
             assert first.samples and first.token == handle.token and first.session_id == "stand"
         assert h.app._active_audio
-        current = dict(h.app._active_audio["stand"])
-        await h.done(ring)
-        assert h.app._active_audio["stand"] == current
     finally:
         await h.close()
 
