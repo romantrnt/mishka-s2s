@@ -528,6 +528,7 @@ async def test_deferred_pickup_matches_normal_pickup_frame_by_frame_and_never_re
             )
 
         await h.done(ring)
+        h.stand.lighting_output.flush()
         assert h.state.mode == "bear_dialogue"
         states_after = _wire_states(wire)
         assert states_after[3] == 1 and states_after[4] == 1 and states_after[5] == 0 and states_after[2] != 1
