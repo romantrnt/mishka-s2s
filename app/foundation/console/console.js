@@ -2639,7 +2639,7 @@ function interruptAudioForInput({preserveStoryCheckpoint = false, preservePCMFai
   audioGeneration += 1;
   if (!preservePCMFailure) { failedPCMOwner = null; clearPCMPlaybackError(); }
   storySpeechGeneration += 1;
-  if (invitationAudio?.settleTimer) window.clearTimeout(invitationAudio.settleTimer);
+  if (typeof invitationAudio !== 'undefined' && invitationAudio?.settleTimer) window.clearTimeout(invitationAudio.settleTimer);
   invitationAudio = null;
   pendingPCM.length = 0;
   for (const source of activeSources) {
