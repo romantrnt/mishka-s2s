@@ -578,6 +578,7 @@ class UARTLEDController:
         self.exhibition_effects.set_targets(commands)
 
     def clear_all(self, transition_ms: int = 0) -> None:
+        self.exhibition_effects.end_pickup(restore=False)
         self.exhibition_effects.cancel_effects(clear=False)
         self.output.clear_all(transition_ms)
 
@@ -2254,12 +2255,16 @@ class HardwareIntegrationStand:
         self._lighting_fault = None
         try:
             light = usb.require("lighting") if usb else None
-            # A failed terminal dark write may leave part of a CSV line in
-            # the same controller. Carry only this framing bit, never an old
-            # target, and only across a verified rebind to the same endpoint.
-            resume = bool(usb and getattr(usb, "bound", {}).get("lighting") == light
-                          and old_output is not None and hasattr(old_output, "diagnostics")
-                          and old_output.diagnostics().get("framing_recovery_pending"))
+            # A failed write or RX disconnect may leave a partial CSV line in
+            # the MCU even after USB re-enumeration changes the Linux devnum.
+            # Carry only the boundary newline bit, never an old LED target.
+            old_diag = (old_output.diagnostics()
+                        if old_output is not None and hasattr(old_output, "diagnostics") else {})
+            resume = bool(
+                old_diag.get("framing_recovery_pending")
+                or old_diag.get("failed_batches", 0) > 0
+                or old_diag.get("read_failures", 0) > 0
+            )
             serial_adapter = SerialLightingAdapter(
                 device_path,
                 baudrate=self.settings.lighting_baudrate,
@@ -2292,7 +2297,13 @@ class HardwareIntegrationStand:
             self._lighting_status = {"state": "available", "backend": "physical_serial_lighting"}
             if usb and not await self._settle_clinical_lighting(new_output):
                 return False
-            logger.info("physical lighting recovered via hotplug")
+            diag_after = serial_adapter.diagnostics()
+            logger.info(
+                "physical lighting recovered via hotplug framing_recovery=%s dtr_rts=%s sent=%s",
+                resume,
+                diag_after.get("dtr_rts_asserted"),
+                diag_after.get("sent_commands"),
+            )
             return True
         except Exception as exc:
             self.lighting_serial = None
@@ -3823,9 +3834,14 @@ class HardwareIntegrationStand:
         if getattr(self, "_lighting_fault", None) is not None:
             return
         self._lighting_fault_generation = getattr(self, "_lighting_fault_generation", 0) + 1
+        diag = diagnostic if isinstance(diagnostic, dict) else {}
         fault = {"owner_generation": self._lighting_fault_generation,
-                 "output_generation": diagnostic.get("generation"),
-                 "stage": "physical_lighting_loss", "at_monotonic": time.monotonic()}
+                 "output_generation": diag.get("generation"),
+                 "stage": "physical_lighting_loss",
+                 "diagnostic_stage": diag.get("stage"),
+                 "cause_type": diag.get("cause_type"),
+                 "errno": diag.get("errno"),
+                 "at_monotonic": time.monotonic()}
         self._lighting_fault = fault
         loop = getattr(self, "_physical_loop", None) or getattr(self, "_lighting_owner_loop", None)
         if loop is None or loop.is_closed():
@@ -3865,7 +3881,15 @@ class HardwareIntegrationStand:
             # Losing light before the first visitor must not manufacture
             # an ACTIVE stop session that then prevents startup maintenance.
             # The hardware latch and audio cleanup apply in both cases.
-            if getattr(self, "_usb", None) and sid not in app.canonical_runtime.sessions:
+            session_active = sid in app.canonical_runtime.sessions
+            logger.warning(
+                "physical lighting fault latched stage=%s cause=%s errno=%s session_active=%s",
+                (fault.get("diagnostic_stage") or fault.get("stage")) if isinstance(fault, dict) else None,
+                fault.get("cause_type") if isinstance(fault, dict) else None,
+                fault.get("errno") if isinstance(fault, dict) else None,
+                session_active,
+            )
+            if getattr(self, "_usb", None) and not session_active:
                 return
             # A lighting-device failure is a generic hardware fault, not an
             # invented HID edge. This transition preserves any urgent incident.

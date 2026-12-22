@@ -2073,10 +2073,10 @@ class CanonicalRuntime(SceneMenuMixin):
         state.expected_inputs = ["button", "handset_up"]
         state.state_version += 1
         return self._decision(state, [
-            {"type": "audio_stop"},
-            {"type": "capture_close"},
             {"type": "lighting_wave_intent", "pattern": "silent_menu_fill", "source": "canonical", "stage_ms": 60},
             {"type": "lighting_preset", "preset": "ROOT_MENU"},
+            {"type": "audio_stop"},
+            {"type": "capture_close"},
         ], reason, clear_audio=True)
 
     @staticmethod

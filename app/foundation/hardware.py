@@ -167,9 +167,12 @@ class SerialHardwareAdapter:
 class PosixSerialTransport:
     """Minimal POSIX serial transport; works with PTYs and real tty devices."""
     BAUD={9600:termios.B9600,19200:termios.B19200,38400:termios.B38400,57600:termios.B57600,115200:termios.B115200}
-    def __init__(self, path: str, baud: int = 115200): self.path=path; self.baud=baud; self.fd: int | None=None
+    def __init__(self, path: str, baud: int = 115200):
+        self.path=path; self.baud=baud; self.fd: int | None=None
+        self.modem_lines_asserted: bool = False
     def open(self):
         if self.baud not in self.BAUD: raise ValueError("unsupported UART baud")
+        self.modem_lines_asserted = False
         self.fd=os.open(self.path,os.O_RDWR|os.O_NOCTTY|os.O_NONBLOCK)
         check = getattr(self, "verify_fd", None)
         if check is not None:
@@ -191,6 +194,18 @@ class PosixSerialTransport:
             attrs[2] &= ~getattr(termios, "CRTSCTS", 0)
             attrs[4]=speed; attrs[5]=speed; termios.tcsetattr(self.fd,termios.TCSANOW,attrs)
             termios.tcflush(self.fd, termios.TCIOFLUSH)
+            # USB-CDC controllers (e.g. ATmega32U4) gate serial intake on DTR.
+            # Explicitly assert DTR+RTS on open/reopen so soft USB reattach
+            # wakes the controller without requiring a manual power cycle.
+            tiocmbis = getattr(termios, "TIOCMBIS", None)
+            modem_bits = getattr(termios, "TIOCM_DTR", 0) | getattr(termios, "TIOCM_RTS", 0)
+            if tiocmbis is not None and modem_bits:
+                try:
+                    fcntl.ioctl(self.fd, tiocmbis, array("i", [modem_bits]))
+                    self.modem_lines_asserted = True
+                except OSError:
+                    # PTYs and some virtual serial devices do not implement TIOCMBIS.
+                    self.modem_lines_asserted = False
         except Exception:
             # A verified endpoint can vanish during any termios syscall.
             self.close()

@@ -1309,6 +1309,9 @@ class SerialLightingAdapter:
         self._reader_state_lock = threading.Lock()
         self._written_targets: dict[int, tuple[int, int]] = {}
         self._written_targets_epoch = 0
+        self._wire_targets: dict[int, tuple[int, int, int]] = {}
+        self._wire_batch_seq = 0
+        self._recent_batches: deque[dict[str, object]] = deque(maxlen=16)
         self._ready = False
         self._closed = False
         self._sent = 0
@@ -1352,6 +1355,7 @@ class SerialLightingAdapter:
         # must never revive that reader against the replacement descriptor.
         with self._reader_state_lock:
             self._written_targets.clear()
+            self._wire_targets.clear()
             self._written_targets_epoch += 1
             self._drain_stop.set()
             stop = self._drain_stop = threading.Event()
@@ -1394,6 +1398,7 @@ class SerialLightingAdapter:
                     error = _lighting_failure_evidence(exc, stage="serial_read")
                     self._ready = False
                     self._written_targets.clear()
+                    self._wire_targets.clear()
                     self._written_targets_epoch += 1
                     self._read_failures += 1
                     self._last_read_failure = dict(error)
@@ -1411,6 +1416,7 @@ class SerialLightingAdapter:
                 self._ready = False
                 self._closed = True
                 self._written_targets.clear()
+                self._wire_targets.clear()
                 self._written_targets_epoch += 1
                 self._drain_stop.set()
                 thread, self._drain_thread = self._drain_thread, None
@@ -1433,9 +1439,10 @@ class SerialLightingAdapter:
     def _invalidate_written_targets(self) -> None:
         with self._reader_state_lock:
             self._written_targets.clear()
+            self._wire_targets.clear()
             self._written_targets_epoch += 1
 
-    def _write_command(self, command: LightingCommand, wire_state: int | None = None) -> bool:
+    def _write_command(self, command: LightingCommand, wire_state: int | None = None, *, batch_seq: int = 0) -> bool:
         # The desired-output snapshot may include lines not yet sent or cancelled
         # midway through a frame. Only this sole writer knows completed lines.
         state = command.state if wire_state is None else wire_state
@@ -1451,6 +1458,7 @@ class SerialLightingAdapter:
             # Never repopulate the cache from that old in-flight line.
             if epoch == self._written_targets_epoch and self._ready and not self._closed:
                 self._written_targets[command.element_id] = target
+                self._wire_targets[command.element_id] = (state, command.transition_ms, batch_seq)
         return True
 
     def _write_validated_batch(self, validated: tuple[LightingCommand, ...], is_current) -> bool:
@@ -1481,21 +1489,41 @@ class SerialLightingAdapter:
                     command = LightingCommand(element, logical[element], transition)
                     projected.append((command, 1 if logical[element] else
                                       2 if logical[fill] and follow_fill[element] else 0))
+        self._wire_batch_seq += 1
+        batch_seq = self._wire_batch_seq
+        written_map: dict[str, int] = {}
         last_index = len(projected) - 1
+        completed = True
         for index, (command, wire_state) in enumerate(projected):
             if callable(is_current) and not is_current():
-                return False
-            wrote = self._write_command(command, wire_state)
+                completed = False
+                break
+            wrote = self._write_command(command, wire_state, batch_seq=batch_seq)
+            if wrote:
+                actual_state = command.state if wire_state is None else wire_state
+                written_map[str(command.element_id)] = actual_state
             if wrote and self.inter_command_delay_s > 0 and index < last_index:
                 time.sleep(self.inter_command_delay_s)
-        if logical is not None:
+        if completed and logical is not None:
             if not self.is_ready() or (callable(is_current) and not is_current()):
-                return False
-            # A superseded or failed partial frame cannot become the next
-            # generation's logical pair state. Reconnect retains this baseline.
-            self._logical_targets = logical
-            self._logical_follow_fill = follow_fill
-        return True
+                completed = False
+            else:
+                # A superseded or failed partial frame cannot become the next
+                # generation's logical pair state. Reconnect retains this baseline.
+                self._logical_targets = logical
+                self._logical_follow_fill = follow_fill
+        if written_map:
+            lit_written = {ch: st for ch, st in written_map.items() if st > 0}
+            with self._reader_state_lock:
+                self._recent_batches.append({
+                    "seq": batch_seq,
+                    "at_monotonic": round(time.monotonic(), 3),
+                    "lines_written": len(written_map),
+                    "completed": completed,
+                    "lit_wire": lit_written,
+                    "cleared_count": sum(1 for st in written_map.values() if st == 0),
+                })
+        return completed
 
     def _write_line(self, payload: bytes) -> None:
         # PosixSerialTransport already completes partial os.write calls. Also
@@ -1589,6 +1617,13 @@ class SerialLightingAdapter:
         self.open()
 
     def diagnostics(self) -> dict:
+        with self._reader_state_lock:
+            wire_state = {
+                str(ch): self._wire_targets[ch][0] if ch in self._wire_targets else 0
+                for ch in LIGHTING_ELEMENT_IDS
+            }
+            wire_targets_known = len(self._wire_targets)
+            recent_batches = [dict(batch) for batch in self._recent_batches]
         return {
             "ready": self.is_ready(),
             "backend": "serial",
@@ -1607,6 +1642,10 @@ class SerialLightingAdapter:
             "framing_recovery_pending": self._line_boundary_pending,
             "framing_recoveries": self._line_boundary_recoveries,
             "drain_alive": bool(self._drain_thread and self._drain_thread.is_alive()),
+            "dtr_rts_asserted": bool(getattr(self.transport, "modem_lines_asserted", False)),
+            "wire_state": wire_state,
+            "wire_targets_known": wire_targets_known,
+            "recent_batches": recent_batches,
         }
 
 
