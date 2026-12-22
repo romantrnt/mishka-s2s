@@ -165,8 +165,8 @@ def test_stt_artifacts_weather_zero_and_spoken_numbers():
         {"info": {}, "fact": {"condition": "cloudy", "temp": 0, "obs_time": now_epoch}},
         now_epoch=now_epoch,
     )
-    assert normalized["summary"] == "облачно, 0 °C"
-    assert "+0" not in normalized["summary"]
+    assert normalize_spoken_numbers(normalized["summary"]) == "облачно, ноль градусов по Цельсию"
+    assert "плюс ноль" not in normalize_spoken_numbers(normalized["summary"])
 
     assert normalize_spoken_numbers("каб. 12г") == "кабинет двенадцать гэ"
     assert normalize_spoken_numbers("Кабинет 5с") == "Кабинет пять эс"

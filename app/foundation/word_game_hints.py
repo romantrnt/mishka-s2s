@@ -46,12 +46,11 @@ def hint_for(state, band: str, level: int = 0, *, reason: str | None = None) -> 
     elif reason == 'repeat':
         text = (f'Это уже было, вспомни на букву {required.upper()}.' if required
                 else 'Это уже было, вспомни другое знакомое слово.')
-    elif reason == 'uncertain':
-        text = (f'Не понял слово, назови на букву {required.upper()}.' if required
-                else 'Не понял слово. Назови его ещё раз.')
     elif required:
         letter = required.upper()
         text = f'Вспомни слово на букву {letter}.'
+    elif reason == 'uncertain':
+        text = 'Не понял слово. Назови его ещё раз.'
     else:
         text = 'Вспомни любое знакомое слово.'
     return text, min(2, level + 1)

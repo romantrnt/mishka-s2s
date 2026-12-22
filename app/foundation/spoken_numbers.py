@@ -128,6 +128,8 @@ def _quantity(raw: str, case: str, prefix: str = '') -> str:
     match = _QUANTITY.fullmatch(raw)
     number,unit = match['number'],match['unit'].lower()
     celsius = bool(re.fullmatch(r'°\s*[cс]|℃',unit))
+    if celsius and number == '+0':
+        number = '0'
     suffix = ' по Цельсию' if celsius else ''
     rate = re.fullmatch(r'(м|км)\s*/\s*(с|ч)',unit)
     if celsius or unit=='°': key='degree'

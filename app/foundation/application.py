@@ -3304,7 +3304,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         if event.event_type in {"AudioCompleted", "AudioFailed"} and self._audio_callback_is_current(event):
             completed = self._active_audio.get(event.session_id)
             next_state = self.canonical_runtime.sessions.get(event.session_id)
-            if completed is not None and (next_state is None or next_state.playback_lease != completed.get("playback_lease")):
+            if (completed is not None and completed.get("content_id") in {"RINGTONE", "WELCOME_RING"}
+                    and (next_state is None or next_state.playback_lease != completed.get("playback_lease"))):
                 self._cancel_audio_timeout(event.session_id)
                 completed["status"] = "finished" if event.event_type == "AudioCompleted" else "failed"
                 self._active_audio.pop(event.session_id, None)
@@ -4109,9 +4110,6 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         for element in LIGHTING_ELEMENT_IDS
                     ))
                 else:
-                    cancel_effects = getattr(self.led, "cancel_effects", None)
-                    if callable(cancel_effects):
-                        cancel_effects(clear=False)
                     fills = {BUTTON_FILL_ELEMENTS[7]}
                     follows_fill = set()
                     if resume_ready:
@@ -4812,8 +4810,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 cancel_effects = getattr(self.led, "cancel_effects", None)
                 choice_frame = preset == "STORY_MENU" and state_owner.mode == "fixed_story_choice_wave"
                 back_frame = preset == "ROOT_MENU" and decision["reason"] == "story_menu_back"
-                simultaneous_game = preset == "GAME_OUTPUT" and effect.get("pattern") == "simultaneous"
-                if callable(cancel_effects) and not (choice_frame or back_frame or simultaneous_game):
+                if callable(cancel_effects) and not (choice_frame or back_frame):
                     cancel_effects(clear=False)
                 if choice_frame:
                     commands = tuple((BUTTON_DIGIT_ELEMENTS[item["slot"]][1], 1)

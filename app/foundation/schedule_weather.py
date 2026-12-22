@@ -73,13 +73,6 @@ def _city_key(value: Any) -> str | None:
     return " ".join(normalized)
 
 
-def _fmt_temp(value: int | float) -> str:
-    """Format Celsius without '+0' or '-0' so TTS never says 'плюс ноль градусов'."""
-    if value == 0:
-        return "0"
-    return f"{value:+g}"
-
-
 def weather_city_matches(requested: str, actual: Any) -> bool:
     """Aliases apply only after the configured provider identifies its locality."""
     expected, question = _city_key(actual), _city_key(requested)
@@ -345,7 +338,7 @@ class YandexWeatherProvider:
                                     hours_map[int(h_item["hour"])] = {
                                         "temperature_c": h_temp,
                                         "condition": h_cond,
-                                        "summary": f"{self._conditions[h_cond]}, {_fmt_temp(h_temp)} °C",
+                                        "summary": f"{self._conditions[h_cond]}, {h_temp:+g} °C",
                                     }
                         if hours_map:
                             fc_item["hours"] = hours_map
@@ -416,9 +409,9 @@ class YandexWeatherProvider:
             return None
         rep_temp = temp_avg if temp_avg is not None else temps[0]
         if temp_min is not None and temp_max is not None and temp_min != temp_max:
-            summary = f"{cls._conditions[condition]}, от {_fmt_temp(temp_min)} до {_fmt_temp(temp_max)} °C"
+            summary = f"{cls._conditions[condition]}, от {temp_min:+g} до {temp_max:+g} °C"
         else:
-            summary = f"{cls._conditions[condition]}, {_fmt_temp(rep_temp)} °C"
+            summary = f"{cls._conditions[condition]}, {rep_temp:+g} °C"
         fetched = (now_dt or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
         result: dict[str, Any] = {
             "date": forecast_date,
@@ -465,7 +458,7 @@ class YandexWeatherProvider:
         if not -cls.MAX_FUTURE_SKEW_S <= reference - observed <= cls.MAX_OBSERVATION_AGE_S:
             raise ScheduleWeatherProviderError("yandex_weather_observation_not_current")
         result = {
-            "summary": f"{cls._conditions[condition]}, {_fmt_temp(temperature)} °C",
+            "summary": f"{cls._conditions[condition]}, {temperature:+g} °C",
             "temperature_c": temperature,
             "condition": condition,
             "source": "yandex_weather",

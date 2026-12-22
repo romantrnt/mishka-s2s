@@ -37,9 +37,11 @@ def test_word_game_pediatric_hint_guard_homograph_and_vocabulary():
         lemma, err = noun(word, "5-7")
         assert err is None and lemma == word, f"bank word failed noun(): {word!r} -> {lemma!r}, {err!r}"
 
-    # Uncertain word with required letter tells the child honestly and fits <=8 words.
+    # Uncertain word without required letter uses calm retry; with required letter reminds of letter.
+    msg0, level0 = hint_for(WordState(), "1-3", 0, reason="uncertain")
+    assert "Не понял" in msg0 and len(msg0.split()) <= 8 and level0 == 1
     msg, level = hint_for(WordState(("кот",), "т"), "1-3", 0, reason="uncertain")
-    assert "Не понял" in msg and "Т" in msg and len(msg.split()) <= 8 and level == 1
+    assert "букву Т" in msg and len(msg.split()) <= 8 and level == 1
     assert local_hint_request("Подскажи мне")
 
 
@@ -126,14 +128,14 @@ async def test_repeat_pattern_voice_mode_defers_demo_until_praise_finishes_and_m
             await h.send("ButtonReleased", {"button_id": first})
         light_eff = next((e for e in r_first["outputs"] if e.get("type") == "lighting_preset" and e.get("preset") == "GAME_OUTPUT"), None)
         assert light_eff is not None and light_eff.get("collected") == [first]
-        # Complete remaining buttons of pattern: praise plays BEFORE demonstration starts.
-        for btn in pattern[1:]:
-            await h.send("ButtonPressed", {"button_id": btn})
-            await h.send("ButtonReleased", {"button_id": btn})
-        assert h.state.active_audio_id == "GAME_PRAISE"
+        # Wrong press on next step: GAME_HINT plays BEFORE demonstration replays.
+        wrong = next(b for b in range(1, 7) if b != pattern[1])
+        await h.send("ButtonPressed", {"button_id": wrong})
+        await h.send("ButtonReleased", {"button_id": wrong})
+        assert h.state.active_audio_id == "GAME_HINT"
         assert h.state.game_engine_state.phase == "instruction"
         assert h.sid not in h.app._game_timer_scopes
-        await h.complete()  # GAME_PRAISE finishes -> now demonstration begins
+        await h.complete()  # GAME_HINT finishes -> now demonstration begins
         assert h.state.game_engine_state.phase == "demonstrate"
         assert h.sid in h.app._game_timer_scopes
     finally:

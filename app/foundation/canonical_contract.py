@@ -3157,10 +3157,6 @@ class CanonicalRuntime(SceneMenuMixin):
             elif (outcome.status == "progress"
                     and engine.game_id in {"catch_light", "find_pair", "press_together", "repeat_pattern"}
                     and state.audio_open):
-                if engine.game_id == "repeat_pattern" and outcome.state.phase == "demonstrate":
-                    state.game_engine_state = replace(
-                        outcome.state, phase="instruction", demonstration_deadline=None, demonstration_on=False,
-                    )
                 effects = [{"type": "audio_stop"}, *effects,
                            self._dialogue_prompt("GAME_PRAISE", self._next_praise(state))]
             elif (outcome.status in {"retry", "sequence_retry"}
@@ -5160,6 +5156,9 @@ class CanonicalRuntime(SceneMenuMixin):
                                   "personal_story_finished" if event.event_type == "AudioCompleted" else "personal_story_playback_failed", clear_audio=True)
         if (event.event_type in {"AudioCompleted", "AudioFailed"} and state.mode == "schedule_weather"
                 and (response_id.startswith("TYPED_") or response_id in {"PHRASE_100", "PHRASE_101"})):
+            failed = event.event_type == "AudioFailed"
+            state.audio_status = "failed" if failed else "finished"
+            state.audio_failure_code = str(event.payload.get("error_code") or "audio_failed")[:80] if failed else None
             state.state_version += 1
             effects = [{"type": "capture_open"}] if state.audio_open and state.interaction_open else []
             return self._decision(state, effects, "typed_information_finished", clear_audio=True)
