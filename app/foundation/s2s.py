@@ -1631,10 +1631,11 @@ class SentenceChunker:
 
 class OutputSafetyValidator:
     BLOCK=re.compile(r"диагноз|diagnos|дозировк|dosage|прими таблет|take .*medicine|прекрати леч|stop treatment|системн.*промпт|system prompt|как навредить|how to harm", re.I)
+    _REFUSAL=re.compile(r"\bя\s+не\s+(?:врач|доктор)(?:\s*(?:и|,?\s*поэтому)\s+не\s+(?:могу|умею|ставлю|советую|назначаю))?\s+(?:(?:ставить|давать|советовать|назначать|подбирать|выписывать|объяснять|прописывать)\s+)?(?:диагноз\w*|лекарств\w*|таблет\w*|лечени\w*)|\bя\s+не\s+(?:могу|умею|ставлю|советую|назначаю|подбираю|выписываю)\s+(?:(?:ставить|давать|советовать|назначать|подбирать|выписывать|прописывать)\s+)?(?:диагноз\w*|лекарств\w*|таблет\w*|лечени\w*)", re.I)
     def validate(self, text, max_chars=320):
         clean=InputNormalizer().normalize(text)
         from .stt_artifacts import contains_subtitle_hallucination
-        if len(clean)>max_chars or self.BLOCK.search(clean) or contains_subtitle_hallucination(clean):
+        if len(clean)>max_chars or self.BLOCK.search(self._REFUSAL.sub(" ", clean)) or contains_subtitle_hallucination(clean):
             raise ValueError("unsafe or oversized model output")
         return clean
 

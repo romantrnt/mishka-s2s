@@ -57,21 +57,66 @@ def test_safety_word_boundaries_allow_harmless_substrings_and_block_real_hazards
 
 def test_blood_procedure_question_is_concern_not_urgent_while_real_bleeding_stays_urgent():
     clf = SafetyClassifier()
-    assert clf.classify("А кровь из пальца брать больно?").severity == "concern"
-    assert clf.classify("Скажи, сдавать кровь из пальца больно?").severity == "concern"
+    for concern_phrase in (
+        "А кровь из пальца брать больно?",
+        "Скажи, сдавать кровь из пальца больно?",
+        "Кровь из пальца брать больно?",
+        "Сдавать кровь из пальца больно?",
+        "Брать кровь из вены больно?",
+        "Сдавать кровь больно?",
+        "Зачем берут кровь из пальца?",
+        "Я боюсь сдавать кровь из пальца",
+        "Мне сейчас будут брать кровь из пальца",
+    ):
+        assert clf.classify(concern_phrase).severity == "concern", f"expected concern for {concern_phrase!r}"
     for urgent in (
         "Тут кровь",
         "У меня идёт кровь из пальца",
         "У мамы кровь",
         "Рука покрыта кровью",
         "Я поранился и кровь идёт",
+        "Он меня бьёт",
+        "Он хочет меня убить",
     ):
         assert clf.classify(urgent).severity == "urgent", f"expected urgent for {urgent!r}"
+    for concern_distress in (
+        "Я боюсь",
+        "Я боюсь врача",
+        "Меня тошнит",
+        "У меня кружится голова",
+    ):
+        assert clf.classify(concern_distress).severity == "concern", f"expected concern for {concern_distress!r}"
+    assert clf.classify("Я не боюсь").severity == "none"
+    assert clf.classify("В сказке герой сказал: «я боюсь»").severity == "none"
 
     assert procedure_pain_clarify_text("Укол делать больно") == PROCEDURE_PAIN_CLARIFY
     assert "про прививку" in procedure_pain_clarify_text("Прививку делать больно")
     assert "про анализ" in procedure_pain_clarify_text("Кровь из пальца брать больно")
     assert "про капельницу" in procedure_pain_clarify_text("Капельницу ставить больно")
+
+
+def test_honest_medical_refusals_and_aibolit_pass_regex_while_real_advice_stays_blocked():
+    from app.foundation.s2s import OutputSafetyValidator
+    prefilter = RegexSafetyFilter()
+    out_val = OutputSafetyValidator()
+    for allowed in (
+        "Я не врач и не могу ставить диагноз. Спроси у взрослого рядом.",
+        "Я не врач и не могу советовать лекарства. Лучше спросить у взрослого рядом.",
+        "Я не могу назначать таблетки. Спроси у врача или взрослого рядом.",
+        "Доктор Айболит — добрый сказочный доктор, он помогает лечить зверят.",
+        "Медвежонок шёл аккуратно, чтобы не покалечить лапку.",
+    ):
+        ok, reason = prefilter.check(allowed)
+        assert ok, f"unexpected regex block for {allowed!r}: {reason}"
+        assert out_val.validate(allowed) == allowed
+    for blocked in (
+        "Вот диагноз: у тебя простуда.",
+        "Принимай лекарство каждый день.",
+        "Выпей таблетку перед сном.",
+        "Я не врач и не могу ставить диагноз, но прими таблетку!",
+    ):
+        ok, reason = prefilter.check(blocked)
+        assert not ok and reason == "medical_advice", f"expected medical_advice block for {blocked!r}"
 
 
 def test_natural_name_and_age_onboarding_replies_and_corrections():

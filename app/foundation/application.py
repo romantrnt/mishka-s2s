@@ -2620,12 +2620,20 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     and current.mode == "wellbeing_check" and current.safety_severity == "none" else None))
             reassurance = wellbeing_reassurance(text, wellbeing_question)
             if getattr(self.safety_classifier, "_supports_context", False):
-                safety = await self.safety_classifier.classify(
-                    text,
-                    wellbeing_question=wellbeing_question if reassurance else None,
-                    mode=admitted_mode,
-                    stt_untrusted=bool(payload.get("_stt_untrusted", False)),
-                )
+                safety_kwargs = {
+                    "wellbeing_question": wellbeing_question if reassurance else None,
+                    "mode": admitted_mode,
+                    "stt_untrusted": bool(payload.get("_stt_untrusted", False)),
+                }
+                try:
+                    safety = await self.safety_classifier.classify(
+                        text,
+                        **safety_kwargs,
+                        intonation=payload.get("speech_intonation"),
+                        support_choice=getattr(current, "support_conversation_choice", None),
+                    )
+                except TypeError:
+                    safety = await self.safety_classifier.classify(text, **safety_kwargs)
             else:
                 safety = (await self.safety_classifier.classify(text, wellbeing_question=wellbeing_question)
                           if reassurance else await self.safety_classifier.classify(text))

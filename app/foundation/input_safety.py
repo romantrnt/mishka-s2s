@@ -96,8 +96,15 @@ class InputSafetyGate:
     _supports_context = True
 
     async def classify(self, text: str, *, wellbeing_question: str | None = None,
-                       mode: str | None = None, stt_untrusted: bool = False) -> InputSafetyDecision:
-        deterministic = self.rules.classify(text, wellbeing_question=wellbeing_question)
+                       mode: str | None = None, stt_untrusted: bool = False,
+                       intonation: str | None = None, support_choice: str | None = None) -> InputSafetyDecision:
+        deterministic = self.rules.classify(
+            text,
+            wellbeing_question=wellbeing_question,
+            intonation=intonation,
+            context_mode=mode,
+            support_choice=support_choice,
+        )
         if deterministic.severity == "urgent":
             return InputSafetyDecision("urgent", "deterministic")
         if self.semantic is None and self.mock:
@@ -119,7 +126,14 @@ class InputSafetyGate:
             # Semantic-only urgent requires high confidence; uncertain semantic
             # urgent triggers clarification rather than a false safety_stop.
             effective_semantic = "none" if (severity == "urgent" and confidence < 0.85) else severity
-            raised = self.rules.classify(text, semantic=effective_semantic, wellbeing_question=wellbeing_question)
+            raised = self.rules.classify(
+                text,
+                semantic=effective_semantic,
+                wellbeing_question=wellbeing_question,
+                intonation=intonation,
+                context_mode=mode,
+                support_choice=support_choice,
+            )
             if confidence < 0.75 or (severity == "urgent" and confidence < 0.85):
                 return InputSafetyDecision(raised.severity, "input_safety_uncertain", False)
             return InputSafetyDecision(raised.severity, raised.reason)

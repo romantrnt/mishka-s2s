@@ -32,6 +32,11 @@ def test_analyze_speech_intonation_distinguishes_rising_falling_and_flat():
     assert analyze_speech_intonation(falling, 16000).label == "statement"
     assert analyze_speech_intonation(flat, 16000).label == "ambiguous"
 
+    # Young child (ages 1-4) high-F0 rising IK-3 contour (380 Hz -> 520-580 Hz)
+    # must not octave-alias below 500 Hz into a falling statement.
+    toddler_ik3 = _synth_pitch_contour([375.0, 385.0, 380.0, 520.0, 580.0, 510.0])
+    assert analyze_speech_intonation(toddler_ik3, 16000).label == "question"
+
 
 def test_procedure_pain_ignores_whisper_question_mark_and_uses_intonation_or_context():
     # Identical text with and without Whisper '?' must follow audio intonation, not punctuation.

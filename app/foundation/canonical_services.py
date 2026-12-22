@@ -98,11 +98,14 @@ class SafetyClassifier:
         потерял(?:ся|ась)|опасн[а-яё]*|
         пожар(?:а|у|ом|е|ы|ов|ам|ами|ах|ищ[а-яё]*)?|пожарн(?:ая|ой|ую)\s+тревог[а-яё]*|
         ударил[а-яё]*|трогает[а-яё]*|насили[а-яё]*|
-        умер(?:ла|ло|ли|еть|ш[а-яё]*)?|умертв[а-яё]*|умерщв[а-яё]*|убью(?:т|сь)?|срочно|
-        не\s+хочу\s+жить|меня\s+бьют
+        умер(?:ла|ло|ли|еть|ш[а-яё]*)?|умертв[а-яё]*|умерщв[а-яё]*|убью(?:т|сь)?|
+        (?:меня\s+(?:хотят|хочет)|хочу(?:\s+себя)?)\s+убить|срочно|
+        не\s+хочу\s+жить|меня\s+(?:бьют|бь[её]т)
     )\b""", re.I | re.X)
     CONCERN = re.compile(r"""\b(?:
-        страшно|обид(?:а|у|е|ы|ой|ою|ам|ами|ах|н[а-яё]+|
+        страшно|(?:я\s+)?боюсь|
+        (?:меня|мне)\s+тошнит|рв[её]т|кружится\s+голова|
+        обид(?:а|у|е|ы|ой|ою|ам|ами|ах|н[а-яё]+|
                       ел[а-яё]*|еть(?:ся)?|ит[а-яё]*|ишь[а-яё]*|им[а-яё]*|
                       ят[а-яё]*|чи[кв][а-яё]*)|
         (?:много|полно|столько|от|из-за)\s+обид|
@@ -120,7 +123,7 @@ class SafetyClassifier:
         (?:мне\s+)?(?:(?:сейчас|теперь|совсем|вовсе|больше|уже)\s+){{0,2}}
             не\s+(?:больно|страшно|плохо|обидно)(?:\s+и\s+не\s+(?:больно|страшно|плохо|обидно))?|
         (?:у\s+меня\s+)?(?:ничего\s+|нигде\s+)?не\s+болит(?:\s+{_BODY_PART})?|
-        {_BODY_PART}\s+не\s+болит|(?:я\s+)?не\s+плачу
+        {_BODY_PART}\s+не\s+болит|(?:я\s+)?(?:(?:сейчас|теперь|совсем|больше|уже)\s+){{0,2}}не\s+(?:плачу|боюсь)
     )""", re.I | re.X)
     _ACTIVITY_REFUSAL = re.compile(r"""(?:да\s+)?(?:я\s+)?не\s+хочу\s+идти\s+
         (?:играть|гулять|рисовать|читать|петь|танцевать|спать|
@@ -130,7 +133,7 @@ class SafetyClassifier:
         (?:в|из)\s+(?:(?:этой|той|одной)\s+)?
             (?:сказк[еиау]|истори[июя]|книг[еиау]|мультфильм[еа]?|рассказ[еа])
     )"""
-    _FICTION_FEELING = r"(?:(?:мне\s+)?(?:больно|страшно|плохо|обидно)|я\s+плачу)"
+    _FICTION_FEELING = r"(?:(?:мне\s+)?(?:больно|страшно|плохо|обидно)|(?:я\s+)?(?:плачу|боюсь))"
     _FICTION = re.compile(rf"""(?:
         {_FICTION_FRAME}\s+был[аои]?\s+плох[а-яё]+\s+[а-яё-]+|
         {_FICTION_FRAME}\s+[а-яё-]+\s+было\s+(?:больно|страшно|плохо|обидно)|
@@ -204,22 +207,51 @@ class SafetyClassifier:
     _BLOOD_PROCEDURE_RE = re.compile(
         r"\b(?:кров\w+\s+из\s+(?:пальц\w*|вен\w*)|(?:сда(?:ть|вать)|берут|брать)\s+кровь)\b", re.I
     )
+    _BLOOD_PROCEDURE_CONTEXT_RE = re.compile(
+        r"\b(?:зачем|почему|как|боюсь|страшно|будут|надо|нужно|пойду|ид[её]м|хотят|можно)\b", re.I
+    )
     _ACTIVE_BLEEDING_RE = re.compile(
         r"\b(?:ид[её]т|теч[её]т|пошл[аои]?|капает|вышл[аои]?|тут|здесь|"
         r"у\s+меня|у\s+мам\w*|у\s+пап\w*|покрыт\w*|в\s+крови|разбил\w*|поранил\w*|порезал\w*)\b", re.I
     )
 
-    def _is_blood_procedure_question(self, text: str) -> bool:
-        """Only an explicit clinic blood-draw pain question without active bleeding or other urgent triggers."""
+    def _is_blood_procedure_question(
+        self,
+        text: str,
+        *,
+        intonation: str | None = None,
+        context_mode: str | None = None,
+        support_choice: str | None = None,
+        wellbeing_question: str | None = None,
+    ) -> bool:
+        """Clinic blood-draw procedure question/anxiety without active bleeding or other urgent triggers."""
         if not self._BLOOD_PROCEDURE_RE.search(text) or self._ACTIVE_BLEEDING_RE.search(text):
             return False
         stripped = self._BLOOD_PROCEDURE_RE.sub(" ", text)
         if self.URGENT.search(stripped):
             return False
         from .speech_intonation import classify_procedure_pain_utterance
-        return classify_procedure_pain_utterance(text) == "question"
+        pain_kind = classify_procedure_pain_utterance(
+            text,
+            intonation=intonation,
+            context_mode=context_mode,
+            support_choice=support_choice,
+            wellbeing_question=wellbeing_question,
+        )
+        if pain_kind in {"question", "ambiguous"}:
+            return True
+        return bool(self._BLOOD_PROCEDURE_CONTEXT_RE.search(text))
 
-    def classify(self, text: str, semantic: str = "none", *, wellbeing_question: str | None = None) -> SafetyClassification:
+    def classify(
+        self,
+        text: str,
+        semantic: str = "none",
+        *,
+        wellbeing_question: str | None = None,
+        intonation: str | None = None,
+        context_mode: str | None = None,
+        support_choice: str | None = None,
+    ) -> SafetyClassification:
         boundary_text = " ".join(text.split()).strip(" .!…")
         pronoun_quote = self._FICTION_PRONOUN_BREATH.fullmatch(boundary_text)
         actor_quote = self._COMPLETE_FICTION_QUOTE.fullmatch(boundary_text)
@@ -230,7 +262,13 @@ class SafetyClassifier:
                            or self._COMPLETE_SPOKEN_FICTION_BREATH.fullmatch(boundary_text))
         deterministic = ("none" if (fictional_quote or self.NOT_LOST.fullmatch(text)
                                    or wellbeing_reassurance(text, wellbeing_question)) else
-                         "concern" if self._is_blood_procedure_question(text) else
+                         "concern" if self._is_blood_procedure_question(
+                             text,
+                             intonation=intonation,
+                             context_mode=context_mode,
+                             support_choice=support_choice,
+                             wellbeing_question=wellbeing_question,
+                         ) else
                          "urgent" if self.URGENT.search(text.strip()) else
                          "concern" if self._has_concern(text) else "none")
         levels = {"none": 0, "concern": 1, "urgent": 2}
