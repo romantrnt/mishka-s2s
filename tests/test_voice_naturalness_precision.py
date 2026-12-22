@@ -120,36 +120,61 @@ def test_honest_medical_refusals_and_aibolit_pass_regex_while_real_advice_stays_
 
 
 def test_natural_name_and_age_onboarding_replies_and_corrections():
+    from app.foundation.canonical_contract import exhibition_age_words
     assert normalize_exhibition_name("Зови меня просто Маша") == "Маша"
     assert normalize_exhibition_name("Меня зовут просто Ваня") == "Ваня"
     assert normalize_exhibition_name("А я Саша") == "Саша"
     assert normalize_exhibition_name("Зовут Саша") == "Саша"
+    assert normalize_exhibition_name("Меня зовут... ээ... Петя") == "Петя"
+
+    for filler in ("Ага", "Ладно", "Конечно", "Точно", "Понятно", "Нормально", "Никак"):
+        assert normalize_exhibition_name(filler) is None, f"filler {filler!r} must not commit as name"
 
     assert normalize_exhibition_age("годик") == 1
     assert normalize_exhibition_age("мне годик") == 1
+    assert normalize_exhibition_age("мне год") == 1
     assert normalize_exhibition_age("полтора года") == 1.5
     assert normalize_exhibition_age("мне полтора годика") == 1.5
+    assert exhibition_age_words(1.5) == "полтора"
     assert normalize_exhibition_age("8 с половиной", allow_extended=True) == 8.5
     assert normalize_exhibition_age("мне 8,5 лет", allow_extended=True) == 8.5
     assert _current_age_answer("Нет, мне 6") == 6
     assert _current_age_answer("Нет, не 5, а 6") == 6
+    assert _current_age_answer("Мне пять, скоро шесть") == 5
     assert exhibition_age_clarification_kind("мне скоро 6", allow_extended=True) == "uncertain"
 
-    # Pending name confirmation: 'Нет, не Саша, а Даша' corrects the name instead of aborting onboarding.
-    rt = CanonicalRuntime(exhibition_mode=True)
-    rt.handle(CanonicalEvent("HandsetLifted", "s1", 1, 0, "uart", {}, "c1", 1.0, 1.0))
-    st = rt.sessions["s1"]
-    st.mode = "exhibition_name_capture"
-    st.pending_name = "Саша"
-    st.name_confirmation_ready = True
-    st.active_audio_id = None
-    res = rt.handle(
-        CanonicalEvent("VoiceIntentReady", "s1", 2, st.state_version, "uart_audio", {"intent": "free_speech"}, "c2", 2.0, 2.0),
-        transient_text="Нет, не Саша, а Даша",
+    # Pending name confirmation: 'Нет, не Саша, а Даша' and 'Не Саша, а Даша' correct the name.
+    for reply in ("Нет, не Саша, а Даша", "Не Саша, а Даша"):
+        rt = CanonicalRuntime(exhibition_mode=True)
+        rt.handle(CanonicalEvent("HandsetLifted", "s1", 1, 0, "uart", {}, "c1", 1.0, 1.0))
+        st = rt.sessions["s1"]
+        st.mode = "exhibition_name_capture"
+        st.pending_name = "Саша"
+        st.name_confirmation_ready = True
+        st.active_audio_id = None
+        res = rt.handle(
+            CanonicalEvent("VoiceIntentReady", "s1", 2, st.state_version, "uart_audio", {"intent": "free_speech"}, "c2", 2.0, 2.0),
+            transient_text=reply,
+            personal_welcome_answer_verified=True,
+        )
+        assert res["reason"] != "exhibition_onboarding_declined"
+        assert st.display_name == "Даша"
+
+    # Bare 'Нет' during name confirmation must speak a warm prompt instead of dead silence.
+    rt_no = CanonicalRuntime(exhibition_mode=True)
+    rt_no.handle(CanonicalEvent("HandsetLifted", "sn", 1, 0, "uart", {}, "c1", 1.0, 1.0))
+    stn = rt_no.sessions["sn"]
+    stn.mode = "exhibition_name_capture"
+    stn.pending_name = "Саша"
+    stn.name_confirmation_ready = True
+    stn.active_audio_id = None
+    res_no = rt_no.handle(
+        CanonicalEvent("VoiceIntentReady", "sn", 2, stn.state_version, "uart_audio", {"intent": "free_speech"}, "c2", 2.0, 2.0),
+        transient_text="Нет",
         personal_welcome_answer_verified=True,
     )
-    assert res["reason"] != "exhibition_onboarding_declined"
-    assert st.display_name == "Даша"
+    assert res_no["reason"] == "exhibition_name_correction_requested"
+    assert any(e.get("type") == "dialogue_prompt" and "зовут" in str(e.get("text", "")).lower() for e in res_no["effects"])
 
     # Age selection: 'Нет, мне 6' selects 6 instead of aborting onboarding.
     rt2 = CanonicalRuntime(exhibition_mode=True)
@@ -202,6 +227,9 @@ def test_stt_artifacts_weather_zero_and_spoken_numbers():
     assert is_subtitle_hallucination("У меня есть корректор для бумаги") is False
     assert is_subtitle_hallucination("Корректор А.Егорова") is True
     assert is_subtitle_hallucination("Подписывайтесь на канал и ставьте лайки!") is True
+    assert is_subtitle_hallucination("Спасибо за просмотр! Подписывайтесь на канал!") is True
+    assert is_subtitle_hallucination("Спасибо за просмотр. Ставьте лайки.") is True
+    assert is_subtitle_hallucination("Субтитры подогнал Симон") is True
     assert is_subtitle_hallucination("[Музыка]") is True
     assert contains_subtitle_hallucination("У меня есть корректор для бумаги") is False
 
@@ -212,10 +240,44 @@ def test_stt_artifacts_weather_zero_and_spoken_numbers():
     )
     assert normalize_spoken_numbers(normalized["summary"]) == "облачно, ноль градусов по Цельсию"
     assert "плюс ноль" not in normalize_spoken_numbers(normalized["summary"])
+    assert normalize_spoken_numbers("Сейчас -0 °C.") == "Сейчас ноль градусов по Цельсию."
+    assert normalize_spoken_numbers("от +0 до +5 °C") == "от ноля до плюс пяти градусов по Цельсию"
+    assert normalize_spoken_numbers("от -0 до +5 °C") == "от ноля до плюс пяти градусов по Цельсию"
 
     assert normalize_spoken_numbers("каб. 12г") == "кабинет двенадцать гэ"
     assert normalize_spoken_numbers("Кабинет 5с") == "Кабинет пять эс"
     assert normalize_spoken_numbers("Поднимись на 2 этаж") == "Поднимись на второй этаж"
+    assert normalize_spoken_numbers("На 2 этаже кабинет 12г.") == "На втором этаже кабинет двенадцать гэ."
     assert normalize_spoken_numbers("Приём в 00:00") == "Приём в ноль ноль"
     assert "гэ" in prepare_shtorm_text("Слова на «г».")
     assert "гэ" in prepare_shtorm_text("Слов+а на «г».")
+
+
+def test_day_voice_routing_and_cross_submenu_dialogue_return():
+    from app.foundation.canonical_services import day_information_intent
+    from app.foundation.voice_controls import navigation_intent
+
+    # Inside schedule_weather, 'Покажи погоду' / 'Хочу расписание' must NOT loop back to open_schedule_weather.
+    assert navigation_intent("Покажи погоду", mode="schedule_weather") is None
+    assert navigation_intent("Хочу расписание", mode="schedule_weather") is None
+    assert day_information_intent("Покажи погоду") == "weather"
+    assert day_information_intent("Скажи дату") == "date"
+    assert day_information_intent("Покажи дату") == "date"
+    assert day_information_intent("Хочу расписание") == "schedule"
+
+    # Cross-submenu direct voice launch from a dialogue-opened submenu must keep return to bear_dialogue.
+    rt = CanonicalRuntime(exhibition_mode=True)
+    rt.handle(CanonicalEvent("HandsetLifted", "d1", 1, 0, "uart", {}, "c1", 1.0, 1.0))
+    st = rt.sessions["d1"]
+    st.mode = "fixed_story_menu"
+    st.scene_menu_active = "fixed_story_menu"
+    st.scene_menu_phase = "ready"
+    st.activity_return_mode = "bear_dialogue"
+    st.expected_inputs = ["button", "speech", "handset_down"]
+    res = rt.handle(
+        CanonicalEvent("VoiceIntentReady", "d1", 2, st.state_version, "uart_audio", {"intent": "play_named_game"}, "c2", 2.0, 2.0),
+        transient_text="Включи квиз",
+        personal_welcome_answer_verified=True,
+    )
+    assert st.mode == "game_active" and st.active_game_id == "quiz"
+    assert st.game_return_mode == "bear_dialogue" and st.activity_return_mode == "bear_dialogue"

@@ -604,7 +604,7 @@ def focused_name_reply(value: str, *, for_identity: bool = True) -> str | None:
             return ""
         cue = cues[1]
         repaired = True
-    tail = text[cue.end():].strip(" ,;:—–")
+    tail = text[cue.end():].strip(" ,.;:…—–-")
     oppose = re.fullmatch(rf"не\s+{_NAME_TOKEN}[\s,]+а\s+(.+)", tail, re.I)
     if oppose:
         tail = oppose[1]

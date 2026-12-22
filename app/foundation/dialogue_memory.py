@@ -380,7 +380,7 @@ class DialogueMemoryMixin:
         caller = self._game_callers.get(session_id)
         restored_caller = False
         activity_modes = {"personal_story_theme", "personal_story_generating", "personal_story_validating",
-                          "personal_story_playing", "schedule_weather", "support_intake", "awaiting_handset"}
+                          "personal_story_playing", "schedule_weather", "support_menu", "support_intake", "awaiting_handset"}
         owner = (self._session_epochs.get(session_id, 0),
                  getattr(state, "profile_ref", None), getattr(state, "identity_request_id", None))
         if ((takes_ownership and (exhibition_reset or event_type in {"HandsetPlaced", "AnonymousStart", "SessionCancel", "SessionReset",

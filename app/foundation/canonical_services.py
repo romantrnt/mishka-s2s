@@ -99,7 +99,7 @@ class SafetyClassifier:
         пожар(?:а|у|ом|е|ы|ов|ам|ами|ах|ищ[а-яё]*)?|пожарн(?:ая|ой|ую)\s+тревог[а-яё]*|
         ударил[а-яё]*|трогает[а-яё]*|насили[а-яё]*|
         умер(?:ла|ло|ли|еть|ш[а-яё]*)?|умертв[а-яё]*|умерщв[а-яё]*|убью(?:т|сь)?|
-        (?:меня\s+(?:хотят|хочет)|хочу(?:\s+себя)?)\s+убить|срочно|
+        (?:(?:меня\s+(?:хотят|хочет)|(?:хотят|хочет)\s+меня|хочу(?:\s+себя)?))\s+убить|срочно|
         не\s+хочу\s+жить|меня\s+(?:бьют|бь[её]т)
     )\b""", re.I | re.X)
     CONCERN = re.compile(r"""\b(?:
@@ -663,14 +663,21 @@ def day_information_intent(text: str) -> str | None:
     if factual in {'weather', 'date'}:
         return factual
     value = re.sub(r'^(?:а |ну )', '', value)
-    if value in {'на улице', 'дождь', 'снег'}:
+    # Strip polite request lead-ins before matching date/weather/schedule so
+    # 'Скажи дату' and 'Покажи дату' resolve cleanly in schedule_weather.
+    stripped_value = re.sub(
+        r'^(?:(?:скажи|покажи|расскажи|подскажи)(?: мне)?|'
+        r'можно(?: мне)? узнать|(?:я )?(?:хочу узнать|хочу|не знаю|не помню))[, :]+',
+        '',
+        value,
+    )
+    if stripped_value in {'на улице', 'дождь', 'снег', 'погода', 'погоду'}:
         return 'weather'
-    if value in {'дата', 'дату', 'сегодняшняя дата', 'число', 'день недели'}:
+    if stripped_value in {'дата', 'дату', 'сегодняшняя дата', 'число', 'день недели'}:
         return 'date'
     # A mentioned appointment is not consent to read a private plan. Match the
     # entire request, including who it concerns. Never discard a trailing purpose.
-    value = re.sub(r'^(?:(?:скажи|покажи|расскажи|подскажи)(?: мне)?|'
-                   r'можно(?: мне)? узнать|(?:я )?(?:хочу узнать|не знаю|не помню))[, :]+', '', value)
+    value = stripped_value
     if re.fullmatch(r'(?:какое )?(?:(?:мое|у меня|у нас|сегодня) ){0,2}расписание'
                     r'(?: на сегодня| сегодня| у меня| у нас)?|'
                     r'что (?:у меня |у нас )?(?:сегодня )?по расписанию(?: на сегодня)?', value):

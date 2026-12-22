@@ -128,7 +128,7 @@ def _quantity(raw: str, case: str, prefix: str = '') -> str:
     match = _QUANTITY.fullmatch(raw)
     number,unit = match['number'],match['unit'].lower()
     celsius = bool(re.fullmatch(r'°\s*[cс]|℃',unit))
-    if celsius and number == '+0':
+    if celsius and number in {'+0', '-0', '−0', '–0'}:
         number = '0'
     suffix = ' по Цельсию' if celsius else ''
     rate = re.fullmatch(r'(м|км)\s*/\s*(с|ч)',unit)
@@ -143,7 +143,9 @@ def _quantity(raw: str, case: str, prefix: str = '') -> str:
         return f'{_words(number, "accusative", "feminine")} {noun}'
     pair = _RANGE_PARTS.fullmatch(number)
     if pair:
-        return f'от {_words(pair["a"], "genitive", _UNITS[key][1])} до {_words(pair["b"], "genitive", _UNITS[key][1])} {_noun(pair["b"],key,"genitive")}{suffix}'
+        a = '0' if (celsius and pair['a'] in {'+0', '-0', '−0', '–0'}) else pair['a']
+        b = '0' if (celsius and pair['b'] in {'+0', '-0', '−0', '–0'}) else pair['b']
+        return f'от {_words(a, "genitive", _UNITS[key][1])} до {_words(b, "genitive", _UNITS[key][1])} {_noun(b,key,"genitive")}{suffix}'
     return f'{_words(number,case,_UNITS[key][1])} {_noun(number,key,case)}{suffix}'
 
 
@@ -377,8 +379,11 @@ def normalize_spoken_numbers(text: str, *, flatten_whitespace: bool = False, clo
                       r'(?=(?:, [1-9][0-9]? этаж)?[.!?…]?$)',
                       lambda m: m[1] + m[2].upper(), text)
         text = re.sub(r', ([1-9][0-9]?) этаж(?=[.!?…]?$)', r', \1-й этаж', text)
-    # The typed location ends with e.g. "кабинет 12Г, 2 этаж".
+    # Signed zero in "от +0 до +5 °C" / "от -0 до +5 °C" should be spoken as plain "ноля".
+    text = re.sub(r'(\bот\s+)[+\-−–]0(?=\s+до\s+[+\-−–]?\d+(?:[.,]\d+)?\s*(?:°\s*[cс]|℃))', r'\g<1>0', text, flags=re.I)
+    # The typed location ends with e.g. "кабинет 12Г, 2 этаж" or "на 2 этаже".
     text = re.sub(r'(?<!\d)([1-9]\d?)\s+(?i:этаж)(?=$|\s|[.,!?…;:»)])', r'\1-й этаж', text)
+    text = re.sub(r'\b(на|в)\s+([1-9]\d?)\s+(этаже)(?=$|\s|[.,!?…;:»)])', r'\1 \2-м \3', text, flags=re.I)
     text = _equations(_ROOM_ID.sub(room, text))
     # Only the standalone ordinal «второй» has the initial cluster, not
     # «два», «двадцать второй», clock readings or a two-metre quantity.

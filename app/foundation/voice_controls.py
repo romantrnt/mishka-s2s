@@ -737,6 +737,8 @@ def navigation_intent(text, *, mode=None, descriptor=None):
         if named_story is not None and named_game is None:
             return 'play_named_story'
         general = None if mode == 'personal_story_theme' else _general_activity_intent(value)
+        if general == 'open_schedule_weather' and mode == 'schedule_weather':
+            general = None
         if general is not None:
             return general
     if mode == 'wellbeing_check' and re.fullmatch(

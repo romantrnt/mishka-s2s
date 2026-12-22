@@ -1129,16 +1129,22 @@ def _exhibition_name_body(value: str) -> tuple[str, str, bool]:
     reverse = reversed_name_declaration(text)
     if reverse:
         return reverse[0], "меня зовут", uncertain or reverse[1]
-    cue = (re.match(r"^(меня\s*зовут|зовут)\s*[,;:—–-]?\s*(.+)$", text, re.I)
-        or re.match(r"^(мо[её]\s+имя|зови\s+меня|это\s+я|(?:а\s+)?я)(?:\s*[,;:—–-]\s*|\s+)(.+)$", text, re.I))
-    body = cue[2].strip() if cue else text
+    cue = (re.match(r"^(меня\s*зовут|зовут)\s*[,.;:…—–-]?\s*(.+)$", text, re.I)
+        or re.match(r"^(мо[её]\s+имя|зови\s+меня|это\s+я|(?:а\s+)?я)(?:\s*[,.;:…—–-]+\s*|\s+)(.+)$", text, re.I))
+    body = cue[2].strip(" ,.;:…—–-") if cue else text
     cue_label = cue[1].casefold() if cue else ""
     if cue_label == "зовут":
         cue_label = "меня зовут"
     elif cue_label.startswith("а "):
         cue_label = "я"
     if cue_label in {"меня зовут", "зови меня", "моё имя", "мое имя"}:
-        body = re.sub(r"^просто(?:\s*[,;:—–-]\s*|\s+)(?=[А-Яа-яЁёA-Za-z])", "", body, count=1, flags=re.I)
+        body = re.sub(
+            r"^(?:(?:просто|ээ+)(?:\s*[,.;:…—–-]+\s*|\s+)|(?:эм+|м+|ну)\s*(?:\.{2,}|…)\s*)+(?=[А-Яа-яЁёA-Za-z])",
+            "",
+            body,
+            count=1,
+            flags=re.I,
+        )
     uncertain = uncertain or bool(re.match(marker, body, re.I))
     return re.sub(marker, "", body, count=1, flags=re.I), cue_label, uncertain
 
@@ -1182,8 +1188,12 @@ def exhibition_name_cue_only(value: str) -> bool:
 
 
 def _pending_name_correction(value: str) -> str | None:
-    """Extract a replacement name reply like 'Нет, Даша' or 'Нет, не Саша, а Даша' during confirmation."""
+    """Extract a replacement name reply like 'Нет, Даша', 'Нет, не Саша, а Даша', or 'Не Саша, а Даша' during confirmation."""
     text = " ".join(str(value or "").strip().split())
+    bare_contrast = re.fullmatch(r"не\s+[^\s,;.!?…]+\s*,?\s*а\s+(.+)", text, re.I)
+    if bare_contrast:
+        candidate = bare_contrast[1].strip()
+        return candidate if normalize_exhibition_name(candidate) is not None else None
     match = re.match(r"^(?:нет|неа)(?:\s*[,;:—–-]\s*|\s+)(.+)$", text, re.I)
     if not match:
         return None
@@ -1325,6 +1335,8 @@ def _exhibition_name_candidate(value: str, *, for_identity: bool) -> str | None:
         "лет", "года", "год", "летний", "летняя",
         "привет", "приветик", "здравствуй", "здравствуйте", "хай", "алло",
         "хорошо", "окей", "да", "нет", "не", "спасибо", "пожалуйста",
+        "ага", "угу", "ладно", "конечно", "точно", "понятно", "нормально",
+        "никак", "неизвестно", "секрет", "ясно", "верно", "правильно",
     }
     if not cue and text.strip(" .!?…").casefold() not in _NAME_ADDRESSES:
         stopwords |= _NAME_ADDRESSES
@@ -1451,7 +1463,7 @@ def normalize_exhibition_age(value: str, *, allow_extended: bool = False) -> int
             return None
         age_tokens = re.findall(r"(?<!\d)[1-7](?:[.,]5)?(?!\d)|\b(?:один|одна|раз|два|две|три|четыре|пять|шесть|семь)\b", text)
         if not age_tokens:
-            if re.search(r"\bгодик\b", text):
+            if re.search(r"\b(?:годик|год)\b", text):
                 parsed_ages, half = {1}, bool(re.search(r"\bс половин(?:ой|кой)\b", text))
                 cleaned = re.sub(r"\bс половин(?:ой|кой)\b", " ", text)
             else:
@@ -1548,6 +1560,11 @@ def _current_age_answer(value: str | None) -> int | float | None:
         corrected = normalize_exhibition_age(denied_lead[1], allow_extended=True)
         if corrected is not None:
             return corrected
+    if soon := re.fullmatch(r"(.+?)\s+(?:а\s+|но\s+)?скоро\s+(?:будет\s+)?(.+)", words):
+        current_age = normalize_exhibition_age(soon[1], allow_extended=True)
+        upcoming_age = normalize_exhibition_age(soon[2], allow_extended=True)
+        if current_age is not None and upcoming_age is not None and upcoming_age == int(current_age) + 1:
+            return current_age
     if detail := _AGE_WITH_DETAIL.fullmatch(words):
         own = detail["first"] or detail["last"]
         # A count of toys cannot supply an omitted unit for the visitor.
@@ -1629,6 +1646,8 @@ def exhibition_age_clarification_kind(value: str, *, allow_extended: bool = Fals
 
 def exhibition_age_words(age: int | float) -> str:
     """Speak the exact bounded self-report; age_years separately means full years."""
+    if age == 1.5:
+        return "полтора"
     words = {1: "один", 2: "два", 3: "три", 4: "четыре", 5: "пять", 6: "шесть", 7: "семь"}
     return words[int(age)] + (" с половиной" if age != int(age) else "")
 
@@ -2558,16 +2577,18 @@ class CanonicalRuntime(SceneMenuMixin):
         if named_game is not None and named_story is not None:
             return None
         if named_game is not None:
+            from_dialogue = state.activity_return_mode == 'bear_dialogue' or state.game_return_mode == 'bear_dialogue'
             state.scene_menu_phase = 'ready'
             state.pending_game_offer = state.game_offer_id = None
             state.pending_initiative = None
-            state.activity_return_mode = None
-            return self._start_game(state, named_game, monotonic_now, from_dialogue=False)
+            state.activity_return_mode = 'bear_dialogue' if from_dialogue else None
+            return self._start_game(state, named_game, monotonic_now, from_dialogue=from_dialogue)
         if named_story is not None:
+            from_dialogue = state.activity_return_mode == 'bear_dialogue' or state.game_return_mode == 'bear_dialogue'
             state.scene_menu_phase = 'ready'
             state.pending_game_offer = state.game_offer_id = None
             state.pending_initiative = None
-            state.activity_return_mode = None
+            state.activity_return_mode = 'bear_dialogue' if from_dialogue else None
             return self._start_fixed_story(state, named_story)
         return None
 
@@ -6759,9 +6780,11 @@ class CanonicalRuntime(SceneMenuMixin):
                     if answer in {"нет", "неа"}:
                         state.pending_name = None
                         state.name_confirmation_ready = False
-                        state.expected_inputs = ["speech", "button_5", "button_7", "handset_down"]
-                        state.state_version += 1
-                        return self._decision(state, [{"type": "capture_open"}], "exhibition_name_correction_requested", clear_audio=True)
+                        return self._exhibition_name_hint(
+                            state,
+                            "exhibition_name_correction_requested",
+                            "Хорошо, тогда скажи, как тебя зовут.",
+                        )
                     corrected_reply = _pending_name_correction(transient_text or "")
                     if corrected_reply is not None:
                         state.pending_name = None
