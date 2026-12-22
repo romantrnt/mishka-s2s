@@ -2618,6 +2618,27 @@ class CanonicalRuntime(SceneMenuMixin):
             self._dialogue_prompt('PERSONAL_STORY_TOPIC', prompt_text)],
             'personal_story_topic_requested', clear_audio=True)
 
+    @staticmethod
+    def _story_starting_acknowledgement(custom_topic: str) -> str:
+        """Speak the child's topic naturally ('меня' -> 'тебя', single nominative noun -> accusative)."""
+        spoken = str(custom_topic or "").strip()
+        spoken = re.sub(r"\bсо\s+мной\b", "с тобой", spoken, flags=re.I)
+        spoken = re.sub(r"\bобо\s+мне\b", "о тебе", spoken, flags=re.I)
+        spoken = re.sub(r"\b(?:меня|себя)\b", "тебя", spoken, flags=re.I)
+        words = spoken.split()
+        if len(words) == 1 and re.fullmatch(r"[А-Яа-яЁё-]+", words[0]):
+            from .word_game import _morphology
+            try:
+                morph = _morphology()
+                parses = [p for p in morph.parse(words[0]) if p.is_known and p.tag.POS == "NOUN"] if morph else []
+                if parses and not any(p.tag.case == "accs" for p in parses):
+                    accs_forms = {p.inflect({"accs"}).word for p in parses if p.tag.case == "nomn" and p.inflect({"accs"}) is not None}
+                    if len(accs_forms) == 1:
+                        spoken = next(iter(accs_forms))
+            except (ImportError, OSError, ValueError, RuntimeError):
+                pass
+        return f"Хорошо, придумаю сказку про {spoken}."
+
     def _request_personal_story(self, state, theme, *, button=None, reason="personal_story_requested", custom_topic=None):
         selected = next((item for item in state.personal_story_selection if item['id'] == theme), None)
         self._begin_story_memory(state, 'PERSONAL_STORY', 'authored',
@@ -2646,7 +2667,7 @@ class CanonicalRuntime(SceneMenuMixin):
         return self._decision(state, [{'type': 'audio_stop'},
             # Replace the chooser immediately, before voice or model latency.
             {"type": "lighting_wave_intent", "pattern": "story_preparing_wave", **({"button_id": button} if button else {})},
-            *([] if local else ([self._dialogue_prompt('PERSONAL_STORY_STARTING', f'Хорошо, придумаю сказку про {custom_topic}.')] if custom_topic else [{'type': 'speak', 'phrase_id': 'PHRASE_079'}])),
+            *([] if local else ([self._dialogue_prompt('PERSONAL_STORY_STARTING', self._story_starting_acknowledgement(custom_topic))] if custom_topic else [{'type': 'speak', 'phrase_id': 'PHRASE_079'}])),
             {"type": "generate_personal_story", "brief": brief}], reason)
 
     def _start_fixed_story(self, state, story_id):
@@ -5137,10 +5158,11 @@ class CanonicalRuntime(SceneMenuMixin):
             state.state_version += 1
             return self._decision(state, [{"type":"audio_stop"}, {"type":"lighting_preset","preset":"ROOT_MENU"}],
                                   "personal_story_finished" if event.event_type == "AudioCompleted" else "personal_story_playback_failed", clear_audio=True)
-        if (event.event_type == "AudioCompleted" and state.mode == "schedule_weather"
+        if (event.event_type in {"AudioCompleted", "AudioFailed"} and state.mode == "schedule_weather"
                 and (response_id.startswith("TYPED_") or response_id in {"PHRASE_100", "PHRASE_101"})):
             state.state_version += 1
-            return self._decision(state, [], "typed_information_finished", clear_audio=True)
+            effects = [{"type": "capture_open"}] if state.audio_open and state.interaction_open else []
+            return self._decision(state, effects, "typed_information_finished", clear_audio=True)
         if (event.event_type in {'AudioCompleted', 'AudioFailed'}
                 and is_information_dialogue(state.mode, state.safety_severity)
                 and state.dialogue_information_kind and response_id in {
@@ -6806,13 +6828,23 @@ class CanonicalRuntime(SceneMenuMixin):
                 if state.scene_menu_phase != "ready" or not getattr(self, 'personal_story_capable', False):
                     return self._decision(state, [], "story_theme_not_accepting")
                 if intent == "__custom_story__" and event.payload.get("custom_story_topic"):
+                    state.voice_retry_count = 0
                     mapped_theme = str(event.payload.get("custom_story_theme") or "лес")
                     return self._request_personal_story(state, mapped_theme, custom_topic=str(event.payload["custom_story_topic"]))
                 selected = next((item for item in state.personal_story_selection if item['id'] == intent), None)
                 if selected is None:
                     if state.substate == 'individual_story_topic':
-                        return self._request_story_topic(state, clarifying=True)
+                        if state.voice_retry_count < 2:
+                            state.voice_retry_count += 1
+                            return self._request_story_topic(state, clarifying=True)
+                        state.voice_retry_count = 0
+                        state.substate = None
+                        state.state_version += 1
+                        return self._decision(state, [{"type": "audio_stop"}, {"type": "capture_open"},
+                            self._dialogue_prompt("DIALOGUE_FINISH", "Можно выбрать готовую сказку кнопками от одного до пяти или вернуться стрелочкой.")],
+                            "story_topic_clarification_exhausted", clear_audio=True)
                     return self._decision(state, [{"type": "speak", "phrase_id": "PHRASE_075"}], "story_choice_unrecognized")
+                state.voice_retry_count = 0
                 return self._request_personal_story(state, intent)
             if is_information_dialogue(state.mode, state.safety_severity):
                 from .voice_controls import dialogue_farewell

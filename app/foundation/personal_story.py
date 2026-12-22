@@ -140,6 +140,21 @@ def infer_story_theme_bucket(topic: str | None) -> str:
     return 'лес'
 
 
+_STORY_COUNT_WORDS = {
+    '2': 'двух', '3': 'трёх', '4': 'четырёх', '5': 'пяти',
+    '6': 'шести', '7': 'семи', '8': 'восьми', '9': 'девяти',
+}
+
+
+def _expand_story_digit_counts(text: str) -> str:
+    """Turn a single fairy-tale count before a Russian word ('3 поросят') into words without admitting IDs."""
+    return re.sub(
+        r'(?<![\w\d])([2-9])(?=\s+[А-Яа-яЁё]{2,})',
+        lambda m: _STORY_COUNT_WORDS[m[1]],
+        text,
+    )
+
+
 def parse_story_topic_request(
     text: str | None,
     *,
@@ -149,7 +164,7 @@ def parse_story_topic_request(
     require_invent: bool = False,
 ) -> tuple[str, str] | None:
     """Extract (bucket_theme, clean_topic) from safe story topic or switch requests."""
-    raw = ' '.join(str(text or '').split()).strip()
+    raw = _expand_story_digit_counts(' '.join(str(text or '').split()).strip())
     from .menu_content import has_alternative
     if not raw or len(raw) > 160 or _QUOTES_OR_MARKUP_RE.search(raw) or has_alternative(raw):
         return None
@@ -845,8 +860,15 @@ class PersonalStoryMixin:
         if not available or (force_local and entry is None) or (theme is None and not local) or band not in POLICIES:
             return service._reject('prepare','admission_rejected',private_pcm_available=private_pcm_available,
                 theme_valid=theme is not None,band_valid=band in POLICIES,**service._capability_diagnostics())
-        if len(self._personal_story_jobs)>=1:
-            return service._reject('prepare','jobs_busy',jobs=len(self._personal_story_jobs),
+        stale_jobs = [task for task in tuple(self._personal_story_jobs) if task.done() or task.cancelling() > 0]
+        if stale_jobs:
+            await asyncio.wait(stale_jobs, timeout=0.2)
+            for task in stale_jobs:
+                if task.done():
+                    self._personal_story_jobs.discard(task)
+        active_jobs = [task for task in self._personal_story_jobs if not task.done() and task.cancelling() == 0]
+        if len(active_jobs) >= 1:
+            return service._reject('prepare','jobs_busy',jobs=len(active_jobs),
                 jobs_done=sum(task.done() for task in self._personal_story_jobs),
                 jobs_cancelling=sum(task.cancelling()>0 for task in self._personal_story_jobs))
         e=self.bounded_s2s

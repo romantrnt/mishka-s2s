@@ -507,8 +507,9 @@ class SceneMenuMixin:
                 state.scene_menu_phase='ready'
                 state.scene_menu_answers[state.mode]='skipped'
                 state.state_version+=1
+                reopen = state.audio_open and state.interaction_open and state.mode in SCENE_AUDIO
                 return self._decision(state,[{'type':'audio_stop'},{'type':'capture_close'}] +
-                    ([{'type':'capture_open'}] if state.mode=='game_menu' else []),
+                    ([{'type':'capture_open'}] if reopen else []),
                     'scene_menu_skipped',clear_audio=True)
         if state.scene_menu_refresh_required and button in ((1,2,3,4,5) if state.mode in {'game_menu','fixed_story_menu'} else (1,2,3,4)):
             return self._decision(state,[{'type':'audio_stop'},{'type':'capture_close'}],
@@ -571,7 +572,7 @@ class SceneMenuMixin:
             if state.mode not in state.scene_menu_seen and state.mode in state.menu_entries:
                 state.menu_entries.remove(state.mode)
             state.audio_status='failed'
-            capture = 'capture_open' if state.mode in {'game_menu','support_menu'} and state.interaction_open else 'capture_close'
+            capture = 'capture_open' if state.audio_open and state.interaction_open and state.mode in SCENE_AUDIO else 'capture_close'
             return self._decision(state,[{'type':capture}],'scene_menu_audio_failed',clear_audio=True)
         state.audio_status='finished'
         if state.scene_menu_phase=='invite':
@@ -590,7 +591,8 @@ class SceneMenuMixin:
             state.scene_menu_phase='repeat_listen'
             return self._decision(state,[{'type':'capture_open'}],'scene_menu_repeat_listen',clear_audio=True)
         state.scene_menu_phase='ready'
-        return self._decision(state,[{'type':'capture_open'}] if state.mode in {'game_menu','support_menu'} else [],
+        reopen = state.audio_open and state.interaction_open and state.mode in SCENE_AUDIO
+        return self._decision(state,[{'type':'capture_open'}] if reopen else [],
                               'scene_menu_finished',clear_audio=True)
 
     def _scene_menu_repeat_silence(self, state):
@@ -744,5 +746,5 @@ class SceneMenuMixin:
         state.state_version+=1
         effects=[{'type':'capture_close'}]
         if answer=='yes':effects.append({'type':'narrate_scene_menu','content_id':SCENE_AUDIO[state.mode],'scene':state.mode})
-        elif state.mode=='game_menu':effects.append({'type':'capture_open'})
+        elif state.audio_open and state.interaction_open and state.mode in SCENE_AUDIO:effects.append({'type':'capture_open'})
         return self._decision(state,effects,'scene_menu_repeat_'+answer,clear_audio=True)

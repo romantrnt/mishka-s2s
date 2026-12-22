@@ -3304,6 +3304,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 self._cancel_audio_timeout(event.session_id)
                 completed["status"] = "finished" if event.event_type == "AudioCompleted" else "failed"
                 self._active_audio.pop(event.session_id, None)
+        if event.event_type == "StoryPositionUpdated" and decision["reason"] == "story_checkpoint_updated":
+            next_state = self.canonical_runtime.sessions.get(event.session_id)
+            active_lease = self._active_audio.get(event.session_id)
+            if (next_state is not None and next_state.mode == "story_paused"
+                    and next_state.active_audio_id is None and active_lease is not None
+                    and active_lease.get("content_id") == str(event.payload.get("story_id") or "")):
+                self._invalidate_audio_lease(event.session_id, "paused")
         speech_interrupted = (event.event_type == "SpeechStarted" and decision["reason"] in
             {"speech_started_interrupted", "story_speech_started_paused"})
         if speech_interrupted:
@@ -4004,6 +4011,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                             return stale_result()
                         effect["checkpoint"] = checkpoint.get("canonical_state", {}).get("story_checkpoint")
                         self._paused_story_playback.pop(event.session_id, None)
+                        if (state_owner.mode == "story_paused" and state_owner.active_audio_id is None
+                                and paused_owner is not None
+                                and self._active_audio.get(event.session_id) is paused_owner):
+                            self._invalidate_audio_lease(event.session_id, "paused")
                     effect["resolution"] = "story_audio_paused"
                 except asyncio.CancelledError:
                     if pause_task is not None and not pause_task.done():
