@@ -2881,7 +2881,7 @@ class SoundDevicePlaybackController:
                         self._content_write = (stream, task, audio.session_id, audio.token, generation)
                     written += count
                     self.position_samples = offset + written  # Legacy diagnostics only.
-                completed = current()
+                completed = current() and not (phone_ring is not None and phone_ring.limit is not None)
                 if completed and self.trailing_silence_ms > 0 and not (phone_ring and phone_ring.limit is not None):
                     tail_count = int(round(audio.sample_rate * self.trailing_silence_ms / 1000.0))
                     if tail_count > 0:
@@ -2896,7 +2896,33 @@ class SoundDevicePlaybackController:
                 raise RuntimeError("local playback unavailable") from exc
             finally:
                 if stream is not None:
-                    await self._close_stream(stream, drain=completed and current())
+                    drain_close = completed and current()
+                    try:
+                        ring_cursor = phone_ring.stats["frames"] if phone_ring is not None else written
+                        if (not completed and phone_ring is not None and phone_ring.lifted is not None
+                                and stream_started and ring_cursor > 0
+                                and (self.hardware_current is None or self.hardware_current())
+                                and phone_ring.lifted()):
+                            fade = phone_ring.fade_tail(ring_cursor, samples, audio.sample_rate)
+                            if fade is not None and len(fade) > 0:
+                                def write_fade():
+                                    if (self.hardware_current is not None and not self.hardware_current()) or not phone_ring.lifted():
+                                        return False
+                                    started = time.monotonic()
+                                    self._write_pcm(stream, fade, audio.sample_rate)
+                                    phone_ring.wrote(ring_cursor, len(fade), started)
+                                    return True
+                                faded = False
+                                with contextlib.suppress(Exception):
+                                    faded = bool(await self._run_io(write_fade))
+                                if faded and phone_ring.lifted():
+                                    phone_ring.finished()
+                                    drain_close = True
+                            elif phone_ring.lifted():
+                                phone_ring.finished()
+                                drain_close = True
+                    finally:
+                        await self._close_stream(stream, drain=drain_close)
 
     async def play_stream(self, chunk_aiter, *, on_chunk=None, owner_current=None, on_first_pcm_written=None):
         """Play an async stream of AudioChunks through a single continuous OutputStream."""

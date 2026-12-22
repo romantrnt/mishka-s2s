@@ -40,7 +40,7 @@ async def enter(h,tap,advance,events,registry):
     return s
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fault", ["none","missing-before-lift","hash-after-lift","rights-after-lift"])
+@pytest.mark.parametrize("fault", ["none","missing-before-lift","hash-before-lift","rights-before-lift"])
 @pytest.mark.parametrize("slot",[1,5])
 async def test_fixed_pickup_revalidates_own_slot_and_never_goes_silent_playing(tmp_path,fault,slot):
     registry=catalogue(tmp_path)
@@ -57,24 +57,21 @@ async def test_fixed_pickup_revalidates_own_slot_and_never_goes_silent_playing(t
         assert lease(h)==first and h.state.active_story_id==wanted
         if fault=="missing-before-lift":
             file.rename(file.with_suffix(".temporarily-offline"))
-        await edge(0,False)
-        second=lease(h)
-        assert second["content_id"]=="RINGTONE" and enabled(h)==[7]
-        assert first == second
-        if fault=="hash-after-lift":
+        elif fault=="hash-before-lift":
             file.write_bytes(file.read_bytes()+b"x")
-        elif fault=="rights-after-lift":
+        elif fault=="rights-before-lift":
             registry.stories[wanted]["rights_status"]="unverified"
-        await stale(h,dict(first,playback_id="old-pickup"))
-        result=await h.done(second)
+        await edge(0,False)
         after=lease(h)
-        print("QUIET-STORY="+json.dumps(dict(fault=fault,slot=slot,phase=h.state.mode,reason=result["reason"],
+        reason=events[-1]
+        print("QUIET-STORY="+json.dumps(dict(fault=fault,slot=slot,phase=h.state.mode,reason=reason,
                   pending=h.state.pending_mode,chosen=h.state.active_story_id==wanted,
                   content=after.get("content_id"),ring_cleared=not h.state.handset_invitation,
                   buttons=enabled(h)),ensure_ascii=False),flush=True)
         assert not h.state.handset_invitation and not h.state.pickup_ring_pending and not h.state.pending_mode
         assert not h.stand.operator.snapshot()["alert"]
-        await stale(h,second)
+        await stale(h,dict(first,playback_id="old-pickup"))
+        await stale(h,first)
         if fault=="none":
             assert h.state.mode=="fixed_story_playing" and h.state.active_story_id==wanted
             assert after["content_id"]==wanted
@@ -106,19 +103,21 @@ async def test_rapid_back_or_new_hook_ignores_previous_story_even_if_asset_chang
             await tap(2); other=lease(h)
             await stale(h,first)
             assert h.state.active_story_id==new and lease(h)==other
-            await edge(0,False); pickup=lease(h)
-            await h.done(pickup)
+            await edge(0,False)
+            assert lease(h).get("content_id")==new
+            await stale(h,other)
             assert lease(h).get("content_id")==new
         else:
-            await edge(0,False); pickup=lease(h)
+            await edge(0,False); started=lease(h)
+            assert started["content_id"]==wanted
             if cancel=="back-up":
-                await tap(7); assert h.state.mode=="fixed_story_menu"
-                await stale(h,first); await stale(h,pickup)
+                await tap(7); assert h.state.mode in {"fixed_story_menu","fixed_story_choice_wave"}
+                await stale(h,first); await stale(h,started)
                 assert h.state.active_story_id is None and not h.state.pickup_ring_pending
             else:
                 await edge(0,True); assert h.state is None and not lease(h)
                 await edge(0,False)
-                await stale(h,first); await stale(h,pickup)
+                await stale(h,first); await stale(h,started)
                 assert h.state.mode=="voice_welcome" and h.state.active_story_id is None
         assert not h.stand.operator.snapshot()["alert"]
 
@@ -160,21 +159,18 @@ async def test_empty_chooser_and_failed_feedback_preserve_back_and_reject_stale_
         page=await enter(h,tap,advance,events,registry)
         await tap(page['items'][0]['slot'])
         first=lease(h)
-        await edge(0,False)
-        pickup=lease(h)
-        assert pickup == first and pickup['content_id']=='RINGTONE'
-        # Reject the old token even when a caller claims graph authorization.
-        bad={**pickup,'playback_lease':'superseded'}
-        rejected=await terminal(h,bad,'AudioCompleted',intent='fixed_story_pickup_unavailable')
+        # Reject a stale token while still waiting on-hook even with graph intent.
+        bad={**first,'playback_lease':'superseded'}
+        rejected=await terminal(h,bad,terminal_event,intent='fixed_story_pickup_unavailable')
         assert not any(item.get('type') in {'play_fixed_story','dialogue_prompt'} for item in rejected.get('outputs', []))
-        assert h.state.mode=='awaiting_handset' and lease(h)==pickup
+        assert h.state.mode=='awaiting_handset' and lease(h)==first
         for item in registry.stories.values():
             (tmp_path/item['audio_file']).unlink()
-        await terminal(h,pickup,terminal_event,error_code='synthetic_output_error')
+        await edge(0,False)
         assert h.state.mode=='fixed_story_menu' and enabled(h)==[7]
         feedback=lease(h)
         assert feedback['content_id']=='DIALOGUE_FINISH'
-        await stale(h,pickup)
+        await stale(h,first)
         await terminal(h,feedback,'AudioFailed',error_code='synthetic_output_error')
         assert h.state.mode=='fixed_story_menu' and enabled(h)==[7] and not lease(h)
         await tap(7)

@@ -41,9 +41,6 @@ async def test_pending_answer_supersedes_drained_invitation_on_panel(tmp_path, m
         await tap(choice)
         ring = lease(h)
         assert ring['content_id'] == 'RINGTONE'
-        await edge(0, False)
-        await advance(.45)
-        assert h.state.pickup_ring_pending and lease(h) == ring
         started, release = asyncio.Event(), asyncio.Event()
         render = h.app._render_typed_audio
 
@@ -53,11 +50,12 @@ async def test_pending_answer_supersedes_drained_invitation_on_panel(tmp_path, m
             return await render(*args, **kwargs)
 
         monkeypatch.setattr(h.app, "_render_typed_audio", delayed)
-        terminal = asyncio.create_task(h.done(ring))
+        lift = asyncio.create_task(edge(0, False))
         try:
             await asyncio.wait_for(started.wait(), 2)
             assert h.state.active_audio_id.startswith("TYPED_")
             assert h.state.playback_lease != ring["playback_lease"]
+            await advance(.45)
             panel = h.stand.panel_snapshot()
             assert panel["lighting_effects"]["phase"] == "day_answer"
             assert panel["audio_status"] == "preparing", (
@@ -66,7 +64,7 @@ async def test_pending_answer_supersedes_drained_invitation_on_panel(tmp_path, m
             assert panel["session"]["enabled_buttons"] == [1, 2, 3, 7]
         finally:
             release.set()
-            await asyncio.wait_for(terminal, 3)
+            await asyncio.wait_for(lift, 3)
         assert h.stand.panel_snapshot()["audio_status"] == "queued"
         answer = lease(h)
         await h.done(ring)

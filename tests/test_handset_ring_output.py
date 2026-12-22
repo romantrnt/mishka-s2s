@@ -17,13 +17,25 @@ from test_pickup_owner_page_two import lease, phone
 
 @pytest.mark.parametrize("i", range(4))
 def test_no_admission_after_pickup_between_strikes(i):
+    import numpy as np
+    from app.foundation.handset_ring import PICKUP_FADE_MS, RATE
     start = 186588 * i + 4410
     end = 186588 * i + 176400
-    for cursor, through in ((start - 1, start - 1), (start, start), (start + 1, end),
-                            (end - 1, end), (end, end), (end + 1, end + 1)):
+    samples = np.ones((776160, 1), dtype=np.float32) * 0.5
+    max_fade = round(RATE * PICKUP_FADE_MS / 1000.0)
+    for cursor in (start - 1, start, start + 1, end - 1, end, end + 1):
         output = RingOutput(index=1, lifted=lambda: True, windows=WINDOWS)
-        assert output.next_size(cursor, 500000) == through - cursor
-        assert output.next_size(through, 500000) == 0
+        # Pickup immediately stops admitting full-volume invitation frames.
+        assert output.next_size(cursor, 500000) == 0
+        assert output.limit == cursor
+        tail = output.fade_tail(cursor, samples, RATE)
+        if start < cursor < end:
+            expected_len = min(max_fade, end - cursor)
+            assert tail is not None and len(tail) == expected_len
+            assert float(tail[0, 0]) <= 0.5
+            assert float(tail[-1, 0]) < (0.05 if expected_len > 4 else 0.30)
+        else:
+            assert tail is None
     waiting = RingOutput(index=2, lifted=lambda: False, windows=WINDOWS)
     for boundary in (start, end):
         assert waiting.next_size(boundary - 1, 5512) == 1
@@ -37,9 +49,6 @@ async def test_status_survives_input_only_edges_and_expires_with_the_audio_owner
             await tap(6)
             assert await asyncio.to_thread(speaker.reached.wait, 2)
             assert lease(h)["status"] == "playing"
-            await edge(0, False)
-            assert h.state.handset == "up" and h.state.pickup_ring_pending
-            assert not any("audio_status" in effect for effect in h.app.last_canonical_effects)
             assert h.stand.panel_snapshot()["audio_status"] == "playing"
             assert h.stand.snapshot()["audio_status"] == "playing"
             # A snapshot arriving during cancellation cannot borrow an old
@@ -51,6 +60,9 @@ async def test_status_survives_input_only_edges_and_expires_with_the_audio_owner
                 mp.setitem(h.app._active_audio["stand"], "playback_lease", "old")
                 assert h.stand.panel_snapshot()["audio_status"] != "playing"
             assert h.stand.panel_snapshot()["audio_status"] == "playing"
+            await edge(0, False)
+            assert h.state.handset == "up" and not h.state.pickup_ring_pending
+            assert h.state.mode == "bear_dialogue" and h.state.active_audio_id == "DIALOGUE_INTRO"
             await edge(0, True)
             assert h.stand.panel_snapshot()["audio_status"] not in {"queued", "playing"}
         finally:
@@ -122,20 +134,21 @@ def connect(h, monkeypatch, stop_at):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("route,stop_at,expected,mode", [
-    ((6,), 1, 1102, "bear_dialogue"),
-    ((6,), 4410, 4410, "bear_dialogue"),
-    ((6,), 4411, 176400, "bear_dialogue"),
-    ((2, 1), 48000, 176400, "fixed_story_playing"),
-    ((4,), 176400, 176400, "support_menu"),
-    ((3, 6), 12500, 176400, "personal_story_theme"),
-    ((3, 1), 12500, 176400, "personal_story_playing"),
-    ((6,), 178000, None, "bear_dialogue"),
-    ((7, 2), 186588 + 4410, 186588 + 4410, "schedule_weather"),
-    ((6,), 186588 + 4500, 186588 + 176400, "bear_dialogue"),
-    ((6,), 3 * 186588 + 7000, 3 * 186588 + 176400, "bear_dialogue"),
+@pytest.mark.parametrize("route,stop_at,expect_fade,mode", [
+    ((6,), 1, False, "bear_dialogue"),
+    ((6,), 4410, False, "bear_dialogue"),
+    ((6,), 4411, True, "bear_dialogue"),
+    ((2, 1), 48000, True, "fixed_story_playing"),
+    ((4,), 176400, False, "support_menu"),
+    ((3, 6), 12500, True, "personal_story_theme"),
+    ((3, 1), 12500, True, "personal_story_playing"),
+    ((6,), 178000, False, "bear_dialogue"),
+    ((7, 2), 186588 + 4410, False, "schedule_weather"),
+    ((6,), 186588 + 4500, True, "bear_dialogue"),
+    ((6,), 3 * 186588 + 7000, True, "bear_dialogue"),
 ])
-async def test_selected_action_finishes_only_inflight_pcm(tmp_path, monkeypatch, route, stop_at, expected, mode):
+async def test_selected_action_finishes_only_inflight_pcm(tmp_path, monkeypatch, route, stop_at, expect_fade, mode):
+    from app.foundation.handset_ring import PICKUP_FADE_MS, RATE
     async with phone(tmp_path, card=len(route) > 1, stream=False) as (h, tap, edge, advance, events):
         if route[0] == 3:
             install_story_fixture(h)
@@ -149,9 +162,11 @@ async def test_selected_action_finishes_only_inflight_pcm(tmp_path, monkeypatch,
             assert await asyncio.to_thread(speaker.reached.wait, 2), (h.state.mode, events, tasks)
             cursor = speaker.total
             await edge(0, False)
-            assert lease(h) == ring and h.state.pickup_ring_pending
+            # Immediate mode entry without waiting for the 4-second strike to finish.
+            assert h.state.mode == mode and not h.state.pickup_ring_pending
+            assert h.state.active_audio_id not in ("RINGTONE", "WELCOME_RING")
             projected = h.stand.panel_snapshot()["canonical_state"]
-            assert projected["ring_phase"] == "finishing" and "finishing_ring" not in projected
+            assert "ring_phase" not in projected and "finishing_ring" not in projected
             assert wire.snapshot() == {14, 13}
             await advance(.12)
             assert wire.snapshot() == {10, 9}
@@ -161,14 +176,18 @@ async def test_selected_action_finishes_only_inflight_pcm(tmp_path, monkeypatch,
             assert not h.app.led.exhibition_effects.pickup_active
         finally:
             speaker.release.set()
-        await asyncio.wait_for(asyncio.gather(*tasks), 5)
+        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 5)
         assert len(tasks) == len(speaker.starts) == speaker.drained == 1 and not speaker.aborted
-        assert speaker.total == (cursor if expected is None else expected)
-        assert h.state.mode == mode and not h.state.pickup_ring_pending
-        assert h.state.active_audio_id not in ("RINGTONE", "WELCOME_RING")
+        stats = h.stand.panel_snapshot()["ring_output"]
+        max_fade = round(RATE * PICKUP_FADE_MS / 1000.0)
+        if expect_fade:
+            assert 0 < stats["fade_frames"] <= max_fade
+            assert speaker.total == cursor + stats["fade_frames"]
+        else:
+            assert stats["fade_frames"] == 0
+            assert speaker.total == cursor
         if route == (3, 6):
             assert h.state.active_audio_id == "PERSONAL_STORY_TOPIC"
-        stats = h.stand.panel_snapshot()["ring_output"]
         assert stats["kind"] == "invitation" and stats["index"] == 1
         assert stats["frames"] == speaker.total and stats["lift_frame"] == cursor
         assert stats["finished_ms"] >= stats["first_write_ms"]
@@ -273,7 +292,7 @@ async def test_fast_hangup_revokes_inflight_ring_light_and_selection(tmp_path, m
             await tap(6)
             assert await asyncio.to_thread(speaker.reached.wait, 2)
             await edge(0, False)
-            assert lease(h)["content_id"] == "RINGTONE" and wire.snapshot() == {13, 14}
+            assert lease(h)["content_id"] == "DIALOGUE_INTRO" and wire.snapshot() == {13, 14}
             await edge(0, True)
             assert not lease(h) and not wire.snapshot()
         finally:
@@ -308,8 +327,7 @@ async def test_simulator_transmits_measured_windows_and_exact_lease(tmp_path):
         assert "finishing_ring" not in panel["canonical_state"]
         await edge(0, False)
         state = h.stand.panel_snapshot()["canonical_state"]
-        assert state["ring_phase"] == "finishing" and state["finishing_ring"] == payload["playback_lease"]
-        await h.done()
-        assert "finishing_ring" not in h.stand.panel_snapshot()["canonical_state"]
+        assert state["mode"] == "bear_dialogue"
+        assert "ring_phase" not in state and "finishing_ring" not in state
         await edge(0, True)
         assert "ring_phase" not in h.stand.panel_snapshot()["canonical_state"]

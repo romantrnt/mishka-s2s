@@ -3692,7 +3692,7 @@ class HardwareIntegrationStand:
                     from .handset_ring import RingOutput, invitation_windows
                     def lifted():
                         owner = self.application.canonical_runtime.sessions.get(session_id)
-                        return not owner or owner.handset == "up"
+                        return bool(owner and owner.handset == "up" and owner.safety_severity == "none")
                     invitation = response_id == "RINGTONE"
                     self._ring_count = getattr(self, "_ring_count", 0) + 1
                     self._ring_epoch = (session_id, handle.generation)

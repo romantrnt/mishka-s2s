@@ -147,10 +147,9 @@ async def test_panel_bear_dialogue_survives_handset_lift_without_second_welcome(
         assert (await h.key(6))["reason"] == "handset_required"
         assert h.state.mode == "awaiting_handset" and h.state.pending_mode == "bear_dialogue"
         lifted = await h.simulator.action({"action": "handset", "state": "up"})
-        assert lifted["reason"] == "pickup_ring_before_deferred_action"
-        assert h.state.mode == "awaiting_handset" and h.state.pending_mode == "bear_dialogue"
-        await h.done()  # drain the same invitation
+        assert lifted["reason"] == "voice_open_pending_activity"
         assert h.state.mode == "bear_dialogue" and h.state.pending_mode is None and h.state.handset == "up"
+        assert not h.state.pickup_ring_pending and h.state.active_audio_id == "DIALOGUE_INTRO"
         assert h.state.profile_status == "identified"
         assert h.stand.panel_snapshot()["simulator"]["microphone"]["eligible"]
         await h.simulator.action({"action": "handset", "state": "down"})
@@ -228,17 +227,14 @@ def test_silent_panel_help_and_day_remain_visible_while_dialogue_is_disabled(but
     lifted = send("HandsetLifted", 4)
     assert state.handset == "up" and not state.silent_mode
     if button == 6:
-        assert lifted["reason"] == "pickup_ring_before_deferred_action"
-        assert state.mode == "awaiting_handset" and state.pending_mode == "bear_dialogue"
-        assert state.active_audio_id == "RINGTONE"
+        assert lifted["reason"] == "voice_open_pending_activity"
+        assert state.mode == "bear_dialogue" and state.pending_mode is None
+        assert not state.pickup_ring_pending and state.handset_invitation is None
         assert not any(e["type"] == "play_asset" for e in lifted["effects"])
-        ring_done = send("AudioCompleted", 5, {"response_id": "RINGTONE", "playback_lease": state.playback_lease})
-        assert ring_done["reason"] == "voice_open_pending_activity"
-        assert state.mode == "bear_dialogue"
-        assert any(e["type"] == "capture_open" for e in ring_done["effects"])
+        assert any(e["type"] == "welcome_ring_stop" for e in lifted["effects"])
+        assert any(e["type"] == "capture_open" for e in lifted["effects"])
         assert any(e["type"] == "dialogue_prompt" and e["content_id"] == "DIALOGUE_INTRO"
-                   and e["text"] in CHAT_OPEN for e in ring_done["effects"])
-        assert state.pending_mode is None
+                   and e["text"] in CHAT_OPEN for e in lifted["effects"])
     else:
         assert lifted["reason"] == "panel_handset_lifted"
         assert state.mode == expected_mode

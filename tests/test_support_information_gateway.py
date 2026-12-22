@@ -189,9 +189,8 @@ async def test_four_real_entry_routes_use_fact_authority_after_required_pickup(t
             await h.stand.inject('text',{'text':'Какая сейчас погода?'},'stand',wait_for_audio=False)
             assert not model.calls and h.state.mode=='awaiting_handset'
             lifted=await h.simulator.action({'action':'handset','state':'up'})
-            assert lifted['reason']=='pickup_ring_before_deferred_action'
-            assert h.state.active_audio_id=='RINGTONE'
-            await h.done()
+            assert lifted['reason']=='voice_open_pending_activity'
+            assert h.state.mode=='support_menu' and h.state.active_audio_id=='MENU_SUPPORT'
         assert h.state.mode=='support_menu' and h.state.active_audio_id=='MENU_SUPPORT'
         await h.key(2)
         assert h.state.mode=='bear_dialogue' and h.state.handset=='up'

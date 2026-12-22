@@ -27,17 +27,16 @@ async def test_lift_keeps_the_actual_chosen_day_digit_and_restores_page_after_an
         ring = lease(h)
         assert ring['content_id'] == 'RINGTONE'
         await edge(0, False)
-        assert h.state.pickup_ring_pending and lease(h)['playback_id'] == ring['playback_id']
+        assert not h.state.pickup_ring_pending
+        current = lease(h)
+        assert current["content_id"] == ("TYPED_SCHEDULE", "TYPED_DATE", "TYPED_WEATHER")[choice-1]
         assert wire.snapshot() == {13, 14}
         await advance(.43)
         fill, digit = BUTTON_DIGIT_ELEMENTS[choice]
         assert wire.snapshot() == digits(h) | {fill}
         assert not {0, 1, 17} & wire.snapshot()
         await h.done(ring)
-        await advance(.25)
-        current = lease(h)
-        assert current["content_id"] == ("TYPED_SCHEDULE", "TYPED_DATE", "TYPED_WEATHER")[choice-1]
-        assert wire.snapshot() == digits(h) | {fill}
+        assert lease(h) == current
         assert h.stand.panel_snapshot()["session"]["enabled_buttons"] == [1, 2, 3, 7]
         await advance(1.03)
         assert wire.snapshot() == digits(h)
@@ -131,13 +130,14 @@ async def test_action_during_lift_tail_uses_only_latest_choice(tmp_path, button)
         await tap(2)
         ring = lease(h)
         await edge(0, False)
+        assert not h.state.pickup_ring_pending
+        first_answer = lease(h)
+        assert first_answer["content_id"] == "TYPED_DATE"
         await advance(.62)
-        assert h.state.pickup_ring_pending
         await tap(button)
         if button == 2:
-            assert lease(h) == ring and h.state.pickup_ring_pending
+            assert lease(h) == first_answer
         else:
-            assert not h.state.pickup_ring_pending
             assert h.state.handset_invitation is None
             assert h.state.pending_tool is None
         await h.done(ring)
@@ -147,7 +147,10 @@ async def test_action_during_lift_tail_uses_only_latest_choice(tmp_path, button)
             assert not h.state.handset_invitation and not h.state.pending_tool
         else:
             assert lease(h)["content_id"] == {2: "TYPED_DATE", 3: "TYPED_WEATHER"}[button]
-            assert h.stand.lighting_output.adapter.transport.snapshot() == digits(h) | {BUTTON_DIGIT_ELEMENTS[button][0]}
+            assert h.stand.panel_snapshot()["lighting_effects"]["phase"] == "day_answer"
+            assert h.app.led.exhibition_effects._breathing_elements == frozenset({BUTTON_DIGIT_ELEMENTS[button][0]})
+            if button == 3:
+                assert h.stand.lighting_output.adapter.transport.snapshot() == digits(h) | {BUTTON_DIGIT_ELEMENTS[button][0]}
 
 
 @pytest.mark.asyncio

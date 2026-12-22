@@ -1430,7 +1430,7 @@ function renderLightingElements(lighting) {
   const waveLabel = waveRunning
     ? 'WAVE ' + (Number(lightingEffect.wave_stage || 0) + 1) + '/' + (lightingEffect.last_frame?.wave_total_stages || 7)
     : waveHeld
-      ? 'WAVE HELD · ' + (lightingEffect.phase === 'handset_join' ? 'PICKUP' : heldElements.length === 14 ? 'DIGITS' : 'ALL')
+      ? 'WAVE HELD · ' + (heldElements.length === 14 ? 'DIGITS' : 'ALL')
       : LIGHTING_ELEMENT_IDS.every(id => lighting[id] === 0) ? 'LIGHTS OFF' : 'WAVE IDLE';
   if ($('wave-state')) {
     $('wave-state').textContent = wave?.active
@@ -1549,9 +1549,27 @@ function handleAudioStop(message) {
   checkpointPublicStoryTransfer(message.checkpoint_request);
   minimumPCMGeneration = Math.max(minimumPCMGeneration, Number(message.generation) || 0);
   failedPCMOwner = null;
+  const fadingRing = typeof invitationAudio !== 'undefined' ? invitationAudio : null;
   invitationAudio = null;
   audioGeneration += 1; storySpeechGeneration += 1; pendingPCM.length = 0;
-  for (const source of activeSources) { try { source.stop(); } catch (_) {} }
+  let fadingSource = null;
+  if (fadingRing && fadingRing.gain && typeof current !== 'undefined' && current?.session?.handset_up) {
+    try {
+      fadingSource = fadingRing.source;
+      fadingSource.onended = null;
+      const now = fadingRing.context.currentTime;
+      fadingRing.gain.gain.cancelScheduledValues(now);
+      fadingRing.gain.gain.setValueAtTime(fadingRing.gain.gain.value, now);
+      fadingRing.gain.gain.linearRampToValueAtTime(0, now + 0.04);
+      fadingSource.stop(now + 0.045);
+    } catch (_) {
+      fadingSource = null;
+    }
+  }
+  for (const source of activeSources) {
+    if (source === fadingSource) continue;
+    try { source.stop(); } catch (_) {}
+  }
   activeSources.clear(); nextAudioTime = audioContext ? audioContext.currentTime : 0;
 }
 
@@ -1668,7 +1686,14 @@ async function playGenericAsset(command, generation) {
   if (generation !== storySpeechGeneration) return;
   const source = context.createBufferSource();
   source.buffer = buffer;
-  source.connect(context.destination);
+  let gain = null;
+  if (assetId === 'RINGTONE' && typeof context.createGain === 'function') {
+    gain = context.createGain();
+    source.connect(gain);
+    gain.connect(context.destination);
+  } else {
+    source.connect(context.destination);
+  }
   let completed = false;
   const complete = () => {
     if (completed) return;
@@ -1683,8 +1708,9 @@ async function playGenericAsset(command, generation) {
   if (assetId === 'RINGTONE') {
     const lease = command.payload.playback_lease;
     // The hook may already be up when unlock/fetch/decode resolves.
+    if (typeof current !== 'undefined' && current?.session?.handset_up) return;
     if (lease && current?.canonical_state?.finishing_ring === lease) { complete(); return; }
-    invitationAudio = {source, context, started: context.currentTime, generation, lease,
+    invitationAudio = {source, gain, context, started: context.currentTime, generation, lease,
       windows: command.payload.ring_windows || [], finishing: false};
   }
   activeSources.add(source);

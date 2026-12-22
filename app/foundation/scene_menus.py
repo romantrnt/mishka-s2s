@@ -380,12 +380,12 @@ class SceneMenuMixin:
         # Day stays on its page while the selected answer is being prepared.
         # Start the visual acknowledgement before awaiting any provider or TTS.
         day = state.mode == "schedule_weather" and state.audio_open
-        invitation = day and reason == 'pickup_ring_before_deferred_action'
         info = next((e for e in effects if e.get('type') == 'typed_info_request'), None) if day else None
-        answer = state.pending_tool if invitation else info and info.get('kind')
+        prompt = next((e for e in effects if e.get('type') == 'dialogue_prompt'), None)
+        answer = info and info.get('kind')
         selected = next((item.slot for item in page.items
                          if answer and self._day_kind(state, item.id) == answer), None)
-        if (invitation or info or redraw or (day and reason in {'typed_information_finished',
+        if (info or redraw or (day and reason in {'typed_information_finished',
                 'typed_information_unavailable', 'schedule_requires_profile'})
                 or reason in {'scene_menu_audio_failed', 'scene_menu_skipped',
                               'scene_menu_repeat_question', 'scene_menu_finished'}):
@@ -394,8 +394,9 @@ class SceneMenuMixin:
                 frame['answer_button'] = selected
             if day or reason in {'panel_handset_lifted', 'voice_open_activity', 'typed_menu_after_handset'}:
                 frame['transition_ms'] = 180
-            if info:
-                effects.insert(effects.index(info), frame)
+            anchor = info or prompt
+            if anchor is not None:
+                effects.insert(effects.index(anchor), frame)
             else:
                 effects.append(frame)
         state.expected_inputs = ['button_'+str(b) for b in page.buttons] + ['handset_down']

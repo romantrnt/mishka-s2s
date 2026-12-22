@@ -190,7 +190,6 @@ async def test_each_recorded_story_retains_selection_and_returns_without_old_aud
         invitation = dict(h.app._active_audio["stand"])
         assert invitation["content_id"] == "RINGTONE" and not h.state.audio_open
         await h.simulator.action({"action": "handset", "state": "up"})
-        await h.done()
         current = dict(h.app._active_audio["stand"])
         assert h.state.mode == "fixed_story_playing" and current["content_id"] == selected
         await h.done(invitation)
@@ -288,7 +287,6 @@ async def test_root3_authored_down_selection_survives_pickup(tmp_path, record_pr
         assert h.app._active_audio["stand"]["content_id"] == "RINGTONE"
         assert not h.app._personal_stories
         await h.simulator.action({"action": "handset", "state": "up"})
-        await h.done()
         assert h.state.mode == "personal_story_playing"
         assert h.app._active_audio["stand"]["content_id"] == "PERSONAL_STORY"
         assert h.app._personal_stories["stand"].audio.samples

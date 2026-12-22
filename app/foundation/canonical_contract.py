@@ -2044,6 +2044,9 @@ class CanonicalRuntime(SceneMenuMixin):
                     {"type": "lighting_preset", "preset": "SCHEDULE_WEATHER"},
                     {"type": "typed_info_request", "kind": "menu"},
                 ], "typed_menu_after_handset", clear_audio=True)
+            if pending == "support_menu":
+                state.expected_inputs = ["button", "speech", "handset_down"]
+                return self._decision(state, [{"type": "capture_open"}], "voice_open_pending_activity", clear_audio=True)
             preset = {"support_intake": "SUPPORT", "personal_story_theme": "PERSONAL_STORY"}.get(pending, "LISTENING")
             if pending == "support_intake" and is_information_dialogue(state.mode, state.safety_severity):
                 return self._decision(state, [{"type": "lighting_preset", "preset": preset}]
@@ -5490,25 +5493,38 @@ class CanonicalRuntime(SceneMenuMixin):
                 or (state.mode == "schedule_weather" and state.pending_tool)
             )
             if state.handset == "down" and has_deferred:
+                invitation = state.handset_invitation
+                had_active_ring = bool(
+                    invitation and state.active_audio_id == "RINGTONE" and state.playback_lease
+                )
                 state.handset = "up"
                 state.interaction_route = "handset"
-                state.state_version += 1
-                wave = {"type": "lighting_wave_intent", "pattern": "handset_join",
-                        "button": (state.handset_invitation or {}).get("button")}
-                if state.handset_invitation and state.active_audio_id == "RINGTONE" and state.playback_lease:
-                    # The output finishes only the iteration already in progress.
-                    # No new play, token, timer or cancellation on this edge.
-                    state.pickup_ring_pending = True
-                    state.expected_inputs = ["button_7", "handset_down"]
-                    return self._decision(state, [{**wave, "sustain": True}, {"type": "capture_close"}],
-                                          "pickup_ring_before_deferred_action")
-                # The presentation finished or failed while still on the cradle.
-                # Revalidate the selection now, without another ring or a timer.
                 state.handset_invitation = None
                 state.pickup_ring_pending = False
+                state.state_version += 1
+                wave = {"type": "lighting_wave_intent", "pattern": "handset_join",
+                        "button": (invitation or {}).get("button")}
+                # Lifting with a selected action exits quiet wait immediately:
+                # start the pickup wave, cleanly end any in-flight invitation
+                # ring without blocking or starting a second ring, and enter
+                # the chosen mode right away.
                 deferred = self._complete_deferred_handset_action(state, monotonic_now)
                 if deferred is not None:
-                    deferred["effects"].insert(0, wave)
+                    if had_active_ring:
+                        # The invitation ringtone has no S2S turn to drain.
+                        # Use welcome_ring_stop so physical playback fades out
+                        # cleanly instead of racing with S2S playback.stop().
+                        replaced = False
+                        for eff in deferred["effects"]:
+                            if eff.get("type") == "audio_stop":
+                                eff["type"] = "welcome_ring_stop"
+                                replaced = True
+                        prefix: list[dict[str, Any]] = [wave]
+                        if not replaced:
+                            prefix.append({"type": "welcome_ring_stop"})
+                        deferred["effects"][:0] = prefix
+                    else:
+                        deferred["effects"].insert(0, wave)
                     return deferred
             if (state.interaction_route == "panel"
                     and not state.interaction_idle
