@@ -173,3 +173,4 @@ def test_stt_artifacts_weather_zero_and_spoken_numbers():
     assert normalize_spoken_numbers("Поднимись на 2 этаж") == "Поднимись на второй этаж"
     assert normalize_spoken_numbers("Приём в 00:00") == "Приём в ноль ноль"
     assert "гэ" in prepare_shtorm_text("Слова на «г».")
+    assert "гэ" in prepare_shtorm_text("Слов+а на «г».")
