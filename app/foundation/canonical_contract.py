@@ -2212,11 +2212,11 @@ class CanonicalRuntime(SceneMenuMixin):
                   "display":getattr(challenge, 'display', 'digits') if challenge else 'colors'}
         if engine and engine.game_id == "press_together" and len(buttons) >= 2:
             effect["pattern"] = "simultaneous"
+        if engine and engine.game_id == "free_lights":
+            effect["buttons"] = list(engine.painted or range(1, 8))
+            effect["display"] = "colors" if engine.painted else "digits"
         if engine and engine.quiet_start:
-            if engine.game_id == "free_lights":
-                effect["buttons"] = list(engine.painted or range(1, 8))
-                effect["display"] = "colors" if engine.painted else "digits"
-            elif engine.game_id == "find_pair" and engine.found:
+            if engine.game_id == "find_pair" and engine.found:
                 effect["collected"] = list(engine.found)
             elif engine.game_id == "press_together":
                 anchors = [b for b in buttons if b in dict(engine.down_times)]
@@ -2762,7 +2762,9 @@ class CanonicalRuntime(SceneMenuMixin):
                          if engine.game_id in {'free_lights','repeat_pattern'} else None) if text is None else None,
             "answer_buttons":answer_buttons,
             "exit_hint": exit_hint,
-            "display":getattr(challenge, "display", "digits") if challenge else "colors"}
+            "display":(getattr(challenge, "display", "digits") if challenge
+                       else ("colors" if engine.painted else "digits") if engine.game_id == "free_lights"
+                       else "colors")}
 
     @staticmethod
     def _match_game_voice_button(engine: GameState, text: str) -> int | None:

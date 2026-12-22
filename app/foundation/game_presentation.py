@@ -473,10 +473,12 @@ class GamePresentationMixin:
                         await asyncio.sleep(max(.001, started + offset - self.monotonic_now()))
                     if not current():
                         return
+                    if state.active_game_id == "word_game":
+                        continue
                     target_cmds = game_light_frame(buttons, owner[4])
                     effects_engine = getattr(self.led, "exhibition_effects", None)
                     if (getattr(effects_engine, "effect", None) == "wave"
-                            and getattr(effects_engine, "wave_phase", None) == "game_success"
+                            and getattr(effects_engine, "wave_phase", None) in {"game_success", "game_ripple"}
                             and not (buttons and state.active_game_id == "quiz")):
                         effects_engine._wave_final_commands = target_cmds
                     else:
@@ -792,11 +794,13 @@ class GamePresentationMixin:
             if not current() or not _prompt_owns_lights(eng):
                 return
             st.game_prompt_audible = True
+            if effect.get("game_id") == "word_game":
+                return
             target = buttons if buttons else default_buttons
             target_cmds = game_light_frame(target, display)
             effects_engine = getattr(self.led, "exhibition_effects", None)
             if (getattr(effects_engine, "effect", None) == "wave"
-                    and getattr(effects_engine, "wave_phase", None) == "game_success"
+                    and getattr(effects_engine, "wave_phase", None) in {"game_success", "game_ripple"}
                     and not (buttons and effect.get("game_id") == "quiz")):
                 effects_engine._wave_final_commands = target_cmds
             else:

@@ -47,8 +47,10 @@ logger = logging.getLogger("mishka.application")
 
 def _seven_is_exit_only(state):
     """Role of the digit only; game mechanics, fill and pictogram stay unchanged."""
-    if state is None or state.mode == 'game_active':
+    if state is None:
         return False
+    if state.mode == 'game_active':
+        return state.active_game_id == 'word_game'
     if state.mode == 'bear_dialogue':
         return True  # Including decline/back from an owned offer or notice.
     return state.mode in {'game_menu','fixed_story_menu','personal_story_theme','schedule_weather','support_menu',
@@ -752,8 +754,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         state = runtime.sessions.get(session_id) if runtime is not None else None
         support = bool(state and state.mode == "support_intake"
                        and is_information_dialogue(state.mode, state.safety_severity))
+        word_engine = state.game_engine_state if state is not None else None
         word_game = bool(state and state.mode == "game_active" and state.active_game_id == "word_game"
-                         and state.game_audio_stage == "playing")
+                         and state.game_audio_stage in {"starting", "prompt", "playing"}
+                         and (word_engine is None or word_engine.seven_exit_phase == "idle"))
         if state is None or (state.mode != "bear_dialogue" and not word_game and not support) or not state.interaction_open:
             return None
         revision, epoch, version = (self._session_revisions.get(session_id, 0),
@@ -836,7 +840,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if not callable(start_breathing):
                 return None
             options = self._runtime_breathing_options()
-            if (state.mode == "bear_dialogue" and state.safety_severity == "none"
+            if ((state.mode == "bear_dialogue" or word_game) and state.safety_severity == "none"
                     and not state.non_critical_alert_kind):
                 # The same breathing clock used to make both turns look identical.
                 # Focus on the bear while speaking, open the field on mic admission.
@@ -4578,7 +4582,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     if callable(ripple):
                         kwargs = {}
                         engine = state_owner.game_engine_state
-                        if engine and engine.quiet_start and engine.game_id == "free_lights":
+                        if engine and engine.game_id == "free_lights":
                             kwargs["next_commands"] = game_light_frame(
                                 engine.painted or range(1, 8), "colors" if engine.painted else "digits")
                         if getattr(self, "runtime_controls", None) is not None:
@@ -4696,6 +4700,19 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     if lighting is not None:
                         effect["lighting_effect"] = dict(lighting)
                         effect["resolution"] = "dialogue_entry_" + phase
+                        continue
+                if (preset == "GAME_OUTPUT" and state_owner.mode == "game_active"
+                        and state_owner.active_game_id == "word_game"
+                        and (state_owner.game_engine_state is None
+                             or state_owner.game_engine_state.seven_exit_phase == "idle")
+                        and callable(start_breathing)):
+                    phase = "listening" if state_owner.game_audio_stage == "playing" else "output"
+                    lighting = await self._set_dialogue_lighting_phase(event.session_id, phase, current=still_current)
+                    if not still_current():
+                        return stale_result()
+                    if lighting is not None:
+                        effect["lighting_effect"] = dict(lighting)
+                        effect["resolution"] = "word_game_" + phase
                         continue
                 if (preset == "NAME_LISTENING" and callable(start_breathing)
                         and state_owner.mode in {"exhibition_name_question", "exhibition_name_capture"}):
