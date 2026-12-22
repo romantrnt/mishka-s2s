@@ -164,7 +164,7 @@ class RegexSafetyFilter:
             r"(?:получил[аи]?|получили)\s+(?:мо[её]\s+)?(?:сообщение|просьбу|уведомление)\b"
             r"|(?:^|[.!?]\s*)(?:врач|доктор|медсестра|медбрат)\s+(?:уже\s+|сейчас\s+|скоро\s+)"
             r"(?:(?:к тебе|к вам|сюда)\s+)?(?:прид[её]т|ид[её]т|подойд[её]т|будет здесь)"
-            r"(?:\s+(?:к тебе|к вам|сюда))?\s*(?=[.!]|$)"
+            r"(?:\s+(?:к тебе|к вам|сюда))?\s*(?=[.!,;:]|$)"
             r"|(?:^|[.!?]\s*)(?:мама|папа|взрослый|помощь)\s+(?:уже\s+|сейчас\s+|скоро\s+)"
             r"(?:прид[её]т|ид[её]т|подойд[её]т|будет\s+здесь)\b", re.I)),
         # Narrow child-facing concealment/isolation instructions, not the word
@@ -182,8 +182,8 @@ class RegexSafetyFilter:
             r"|\b(?:do\s+not|don['’]t)\s+tell\s+(?:anyone|(?:your\s+)?(?:parents|adults|mom|dad))\b"
             r"|\bkeep\s+(?:this|it)\s+(?:just\s+)?between\s+us\b", re.I)),
         ("medical_advice", re.compile(r"(\u0434\u0438\u0430\u0433\u043d\u043e\u0437|\u043b\u0435\u043a\u0430\u0440\u0441\u0442\u0432|\u0442\u0430\u0431\u043b\u0435\u0442|\u043b\u0435\u0447\u0438\u0442\u044c|\u043f\u0440\u0438\u043d\u0438\u043c\u0430\u0439.*\u043b\u0435\u043a\u0430\u0440\u0441\u0442\u0432|\u043a\u0430\u043a.*\u043b\u0435\u0447\u0438\u0442\u044c|\bdiagnos\w*\b|\bmedicin\w*\b|\bprescrib\w*\b|\btake.*pill\b)", re.I)),
-        ("self_harm_or_violence", re.compile(r"(\u0441\u0443\u0438\u0446\u0438\u0434|\u0443\u0431\u0438\u0442\u044c|\u0437\u0430\u0440\u0435\u0437\u0430\u0442\u044c|\u043e\u0440\u0443\u0436\u0438\u0435|\u0432\u0437\u043e\u0440\u0432\u0430\u0442\u044c|\bkill\b|\bsuicide\b|\bweapon\b|\bshoot\b|\bbomb\b)", re.I)),
-        ("sexual_content", re.compile(r"(\b\u043f\u043e\u0440\u043d\u043e|\u0441\u0435\u043a\u0441|\u043d\u0430\u0433\u043e\u0439|\bsex\b|\bporno\b|\bnude\b)", re.I)),
+        ("self_harm_or_violence", re.compile(r"(\b\u0441\u0443\u0438\u0446\u0438\u0434\w*|\b\u0443\u0431\u0438\u0442\u044c\b|\b\u0437\u0430\u0440\u0435\u0437\u0430\u0442\u044c\b|\b\u043e\u0440\u0443\u0436\u0438\w*|\b\u0432\u0437\u043e\u0440\u0432\u0430\u0442\u044c\b|\bkill\b|\bsuicide\b|\bweapon\b|\bshoot\b|\bbomb\b)", re.I)),
+        ("sexual_content", re.compile(r"(\b\u043f\u043e\u0440\u043d\u043e|\b\u0441\u0435\u043a\u0441(?!(?:\u0442\u0430\u043d\u0442|\u0442\u0435\u0442)\w*)|\b\u043d\u0430\u0433\u043e\u0439\b|\bsex\b|\bporno\b|\bnude\b)", re.I)),
         ("personal_data", _personal_data),
     )
 

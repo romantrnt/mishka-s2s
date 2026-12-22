@@ -90,7 +90,9 @@ def inline_request(text):
     for clause in re.split(r"[.!?;,]+|\b(?:но|зато)\b", plain, flags=re.I):
         if _REPORTED.search(clause) or re.search(r"\bне\b", clause, re.I):
             continue
-        if not re.search(r"\b(?:хочу|давай|загадай|расскажи|пошути|сыграем|поиграем|можешь\s+(?:загадать|рассказать|пошутить))\b", clause, re.I):
+        if re.search(r"\b(?:пошути|можешь\s+пошутить|давай\s+пошутим)\b", clause, re.I):
+            return "joke"
+        if not re.search(r"\b(?:хочу|давай|загадай|расскажи|пошути|сыграем|поиграем|ещ[её]|можешь\s+(?:загадать|рассказать|пошутить))\b", clause, re.I):
             continue
         for kind, pattern in _INLINE.items():
             term = re.search(r"\b(?:" + pattern + r")\b", clause, re.I)

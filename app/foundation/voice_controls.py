@@ -242,9 +242,9 @@ def dialogue_hold_floor(text):
     value = re.sub(r' (?:мишка|здоровяк)$', '', value)
     if re.fullmatch(
             rf'{_WAIT_VERB}(?:[ ‑-]{_WAIT_VERB}){{0,2}}'
-            r'(?: (?:мишка|здоровяк))?(?: (?:пожалуйста|секундочку|минутку|немного|чуть[ ‑-]чуть))?'
+            r'(?: (?:мишка|здоровяк))?(?: (?:пожалуйста|секундочку|секунду|минутку|минуту|немного|чуть[ ‑-]чуть))?'
             rf'(?: (?:(?:я )?(?:еще думаю|думаю|сейчас скажу)|{_FINISH_THOUGHT}))?'
-            r'|(?:секундочку|минутку) я (?:еще )?думаю', value):
+            r'|(?:секундочку|секунду|минутку|минуту)(?: (?:пожалуйста|я (?:еще )?думаю|сейчас скажу))?', value):
         return True
     # Without a wait verb the same words can be a personal account, or a
     # request directed to another person. Require an explicit vocative.

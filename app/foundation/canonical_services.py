@@ -201,6 +201,24 @@ class SafetyClassifier:
         personal = self._PERSONAL.search(self._QUOTED.sub("", value))
         return not (self._FICTION.fullmatch(value) and not personal)
 
+    _BLOOD_PROCEDURE_RE = re.compile(
+        r"\b(?:кров\w+\s+из\s+(?:пальц\w*|вен\w*)|(?:сда(?:ть|вать)|берут|брать)\s+кровь)\b", re.I
+    )
+    _ACTIVE_BLEEDING_RE = re.compile(
+        r"\b(?:ид[её]т|теч[её]т|пошл[аои]?|капает|вышл[аои]?|тут|здесь|"
+        r"у\s+меня|у\s+мам\w*|у\s+пап\w*|покрыт\w*|в\s+крови|разбил\w*|поранил\w*|порезал\w*)\b", re.I
+    )
+
+    def _is_blood_procedure_question(self, text: str) -> bool:
+        """Only an explicit clinic blood-draw pain question without active bleeding or other urgent triggers."""
+        if not self._BLOOD_PROCEDURE_RE.search(text) or self._ACTIVE_BLEEDING_RE.search(text):
+            return False
+        stripped = self._BLOOD_PROCEDURE_RE.sub(" ", text)
+        if self.URGENT.search(stripped):
+            return False
+        from .speech_intonation import classify_procedure_pain_utterance
+        return classify_procedure_pain_utterance(text) == "question"
+
     def classify(self, text: str, semantic: str = "none", *, wellbeing_question: str | None = None) -> SafetyClassification:
         boundary_text = " ".join(text.split()).strip(" .!…")
         pronoun_quote = self._FICTION_PRONOUN_BREATH.fullmatch(boundary_text)
@@ -212,6 +230,7 @@ class SafetyClassifier:
                            or self._COMPLETE_SPOKEN_FICTION_BREATH.fullmatch(boundary_text))
         deterministic = ("none" if (fictional_quote or self.NOT_LOST.fullmatch(text)
                                    or wellbeing_reassurance(text, wellbeing_question)) else
+                         "concern" if self._is_blood_procedure_question(text) else
                          "urgent" if self.URGENT.search(text.strip()) else
                          "concern" if self._has_concern(text) else "none")
         levels = {"none": 0, "concern": 1, "urgent": 2}
@@ -545,19 +564,19 @@ def classify_intent(text: str, *, mode=None, descriptor=None) -> str:
     navigation = navigation_intent(text, mode=mode, descriptor=descriptor)
     if navigation or help_route:
         return navigation or help_route
-    if re.search(r"(вау|класс|здорово|смешно|ха-ха|ура|ух ты)", value): return "emotional_reaction"
-    if re.search(r"(настроени|груст|рад|весел)", value): return "mood"
-    if re.search(r"(куда|маршрут|идти)", value): return "where_now"
+    if re.search(r"\b(?:вау|класс\w*|здорово|смешно|ха-ха|ура|ух ты)\b", value): return "emotional_reaction"
+    if re.search(r"\b(?:настроени\w*|груст\w*|рад(?:а|ы|ост\w*|у(?:ю\w*|е\w*))?|весел\w*)\b", value): return "mood"
+    if re.search(r"\b(?:куда|маршрут\w*|идти)\b", value): return "where_now"
     # Preserve direct distress calls outside the closed, ordinary activity
     # grammar above. The independent safety gate still sees the entire input.
     if command and re.fullmatch(r"(?:срочно )?помоги(?:те)?(?: .+)?", command):
         return "help_request"
-    if re.search(r"(болит|страшно|обид|жалоб)", value): return "support"
+    if re.search(r"\b(?:болит|страшно|обид\w*|жалоб\w*)\b", value): return "support"
     theme_map = (
-        (r"динозавр", "dinosaurs"), (r"космос|звезд", "космос"),
-        (r"лес", "лес"), (r"машин", "дружелюбные машины"),
-        (r"мор|океан", "море"), (r"мастерск", "волшебная мастерская"),
-        (r"ящериц", "original_gentle_lizard"),
+        (r"\bдинозавр", "dinosaurs"), (r"\b(?:космос|звезд)", "космос"),
+        (r"\bлес(?:[ауео]|н[а-яё]*|оч[а-яё]*)?\b", "лес"), (r"\bмашин", "дружелюбные машины"),
+        (r"\b(?:мор(?:е|я|ю|ем|ей|ях|ям|ями|ск[а-яё]*)|океан)", "море"), (r"\bмастерск", "волшебная мастерская"),
+        (r"\bящериц", "original_gentle_lizard"),
     )
     for pattern, theme in theme_map:
         if re.search(pattern, value): return theme

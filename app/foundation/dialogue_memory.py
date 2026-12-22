@@ -12,16 +12,34 @@ _PRIVATE_INFORMATION_LABELS = {"schedule": "расписании", "what_next": 
                                "card_doctors": "врачах в карточке"}
 
 
-def visit_interest(text: str) -> str | None:
+def visit_interest(text: str, *, current: str | None = None) -> str | None:
     """One checked detail, '' to clear, None for an unrelated turn."""
     from .story_creative_context import extract_story_context_hint
     from .word_game import _morphology
     value = ' '.join((text or '').casefold().split()).strip(' .!…')
     if '?' in value or len(value) > 160:
         return None
-    if re.match(r'^(?:(?:я |мне )?(?:больше )?не (?:люблю|нравится|нравятся|хочу об этом)|'
+    if re.match(r'^(?:(?:я |мне )?(?:больше )?не хочу об этом|'
                 r'забудь|давай о другом|не запоминай)\b', value):
         return ''
+    dislike = re.match(r'^(?:я |мне )?(?:больше )?не (?:люблю|нравится|нравятся)\b(.*)$', value)
+    if dislike:
+        if current is None:
+            return ''
+        tail = dislike[1].strip(' ,.:;—–-')
+        if not tail or re.fullmatch(r'(?:это|об этом|их|его|е[её]|такое)', tail):
+            return ''
+        cur = current.casefold().replace('ё', 'е')
+        folded_tail = tail.replace('ё', 'е')
+        if cur in folded_tail or folded_tail in cur:
+            return ''
+        morph = _morphology()
+        if morph is not None:
+            cur_lemmas = {p.normal_form for w in re.findall(r'[а-яё]+', cur) for p in morph.parse(w) if p.is_known}
+            tail_lemmas = {p.normal_form for w in re.findall(r'[а-яё]+', folded_tail) for p in morph.parse(w) if p.is_known}
+            if cur_lemmas and (cur_lemmas & tail_lemmas):
+                return ''
+        return None
     answer = re.fullmatch(r'(?:(?:я )?(?:очень )?люблю|мне (?:очень )?нрав(?:ится|ятся)) (.+)', value)
     if not answer:
         return None

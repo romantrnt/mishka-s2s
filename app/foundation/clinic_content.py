@@ -109,6 +109,25 @@ PROCEDURE_PAIN_CLARIFY = (
     'Ты спрашиваешь про укол или тебе сейчас было больно? '
     'Я не обещаю, что совсем не почувствуется, но я рядом и могу послушать, или можно спросить взрослого.'
 )
+_PROCEDURE_PAIN_CLARIFY_TAIL = (
+    ' Я не обещаю, что совсем не почувствуется, но я рядом и могу послушать, или можно спросить взрослого.'
+)
+
+
+def procedure_pain_clarify_text(text: str | None = None) -> str:
+    """Match the mentioned procedure so vaccine/blood-test questions don't ask about an injection."""
+    low = str(text or '').casefold()
+    if re.search(r'\bукол\w*\b', low):
+        return PROCEDURE_PAIN_CLARIFY
+    if re.search(r'\bпрививк\w*\b', low):
+        return 'Ты спрашиваешь про прививку или тебе сейчас было больно?' + _PROCEDURE_PAIN_CLARIFY_TAIL
+    if re.search(r'\b(?:анализ\w*|кров\w+\s+из\s+(?:пальц\w*|вен\w*))\b', low):
+        return 'Ты спрашиваешь про анализ или тебе сейчас было больно?' + _PROCEDURE_PAIN_CLARIFY_TAIL
+    if re.search(r'\bкапельниц\w*\b', low):
+        return 'Ты спрашиваешь про капельницу или тебе сейчас было больно?' + _PROCEDURE_PAIN_CLARIFY_TAIL
+    if re.search(r'\bпроцедур\w*\b', low):
+        return 'Ты спрашиваешь про процедуру или тебе сейчас было больно?' + _PROCEDURE_PAIN_CLARIFY_TAIL
+    return PROCEDURE_PAIN_CLARIFY
 
 
 def clinic_intro(constraints=()):
@@ -146,6 +165,6 @@ def direct_conversation_intent(value):
                     r'можно я(?: тебя| мишку)?(?: кое[- ]что| что[- ]то)? спрошу|'
                     r'спросить мишку', value):
         return 'open_ask_mishka'
-    if re.match(r'^(?:у вас|почему|зачем|когда|где|что|как|сколько|есть ли|можно ли|кто|какой|какая|какие|куда)\b', value):
+    if re.match(r'^(?:у вас|почему|зачем|когда|где|что|как|сколько|есть ли|можно ли|кто|какой|какая|какое|какие|куда)\b', value):
         return 'ask_mishka_now'
     return None

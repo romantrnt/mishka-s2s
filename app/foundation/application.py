@@ -5108,7 +5108,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                 and event.event_type == "SpeechReceived" and personal_welcome_answer_verified
                                 and state_owner.safety_severity == "none" and payload.get("safety_severity") == "none"):
                             from .dialogue_memory import visit_interest
-                            interest = visit_interest(transient_text)
+                            interest = visit_interest(transient_text, current=state_owner.dialogue_memory.named_interest)
                             if interest:
                                 from .story_creative_context import creative_motif_allowed
                                 if not creative_motif_allowed(state_owner.dialogue_memory, interest):

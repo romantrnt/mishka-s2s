@@ -150,7 +150,7 @@ _EXPERIENCE_MARKERS_RE = re.compile(
     re.IGNORECASE,
 )
 _QUESTION_MARKERS_RE = re.compile(
-    r"(?:\bли\b|\bскажите?\b|\bподскажи\b|\bправда\b|\bнасколько\b|^\s*а\s+)",
+    r"(?:\bли\b|\bскажи(?:те)?\b|\bподскажи(?:те)?\b|\bправда\b|\bнасколько\b|^\s*а\s+)",
     re.IGNORECASE,
 )
 

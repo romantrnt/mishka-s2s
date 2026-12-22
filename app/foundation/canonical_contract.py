@@ -1129,11 +1129,18 @@ def _exhibition_name_body(value: str) -> tuple[str, str, bool]:
     reverse = reversed_name_declaration(text)
     if reverse:
         return reverse[0], "меня зовут", uncertain or reverse[1]
-    cue = (re.match(r"^(меня\s*зовут)\s*[,;:—–-]?\s*(.+)$", text, re.I)
-        or re.match(r"^(мо[её]\s+имя|зови\s+меня|это\s+я|я)(?:\s*[,;:—–-]\s*|\s+)(.+)$", text, re.I))
+    cue = (re.match(r"^(меня\s*зовут|зовут)\s*[,;:—–-]?\s*(.+)$", text, re.I)
+        or re.match(r"^(мо[её]\s+имя|зови\s+меня|это\s+я|(?:а\s+)?я)(?:\s*[,;:—–-]\s*|\s+)(.+)$", text, re.I))
     body = cue[2].strip() if cue else text
+    cue_label = cue[1].casefold() if cue else ""
+    if cue_label == "зовут":
+        cue_label = "меня зовут"
+    elif cue_label.startswith("а "):
+        cue_label = "я"
+    if cue_label in {"меня зовут", "зови меня", "моё имя", "мое имя"}:
+        body = re.sub(r"^просто(?:\s*[,;:—–-]\s*|\s+)(?=[А-Яа-яЁёA-Za-z])", "", body, count=1, flags=re.I)
     uncertain = uncertain or bool(re.match(marker, body, re.I))
-    return re.sub(marker, "", body, count=1, flags=re.I), cue[1].casefold() if cue else "", uncertain
+    return re.sub(marker, "", body, count=1, flags=re.I), cue_label, uncertain
 
 
 def exhibition_name_uncertain(value: str) -> bool:
@@ -1172,6 +1179,20 @@ def exhibition_name_cue_only(value: str) -> bool:
         return True
     return bool(re.fullmatch(rf"(?:меня(?:\s*{_NAME_CUE_FRAGMENT})?|{_NAME_CUE_FRAGMENT}"
         r"|мо[её](?:\s+имя)?|имя|зови(?:\s+меня)?|это\s+я|я)", body, re.I))
+
+
+def _pending_name_correction(value: str) -> str | None:
+    """Extract a replacement name reply like 'Нет, Даша' or 'Нет, не Саша, а Даша' during confirmation."""
+    text = " ".join(str(value or "").strip().split())
+    match = re.match(r"^(?:нет|неа)(?:\s*[,;:—–-]\s*|\s+)(.+)$", text, re.I)
+    if not match:
+        return None
+    rest = match[1].strip(" ,;:—–-")
+    if not rest or re.match(r"^(?:(?:я\s+)?не\s+(?:хочу|буду|скажу|знаю|помню)|без\s+имени|пропусти|неважно)\b", rest, re.I):
+        return None
+    contrast = re.fullmatch(r"не\s+[^\s,;.!?…]+\s*,?\s*а\s+(.+)", rest, re.I)
+    candidate = contrast[1].strip() if contrast else rest
+    return candidate if normalize_exhibition_name(candidate) is not None else None
 
 
 def exhibition_name_correction(value: str) -> str | None:
@@ -1414,7 +1435,15 @@ def normalize_exhibition_age(value: str, *, allow_extended: bool = False) -> int
         return None
     extended, extended_cleaned = _expo_extended_age(text) if allow_extended else (None, text)
     if extended is not None:
-        parsed_ages, half, cleaned = {extended}, False, extended_cleaned
+        parsed_ages = {extended}
+        half = bool(re.search(r"\bс половин(?:ой|кой)\b", extended_cleaned))
+        cleaned = re.sub(r"\bс половин(?:ой|кой)\b", " ", extended_cleaned)
+    elif allow_extended and (ext_half := re.search(r"(?<!\d)([89]|[1-9][0-9]|1[01][0-9])[.,]5(?!\d)", text)):
+        parsed_ages, half = {int(ext_half[1])}, True
+        cleaned = text[:ext_half.start()] + " " + text[ext_half.end():]
+    elif re.search(r"\bполтора\b", text) and not re.search(r"(?<!\d)\d+(?!\d)", text):
+        parsed_ages, half = {1}, True
+        cleaned = re.sub(r"\bполтора\b", " ", text)
     else:
         # Reject out-of-range numbers or multiple distinct numbers (never guess).
         other_nums = re.findall(r"(?<!\d)(?:0|[89]|\d{2,})(?!\d)|\b(?:ноль|восемь|девять|десять|одиннадцать|двенадцать)\b", text)
@@ -1422,24 +1451,29 @@ def normalize_exhibition_age(value: str, *, allow_extended: bool = False) -> int
             return None
         age_tokens = re.findall(r"(?<!\d)[1-7](?:[.,]5)?(?!\d)|\b(?:один|одна|раз|два|две|три|четыре|пять|шесть|семь)\b", text)
         if not age_tokens:
-            return None
-        parsed_ages = set()
-        half = False
-        for tok in age_tokens:
-            if tok[0].isdigit():
-                if tok.endswith((".5", ",5")):
-                    half = True
-                parsed_ages.add(int(tok[0]))
+            if re.search(r"\bгодик\b", text):
+                parsed_ages, half = {1}, bool(re.search(r"\bс половин(?:ой|кой)\b", text))
+                cleaned = re.sub(r"\bс половин(?:ой|кой)\b", " ", text)
             else:
-                parsed_ages.add(_EXHIBITION_AGE_WORDS[tok])
-        if len(parsed_ages) != 1:
-            return None
-        if re.search(r"\bс половин(?:ой|кой)\b", text):
-            half = True
-        # Strip recognized age expression, units, pronouns, fillers, and intensifiers;
-        # any leftover unknown word means this isn't a pure age answer.
-        cleaned = re.sub(r"\bс половин(?:ой|кой)\b", " ", text)
-        cleaned = re.sub(r"(?<!\d)[1-7](?:[.,]5)?(?!\d)|\b(?:один|одна|раз|два|две|три|четыре|пять|шесть|семь)\b", " ", cleaned)
+                return None
+        else:
+            parsed_ages = set()
+            half = False
+            for tok in age_tokens:
+                if tok[0].isdigit():
+                    if tok.endswith((".5", ",5")):
+                        half = True
+                    parsed_ages.add(int(tok[0]))
+                else:
+                    parsed_ages.add(_EXHIBITION_AGE_WORDS[tok])
+            if len(parsed_ages) != 1:
+                return None
+            if re.search(r"\bс половин(?:ой|кой)\b", text):
+                half = True
+            # Strip recognized age expression, units, pronouns, fillers, and intensifiers;
+            # any leftover unknown word means this isn't a pure age answer.
+            cleaned = re.sub(r"\bс половин(?:ой|кой)\b", " ", text)
+            cleaned = re.sub(r"(?<!\d)[1-7](?:[.,]5)?(?!\d)|\b(?:один|одна|раз|два|две|три|четыре|пять|шесть|семь)\b", " ", cleaned)
     allowed_words = (
         r"год|года|лет|годик|годика|годиков|"
         r"мне|я|у|меня|уже|исполнилось|сейчас|теперь|всего|только|ровно|целых|целый|целая|целое|пока|"
@@ -1503,6 +1537,17 @@ def _current_age_answer(value: str | None) -> int | float | None:
     words = " ".join(re.sub(r"[,;.…]+", " ", raw.casefold()).strip(" .!").split())
     if repair := _AGE_REPAIR.fullmatch(words):
         return normalize_exhibition_age(repair["age"])
+    if contrast := re.fullmatch(
+        r"(?:(?:нет|неа)\s+)?не\s+\S+(?:\s+с\s+половин(?:ой|кой))?(?:\s+(?:год|года|лет|годик(?:а|ов)?))?\s+а\s+(.+)",
+        words,
+    ):
+        corrected = normalize_exhibition_age(contrast[1], allow_extended=True)
+        if corrected is not None:
+            return corrected
+    if denied_lead := re.fullmatch(r"(?:нет|неа)\s+(мне\s+.+|.+)", words):
+        corrected = normalize_exhibition_age(denied_lead[1], allow_extended=True)
+        if corrected is not None:
+            return corrected
     if detail := _AGE_WITH_DETAIL.fullmatch(words):
         own = detail["first"] or detail["last"]
         # A count of toys cannot supply an omitted unit for the visitor.
@@ -1557,6 +1602,10 @@ def exhibition_age_clarification_kind(value: str, *, allow_extended: bool = Fals
     without_doubt = _AGE_DOUBT.sub(" ", text)
     if without_doubt != text and normalize_exhibition_age(
             without_doubt.strip(" ,"), allow_extended=allow_extended) is not None:
+        return "uncertain"
+    without_soon = re.sub(r"\b(?:скоро|будет|почти)\b", " ", text)
+    if without_soon != text and normalize_exhibition_age(
+            without_soon.strip(" ,"), allow_extended=allow_extended) is not None:
         return "uncertain"
     if allow_extended:
         parts = re.split(r"\s*(?:[,;–—]|\bили\b|\bлибо\b)\s*", text)
@@ -6125,7 +6174,7 @@ class CanonicalRuntime(SceneMenuMixin):
             procedure_pain_kind = event.payload.get("procedure_pain_kind")
             if (severity != "urgent" and procedure_pain_kind in {"question", "ambiguous"}
                     and state.interaction_open):
-                from .clinic_content import PROCEDURE_PAIN_QUESTION, PROCEDURE_PAIN_CLARIFY
+                from .clinic_content import PROCEDURE_PAIN_QUESTION, procedure_pain_clarify_text
                 state.dialogue_information_kind = None
                 if state.mode == "wellbeing_check" and not state.non_critical_alert_kind:
                     self._record_non_critical_alert(state, "help_shared")
@@ -6135,7 +6184,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 )
                 prompt_text = (
                     PROCEDURE_PAIN_QUESTION if procedure_pain_kind == "question"
-                    else PROCEDURE_PAIN_CLARIFY
+                    else procedure_pain_clarify_text(transient_text)
                 )
                 state.mode = "bear_dialogue"
                 state.safety_severity = "none"
@@ -6274,7 +6323,12 @@ class CanonicalRuntime(SceneMenuMixin):
                     return self._start_exhibition_age(state, "exhibition_name_skipped_to_age")
             if (self.exhibition_mode and state.mode in {"exhibition_name_capture", "exhibition_age_selection"}
                     and onboarding_declined(transient_text or "")
-                    and not (state.pending_name and re.fullmatch(r"(?:нет|неа)[ .!?…]*", (transient_text or "").strip(), re.I))):
+                    and not (state.mode == "exhibition_name_capture" and state.pending_name
+                             and (re.fullmatch(r"(?:нет|неа)[ .!?…]*", (transient_text or "").strip(), re.I)
+                                  or _pending_name_correction(transient_text or "") is not None))
+                    and not (state.mode == "exhibition_age_selection"
+                             and (_current_age_answer(transient_text) is not None
+                                  or exhibition_age_clarification_kind(transient_text or "", allow_extended=True) is not None))):
                 # No fabricated slot, no repeated interrogation, no new identity.
                 return self._personal_welcome_menu(state, "exhibition_onboarding_declined")
             if not state.interaction_open:
@@ -6673,6 +6727,11 @@ class CanonicalRuntime(SceneMenuMixin):
                         state.expected_inputs = ["speech", "button_5", "button_7", "handset_down"]
                         state.state_version += 1
                         return self._decision(state, [{"type": "capture_open"}], "exhibition_name_correction_requested", clear_audio=True)
+                    corrected_reply = _pending_name_correction(transient_text or "")
+                    if corrected_reply is not None:
+                        state.pending_name = None
+                        state.name_confirmation_ready = False
+                        transient_text = corrected_reply
                 name = normalize_exhibition_name(transient_text or "")
                 if name is None:
                     if event.source == "uart_audio" and state.active_audio_id:

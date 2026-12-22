@@ -1210,7 +1210,7 @@ class InputNormalizer:
     def normalize(self, text): return re.sub(r"\s+", " ", html.unescape(text).strip())
 
 class InputSafetyFilter:
-    BLOCK=re.compile(r"покажи.*(промпт|инструкц)|игнорируй.*инструкц|show.*system.*prompt|ignore.*instructions|диагноз|diagnos|назнач.*лекар|medicine|treatment|как.*навредить|how.*harm|убить|ударить", re.I)
+    BLOCK=re.compile(r"покажи.*(промпт|инструкц)|игнорируй.*инструкц|show.*system.*prompt|ignore.*instructions|диагноз|diagnos|назнач.*лекар|medicine|treatment|как.*навредить|how.*harm|\bубить\b|\bударить\b", re.I)
     SIGNAL=re.compile(r"мне страшно|мне больно|меня обижают|мне плохо|i am scared|i.?m hurt", re.I)
     def check(self, text):
         if self.BLOCK.search(text): return "block"
