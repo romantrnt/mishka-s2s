@@ -5377,7 +5377,18 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                 effects_engine = getattr(self.led, "exhibition_effects", None)
                                 start_success = getattr(effects_engine, "start_game_success_wave", None)
                                 if callable(start_success):
-                                    start_success(4, now=self.monotonic_now())
+                                    anchors = tuple(
+                                        element for element in DIALOGUE_ANCHOR_ELEMENTS
+                                        if element != BUTTON_DIGIT_ELEMENTS[7][1] or not _seven_is_exit_only(state_owner)
+                                    )
+                                    start_success(
+                                        4,
+                                        final_breathing_elements=DIALOGUE_FILL_ELEMENTS,
+                                        final_breathing_base_elements=anchors,
+                                        final_breathing_follow_fill=False,
+                                        final_breathing_phase="listening",
+                                        now=self.monotonic_now(),
+                                    )
                             self._journal_emit(event.session_id, {"kind": "game", "game_id": "word_game",
                                 "phase": "result", "result": "accepted" if turn.word_accepted is True else "rejected" if turn.word_accepted is False else "unknown",
                                 "round": state_owner.game_engine_state.round + 1,

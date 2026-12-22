@@ -22,7 +22,11 @@ _GAME_CACHE_MAX_BYTES = 48 * 1024 * 1024
 _COLOR_LABELS = {1:"Красный", 2:"Оранжевый", 3:"Жёлтый", 4:"Зелёный", 5:"Голубой", 6:"Синий", 7:"Фиолетовый"}
 _DIGIT_LABELS = {1:"Один", 2:"Два", 3:"Три", 4:"Четыре", 5:"Пять", 6:"Шесть", 7:"Семь"}
 _ORDINAL_LABELS = {1:"Первый", 2:"Второй", 3:"Третий", 4:"Четвёртый", 5:"Пятый", 6:"Шестой", 7:"Седьмой"}
-_NUMERIC_WORDS = {"один": 1, "одно": 1, "одна": 1, "два": 2, "две": 2, "три": 3, "четыре": 4, "пять": 5, "шесть": 6, "семь": 7}
+_NUMERIC_WORDS = {
+    "один": 1, "одно": 1, "одна": 1, "два": 2, "две": 2, "три": 3, "четыре": 4,
+    "пять": 5, "шесть": 6, "семь": 7, "восемь": 8, "десять": 10,
+    "двенадцать": 12, "двадцать": 20, "тридцать": 30,
+}
 STATIC_GAME_PHRASES = (
     "Молодец!",
     "Получилось!",
@@ -794,7 +798,7 @@ class GamePresentationMixin:
             if not current() or not _prompt_owns_lights(eng):
                 return
             st.game_prompt_audible = True
-            if effect.get("game_id") == "word_game":
+            if effect.get("game_id") == "word_game" or buttons is None:
                 return
             target = buttons if buttons else default_buttons
             target_cmds = game_light_frame(target, display)
@@ -863,7 +867,7 @@ class GamePresentationMixin:
                                         vals[fi] *= fi / max(1, fade)
                                     chunk = replace(chunk, samples=tuple(vals))
                                 collected_samples.extend(chunk.samples)
-                                yield replace(chunk, token=token, session_id=session_id, generation_id=handle.generation), (buttons if first_sub else ())
+                                yield replace(chunk, token=token, session_id=session_id, generation_id=handle.generation), (buttons if first_sub else None)
                                 first_sub = False
                             break
                         except ExperimentalVoiceUnavailable as exc:
@@ -877,7 +881,7 @@ class GamePresentationMixin:
                         raise RuntimeError("empty_game_prompt_segment")
                     if current():
                         tail = (0.,) * int(24000 * 0.05)
-                        yield AudioChunk(tail, 24000, token, session_id, handle.generation), ()
+                        yield AudioChunk(tail, 24000, token, session_id, handle.generation), None
                         collected_samples.extend(tail)
                         self._put_cached_game_chunk(text, AudioChunk(tuple(collected_samples), 24000, 0))
                     continue

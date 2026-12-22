@@ -2264,6 +2264,13 @@ class CanonicalRuntime(SceneMenuMixin):
         if engine and engine.game_id == "free_lights":
             effect["buttons"] = list(engine.painted or range(1, 8))
             effect["display"] = "colors" if engine.painted else "digits"
+        if engine and engine.game_id == "repeat_pattern" and engine.phase == "playing" and engine.answer_index:
+            # Keep the last confirmed tap visible until the next step in both
+            # silent and voice modes. Seven commits on release, so no unconfirmed tap reveals a cue.
+            last = engine.pattern[engine.answer_index - 1]
+            effect["collected"] = [last]
+            if engine.quiet_start and last in dict(engine.down_times):
+                effect["buttons"] = [last]
         if engine and engine.quiet_start:
             if engine.game_id == "find_pair" and engine.found:
                 effect["collected"] = list(engine.found)
@@ -2271,13 +2278,6 @@ class CanonicalRuntime(SceneMenuMixin):
                 anchors = [b for b in buttons if b in dict(engine.down_times)]
                 if len(anchors) == 1:
                     effect["steady"] = anchors
-            elif engine.game_id == "repeat_pattern" and engine.phase == "playing" and engine.answer_index:
-                # Keep the last confirmed tap visible until the next step. Seven
-                # commits on release, so no unconfirmed tap can reveal a cue.
-                last = engine.pattern[engine.answer_index - 1]
-                effect["collected"] = [last]
-                if last in dict(engine.down_times):
-                    effect["buttons"] = [last]
         if engine and engine.waiting_quiet_first_frame and engine.phase == 'demonstrate' and not buttons:
             effect["initial_quiet_sequence_lead"] = True
         return effect
@@ -3136,11 +3136,19 @@ class CanonicalRuntime(SceneMenuMixin):
             elif (outcome.status == "progress"
                     and engine.game_id in {"catch_light", "find_pair", "press_together", "repeat_pattern"}
                     and state.audio_open):
+                if engine.game_id == "repeat_pattern" and outcome.state.phase == "demonstrate":
+                    state.game_engine_state = replace(
+                        outcome.state, phase="instruction", demonstration_deadline=None, demonstration_on=False,
+                    )
                 effects = [{"type": "audio_stop"}, *effects,
                            self._dialogue_prompt("GAME_PRAISE", self._next_praise(state))]
             elif (outcome.status in {"retry", "sequence_retry"}
                     and engine.game_id in {"catch_light", "find_pair", "press_together", "repeat_pattern"}
                     and state.audio_open and not outcome.speech_text):
+                if engine.game_id == "repeat_pattern" and outcome.state.phase == "demonstrate":
+                    state.game_engine_state = replace(
+                        outcome.state, phase="instruction", demonstration_deadline=None, demonstration_on=False,
+                    )
                 back_hint = SHORT_GAME_BACK_HINT if engine.short_back_to_menu else "Чтобы выйти, удерживай стрелочку."
                 retry_txt = ("Попробуй ещё раз. " + back_hint
                              if state.game_attempts % 2 == 1 else "Ничего страшного, попробуй ещё раз.")
@@ -4909,6 +4917,11 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.audio_status = "failed" if failed else "finished"
                 state.state_version += 1
                 effects = [{"type": "capture_open"}] if state.interaction_open else []
+                if (state.game_engine_state is not None
+                        and state.game_engine_state.game_id == "repeat_pattern"
+                        and state.game_engine_state.phase == "instruction"):
+                    state.game_engine_state = begin_demonstration(state.game_engine_state, monotonic_now)
+                    effects.append(self._game_lighting(state.game_engine_state))
                 return self._decision(
                     state, effects,
                     feedback + ("_failed" if failed else "_finished"),
@@ -6497,9 +6510,14 @@ class CanonicalRuntime(SceneMenuMixin):
                         if clarify:
                             prompt_text = 'Выбери один ответ. Можно сказать его или нажать кнопку.'
                         elif hint and challenge:
+                            from .game_engine import _narrow_challenge_options
                             hints = challenge.hints or (challenge.prompt,)
                             prompt_text = hints[min(engine.challenge_attempts, len(hints) - 1)]
+                            narrowed = engine.narrowed_options
+                            if engine.game_id == 'quiz' and not narrowed and prompt_text.startswith('Осталось три огонька'):
+                                narrowed = _narrow_challenge_options(engine, challenge, 0)
                             state.game_engine_state = replace(state.game_engine_state,
+                                narrowed_options=narrowed,
                                 challenge_attempts=engine.challenge_attempts + 1)
                         else:
                             prompt_text = None

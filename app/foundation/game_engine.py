@@ -557,7 +557,11 @@ def timer_step(state: GameState, now: float) -> GameTransition:
         challenge = current_challenge(state)
         hints = challenge.hints or ('Попробуем ещё раз. ' + challenge.prompt,)
         hint_text = hints[min(state.challenge_attempts, len(hints) - 1)]
+        narrowed = state.narrowed_options
+        if state.game_id == 'quiz' and not narrowed and hint_text.startswith('Осталось три огонька'):
+            narrowed = _narrow_challenge_options(state, challenge, 0)
         state = replace(state, phase='awaiting_prompt', response_deadline=None, hint_deadline=None,
+                        narrowed_options=narrowed,
                         challenge_attempts=state.challenge_attempts + 1)
         return GameTransition(state, desired_buttons(state), 'wait_hint', speech_text=hint_text)
     if hint and state.game_id == 'repeat_pattern':

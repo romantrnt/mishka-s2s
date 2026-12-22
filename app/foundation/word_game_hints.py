@@ -8,7 +8,7 @@ from .word_game import CHAIN_WORDS, noun, spelling
 def local_hint_request(text: str) -> bool:
     text = ' '.join(str(text).casefold().split()).strip(' .!?…')
     return re.fullmatch(
-        r'(?:мишка[,!:]?\s+)?(?:помоги(?: мне)?|подскажи|дай(?: мне)? подсказку|'
+        r'(?:мишка[,!:]?\s+)?(?:помоги(?: мне)?|подскажи(?: мне)?|дай(?: мне)? подсказку|'
         r'нужна подсказка|(?:я )?не знаю(?: слово|,? что (?:сказать|назвать))?)(?:,? пожалуйста)?', text) is not None
 
 
@@ -22,7 +22,7 @@ def example_for(state, band: str) -> str | None:
     used = set(state.used) | set(current.used)
     for word in CHAIN_WORDS:
         key = spelling(word)
-        if key in used or (current.required and not key.startswith(current.required)):
+        if key == 'рак' or key in used or (current.required and not key.startswith(current.required)):
             continue
         lemma, error = noun(word, band)
         if error is None and spelling(lemma) == key:
@@ -46,11 +46,12 @@ def hint_for(state, band: str, level: int = 0, *, reason: str | None = None) -> 
     elif reason == 'repeat':
         text = (f'Это уже было, вспомни на букву {required.upper()}.' if required
                 else 'Это уже было, вспомни другое знакомое слово.')
+    elif reason == 'uncertain':
+        text = (f'Не понял слово, назови на букву {required.upper()}.' if required
+                else 'Не понял слово. Назови его ещё раз.')
     elif required:
         letter = required.upper()
         text = f'Вспомни слово на букву {letter}.'
-    elif reason == 'uncertain':
-        text = 'Не понял слово. Назови его ещё раз.'
     else:
         text = 'Вспомни любое знакомое слово.'
     return text, min(2, level + 1)

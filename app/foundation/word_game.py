@@ -11,8 +11,9 @@ import re
 ANIMALS = tuple("акула аист антилопа бобёр барсук белка верблюд волк воробей гусь голубь горилла дельфин дятел енот ехидна ёж жираф жаба заяц зебра индюк кабан кот кит конь корова коза лиса лев лось лягушка медведь мышь морж носорог обезьяна олень осёл панда петух попугай рысь рак рыба собака слон сова тигр тюлень утка улитка филин хомяк цапля черепаха шмель щука эму ягуар ящерица".split())
 ANIMALS += tuple("бабочка бегемот бурундук гепард горностай динозавр кенгуру коала котёнок котик кошка кошечка крокодил кролик кузнечик курица лошадь муравей оса паук пингвин пони поросёнок пчела свинья собачка сорока страус стрекоза суслик тарантул тритон утёнок хамелеон цыплёнок чайка щенок ястреб".split())
 FOOD = tuple("абрикос апельсин арбуз банан булка вишня груша дыня йогурт каша капуста картофель малина молоко морковь огурец персик помидор рис суп сыр хлеб яблоко ягода".split())
-FOOD += tuple("блин брокколи варенье виноград горох гречка изюм клубника конфета кукуруза лапша лимон макароны масло мёд мороженое овсянка орех печенье пирог рыба свёкла сметана сосиска творог тыква фасоль яйцо".split())
+FOOD += tuple("блин брокколи варенье виноград горох гречка изюм клубника конфета кукуруза лапша лимон макароны масло мёд мороженое овсянка орех печенье пирог рыба свёкла сметана сосиска творог тыква фасоль яйцо ананас".split())
 OBJECTS = tuple("автобус барабан велосипед дом дверь ель ёлка жук замок игрушка игла карандаш лампа лодка мяч небо окно облако поезд робот самолёт телефон фонарь цветок цирк чашка шар шапка щётка экран эскимо юла якорь".split())
+OBJECTS += tuple("альбом автомобиль насос нитка ножницы носок нота радуга ракета ручка рюкзак юбка".split())
 CHAIN_WORDS = (*ANIMALS, *FOOD, *OBJECTS)
 WORDS = tuple(word for group in zip_longest(ANIMALS, FOOD, OBJECTS) for word in group if word)
 MAX_SEEN_WORDS = 24
@@ -69,10 +70,17 @@ def noun(text, band):
     original = morph.parse(tokens[0])
     parses = [parse for parse in original if parse.is_known and parse.tag.POS == "NOUN"
               and not any(tag in parse.tag for tag in ("Name", "Surn", "Patr", "Geox", "Orgn", "Abbr"))]
-    lemmas = {spelling(parse.normal_form): parse.normal_form for parse in parses}
+    lemmas = {}
+    for parse in parses:
+        key = spelling(parse.normal_form)
+        if key not in lemmas or parse.normal_form == tokens[0]:
+            lemmas[key] = parse.normal_form
     familiar = {key: value for key, value in lemmas.items() if key in {spelling(word) for word in WORDS}}
-    initial = {spelling(parse.normal_form): parse.normal_form for parse in parses
-               if spelling(parse.normal_form) == spelling(tokens[0])}
+    initial = {}
+    for parse in parses:
+        key = spelling(parse.normal_form)
+        if key == spelling(tokens[0]) and (key not in initial or parse.normal_form == tokens[0]):
+            initial[key] = parse.normal_form
     initial_name = any(parse.is_known and spelling(parse.normal_form) == spelling(tokens[0])
                        and any(tag in parse.tag for tag in ("Name", "Surn", "Patr", "Geox", "Orgn"))
                        for parse in original)

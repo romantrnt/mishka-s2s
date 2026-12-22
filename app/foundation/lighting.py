@@ -713,6 +713,8 @@ class ExhibitionLightingEngine:
         *,
         next_commands: tuple[LightingCommand, ...] = (),
         final_breathing_elements: Sequence[int] = (),
+        final_breathing_base_elements: Sequence[int] = (),
+        final_breathing_follow_fill: bool = True,
         final_breathing_phase: str = "press_together",
         now: float | None = None,
         stage_duration_ms: int = 80,
@@ -738,7 +740,11 @@ class ExhibitionLightingEngine:
         self.wave_phase = "game_success"
         self._wave_final_commands = tuple(next_commands) if next_commands else None
         elems = tuple(_element_id(int(eid)) for eid in final_breathing_elements)
-        self._wave_final_breathing = (elems, str(final_breathing_phase or "breathing"), final_breathing_phase_duration_ms, True) if elems else None
+        base = tuple(_element_id(int(eid)) for eid in final_breathing_base_elements)
+        self._wave_final_breathing = (
+            (elems, str(final_breathing_phase or "breathing"), final_breathing_phase_duration_ms, bool(final_breathing_follow_fill), base)
+            if elems else None
+        )
         return self.snapshot()
 
     def start_game_retry_blink(
