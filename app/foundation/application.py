@@ -2031,7 +2031,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             return
         async def wait() -> None:
             try:
-                await asyncio.sleep(max(0., scope[-1] - self.monotonic_now()))
+                while (remaining := scope[-1] - self.monotonic_now()) > 0:
+                    await asyncio.sleep(max(0.001, remaining))
                 await self._fire_game_timer(session_id, scope)
             except asyncio.CancelledError:
                 return
@@ -2093,7 +2094,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             return
         async def wait() -> None:
             try:
-                await asyncio.sleep(max(0.0, scope[-1] - self.monotonic_now()))
+                while (remaining := scope[-1] - self.monotonic_now()) > 0:
+                    await asyncio.sleep(max(0.001, remaining))
                 await self._fire_silent_hold_tick(session_id, scope)
             except asyncio.CancelledError:
                 return
@@ -2173,7 +2175,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             return
         async def wait() -> None:
             try:
-                await asyncio.sleep(max(0.0, deadline - self.monotonic_now()))
+                while (remaining := deadline - self.monotonic_now()) > 0:
+                    await asyncio.sleep(max(0.001, remaining))
                 await self._fire_menu_repeat_timer(session_id, scope)
             except asyncio.CancelledError:
                 return
@@ -2232,7 +2235,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             # Production wakeup only; fake-clock tests call
             # flush_welcome_timers() to advance this canonical deadline
             # without waiting on wall time.
-            await asyncio.sleep(max(0.0, deadline - self.monotonic_now()))
+            while (remaining := deadline - self.monotonic_now()) > 0:
+                await asyncio.sleep(max(0.001, remaining))
             await self._fire_exhibition_welcome(session_id, deadline, epoch=epoch)
         except asyncio.CancelledError:
             return
@@ -3902,9 +3906,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 if pattern == "story_choice_wave":
                     slots = [item["slot"] for item in state_owner.scene_menu_descriptor["items"]]
                     choice_ms = self._runtime_effect_value("lighting.story_choice_stage_ms", int(effect.get("stage_ms") or 420))
-                    # Keep the prompt's five-stage window even on a short page or without LEDs.
+                    # Match actual slot count so short pages never sit dark waiting for missing slots.
                     self._schedule_lighting_wave_completion(event.session_id, record.cancellation_token,
-                        "StoryChoiceWaveComplete", 5 * choice_ms)
+                        "StoryChoiceWaveComplete", max(1, len(slots) or 5) * choice_ms)
                     if not slots:
                         continue
                 if callable(start_wave):
@@ -3942,7 +3946,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                 hold_on_complete=False, stage_duration_ms=choice_ms)
                         else:
                             options = dict(groups=STORY_PLAYBACK_WAVE_GROUPS, hold_on_complete=True,
-                                loop=True, stage_duration_ms=self._runtime_effect_value(
+                                loop=True, follow_fill=False, stage_duration_ms=self._runtime_effect_value(
                                     "lighting.story_playback_stage_ms", int(effect.get("stage_ms") or 620)))
                         try:
                             lighting = dict(start_wave(now=accepted_monotonic, **options))
@@ -4105,9 +4109,19 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         for element in LIGHTING_ELEMENT_IDS
                     ))
                 else:
+                    cancel_effects = getattr(self.led, "cancel_effects", None)
+                    if callable(cancel_effects):
+                        cancel_effects(clear=False)
+                    fills = {BUTTON_FILL_ELEMENTS[7]}
+                    follows_fill = set()
+                    if resume_ready:
+                        fills.add(BUTTON_FILL_ELEMENTS[6])
+                        follows_fill.update((BUTTON_DIGIT_ELEMENTS[6][1], PICTOGRAM_ELEMENTS[6]))
                     self.led.set_elements(tuple(
-                        LightingCommand(element, int(button == 7 or (button == 6 and resume_ready)), 180)
-                        for button, element in BUTTON_FILL_ELEMENTS.items()))
+                        LightingCommand(element, int(element in fills), 180 if element in BUTTON_FILL_ELEMENTS.values() else 0,
+                                        follow_fill=element not in INDICATOR_ELEMENTS or element in follows_fill)
+                        for element in LIGHTING_ELEMENT_IDS
+                    ))
                 effect["resolution"] = "story_pause_resume_cue"
             elif kind == "lighting_select_button":
                 cancel_effects = getattr(self.led, "cancel_effects", None)
@@ -4798,7 +4812,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 cancel_effects = getattr(self.led, "cancel_effects", None)
                 choice_frame = preset == "STORY_MENU" and state_owner.mode == "fixed_story_choice_wave"
                 back_frame = preset == "ROOT_MENU" and decision["reason"] == "story_menu_back"
-                if callable(cancel_effects) and not (choice_frame or back_frame):
+                simultaneous_game = preset == "GAME_OUTPUT" and effect.get("pattern") == "simultaneous"
+                if callable(cancel_effects) and not (choice_frame or back_frame or simultaneous_game):
                     cancel_effects(clear=False)
                 if choice_frame:
                     commands = tuple((BUTTON_DIGIT_ELEMENTS[item["slot"]][1], 1)

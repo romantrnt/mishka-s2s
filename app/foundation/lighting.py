@@ -374,6 +374,10 @@ class ExhibitionLightingEngine:
                 # Non-authoritative production wakeup only. The injected
                 # monotonic clock remains the sole effect-time source.
                 wakeup_s = EXHIBITION_BREATHING_TICK_MS / 1000.0
+                if self.effect == "wave" and self.started_at_monotonic is not None and self._wave_stage_ms > 0:
+                    next_stage = max(0, self.wave_stage + 1)
+                    remaining = self.started_at_monotonic + next_stage * (self._wave_stage_ms / 1000.0) - self.monotonic_now()
+                    wakeup_s = min(wakeup_s, max(0.001, remaining))
                 if self.pickup_active:
                     remaining = self._pickup_at + (self._pickup_stage + 1) * .12 - self.monotonic_now()
                     wakeup_s = min(wakeup_s, max(.001, remaining))
@@ -443,12 +447,22 @@ class ExhibitionLightingEngine:
         update the live destination during the sweep. A game keeps its actual
         targets; only the handset pictogram pulses over those targets.
         """
+        saved_breathing = None
         if keep_controls:
             last = self.output.snapshot()
+            if self.effect == "breathing" and self._breathing_elements:
+                saved_breathing = (
+                    self._breathing_elements,
+                    self._breathing_base_elements,
+                    self.breathing_phase,
+                    self._breathing_phase_ms,
+                    self._breathing_follow_fill,
+                )
         self.cancel_effects(clear=False)
         self._pickup_at = now
         self._pickup_stage = -1
         self._pickup_preserve = keep_controls
+        self._pickup_saved_breathing = saved_breathing
         self._pickup_frames = ((PICTOGRAM_ELEMENTS[6],), (), (PICTOGRAM_ELEMENTS[6],)) if keep_controls else (
             (14, 13), (10, 9), (6, 3, 4, 5) + ((1, 16) if home else ()))
         if keep_controls:
@@ -467,8 +481,21 @@ class ExhibitionLightingEngine:
             return
         self._pickup_frames = ()
         target, self._pickup_target = self._pickup_target, {}
+        saved_breathing = getattr(self, "_pickup_saved_breathing", None)
+        self._pickup_saved_breathing = None
         if restore:
-            self.output.set_elements(tuple(target.values()))
+            if saved_breathing is not None:
+                elems, base, phase, phase_ms, follow_fill = saved_breathing
+                self.start_breathing(
+                    now=self.monotonic_now(),
+                    elements=elems,
+                    base_elements=base,
+                    phase=phase,
+                    phase_duration_ms=phase_ms,
+                    follow_fill=follow_fill,
+                )
+            else:
+                self.output.set_elements(tuple(target.values()))
             self._notify_frame({"effect": "handset_join_finished"})
 
     def _advance_pickup(self, now):
@@ -1172,7 +1199,8 @@ class ExhibitionLightingEngine:
                 if self._wave_hold_on_complete:
                     self.effect = "wave_hold"
                     commands = tuple(
-                        LightingCommand(element_id, 1 if element_id in active or element_id in self._wave_base_elements else 0, self._wave_stage_ms)
+                        LightingCommand(element_id, 1 if element_id in active or element_id in self._wave_base_elements else 0,
+                                        self._wave_stage_ms, follow_fill=self._wave_follow_fill)
                         for element_id in LIGHTING_ELEMENT_IDS
                     )
                     return self._emit(commands, {

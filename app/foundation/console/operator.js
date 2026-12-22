@@ -403,6 +403,7 @@
     const alertEl=$('operator-alert');
     alertEl.dataset.active=String(Boolean(active));alertEl.dataset.stale='false';
     alertEl.dataset.level=provisional?'provisional':active?'urgent':(ncActive?'non_critical':'');
+    if(typeof alertEl.setAttribute==='function') alertEl.setAttribute('aria-live', active && !provisional ? 'assertive' : 'polite');
     const badgeEl=$('operator-alert-badge'),boundaryEl=$('operator-alert-boundary');
     if(badgeEl) {
       badgeEl.hidden=!active&&!ncActive;

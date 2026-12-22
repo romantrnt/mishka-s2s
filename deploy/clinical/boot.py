@@ -73,9 +73,10 @@ def exclusive():
              ROOT.parent / "mishka", ROOT.parent / "mishka-expo"}
     for proc in Path("/proc").glob("[0-9]*"):
         try:
-            if ((proc/"cwd").resolve(strict=True) in roots and
-                    any(arg.endswith((b"run_stand.py", b"/guard.py", b"/start.sh"))
-                        for arg in (proc/"cmdline").read_bytes().split(b"\0"))):
+            cmdline = (proc/"cmdline").read_bytes().split(b"\0")
+            if ((proc/"cwd").resolve(strict=True) in roots and (
+                    any(arg.endswith((b"run_stand.py", b"/guard.py", b"/start.sh")) for arg in cmdline)
+                    or any(b"run_stand.py" in arg for arg in cmdline))):
                 raise RuntimeError("existing_stand_or_guard")
         except OSError:
             continue
@@ -320,7 +321,7 @@ if __name__=="__main__":
         sys.exit(main())
     except Exception as exc:
         # Never echo exception messages, HTTP bodies, paths or tokens.
-        codes = {"clinical_profile_mismatch", "max_dependency_missing", "existing_stand_or_guard",
-                 "clinical_listener_not_proven", "owner_changed"}
+        codes = {"clinical_checkout_mismatch", "clinical_profile_mismatch", "max_dependency_missing",
+                 "existing_stand_or_guard", "clinical_listener_not_proven", "owner_changed"}
         print("Clinical check failed", str(exc) if str(exc) in codes else type(exc).__name__, file=sys.stderr)
         sys.exit(2)

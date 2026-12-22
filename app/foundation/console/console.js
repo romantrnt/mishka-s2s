@@ -107,12 +107,16 @@ async function unlockAudio() {
       }
     });
   }
+  const wasReady = audioReady;
   if (audioContext.state === 'suspended') await audioContext.resume().catch(() => {});
   if (window.speechSynthesis) window.speechSynthesis.resume();
   audioReady = audioContext.state === 'running';
   if (audioReady && pendingPCM.length) {
     const queued = pendingPCM.splice(0, pendingPCM.length);
     for (const item of queued) enqueuePCM(item.message, item.generation);
+  }
+  if (!wasReady && audioReady && current && typeof speakCommands === 'function') {
+    speakCommands(current);
   }
   // Playback is started by render/speakCommands once; never replay the command list per PCM chunk.
   return audioContext;
@@ -1430,7 +1434,7 @@ function renderLightingElements(lighting) {
   const waveLabel = waveRunning
     ? 'WAVE ' + (Number(lightingEffect.wave_stage || 0) + 1) + '/' + (lightingEffect.last_frame?.wave_total_stages || 7)
     : waveHeld
-      ? 'WAVE HELD · ' + (heldElements.length === 14 ? 'DIGITS' : 'ALL')
+      ? 'WAVE HELD · ' + (heldElements.length === 7 ? 'DIGITS' : 'ALL')
       : LIGHTING_ELEMENT_IDS.every(id => lighting[id] === 0) ? 'LIGHTS OFF' : 'WAVE IDLE';
   if ($('wave-state')) {
     $('wave-state').textContent = wave?.active

@@ -151,7 +151,9 @@
       input.addEventListener(p.type === 'bool' || p.type === 'enum' ? 'change' : 'input',() => {
         const raw=p.type === 'bool'?input.checked:input.value, parsed=read(p,raw);
         if(!parsed.error && equal(parsed.value,p.value))drafts.delete(p.key);else drafts.set(p.key,raw);
-        fieldError(p.key,'');rowState(p);controls();
+        fieldError(p.key,'');
+        if(p.key==='tts.max_chunk_chars' || p.key==='tts.first_chunk_chars') fieldError('tts.first_chunk_chars','');
+        rowState(p);controls();
       });
       control.append(input,state,applied,error);root.append(details,control);sections.get(group).append(root);
       rows.set(p.key,{root,input,state,error});rowState(p);
@@ -221,5 +223,8 @@
   $('operator-settings-form').addEventListener('submit',save);
   window.addEventListener('beforeunload',event=>{if(dirty()){event.preventDefault();event.returnValue='';}});
   window.addEventListener('pagehide',()=>{clearTimeout(pendingTimer);controller?.abort();});
+  if(typeof document!=='undefined' && typeof document.addEventListener==='function'){
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden)schedulePendingRefresh();});
+  }
   load();
 })();

@@ -19,6 +19,8 @@ html:has(.operator-console) { scroll-padding-top: calc(96px + env(safe-area-inse
 .operator-alert[data-active="false"][data-device="limited"] { border-left-color: var(--warn); background: #fff8e8; }
 .operator-alert[data-active="false"][data-device="limited"] .operator-alert-text { color: var(--ink); font-size: 13px; }
 .operator-alert[data-active="true"] { border-color: var(--bad); border-left-width: 6px; background: #fff4f1; }
+.operator-alert[data-level="provisional"] { border-color: var(--warn); border-left-width: 6px; background: #fff8e8; }
+.operator-alert[data-level="provisional"] h2 { color: #7a4c00; }
 .operator-alert[data-level="non_critical"] { border-color: var(--warn); border-left-width: 6px; background: #fff8e8; }
 .operator-alert[data-stale="true"]:not([data-active="true"]) { border-color: var(--warn); background: #fff8e8; }
 .operator-alert[data-level="urgent"] h2 { font-size: 19px; color: #8d221b; }

@@ -1065,7 +1065,7 @@ class PersonalStoryMixin:
         if callable(start):
             from .lighting import BUTTON_FILL_ELEMENTS
             start(now=self.monotonic_now(), groups=tuple((BUTTON_FILL_ELEMENTS[b],) for b in range(1,8)),
-                  hold_on_complete=True, loop=True, stage_duration_ms=620)
+                  hold_on_complete=True, loop=True, follow_fill=False, stage_duration_ms=620)
 
     def _play_personal_story(self,sid,effect,token):
         owner=self._personal_stories.get(sid)

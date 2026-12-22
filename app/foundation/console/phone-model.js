@@ -153,14 +153,18 @@ export function createPhoneModel(stage, handlers) {
   renderer.domElement.addEventListener('lostpointercapture',event=>finish(event,true));
   renderer.domElement.addEventListener('pointermove',move);
   renderer.domElement.addEventListener('webglcontextlost',event=>{event.preventDefault();handlers.onFailure('3D недоступен: включено плоское управление.');});
+  let projectionDirty=true;
   const resize=()=>{
     const {width,height}=stage.getBoundingClientRect();if(!width||!height)return;
     camera.aspect=width/height;
     const distance=camera.aspect<.85?11.2/camera.aspect*.78:camera.aspect<1.1?10.5:8.8;
     camera.position.set(distance*.12,distance*.125,distance);camera.lookAt(0,.55,0);camera.updateProjectionMatrix();renderer.setSize(width,height,false);
+    projectionDirty=true;
   };
   const observer=new ResizeObserver(resize);observer.observe(stage);resize();
   const projectControls=()=>{
+    if(!projectionDirty)return;
+    projectionDirty=false;
     root.updateMatrixWorld(true);
     for(const [id,key] of keys) {
       const center=new THREE.Vector3();key.mesh.getWorldPosition(center);center.z+=.1;center.project(camera);
@@ -199,6 +203,7 @@ export function createPhoneModel(stage, handlers) {
       root.rotation.x=-.035+bounded(rotationX,-.65,.65,0);
       root.rotation.y=-.12+bounded(rotationY,-1.2,1.2,0);
       camera.zoom=bounded(zoom,.7,1.6,1);camera.updateProjectionMatrix();
+      projectionDirty=true;
     },
     resetView() {this.setView();},
     update(simulator,localPressed=new Set(),effect=null) {

@@ -443,7 +443,7 @@ function mountPhone() {
       $('phone-tools-intro').textContent='Наблюдение за физическим устройством. Виртуальные кнопки, RFID и журнал симулятора здесь недоступны.';
       $('phone-render-notice').textContent='Показаны команды подсветки. Фактический свет и слышимость проверяются на устройстве.';
       for(const button of Object.values(sessionButtons))if(button){button.hidden=true;button.disabled=true;}
-      for(const id of ['phone-handset','phone-reset','phone-microphone','phone-sound','phone-input-disconnect','phone-input-reconnect','phone-text','phone-wav','phone-refresh-journal'])$(id).disabled=true;
+      for(const id of ['phone-handset','phone-reset','reset','phone-microphone','phone-sound','phone-input-disconnect','phone-input-reconnect','phone-text','phone-wav','phone-refresh-journal'])if($(id))$(id).disabled=true;
       $('phone-prompt').textContent=!live?'Нет свежих данных.':finishing?'Трубка поднята. Звонок заканчивается.':'Текст личных ответов скрыт. Режим: '+modeLabel(state.session?.node);
       renderMechanical();renderMedia();if(tools.open)diagnostics();return;
     }
@@ -463,7 +463,9 @@ function mountPhone() {
     if($('phone-handset-badge')) $('phone-handset-badge').textContent=!current||!simulator.devices?.handset?.state?'Трубка: нет данных':up?'Трубка поднята':'Трубка положена';
     if($('phone-open-tools')) $('phone-open-tools').textContent='Инструменты';
     renderAvailability(false,live,health);
-    $('phone-context').textContent=simulator?.devices?.rfid?.synthetic?'Симулятор устройства · синтетическое RFID · звук через браузер':'Симулятор устройства · звук через браузер';
+    $('phone-context').textContent=simulator?.devices?.rfid?.synthetic
+      ?'РЕЖИМ СИМУЛЯТОРА (не физический телефон) · синтетическое RFID · звук через браузер'
+      :'РЕЖИМ СИМУЛЯТОРА (не физический телефон) · звук через браузер';
     const handsetLabel=up?'Положить трубку':'Поднять трубку';
     $('phone-handset').textContent=handsetPending==='up'?'Положить трубку':handsetPending==='down'?'Ожидание телефона…':handsetLabel;
     $('phone-handset').disabled=handsetPending==='down'||!simulator||(!up&&handsetPending!=='up'&&!canMutate());
@@ -579,7 +581,7 @@ function mountPhone() {
     if(event.defaultPrevented||event.repeat||tools.open||['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)||document.activeElement?.isContentEditable)return;
     const id=Number(event.key);
     if(keys.has(id)){event.preventDefault();input.press(id,event.code);}
-    else if(event.code==='Space'&&document.activeElement?.tagName!=='BUTTON'){event.preventDefault();handset();}
+    else if(event.code==='Space'&&!['BUTTON','SUMMARY','A'].includes(document.activeElement?.tagName)){event.preventDefault();handset();}
   });
   window.addEventListener('keyup',event=>{const id=Number(event.key);if(input.active.has(id)){event.preventDefault();input.release(id,false,event.code);}});
   window.addEventListener('blur',()=>input.cancel());
