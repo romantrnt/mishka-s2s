@@ -5587,31 +5587,27 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.pickup_ring_pending = True
                 state.expected_inputs = ["button_7", "handset_down"]
                 state.state_version += 1
-                button = (invitation or {}).get("button")
-                wave = {"type": "lighting_wave_intent", "pattern": "handset_join", "button": button}
-                bridge = {
-                    "type": "lighting_pickup_bridge",
-                    "button": button,
-                    "pending_mode": state.pending_mode,
-                }
+                # Use the exact same welcoming 7-button pickup wave + full-panel
+                # warm hold as an ordinary handset lift from idle. Never drop
+                # back into silent breathing digit 6 or a premature blip.
+                wave = {"type": "lighting_wave_intent", "pattern": "handset_lift_wave", "source": "canonical"}
                 if had_active_ring:
                     # Reuse the active invitation ringtone: finish only the
                     # current audible strike (no second ring, no dead tail),
-                    # sweep handset_join into warm destination breathing, then
+                    # sweep handset_lift_wave into warm full-panel hold, then
                     # open the selected mode when the strike completes.
                     return self._decision(
                         state,
-                        [wave, bridge, {"type": "capture_close"}],
+                        [wave, {"type": "capture_close"}],
                         "pickup_ring_before_deferred_action",
                     )
                 # The invitation ringtone already finished or failed while on
                 # the cradle. Play one crisp welcoming strike with the same
-                # coordinated light transition so pickup never feels abrupt.
+                # coordinated pickup wave so lifting feels identical.
                 return self._decision(
                     state,
                     [
                         wave,
-                        bridge,
                         {"type": "capture_close"},
                         {"type": "play_asset", "asset_id": "assets/sounds/welcome_ring.wav", "content_id": "WELCOME_RING"},
                     ],

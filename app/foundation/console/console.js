@@ -1554,6 +1554,7 @@ function handleAudioStop(message) {
   minimumPCMGeneration = Math.max(minimumPCMGeneration, Number(message.generation) || 0);
   failedPCMOwner = null;
   const fadingRing = typeof invitationAudio !== 'undefined' ? invitationAudio : null;
+  if (fadingRing?.settleTimer) window.clearTimeout(fadingRing.settleTimer);
   invitationAudio = null;
   audioGeneration += 1; storySpeechGeneration += 1; pendingPCM.length = 0;
   let fadingSource = null;
@@ -1673,9 +1674,10 @@ function finishInvitation(state) {
   const now = ring.context.currentTime;
   const elapsed = Math.max(0, now - ring.started);
   const windows = Array.isArray(ring.windows) ? ring.windows : [];
-  const minPostLift = Number(ring.minPostLiftS) || 0.48;
+  const minPostLift = Number(ring.minPostLiftS) || 1.2;
   const bufferDur = Number(ring.source?.buffer?.duration) || (windows.length ? windows.at(-1)[1] + 2.3 : elapsed);
   let targetElapsed = elapsed;
+  let settleS = 0;
   if (windows.length > 0) {
     if (elapsed <= windows[0][0] + 1e-8) {
       targetElapsed = Math.min(windows[0][1], bufferDur);
@@ -1691,6 +1693,7 @@ function finishInvitation(state) {
         }
         if (end - 1e-8 <= elapsed && elapsed <= nextAttack + 1e-8) {
           targetElapsed = Math.min(elapsed + minPostLift, nextAttack);
+          settleS = Math.max(0, minPostLift - Math.max(0, targetElapsed - elapsed));
           matched = true;
           break;
         }
@@ -1700,6 +1703,7 @@ function finishInvitation(state) {
   }
   const stopAt = Math.max(now, ring.started + targetElapsed);
   ring.finishing = true;
+  ring.settleS = settleS;
   if (ring.gain && stopAt > now + 0.01) {
     try {
       const fadeLen = Math.min(0.06, stopAt - now);
@@ -1732,26 +1736,40 @@ async function playGenericAsset(command, generation) {
     source.connect(context.destination);
   }
   let completed = false;
-  const complete = () => {
+  const finalize = () => {
     if (completed) return;
     completed = true;
-    if (invitationAudio?.source === source) invitationAudio = null;
+    if (invitationAudio?.source === source) {
+      if (invitationAudio.settleTimer) window.clearTimeout(invitationAudio.settleTimer);
+      invitationAudio = null;
+    }
     activeSources.delete(source);
     if (generation !== storySpeechGeneration) return;
     post('/stand/audio/lifecycle', {...audioIdentity(command), status: 'finished'}).catch(() => {});
     post('/stand/audio/completed', audioIdentity(command)).catch(() => {});
     $('audio-state').textContent = audioReady ? 'AUDIO: READY' : 'AUDIO: LOCKED';
   };
+  const complete = () => {
+    if (completed || (invitationAudio?.source === source && invitationAudio.settleTimer)) return;
+    const settleS = invitationAudio?.source === source ? Number(invitationAudio.settleS) || 0 : 0;
+    if (settleS > 0.01 && generation === storySpeechGeneration) {
+      invitationAudio.settleS = 0;
+      activeSources.delete(source);
+      invitationAudio.settleTimer = window.setTimeout(finalize, Math.round(settleS * 1000));
+      return;
+    }
+    finalize();
+  };
   if (assetId === 'RINGTONE') {
     const lease = command.payload.playback_lease;
     // The hook may already be up when unlock/fetch/decode resolves.
     // Check matching finishing_ring first so the server callback never deadlocks.
-    if (lease && current?.canonical_state?.finishing_ring === lease) { complete(); return; }
+    if (lease && current?.canonical_state?.finishing_ring === lease) { finalize(); return; }
     if (typeof current !== 'undefined' && current?.session?.handset_up) return;
     invitationAudio = {source, gain, context, started: context.currentTime, generation, lease,
       windows: command.payload.ring_windows || [],
-      minPostLiftS: Number(command.payload.ring_min_post_lift_s) || 0.48,
-      finishing: false};
+      minPostLiftS: Number(command.payload.ring_min_post_lift_s) || 1.2,
+      finishing: false, settleS: 0, settleTimer: null};
   }
   activeSources.add(source);
   source.onended = complete;
@@ -2621,6 +2639,7 @@ function interruptAudioForInput({preserveStoryCheckpoint = false, preservePCMFai
   audioGeneration += 1;
   if (!preservePCMFailure) { failedPCMOwner = null; clearPCMPlaybackError(); }
   storySpeechGeneration += 1;
+  if (invitationAudio?.settleTimer) window.clearTimeout(invitationAudio.settleTimer);
   invitationAudio = null;
   pendingPCM.length = 0;
   for (const source of activeSources) {

@@ -1152,7 +1152,7 @@ class ExhibitionLightingEngine:
 
 
         groups = self._wave_groups
-        stage = int(elapsed_ms // self._wave_stage_ms)
+        stage = int((elapsed_ms + 1e-6) // self._wave_stage_ms)
         if self._profile_ready:
             # Do not skip required stages when the event loop wakes late, or
             # finish the sequence while the final stage is still fading.

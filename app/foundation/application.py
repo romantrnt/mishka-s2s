@@ -4315,41 +4315,6 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 else:
                     for element_id in elements:
                         self.led.set_element(element_id, target_state)
-            elif kind == "lighting_pickup_bridge":
-                if state_owner.mode == "schedule_weather":
-                    # Day's scene_menu_page with answer_button owns day_answer breathing.
-                    effect["resolution"] = "day_pickup_bridge_delegated"
-                    continue
-                start_breathing = getattr(self.led, "start_breathing", None)
-                if callable(start_breathing):
-                    pending = str(effect.get("pending_mode") or "")
-                    if pending in {"bear_dialogue", "support_intake"}:
-                        # Exact match with BEAR_DIALOGUE preparing/output breathing:
-                        # warm bear fill (3) breathing beside steady bear emblem (4),
-                        # zero white digit 6, seamless continuation when Talk starts.
-                        effect["lighting_effect"] = dict(start_breathing(
-                            now=self.monotonic_now(),
-                            elements=(BUTTON_FILL_ELEMENTS[6],),
-                            base_elements=(PICTOGRAM_ELEMENTS[6],),
-                            phase="preparing",
-                            preserve_current=True,
-                            **self._runtime_breathing_options(),
-                        ))
-                    else:
-                        raw_btn = effect.get("button")
-                        btn = int(raw_btn) if isinstance(raw_btn, int) and raw_btn in BUTTON_FILL_ELEMENTS else 6
-                        effect["lighting_effect"] = dict(start_breathing(
-                            now=self.monotonic_now(),
-                            elements=(BUTTON_FILL_ELEMENTS[btn],),
-                            base_elements=(PICTOGRAM_ELEMENTS[6],),
-                            phase="pickup_bridge",
-                            preserve_current=True,
-                            follow_fill=False,
-                            **self._runtime_breathing_options(),
-                        ))
-                    effect["resolution"] = "pickup_bridge_started"
-                else:
-                    effect["resolution"] = "pickup_bridge_unavailable"
             elif kind == "lighting_handset_invitation":
                 button = int(effect["button"])
                 elements = (BUTTON_DIGIT_ELEMENTS[button][1],)

@@ -156,7 +156,7 @@ def connect(h, monkeypatch, stop_at):
     ((4,), STRIKE_END, None, "support_menu"),
     ((3, 6), 12500, STRIKE_END, "personal_story_theme"),
     ((3, 1), 12500, STRIKE_END, "personal_story_playing"),
-    ((6,), 140000, None, "bear_dialogue"),
+    ((6,), 140000, STRIDE + ATTACK, "bear_dialogue"),
     ((7, 2), STRIDE + ATTACK, STRIDE + ATTACK, "schedule_weather"),
     ((6,), STRIDE + ATTACK + 90, STRIDE + STRIKE_END, "bear_dialogue"),
     ((6,), 3 * STRIDE + 7000, 3 * STRIDE + STRIKE_END, "bear_dialogue"),
@@ -178,13 +178,12 @@ async def test_selected_action_finishes_only_inflight_pcm(tmp_path, monkeypatch,
             assert lease(h) == ring and h.state.pickup_ring_pending
             projected = h.stand.panel_snapshot()["canonical_state"]
             assert projected["ring_phase"] == "finishing" and "finishing_ring" not in projected
-            assert wire.snapshot() == {14, 13}
+            # Unified 7-button handset_lift_wave -> warm full-panel wave_hold.
+            assert wire.snapshot() == {14, 15}
             await advance(.12)
-            assert wire.snapshot() == {10, 9}
-            await advance(.12)
-            assert wire.snapshot() == {6, 3, 4, 5}
-            await advance(.12)
-            assert not h.app.led.exhibition_effects.pickup_active
+            assert wire.snapshot() == {12, 13}
+            await advance(.74)
+            assert wire.snapshot() == set(range(18))
         finally:
             speaker.release.set()
         await asyncio.wait_for(asyncio.gather(*tasks), 5)
@@ -278,7 +277,7 @@ async def test_late_lift_plays_one_crisp_welcome_strike_then_enters_original_sto
         assert h.state.mode == "awaiting_handset" and not h.state.pickup_ring_pending
         tasks.clear()
         await edge(0, False)
-        assert wire.snapshot() == {13, 14}
+        assert wire.snapshot() == {14, 15}
         assert h.state.pickup_ring_pending and lease(h)["content_id"] == "WELCOME_RING"
         assert len(tasks) == 1
         await asyncio.wait_for(asyncio.gather(*tasks), 5)
@@ -294,7 +293,7 @@ async def test_late_lift_plays_one_crisp_welcome_strike_then_enters_original_sto
         else:
             assert h.state.mode == "personal_story_playing"
         await advance(.37)
-        assert not h.app.led.exhibition_effects.pickup_active
+        assert h.stand.panel_snapshot()["lighting_effects"]["effect"] != "wave_hold"
         await edge(0, True)
         assert not lease(h) and not wire.snapshot()
 
@@ -307,7 +306,7 @@ async def test_fast_hangup_revokes_inflight_ring_light_and_selection(tmp_path, m
             await tap(6)
             assert await asyncio.to_thread(speaker.reached.wait, 2)
             await edge(0, False)
-            assert lease(h)["content_id"] == "RINGTONE" and wire.snapshot() == {13, 14}
+            assert lease(h)["content_id"] == "RINGTONE" and wire.snapshot() == {14, 15}
             await edge(0, True)
             assert not lease(h) and not wire.snapshot()
         finally:

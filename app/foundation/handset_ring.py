@@ -17,7 +17,10 @@ END = 176400
 TOTAL_INVITATION_FRAMES = 776160
 PICKUP_FADE_MS = 40
 STRIKE_FADE_MS = 60
-MIN_POST_LIFT_MS = 480
+# Match the 7-stage handset_lift_wave (7 * 120 ms = 840 ms) plus a warm
+# full-panel landing hold (360 ms = READINESS_WAVE_DURATION_MS = 1200 ms) so
+# late-strike and inter-strike pickups never cut into speech mid-wave.
+MIN_POST_LIFT_MS = 1200
 MIN_POST_LIFT_FRAMES = round(RATE * MIN_POST_LIFT_MS / 1000.0)
 WINDOWS = tuple((i * STRIDE + ATTACK, i * STRIDE + STRIKE_END) for i in range(4))
 WELCOME_SHA256 = "6e17b7210579ca5f0f557a2cea3f7f8c4a2a02e1cffbc843ea943654f51bddea"
