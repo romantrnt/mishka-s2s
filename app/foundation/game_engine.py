@@ -253,9 +253,9 @@ def _progress(state: GameState) -> GameTransition:
 
 
 def _narrow_challenge_options(state: GameState, challenge: GameChallenge, wrong_button: int) -> tuple[int, ...]:
-    """Narrow >3 quiz options to 3 on 1st miss; highlight answer after >=3 real misses."""
+    """Narrow >3 challenge options to 3 on 1st miss; highlight answer after >=3 real misses."""
     options = tuple(b for b, _ in challenge.options)
-    if state.game_id != 'quiz':
+    if state.game_id not in {'quiz', 'odd_one_out'}:
         return state.narrowed_options
     if state.wrong_attempts >= 2:
         return (challenge.answer,)
@@ -273,8 +273,21 @@ def _answer_challenge(state: GameState, button: int) -> GameTransition:
     challenge = current_challenge(state)
     if button != challenge.answer:
         narrowed = _narrow_challenge_options(state, challenge, button)
-        if state.game_id == 'quiz' and state.wrong_attempts >= 2:
+        if state.game_id in {'quiz', 'odd_one_out'} and state.wrong_attempts >= 2:
             hint = 'Посмотри на огонёк — попробуй нажать эту кнопку!'
+        elif (state.game_id == 'quiz' and challenge.display == 'digits'
+              and len(narrowed) == 3 and state.challenge_attempts >= 1):
+            hint = 'Осталось три огонька — выбери правильную цифру.'
+        elif state.game_id == 'odd_one_out' and state.challenge_attempts >= 1:
+            outsider = next((text for b, text in challenge.options if b == challenge.answer), '')
+            if challenge.display == 'colors':
+                from .game_content import COLORS
+                color_name = dict(COLORS).get(challenge.answer, '')
+                hint = (f'Лишний вариант — {outsider}, это {color_name} огонёк.'
+                        if outsider and color_name else (challenge.hints[-1] if challenge.hints else challenge.prompt))
+            else:
+                hint = (f'Лишний вариант — {outsider}, нажми кнопку {challenge.answer}.'
+                        if outsider else (challenge.hints[-1] if challenge.hints else challenge.prompt))
         else:
             hints = challenge.hints or ('Попробуем ещё раз. ' + challenge.prompt,)
             hint = hints[min(state.challenge_attempts, len(hints) - 1)]

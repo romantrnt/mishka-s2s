@@ -148,3 +148,86 @@ async def test_story_pause_checkpoint_clears_stale_story_audio_lease():
         assert "vp1" not in app._active_audio
     finally:
         await app._cleanup_session_resources("vp1")
+
+
+def test_personal_story_natural_phrasing_relative_clauses_and_theme_clarification():
+    from app.foundation.canonical_contract import CanonicalEvent, CanonicalRuntime
+    from app.foundation.personal_story import parse_story_topic_request
+
+    assert parse_story_topic_request("Мишка, пожалуйста, придумай сказку про котёнка", require_invent=True) == ("лес", "котёнка")
+    assert parse_story_topic_request("Расскажи, пожалуйста, сказку про дракона", require_invent=True) is not None
+    assert parse_story_topic_request("Давай придумаем сказку про космонавта", require_invent=True) is not None
+    assert parse_story_topic_request("Хочу, чтобы ты придумал сказку про котёнка", require_invent=True) == ("лес", "котёнка")
+    assert parse_story_topic_request("Про 1 зайчика", allow_answer=True) == ("лес", "одного зайчика")
+    assert parse_story_topic_request("Про 10 котят", allow_answer=True) == ("лес", "десяти котят")
+    assert parse_story_topic_request("Хочу другую сказку про дракона", require_switch=True) is not None
+    assert parse_story_topic_request("А давай лучше про космос", require_switch=True) is not None
+    sw = parse_story_topic_request("Поменяй на дракона", require_switch=True)
+    assert sw is not None and not sw[1].startswith("на ")
+    rel = parse_story_topic_request("Сказку про котёнка, который летал", allow_answer=True)
+    assert rel is not None and "и который" not in rel[1]
+
+    # Addressed unrecognized speech in personal_story_theme clarifies instead of silent stripped PHRASE_075.
+    rt = CanonicalRuntime(exhibition_mode=True)
+    rt.personal_story_capable = True
+    rt.handle(CanonicalEvent("HandsetLifted", "ps1", 1, 0, "uart", {}, "c1", 1.0, 1.0))
+    st = rt.sessions["ps1"]
+    st.mode = "personal_story_theme"
+    st.scene_menu_active = "personal_story_theme"
+    st.scene_menu_phase = "ready"
+    st.expected_inputs = ["button", "speech", "handset_down"]
+    res_bg = rt.handle(
+        CanonicalEvent("VoiceIntentReady", "ps1", 2, st.state_version, "uart_audio", {"intent": "unsupported_story_theme"}, "c2", 2.0, 2.0),
+        transient_text="какую сказку выбрать",
+        personal_welcome_answer_verified=True,
+    )
+    assert res_bg["reason"] == "background_speech_ignored"
+    res_addr = rt.handle(
+        CanonicalEvent("VoiceIntentReady", "ps1", 3, st.state_version, "uart_audio", {"intent": "unsupported_story_theme"}, "c3", 3.0, 3.0),
+        transient_text="Мишка, какую сказку выбрать?",
+        personal_welcome_answer_verified=True,
+    )
+    assert res_addr["reason"] == "scene_menu_choice_clarification"
+    assert any(e.get("type") == "dialogue_prompt" and e.get("content_id") == "CATALOGUE_CLARIFY" for e in res_addr["effects"])
+
+
+def test_weather_city_lookup_variants_and_zero_normalization(monkeypatch):
+    import asyncio
+    from app.foundation import schedule_weather as sw
+
+    assert "нижний новгород" in sw._city_lookup_variants("нижнем новгороде")
+    assert sw._city_lookup_variants("питере") == ["Санкт-Петербург"]
+    assert len(sw._city_lookup_variants("абракадабрия")) <= 4
+
+    class _FakeResp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "current": {"temperature_2m": -0.04, "weather_code": 3},
+                "daily": {
+                    "time": ["2026-12-22"],
+                    "temperature_2m_min": [-0.04],
+                    "temperature_2m_max": [2.0],
+                    "weather_code": [3],
+                },
+            }
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, *args, **kwargs):
+            return _FakeResp()
+
+    monkeypatch.setattr(sw.httpx, "AsyncClient", _FakeClient)
+    norm = asyncio.run(sw.fetch_open_meteo_7day(59.93, 30.33))
+    assert "-0" not in norm["current"]["summary"]
+    assert "-0" not in norm["daily"]["2026-12-22"]["summary"]

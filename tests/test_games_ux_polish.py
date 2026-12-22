@@ -140,3 +140,69 @@ async def test_repeat_pattern_voice_mode_defers_demo_until_praise_finishes_and_m
         assert h.sid in h.app._game_timer_scopes
     finally:
         await h.app._cleanup_session_resources(h.sid)
+
+
+def test_odd_one_out_narrows_and_highlights_and_quiz_digits_match_narrowed_panel():
+    from app.foundation.game_engine import advance, current_challenge, finish_prompt, start
+
+    # odd_one_out narrows 5 -> 3 on 1st miss, gives button/color label on 2nd miss, highlights 1 on 3rd miss.
+    st = start("odd_one_out", sequence=1, now=1.0, selection_button=4, age_band="1-3", seed=7, immersive=True)
+    st = finish_prompt(st, 2.0).state
+    ch = current_challenge(st)
+    wrongs = [b for b, _ in ch.options if b != ch.answer]
+    t1 = advance(st, edge="ButtonPressed", button=wrongs[0], sequence=2, now=3.0)
+    assert len(t1.state.narrowed_options) == 3 and ch.answer in t1.state.narrowed_options
+    st2 = advance(t1.state, edge="ButtonReleased", button=wrongs[0], sequence=3, now=3.2).state
+    st2 = finish_prompt(st2, 4.0).state
+    w2 = next(b for b in st2.narrowed_options if b != ch.answer)
+    t2 = advance(st2, edge="ButtonPressed", button=w2, sequence=4, now=5.0)
+    assert "огонёк" in (t2.speech_text or "")
+    st3 = advance(t2.state, edge="ButtonReleased", button=w2, sequence=5, now=5.2).state
+    st3 = finish_prompt(st3, 6.0).state
+    t3 = advance(st3, edge="ButtonPressed", button=w2, sequence=6, now=7.0)
+    assert t3.state.narrowed_options == (ch.answer,)
+    assert "посмотри на огонёк" in (t3.speech_text or "").lower()
+
+    # quiz numeric question: 2nd miss aligns speech with 3 narrowed buttons instead of 'от одного до семи'.
+    seed = 1
+    while True:
+        qst = start("quiz", sequence=1, now=1.0, selection_button=5, age_band="6-7", seed=seed, immersive=True)
+        if current_challenge(qst).display == "digits":
+            break
+        seed += 1
+    qst = finish_prompt(qst, 2.0).state
+    qch = current_challenge(qst)
+    qw = next(b for b, _ in qch.options if b != qch.answer)
+    qt1 = advance(qst, edge="ButtonPressed", button=qw, sequence=2, now=3.0)
+    assert len(qt1.state.narrowed_options) == 3
+    qst2 = advance(qt1.state, edge="ButtonReleased", button=qw, sequence=3, now=3.2).state
+    qst2 = finish_prompt(qst2, 4.0).state
+    qw2 = next(b for b in qst2.narrowed_options if b != qch.answer)
+    qt2 = advance(qst2, edge="ButtonPressed", button=qw2, sequence=4, now=5.0)
+    assert "от одного до семи" not in (qt2.speech_text or "").lower()
+    assert "три огонька" in (qt2.speech_text or "").lower()
+
+
+def test_word_game_accepts_framed_answers_and_common_child_nouns():
+    from app.foundation.word_game import noun
+
+    for phrase, expected in (
+        ("На букву Т торт", "торт"),
+        ("На Т тигр", "тигр"),
+        ("Эээ, тигр", "тигр"),
+        ("Может, тигр", "тигр"),
+        ("Может быть кот", "кот"),
+        ("орёл", "орёл"),
+        ("лист", "лист"),
+        ("сковорода", "сковорода"),
+        ("мороз", "мороз"),
+        ("панама", "панама"),
+        ("мак", "мак"),
+    ):
+        word, reason = noun(phrase, "4-5")
+        assert word == expected and reason is None, (phrase, word, reason)
+
+    # Personal given names remain rejected.
+    for personal_name in ("Маша", "Рома", "Роза", "Лилия"):
+        word, _ = noun(personal_name, "4-5")
+        assert word is None, f"personal name {personal_name!r} should remain rejected"

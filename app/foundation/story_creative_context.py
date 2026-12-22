@@ -229,15 +229,21 @@ def sanitize_story_hint(value):
         return None
     if _META_OR_GREETING_RE.fullmatch(text.strip(' .,:;!?—–-')):
         return None
-    if ',' not in text and not _BLOCKED.search(text) and ' и ' not in text.casefold():
+    has_list_comma = bool(re.search(r',(?!\s*(?:котор\w*|где|как|чтобы)\b)', text, re.I))
+    if not has_list_comma and not _BLOCKED.search(text) and ' и ' not in text.casefold():
         plain = _clean_open_subject(text)[0]
         if plain and len(plain) <= 80:
             return plain
-    if ',' not in text and not _BLOCKED.search(text):
+    if not has_list_comma and not _BLOCKED.search(text):
         closed_ok = _phrase(text, closed=False)
         if closed_ok and len(closed_ok) <= 80:
             return closed_ok
-    raw_chunks = re.split(r'\s*,\s*(?:(?:и|с|а)\s+)?(?:(?:про|о|об)\s+)?|\s+и\s+(?:(?:про|о|об)\s+)?|\s+(?:про|о|об)\s+', text)
+    raw_chunks = re.split(
+        r'\s*,(?!\s*(?:котор\w*|где|как|чтобы)\b)\s*(?:(?:и|с|а)\s+)?(?:(?:про|о|об)\s+)?|'
+        r'\s+и\s+(?:(?:про|о|об)\s+)?|\s+(?:про|о|об)\s+',
+        text,
+        flags=re.I,
+    )
     if any(not c.strip() for c in raw_chunks) and ',,' in text:
         return None
     had_self = False

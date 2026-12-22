@@ -141,15 +141,16 @@ def infer_story_theme_bucket(topic: str | None) -> str:
 
 
 _STORY_COUNT_WORDS = {
-    '2': 'двух', '3': 'трёх', '4': 'четырёх', '5': 'пяти',
+    '1': 'одного', '2': 'двух', '3': 'трёх', '4': 'четырёх', '5': 'пяти',
     '6': 'шести', '7': 'семи', '8': 'восьми', '9': 'девяти',
+    '10': 'десяти', '11': 'одиннадцати', '12': 'двенадцати',
 }
 
 
 def _expand_story_digit_counts(text: str) -> str:
-    """Turn a single fairy-tale count before a Russian word ('3 поросят') into words without admitting IDs."""
+    """Turn a fairy-tale count (1..12) before a Russian word ('3 поросят') into words without admitting IDs."""
     return re.sub(
-        r'(?<![\w\d])([2-9])(?=\s+[А-Яа-яЁё]{2,})',
+        r'(?<![\w\d])(1[0-2]|[1-9])(?=\s+[А-Яа-яЁё]{2,})',
         lambda m: _STORY_COUNT_WORDS[m[1]],
         text,
     )
@@ -173,27 +174,31 @@ def parse_story_topic_request(
         return None
     if re.search(r'\b(?:сказал[аи]?|говорит|говорил[аи]?|попросил[аи]?|написал[аи]?)\b', low):
         return None
-    # Preserve original case for free-form characters while stripping address prefixes.
-    cleaned_case = re.sub(r'^(?:мишка|здоровяк|пожалуйста)[,!\s]+', '', raw, flags=re.I).strip(' .!?…')
+    # Preserve original case for free-form characters while stripping repeated address/politeness prefixes.
+    cleaned_case = re.sub(r'^(?:(?:мишка|здоровяк|пожалуйста)[,!\s]+)+', '', raw, flags=re.I).strip(' .!?…')
+    cleaned_case = re.sub(r',\s*пожалуйста(?:\s*,)?\s+', ' ', cleaned_case, flags=re.I)
+    cleaned_case = re.sub(r'\s+пожалуйста(?=\s+(?:сказк|истори|про\b|о\b|об\b|с\b|на\b))', '', cleaned_case, flags=re.I)
     cleaned_yo = re.sub(r'\bсказочк([ауи])\b', r'сказк\1', cleaned_case, flags=re.I)
     cleaned = cleaned_yo.casefold().replace('ё', 'е')
     if require_switch:
         match = re.fullmatch(
-            r'(?:давай\s+)?(?:лучше|а\s+теперь|теперь|поменяй(?:\s+тему)?|другую(?:\s+сказку)?|'
-            r'(?:придумай|сочини|расскажи|сделай)(?:\s+мне)?(?:\s+(?:другую|новую))?\s+(?:сказку|историю))'
-            r'(?:\s+(?:про|о|об|с))?\s+(.+)',
+            r'(?:(?:а\s+)?(?:я\s+)?(?:хочу|давай)\s+)?(?:лучше|а\s+теперь|теперь|поменяй(?:\s+тему)?|'
+            r'другую(?:\s+(?:сказку|историю))?|'
+            r'(?:придумай|придумаем|сочини|сочиним|расскажи|сделай)(?:\s+мне)?(?:\s+(?:другую|новую))?\s+(?:сказку|историю))'
+            r'(?:\s+(?:про|о|об|с|на))?\s+(.+)',
             cleaned_yo, re.I,
         )
         topic = sanitize_story_hint(match.group(1)) if match else None
     elif require_invent:
         wish = re.fullmatch(
-            r'(?:я\s+)?хочу,?\s+чтобы\s+(?:про|о)\s+(.+?)\s+была\s+(?:история|сказка)(?:\s+(?:с|про|о)\s+(.+))?',
+            r'(?:я\s+)?хочу,?\s+чтобы\s+(?:(?:про|о)\s+(.+?)\s+была\s+(?:история|сказка)(?:\s+(?:с|про|о)\s+(.+))?|'
+            r'(?:ты\s+)?(?:придумал|сочинил|рассказал)\s+(?:мне\s+)?(?:новую\s+)?(?:сказку|историю)\s+(?:про|о|об|с)\s+(.+))',
             cleaned_yo, re.I,
         )
         match = re.fullmatch(
-            r'(?:(?:(?:я\s+)?хочу|(?:давай|можно|пожалуйста|придумай|сочини|расскажи|сделай)(?:\s+мне)?)(?:\s+(?:новую|другую))?\s+)?'
+            r'(?:(?:(?:я\s+)?хочу|(?:давай\s+)?(?:придумай|придумаем|сочини|сочиним|расскажи|сделай)(?:\s+мне)?|давай|можно)(?:\s+(?:новую|другую))?\s+)?'
             r'(?:сказку|историю)\s+(?:про|о|об|с)\s+(.+)|'
-            r'(?:(?:я\s+)?хочу|придумай|сочини)(?:\s+мне)?\s+про\s+(.+)',
+            r'(?:(?:я\s+)?хочу|(?:давай\s+)?(?:придумай|придумаем|сочини|сочиним))(?:\s+мне)?\s+про\s+(.+)',
             cleaned_yo, re.I,
         )
         if wish:

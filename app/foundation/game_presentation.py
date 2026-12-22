@@ -798,7 +798,7 @@ class GamePresentationMixin:
             if not current() or not _prompt_owns_lights(eng):
                 return
             st.game_prompt_audible = True
-            if effect.get("game_id") == "word_game" or buttons is None:
+            if effect.get("game_id") in {"word_game", "repeat_pattern"} or buttons is None:
                 return
             target = buttons if buttons else default_buttons
             target_cmds = game_light_frame(target, display)

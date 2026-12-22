@@ -58,10 +58,12 @@ def noun(text, band):
     if not tokens or len(tokens) > 8 or any(token in {"не", "нет", "или"} for token in tokens):
         return None, "uncertain"
     answer = " ".join(tokens)
-    answer = re.sub(r"^(?:(?:ну|а|ладно|хорошо) )?(?:мишка )?(?:(?:ну|а|ладно|хорошо) )?", "", answer)
-    answer = re.sub(r"^(?:(?:я )?(?:хочу (?:назвать|сказать)|говорю|скажу|называю|назову|выбираю)|давай|может быть) ", "", answer)
+    answer = re.sub(r"^(?:(?:ну|а|ладно|хорошо|ээ+|эм+|мм+) )+", "", answer)
+    answer = re.sub(r"^(?:мишка )(?:(?:ну|а|ладно|хорошо|ээ+|эм+|мм+) )*", "", answer)
+    answer = re.sub(r"^(?:(?:я )?(?:хочу (?:назвать|сказать)|говорю|скажу|называю|назову|выбираю)|давай|может быть|может) ", "", answer)
+    answer = re.sub(r"^(?:(?:это )?(?:слово )?на (?:букву )?[а-яё] )+", "", answer)
     tokens = answer.split()
-    tokens = [token for token in tokens if token not in _FILLER]
+    tokens = [token for token in tokens if token not in _FILLER and not re.fullmatch(r"ээ+|эм+|мм+", token)]
     # A leading «слово» introduces an answer; a lone or final one is a real noun.
     if len(tokens) > 1 and tokens[0] == "слово":
         tokens = tokens[1:]
@@ -81,14 +83,19 @@ def noun(text, band):
         key = spelling(parse.normal_form)
         if key == spelling(tokens[0]) and (key not in initial or parse.normal_form == tokens[0]):
             initial[key] = parse.normal_form
-    initial_name = any(parse.is_known and spelling(parse.normal_form) == spelling(tokens[0])
-                       and any(tag in parse.tag for tag in ("Name", "Surn", "Patr", "Geox", "Orgn"))
-                       for parse in original)
+    # Keep personal given names / patronymics ('Роза', 'Лилия', 'Маша') rejected
+    # unless explicitly in WORDS, while allowing ordinary common nouns ('орёл',
+    # 'лист', 'сковорода', 'мороз', 'панама', 'мак') that only have secondary
+    # Surn/Geox/Orgn dictionary homographs.
+    initial_personal = any(parse.is_known and spelling(parse.normal_form) == spelling(tokens[0])
+                           and any(tag in parse.tag for tag in ("Name", "Patr"))
+                           for parse in original)
     if len(familiar) == 1:
         # A public common-noun definition resolves dictionary name/lemma homographs.
         lemmas = familiar
-    elif len(initial) == 1 and not initial_name:
-        # A spoken initial form outranks unrelated declined entries: ложка/ложок, машина/Машин.
+    elif len(initial) == 1 and not initial_personal:
+        # A spoken initial form outranks unrelated declined entries and secondary
+        # Surn/Geox/Orgn homographs: ложка/ложок, орёл/Орёл, лист/Лист.
         lemmas = initial
     elif any(parse.is_known and any(tag in parse.tag for tag in ("Name", "Surn", "Patr", "Geox", "Orgn"))
              and (spelling(parse.normal_form) in lemmas or spelling(parse.normal_form) == spelling(tokens[0]))

@@ -6861,7 +6861,22 @@ class CanonicalRuntime(SceneMenuMixin):
                         return self._decision(state, [{"type": "audio_stop"}, {"type": "capture_open"},
                             self._dialogue_prompt("DIALOGUE_FINISH", "Можно выбрать готовую сказку кнопками от одного до пяти или вернуться стрелочкой.")],
                             "story_topic_clarification_exhausted", clear_audio=True)
-                    return self._decision(state, [{"type": "speak", "phrase_id": "PHRASE_075"}], "story_choice_unrecognized")
+                    from .scene_menus import CATALOGUE_CLARIFY, CATALOGUE_CLARIFY_TEXT
+                    from .voice_controls import mishka_addressed
+                    if not mishka_addressed(transient_text or ""):
+                        return self._session_action_noop(state, "background_speech_ignored")
+                    if state.active_audio_id == CATALOGUE_CLARIFY:
+                        return self._decision(state, [], "scene_menu_choice_clarification_waiting")
+                    state.scene_menu_answers[state.mode] = "skipped"
+                    state.scene_menu_phase = "ready"
+                    state.state_version += 1
+                    return self._decision(
+                        state,
+                        [{"type": "audio_stop"}, {"type": "capture_close"}, {"type": "capture_open"},
+                         self._dialogue_prompt(CATALOGUE_CLARIFY, CATALOGUE_CLARIFY_TEXT)],
+                        "scene_menu_choice_clarification",
+                        clear_audio=True,
+                    )
                 state.voice_retry_count = 0
                 return self._request_personal_story(state, intent)
             if is_information_dialogue(state.mode, state.safety_severity):
