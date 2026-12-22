@@ -148,18 +148,25 @@ _FAMILIAR_SKILL = (r"(?:плавать|читать|рисовать|танце�
 
 def _new_skill(words, *, young, older):
     """Only a completed, single, familiar skill. Do not quote free-form input."""
-    match = re.fullmatch(r"(?:а )?я (?:сам |сама )?научил(?:ся|ась) (" + _FAMILIAR_SKILL + ")", words)
+    match = re.fullmatch(
+        r"(?:а )?(?:еще )?я (?:(?:сегодня|вчера|уже|тоже|еще|сам|сама) ){0,2}"
+        r"(?:научил(?:ся|ась)|умею) (" + _FAMILIAR_SKILL + r")(?:\s+[а-я]+)?", words)
     if not match:
         return None
     skill = match[1]
+    has_extra_object = match[0].strip() != words[:match.end(1)].strip()
     # When a vague compliment needs repair, share a concrete possibility.
     # Never assume a particular teacher, location, drawing or performance.
     if skill == "читать":
         answer = "Теперь можно читать сказки!"
         extra = "Какую историю хочется прочитать от начала до конца?" if older else "Какую книжку выберешь?"
     elif skill == "рисовать":
-        answer = "Можно рисовать целую семью медвежат!"
-        extra = "Как показать на рисунке, что медвежонок бежит?" if older else "Какого цвета будет нос?"
+        if has_extra_object:
+            answer = "Здорово, что ты любишь рисовать!"
+            extra = "Какие цвета ты чаще всего выбираешь?" if older else "Какой цвет тебе нравится?"
+        else:
+            answer = "Можно рисовать целую семью медвежат!"
+            extra = "Как показать на рисунке, что медвежонок бежит?" if older else "Какого цвета будет нос?"
     elif skill == "плавать":
         answer = "По воде можно скользить, как рыбка!" if young else "Как приятно плавать и скользить по воде!"
         extra = "Что оказалось интереснее, скользить или грести?" if older else "Тебе нравится плескаться?"
@@ -408,10 +415,14 @@ def grounded_rewording(focus, reply, *, name=None, previous=""):
 def _bear_voice_request(words):
     # A single performative request. Description, fear, quotes, other
     # animals, pretend characters or a second action stay with the dialogue.
+    bear_noun = (
+        r"(?:(?:настоящий|большой|маленький|громкий|тихий|добрый|веселый|лесной|сказочный|плюшевый) )?"
+        r"(?:мишка|медведь|медвежонок)"
+    )
     return re.fullmatch(
         r"(?:а )?(?:пожалуйста )?(?:(?:порычи|рыкни|(?:ты )?можешь (?:порычать|рыкнуть))"
-        r"(?: как (?:мишка|медведь|медвежонок))?|(?:ты )?умеешь рычать|"
-        r"(?:покажи )?как (?:ты рычишь|рычит (?:мишка|медведь|медвежонок)))(?: пожалуйста)?", words)
+        r"(?: как " + bear_noun + r")?|(?:ты )?умеешь рычать|"
+        r"(?:покажи )?как (?:ты рычишь|рычит " + bear_noun + r"))(?: пожалуйста)?", words)
 
 
 def _bond_answer(words):
@@ -480,11 +491,13 @@ def conversation_focus(text, history, *, name, young, older, clarify=False):
         return ConversationFocus("Собеседник сменил тему. Оставь героев прежнего разговора. "
                                  "Ответь на последний вопрос по существу. Не предлагай рассказ или игру "
                                  "вместо интересной подробности, если их не просили.")
-    if re.search(r"\b(?:мне (?:грустно|обидно|одиноко)|я (?:расстроил(?:ся|ась)|скучаю|грущу))\b", words):
+    _degree = r"(?:(?:немного|немножко|чуть чуть|очень|сильно|так|сейчас|сегодня) )?"
+    if re.search(r"\b(?:мне " + _degree + r"(?:грустно|обидно|одиноко)|я " + _degree + r"(?:расстроил(?:ся|ась)|скучаю|грущу))\b", words):
         return ConversationFocus("Сначала откликнись на переживание и его причину, если она названа. "
                                  "Покажи, что ты готов слушать. Говори о том, что известно сейчас, без обещаний. "
                                  "Не предлагай молчать или развлечься вместо ответа.")
-    if re.search(r"\b(?:я (?:сам |сама )?(?:научил(?:ся|ась)|смогла?|выиграла?|сделала?|построила?)|"
+    if re.search(r"\b(?:я (?:(?:сегодня|вчера|уже|тоже|еще|сам|сама) ){0,2}"
+                 r"(?:научил(?:ся|ась)|умею|смогла?|выиграла?|сделала?|построила?)|"
                  r"у меня получилось)\b", words):
         skill = None if "?" in text else _new_skill(words, young=young, older=older)
         detail = ""
@@ -503,6 +516,7 @@ def conversation_focus(text, history, *, name, young, older, clarify=False):
         return ConversationFocus(
             "Порадуйся тому, что получилось. Начни с самого дела, без общей оценки. "
             "Не повторяй прежнее начало. Не предлагай куда-то идти, ехать или плыть. "
+            "Не оценивай невидимый рисунок, поделку или неслышанную песню как уже увиденные. "
             "Не придумывай, что уже сделано. Без заданий, титулов и догадок о поле." + detail,
             anchor=skill, previous_skill_starts=earlier)
     if re.match(r"(?:а )?(?:давай )?(?:придумай|придумаем|сочиним|сочини|назови|как (?:бы )?назвать)\b", words):
@@ -620,7 +634,8 @@ def unclear_reference(text, history, *, name=None):
     previous, answer = recent[-1]
     last = _reply_words(previous)
     singular = re.fullmatch(
-        r"(?:мне (?:грустно|весело|обидно) (?:потому что )?)?(?:мой|моя) [а-я]+ "
+        r"(?:мне (?:(?:немного|немножко|чуть чуть|очень|сильно|так|сейчас|сегодня) )?"
+        r"(?:грустно|весело|обидно) (?:потому что )?)?(?:мой|моя) [а-я]+ "
         r"(?:уехал[а]?|уш(?:ел|ла)|приехал[а]?|приш(?:ел|ла)|заболел[а]?|спит|ушел домой)", last)
     if not singular:
         return False

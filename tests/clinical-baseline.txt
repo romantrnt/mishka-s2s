@@ -342,5 +342,6 @@ tests/test_story_voice_control_integrity.py
 
 # Group 21
 tests/test_deferred_pickup_lighting.py
+tests/test_dialogue_natural_modifiers.py
 tests/test_story_duration_cap_streaming.py
 tests/test_weather_refresh_backoff.py
