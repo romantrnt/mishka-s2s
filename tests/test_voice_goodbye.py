@@ -134,9 +134,7 @@ from app.foundation.s2s import AudioChunk
 
 async def dialogue(h,tap,edge,adv):
     await tap(6); await adv(.12)
-    await edge(0,False);await adv(.12)
-    assert h.state.active_audio_id == 'RINGTONE'
-    await h.done();await adv(.15)
+    await edge(0,False);await adv(.45)
     assert h.state.active_audio_id == 'DIALOGUE_INTRO'
     await h.done();await adv(1.3)
     assert h.state.mode=='bear_dialogue' and not lease(h)

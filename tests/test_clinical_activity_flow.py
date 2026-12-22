@@ -17,11 +17,12 @@ async def test_double_back_does_not_open_my_day(tmp_path, key, phase):
         if phase == "pickup":
             await edge(0, False)
         await advance(.08)
-        assert h.state.mode == ("support_menu" if phase == "active" else "awaiting_handset")
+        expected_mode = "awaiting_handset" if phase == "down" else ("support_menu" if key == 4 else "bear_dialogue")
+        assert h.state.mode == expected_mode
         previous = lease(h)
         await tap(7)
         await advance(.04)
-        root = "root_menu" if phase == "active" else "menu_ready"
+        root = "menu_ready" if phase == "down" else "root_menu"
         assert h.state.mode == root
         menu_audio = lease(h)
         await tap(7)
