@@ -184,7 +184,8 @@ async def test_expired_pickup_invitation_cannot_launch_old_selection_on_later_li
   await h.control('start');await h.key(2);await h.key(1);await h.done()
   await h.harness.advance(121)
   await h.app.expire_engagement_sessions()
-  assert h.state.interaction_idle and h.state.mode=='root_menu'
+  assert h.state.mode=='idle' and not h.state.interaction_idle and not h.state.silent_mode
+  assert not h.state.interaction_open
   assert h.state.pending_mode is None and h.state.handset_invitation is None
   assert h.state.active_story_id is None and not h.app._active_audio
   await h.simulator.action({'action':'handset','state':'up'})

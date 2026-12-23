@@ -3247,6 +3247,12 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             auth_intent = ("lift_selected_support_menu" if previous_state.handset == "down"
                            and previous_state.pending_mode == "support_menu"
                            and decision["reason"] == "voice_open_pending_activity" else "")
+        if event_type == "InteractionIdleExpired":
+            # The graph receives this witness only from the accepted internal
+            # deadline and its *pre*-transition quiet owner, never caller data.
+            auth_intent = ("quiet_menu_expired" if interaction_idle_authorized
+                and decision["reason"] == "interaction_idle" and snapshot.get("mode") == "idle"
+                and self.canonical_runtime.quiet_menu_expires_to_idle(previous_state) else "")
         authorization = self.transition_authorizer.authorize(
             previous_state.mode if previous_state is not None else "idle",
             str(snapshot.get("mode") or "idle"),

@@ -52,6 +52,12 @@ BUTTON_MODES = {
     4: "support_menu", 5: "wellbeing_check", 6: "bear_dialogue",
     7: "schedule_weather",
 }
+QUIET_EXPIRABLE_MENU_MODES = frozenset({
+    "root_menu", "menu_ready", "game_menu", "fixed_story_menu", "fixed_story_choice_wave",
+    "personal_story_theme", "support_menu", "schedule_weather", "awaiting_handset",
+})
+
+
 def is_information_dialogue(mode: str | None, safety_severity: str | None) -> bool:
     """Only ordinary dialogue may own a sourced factual response."""
     return mode in {'bear_dialogue', 'support_intake'} and safety_severity == 'none'
@@ -2282,6 +2288,14 @@ class CanonicalRuntime(SceneMenuMixin):
             return self._decision(state, [{"type": "capture_open"}, {"type": "lighting_preset", "preset": preset}], "voice_open_pending_activity", clear_audio=True)
         return None
 
+    def quiet_menu_expires_to_idle(self, state: CanonicalState | None) -> bool:
+        return bool(self.exhibition_mode and state is not None and state.handset == "down"
+                    and state.silent_mode and state.interaction_route == "panel"
+                    and state.profile_status == "anonymous" and not state.profile_ref
+                    and not state.identity_request_id and state.safety_severity == "none"
+                    and not state.support_alert_kind and not state.non_critical_alert_kind
+                    and state.mode in QUIET_EXPIRABLE_MENU_MODES)
+
     def _start_silent_session(self, state: CanonicalState, monotonic_now: float, *, reason: str) -> dict[str, Any]:
         if (self.optional_identity and state.profile_status == "identified"
                 and state.identity_expires_monotonic is not None
@@ -4001,6 +4015,30 @@ class CanonicalRuntime(SceneMenuMixin):
         if event.event_type == "InteractionIdleExpired":
             if state.safety_severity == "urgent" or state.mode == "safety_stop":
                 return self._decision(state, [], "interaction_idle_safety_preserved")
+            # A quiet anonymous chooser is a complete visit in its own right.
+            # Once the existing application-owned waiting deadline expires, the
+            # dark phone must actually require a new hold-six/pickup, not retain
+            # a hidden root menu. Keep the parked-visit semantics for off-hook
+            # conversations, identified visitors, games and all live alerts.
+            if self.quiet_menu_expires_to_idle(state):
+                prior = state
+                state = self._new_state(event.session_id, None)
+                state.state_version = prior.state_version + 1
+                state.interaction_route = None
+                state.expected_inputs = ["handset_up"]
+                state.silent_hold_generation = prior.silent_hold_generation + 1
+                # Preserve ingress replay/hold ownership only. An inherited
+                # pressed six cannot activate the next visit until released.
+                state.last_sequence_by_source = dict(prior.last_sequence_by_source)
+                state.seen_correlations = set(prior.seen_correlations)
+                state.accepted_buttons_down = list(prior.accepted_buttons_down)
+                state._button_gesture_owners = dict(getattr(prior, "_button_gesture_owners", {}))
+                state._button_gesture_terminals = {
+                    k: list(v) for k, v in getattr(prior, "_button_gesture_terminals", {}).items()}
+                self.clear_identity(prior)
+                self.sessions[event.session_id] = state
+                return self._decision(state, [{"type": "audio_stop"}, {"type": "capture_close"},
+                                             {"type": "standby_started"}], "interaction_idle", clear_audio=True)
             state.interaction_idle = True
             if self.exhibition_mode:
                 state.dialogue_memory.clear()

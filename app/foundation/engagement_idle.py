@@ -89,6 +89,13 @@ class EngagementIdleMixin:
         elif not rejected and ((event.event_type in {'HandsetLifted','SessionStarted','SessionAudioEnabled','InterviewSkipped'} or voice_activity)
                 or (event.event_type=='HandsetPlaced' and state.mode=='game_active')):
             fresh=True
+        # The initial physical six press is still in idle; only its admitted
+        # completed hold opens the quiet visit. The timer/release that commits
+        # that real gesture starts waiting exactly once, including when the
+        # guest never makes a subsequent selection. Mere release/repeat does not.
+        if (accepted and reason == 'silent_hold_6_started'
+                and event.event_type in {'SilentHoldTick', 'ButtonReleased'}):
+            fresh = True
         now=self.monotonic_now()
         owner=self._engagement_owners.get(sid)
         scope=self._engagement_scope(sid)

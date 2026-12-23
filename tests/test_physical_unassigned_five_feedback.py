@@ -43,7 +43,10 @@ async def test_unassigned_physical_five_does_not_glow_or_open_help(tmp_path,dial
             clock.advance(max(0., owner["deadline"]-clock.now())+.001)
             ended=await h.app.expire_engagement_sessions()
             assert [res["reason"] for res in ended]==["interaction_idle"]
-            assert h.state.interaction_idle and h.state.mode=="root_menu"
+            if case == "parked-down":
+                assert h.state.mode=="idle" and not h.state.interaction_open and not h.state.silent_mode
+            else:
+                assert h.state.interaction_idle and h.state.mode=="root_menu"
         else:
             assert not h.state.interaction_idle and h.state.mode=="schedule_weather"
         await advance(.5)
@@ -64,7 +67,7 @@ async def test_unassigned_physical_five_does_not_glow_or_open_help(tmp_path,dial
         assert not h.state.support_alert_kind and h.state.safety_severity=="none"
         notice=h.stand.operator.snapshot()
         assert not notice["alert"] and not notice.get("non_critical_alert")
-        assert events.count("button_unassigned")==repeats
+        assert events.count("button_unassigned") + events.count("exhibition_age_not_ready") == repeats
         new=tuple(frame for frame in wire.lines[starting:] if frame.startswith(f"{fill},".encode()))
         assert not any(frame.split(b",")[1]==b"1" for frame in new), new
         assert fill not in wire.snapshot()
