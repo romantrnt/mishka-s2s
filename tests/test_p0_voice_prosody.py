@@ -17,6 +17,7 @@ from app.foundation.voice_pipeline import prepare_shtorm_text
         ("Отл+ично!", "Отл+ично."),
         ("Хорош+о!", "Хорош+о."),
         ("Кон+ечно!", "Кон+ечно."),
+        ("Кон+ешно!", "Кон+ешно."),
         ("Л+адно!", "Л+адно."),
         ("Пон+ятно!", "Пон+ятно."),
     ],
@@ -25,6 +26,15 @@ def test_p03_solo_confirmations_avoid_c21_rising_question_or_stretched_exclamati
     assert c21_spelling(source) == expected
     # Strictly idempotent if passed twice.
     assert c21_spelling(c21_spelling(source)) == expected
+
+
+@pytest.mark.parametrize(
+    "raw_text",
+    ["Точно!", "Верно!", "Отлично!", "Хорошо!", "Конечно!", "Ладно!", "Понятно!"],
+)
+def test_p03_prepare_shtorm_then_c21_spelling_flattens_solo_confirmations(raw_text):
+    spoken = c21_spelling(prepare_shtorm_text(raw_text))
+    assert spoken.endswith("."), f"expected period after prepare_shtorm_text + c21_spelling for {raw_text!r}, got {spoken!r}"
 
 
 @pytest.mark.parametrize(

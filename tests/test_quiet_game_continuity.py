@@ -84,6 +84,8 @@ async def test_catch_stops_marching_in_circles_but_waits_for_a_slow_child(runtim
             await silence()
         assert seen[:4] == [1, 2, 3, 4] and seen[4:] != seen[:4] * 2
         await tap(7)
+        assert state().mode == 'game_active'
+        await tap(7, 1.6)
         await advance(8.)
         assert state().mode == 'game_menu' and fills(wire) == set(range(1, 6))
         assert state().game_engine_state is None
@@ -363,7 +365,7 @@ async def test_chord_release_cannot_light_the_games_chooser_or_next_game(protoco
         await choose(5, tap, advance)
         await edge(2, True)
         assert digits(wire) == {2}
-        await tap(7)
+        await tap(7, 1.6)
         assert state().mode == 'game_menu'
         await edge(2, False)
         await advance(2)

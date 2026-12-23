@@ -831,6 +831,7 @@ class ExhibitionLightingEngine:
         now: float | None = None,
         stage_duration_ms: int = 90,
         final_breathing_phase_duration_ms: int = EXHIBITION_BREATHING_PHASE_MS,
+        final_breathing_follow_fill: bool = True,
     ) -> dict[str, object]:
         """Show one local retry cue, then restore the active target buttons."""
         if type(stage_duration_ms) is not int or not 40 <= stage_duration_ms <= 270:
@@ -851,7 +852,7 @@ class ExhibitionLightingEngine:
         self.wave_phase = "game_retry"
         self._wave_final_commands = tuple(next_commands) if next_commands else None
         elems = tuple(_element_id(int(eid)) for eid in final_breathing_elements)
-        self._wave_final_breathing = (elems, str(final_breathing_phase or "breathing"), final_breathing_phase_duration_ms, False) if elems else None
+        self._wave_final_breathing = (elems, str(final_breathing_phase or "breathing"), final_breathing_phase_duration_ms, bool(final_breathing_follow_fill)) if elems else None
         return self.snapshot()
 
     def start_profile_ready(self, *, now: float | None = None) -> dict[str, object]:

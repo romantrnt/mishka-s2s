@@ -126,7 +126,9 @@ async def test_reported_quiet_game_fast_series_and_back_not_help():
         await silence()
         r, s = await tap(7)
         assert r['reason'] == 'game_exit_pending'
-        assert s['reason'] == 'game_exited_by_button'
+        assert s['reason'] == 'game_exit_aborted'
+        assert state().mode == 'game_active'
+        await tap(7, 1.6)
         assert state().mode == 'game_menu' and state().game_engine_state is None
         await tap(7)
         assert state().mode == 'root_menu'
@@ -164,7 +166,9 @@ async def test_short_back_owns_frame_even_while_confirmed_light_wave_is_live(but
         await tap(1)
         assert led.wave_phase == 'game_success'
         await tap(button)
-        assert (await tap(7))[1]['reason'] == 'game_exited_by_button'
+        assert (await tap(7))[1]['reason'] == 'game_exit_aborted'
+        assert state().mode == 'game_active'
+        await tap(7, 1.6)
         assert state().mode == 'game_menu' and state().game_engine_state is None
         assert led.wave_phase != 'game_success'
         await advance(.55)

@@ -103,6 +103,11 @@ async def test_keyboard_game_shows_real_actions_instead_of_a_noop_or_a_stuck_sel
             assert not h.state.game_engine_state.held
         if slot in (2, 4, 5):
             await h.key(7)
+            assert h.state.mode == "game_active"
+            await h.edge(7, "press")
+            await h.harness.advance(1.6)
+            await h.app.flush_game_timers()
+            await h.edge(7, "release")
             assert h.state.mode == "game_menu"
             assert h.stand.panel_snapshot()["session"]["enabled_buttons"] == [1, 2, 3, 4, 5, 7]
     finally:

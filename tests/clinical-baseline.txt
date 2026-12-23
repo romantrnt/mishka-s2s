@@ -351,3 +351,6 @@ tests/test_voice_naturalness_precision.py
 tests/test_games_ux_polish.py
 tests/test_stories_menus_day_polish.py
 tests/test_timers_lighting_boot_hardening.py
+tests/test_p0_name_and_story_understanding.py
+tests/test_p0_lighting_pickup_and_button7.py
+tests/test_p0_voice_prosody.py

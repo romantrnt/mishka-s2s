@@ -4716,6 +4716,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                             if fill_elements:
                                 kwargs["final_breathing_elements"] = fill_elements
                                 kwargs["final_breathing_phase"] = "press_together"
+                                kwargs["final_breathing_follow_fill"] = False
                                 if getattr(self, "runtime_controls", None) is not None:
                                     kwargs["final_breathing_phase_duration_ms"] = self._runtime_effect_value("lighting.breathing_phase_ms", 1000)
                         effect["lighting_effect"] = start_success(
@@ -4752,6 +4753,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                             if fill_elements:
                                 kwargs["final_breathing_elements"] = fill_elements
                                 kwargs["final_breathing_phase"] = "press_together"
+                                kwargs["final_breathing_follow_fill"] = False
                                 if getattr(self, "runtime_controls", None) is not None:
                                     kwargs["final_breathing_phase_duration_ms"] = self._runtime_effect_value("lighting.breathing_phase_ms", 1000)
                         effect["lighting_effect"] = start_retry(

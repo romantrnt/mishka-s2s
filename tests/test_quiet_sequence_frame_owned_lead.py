@@ -95,7 +95,9 @@ async def test_slot_two_quiet_keeps_single_unmissable_target_and_fast_valid_prog
         for i in range(1,5):
             assert (await tap(i))[0]['reason']=='game_progress'
             assert state().game_engine_state.round==i
-        assert (await tap(7))[1]['reason']=='game_exited_by_button'
+        assert (await tap(7))[1]['reason']=='game_exit_aborted'
+        assert state().mode=='game_active'
+        await tap(7, 1.6)
         assert state().mode=='game_menu' and state().game_engine_state is None
         await silence()
 
