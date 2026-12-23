@@ -100,15 +100,24 @@ async def test_early_interruption_keeps_menu_unheard_and_rapid_exit_blocks_stale
         assert stale["reason"] in {"stale_exhibition_audio_completion", "stale_audio_callback", "scene_menu_stale_audio"}
         assert (h.app._active_audio.get(h.sid) or {}).get("content_id") != "PHRASE_009"
 
-        # Re-entry repeats the unheard listing; explicit repetition remains independent.
+        # Re-entry is deliberately brief after an interrupted attempt, but
+        # only exact completed narration counts as hearing the numbered map.
         await h.button(1); await h.release(1)
-        assert h.state.active_audio_id == "MENU_GAME"
+        assert h.state.active_audio_id == "SECTION_GAME"
         assert "game_menu" not in h.state.scene_menu_seen
         await h.complete()
-        assert "game_menu" in h.state.scene_menu_seen
+        assert "game_menu" not in h.state.scene_menu_seen
+
         await h.narrate()
+        assert h.state.active_audio_id == "MENU_GAME"
+        repeated = dict(h.app._active_audio[h.sid])
+        assert repeated["playback_lease"] != first_lease["playback_lease"]
+        await h.send("AudioCompleted", {**first_lease, "response_id": "MENU_GAME"})
+        assert h.app._active_audio[h.sid] == repeated
+        assert "game_menu" not in h.state.scene_menu_seen
         res_q = await h.complete()
         assert res_q["reason"] == "scene_menu_finished"
+        assert "game_menu" in h.state.scene_menu_seen
         await h.button(7); await h.release(7)
         await h.button(2); await h.release(2)
         res_q = await h.complete()
@@ -131,6 +140,8 @@ async def test_early_interruption_keeps_menu_unheard_and_rapid_exit_blocks_stale
 @pytest.mark.asyncio
 async def test_session_reset_clears_seen_while_clinical_silent_to_voice_lift_preserves_seen(tmp_path):
     h = PanelStand(tmp_path)
+    # This fixture consumes complete synthetic PCM, not a browser stream.
+    h.app.audio._private_stream_play = None
     try:
         # Session 1: complete fixed_story_menu narration, then return -> short SECTION_FIXED_STORY.
         await h.control("start")
