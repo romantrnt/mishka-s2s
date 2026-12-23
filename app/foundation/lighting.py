@@ -152,6 +152,7 @@ class FakeLightingOutput:
         self.state = LightingState()
         self.commands: list[LightingCommand] = []
         self.batches: list[tuple[LightingCommand, ...]] = []
+        self._desired_commands = {i: LightingCommand(i, 0) for i in LIGHTING_ELEMENT_IDS}
 
     def set_element(self, element_id: int, state: int, transition_ms: int = 0) -> None:
         self.set_elements((LightingCommand(element_id, state, transition_ms),))
@@ -160,6 +161,7 @@ class FakeLightingOutput:
         validated = tuple(command if isinstance(command, LightingCommand) else LightingCommand(**command) for command in commands)
         for command in validated:
             self.state.apply(command)
+            self._desired_commands[command.element_id] = command
         self.batches.append(validated)
         self.commands.extend(validated)
 
@@ -168,6 +170,9 @@ class FakeLightingOutput:
 
     def snapshot(self) -> dict[str, int]:
         return self.state.snapshot()
+
+    def desired_frame(self) -> tuple[LightingCommand, ...]:
+        return tuple(self._desired_commands.values())
 
 
 class LightingController:
@@ -1698,6 +1703,11 @@ class SerialLightingAdapter:
         self.close()
         self.open()
 
+    def known_wire_targets(self) -> tuple[int | None, ...]:
+        with self._reader_state_lock:
+            return tuple(self._wire_targets[i][0] if i in self._wire_targets else None
+                         for i in LIGHTING_ELEMENT_IDS)
+
     def diagnostics(self) -> dict:
         with self._reader_state_lock:
             wire_state = {
@@ -1749,6 +1759,7 @@ class PhysicalLightingOutput:
             raise ValueError("max_pending_batches must be an integer of at least two")
         self.adapter = adapter
         self.state = LightingState()
+        self._desired_commands = {i: LightingCommand(i, 0) for i in LIGHTING_ELEMENT_IDS}
         self._generation = 0
         self._lock = threading.Lock()
         self._condition = threading.Condition(self._lock)
@@ -1849,6 +1860,7 @@ class PhysicalLightingOutput:
             commands = tuple(LightingCommand(i, 0) for i in LIGHTING_ELEMENT_IDS)
             for command in commands:
                 self.state.apply(command)
+                self._desired_commands[command.element_id] = command
         # One native POSIX line may finish after this budget, but no further
         # line is admitted. No retry loop and no extra queued batch is created.
         deadline = time.monotonic() + 1.0
@@ -1948,6 +1960,7 @@ class PhysicalLightingOutput:
         self._submitted_batches += 1
         for command in commands:
             self.state.apply(command)
+            self._desired_commands[command.element_id] = command
         if not self._draining:
             self._draining = True
             self._writer.submit(self._drain_pending)
@@ -1982,6 +1995,33 @@ class PhysicalLightingOutput:
         except BufferError as exc:
             self._external_fault(_lighting_failure_evidence(exc, stage="output_queue_overflow"))
             raise
+
+    def submit_operator_batch(self, commands: Sequence[LightingCommand]) -> tuple[Future[bool], int]:
+        """Bounded acceptance receipt; never blocks the event loop or asserts optical output."""
+        frame = tuple(commands)
+        if (not frame or len(frame) > len(LIGHTING_ELEMENT_IDS)
+                or not all(isinstance(c, LightingCommand) for c in frame)
+                or len({c.element_id for c in frame}) != len(frame)):
+            raise ValueError("invalid operator lighting batch")
+        receipt: Future[bool] = Future()
+        with self._lock:
+            if self._closed or self._closing or self._fault_latched or self._generation_error is not None:
+                raise ConnectionError("lighting output unavailable")
+            # Operator commands cannot saturate the shared canonical writer.
+            # Refuse before enqueue rather than turn backpressure into a fault.
+            if len(self._pending) + int(self._in_flight) >= max(2, min(6, self._max_pending_batches - 1)):
+                raise BufferError("lighting output busy")
+            generation = self._generation
+            self._enqueue_locked(frame, receipt)
+        return receipt, generation
+
+    def owner_generation(self) -> int:
+        with self._lock:
+            return self._generation
+
+    def desired_frame(self) -> tuple[LightingCommand, ...]:
+        with self._lock:
+            return tuple(self._desired_commands.values())
 
     async def write_dark_frame(self, commands: Sequence[LightingCommand], *, wait_s: float) -> tuple[bool, int] | None:
         """Host-only receipt: (written, owner generation) or None if revoked."""

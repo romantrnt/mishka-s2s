@@ -99,8 +99,11 @@ async def test_http_role_origin_revision_and_real_fields_without_hardware():
         assert (await c.post(path,json={**body,'channel':18},headers=h)).status_code==422
         assert (await c.post(path,json=body,headers={**h,'if-match':'"old"'})).status_code==409
         r=await c.post(path,json=body,headers=h);assert r.status_code==200 and r.json()['channels'][16]==1
-        assert len(stand.lighting_output.commands)==1
-        assert (await c.post(path,json=body,headers=h)).status_code==200 and len(stand.lighting_output.commands)==1
+        assert len(stand.lighting_output.commands)==18
+        assert {cmd.element_id for cmd in stand.lighting_output.commands}==set(range(18))
+        assert not any(cmd.follow_fill for cmd in stand.lighting_output.commands)
+        assert r.json()['light_receipt']['status']=='accepted_unconfirmed'
+        assert (await c.post(path,json=body,headers=h)).status_code==200 and len(stand.lighting_output.commands)==18
         owner.detach(True)
 
 @pytest.mark.asyncio
@@ -187,3 +190,240 @@ async def test_real_guarded_speech_does_not_restart_after_alert_during_old_clean
     finally:
         release.set()
         await asyncio.gather(owner.worker,return_exceptions=True)
+
+@pytest.mark.asyncio
+async def test_manual_fill_color_channel_is_independent_and_cleanup_does_not_relight():
+    from app.foundation.lighting import SerialLightingAdapter, PhysicalLightingOutput
+    from test_digit_fill_encoding import opened, targets
+    owner,node,_,_=make()
+    adapter,wire=opened("fill_color")
+    out=PhysicalLightingOutput(adapter)
+    owner.stand.lighting_output=out
+    owner.stand.application.led.output=owner.stand.application.led.exhibition_effects.output=out
+    try:
+        # All default indicators follow their fill in scenario mode.
+        await owner.apply({"visit":owner.snapshot()["visit"],"request_id":str(uuid.uuid4()),
+                           "action":"light","channel":3,"on":True}, '"'+owner.snapshot()["revision"]+'"')
+        out.flush()
+        assert targets(wire)[3]==1
+        assert targets(wire)[2]==targets(wire)[4]==0
+        # The next canonical safety frame must not retain a borrowed lamp.
+        node.mode="safety_stop"
+        owner.overlay.set_elements([LightingCommand(16,1)])
+        out.flush()
+        assert targets(wire)[3]==0 and targets(wire)[16]==1
+    finally:
+        owner.detach(False)
+        out.close();adapter.close()
+
+
+def physical_owner(mode="fill_color", transport=None):
+    from app.foundation.lighting import SerialLightingAdapter, PhysicalLightingOutput
+    from test_digit_fill_encoding import Wire
+    owner,node,_,_=make()
+    wire=transport or Wire()
+    adapter=SerialLightingAdapter("synthetic-v12",transport=wire,digit_mode=mode)
+    adapter.open()
+    out=PhysicalLightingOutput(adapter)
+    owner.stand.lighting_output=out
+    owner.stand.application.led.output=owner.stand.application.led.exhibition_effects.output=out
+    owner.stand.physical_hardware_ready=lambda: out.diagnostics()["output_ready"] and adapter.is_ready()
+    return owner,node,out,adapter,wire
+
+
+async def command(owner, action, **fields):
+    snapshot=owner.snapshot()
+    return await owner.apply({"visit":snapshot["visit"],"request_id":str(uuid.uuid4()),
+                              "action":action,**fields}, '"'+snapshot["revision"]+'"')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["legacy","fill_color"])
+async def test_every_manual_channel_has_exact_independent_wire_state(mode):
+    from test_digit_fill_encoding import targets
+    owner,_,out,adapter,wire=physical_owner(mode)
+    try:
+        # Exercise authorized first command, then actual underlying manual
+        # lease for all 18 raw outputs without artificial API rate bypass.
+        response=await command(owner,"blackout")
+        assert response["independent"] and response["channel_semantics"]=="desired_binary_targets"
+        out.flush()
+        assert targets(wire)==dict.fromkeys(range(18),0)
+        for channel in range(18):
+            future,gen=owner.overlay.manual({channel:1})
+            out.flush()
+            assert future.result() is True and out.owner_generation()==gen
+            assert targets(wire)=={i:int(i==channel) for i in range(18)}
+            future,_=owner.overlay.manual({channel:0})
+            out.flush()
+            assert future.result() is True and targets(wire)==dict.fromkeys(range(18),0)
+        assert owner.snapshot()["wire_channels"]==[0]*18
+    finally:
+        owner.detach(True);out.close();adapter.close()
+
+
+@pytest.mark.asyncio
+async def test_release_restores_latest_scene_follow_fill_policy_and_exact_receipt():
+    from test_digit_fill_encoding import targets
+    owner,_,out,adapter,wire=physical_owner()
+    try:
+        out.set_elements([LightingCommand(3,1),LightingCommand(2,0,0,True),LightingCommand(4,0,0,False)])
+        out.flush()
+        assert targets(wire)[2]==2 and targets(wire)[4]==0
+        await command(owner,"light",channel=3,on=False)
+        out.flush()
+        assert targets(wire)[2]==targets(wire)[3]==targets(wire)[4]==0
+        # A newer canonical scene still owns the hidden state and policy.
+        owner.overlay.set_elements([LightingCommand(3,1),LightingCommand(2,0,0,True),
+                                    LightingCommand(4,0,0,False),LightingCommand(16,1)])
+        out.flush()
+        assert targets(wire)[3]==0 and targets(wire)[16]==1
+        response=await command(owner,"release")
+        out.flush()
+        receipt=owner.snapshot()["light_receipt"]
+        assert receipt["request_id"]==response["light_receipt"]["request_id"]
+        assert receipt["status"]=="host_written" and receipt["host_write_completed"]
+        assert not receipt["firmware_acknowledged"] and not receipt["optical_verified"]
+        assert not owner.snapshot()["manual"]
+        assert targets(wire)[3]==1 and targets(wire)[2]==2 and targets(wire)[4]==0 and targets(wire)[16]==1
+        out.set_element(3,0);out.flush();out.set_element(3,1);out.flush()
+        assert targets(wire)[2]==2 and targets(wire)[4]==0
+    finally:
+        owner.detach(False);out.close();adapter.close()
+
+
+@pytest.mark.asyncio
+async def test_queued_receipt_truth_and_successor_safety_fences_old_native_write():
+    import threading
+    from test_digit_fill_encoding import Wire, targets
+    class GateWire(Wire):
+        def __init__(self):
+            super().__init__();self.entered=threading.Event();self.release=threading.Event()
+        def write(self,data):
+            if not self.entered.is_set():
+                self.entered.set()
+                assert self.release.wait(3)
+            return super().write(data)
+    wire=GateWire()
+    owner,node,out,adapter,_=physical_owner(transport=wire)
+    try:
+        response=await command(owner,"light",channel=3,on=True)
+        assert await asyncio.to_thread(wire.entered.wait,1)
+        receipt=response["light_receipt"]
+        assert receipt["status"]=="queued" and not receipt["host_write_completed"]
+        assert response["channels"][3]==1 and response["wire_channels"]==[None]*18
+        old_future,old_generation=owner.light_receipts[receipt["request_id"]][1]
+        node.mode="safety_stop"
+        successor=[LightingCommand(i,int(i==16),0,False) for i in range(18)]
+        owner.overlay.set_elements(successor)
+        assert out.owner_generation()!=old_generation
+        wire.release.set();out.flush()
+        assert old_future.result() is False
+        assert targets(wire)=={i:int(i==16) for i in range(18)}
+        snapshot=owner.snapshot()
+        assert not snapshot["manual"] and not snapshot["writable"]
+        assert snapshot["wire_channels"][3]==0 and snapshot["wire_channels"][16]==1
+        assert not snapshot["optical_verified"]
+    finally:
+        wire.release.set();owner.detach(False);out.close();adapter.close()
+
+
+@pytest.mark.asyncio
+async def test_dark_receipt_and_disconnect_drop_manual_lease_without_restore():
+    from test_digit_fill_encoding import targets
+    owner,_,out,adapter,wire=physical_owner()
+    try:
+        await command(owner,"light",channel=3,on=True);out.flush()
+        result=await owner.overlay.write_dark_frame(
+            tuple(LightingCommand(i,0,0,False) for i in range(18)),wait_s=1.)
+        assert result[0] and targets(wire)==dict.fromkeys(range(18),0)
+        owner.detach(True);out.flush()
+        assert targets(wire)==dict.fromkeys(range(18),0)
+        await command(owner,"light",channel=13,on=True);out.flush()
+        # Synthetic RX failure revokes the sole writer generation. It is not
+        # a request to restore any of the borrowed or canonical lit targets.
+        cursor=len(wire.lines)
+        out._external_fault({"stage":"serial_read","cause_type":"OSError"})
+        snapshot=owner.snapshot()
+        assert not snapshot["writable"] and snapshot["channels"] is None
+        assert snapshot["wire_channels"] is None and not snapshot["manual"]
+        assert len(wire.lines)==cursor
+    finally:
+        owner.detach(False);out.close();adapter.close()
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_is_bounded_across_commands_and_release_remains_available():
+    owner,_,out,_=make()
+    try:
+        await command(owner,"light",channel=0,on=True)
+        expiry=owner.lease.when()
+        for i in range(1,12):
+            await command(owner,"light",channel=i,on=True)
+            assert owner.lease.when()==expiry
+        with pytest.raises(Refusal) as exc:
+            await command(owner,"light",channel=12,on=True)
+        assert exc.value.status==429
+        released=await command(owner,"release")
+        assert not released["manual"] and not any(out.snapshot().values())
+    finally:
+        owner.detach(False)
+
+
+@pytest.mark.asyncio
+async def test_verified_fresh_idle_is_light_only_no_guest_and_next_hook_revokes():
+    from test_digit_fill_encoding import targets
+    owner,_,out,adapter,wire=physical_owner()
+    app=owner.stand.application
+    app.sessions.clear();app.canonical_runtime.sessions.clear()
+    owner.stand._physical_pending_count=0;owner.stand._handset_physical_edge_serial=1
+    hid={'level_source':'last_observed_hid','status':'active','space_pressed':True,
+         'pressed_buttons':[],'input_desynchronized':False,'physical_ready':True,
+         'reader_alive':True,'semantic_input_accepted':True}
+    owner.stand._input_diagnostics=lambda:dict(hid)
+    try:
+        snapshot=owner.snapshot()
+        assert snapshot['writable'] and not snapshot['speech'] and snapshot['handset']=='down'
+        saved={"visit":snapshot["visit"],"request_id":str(uuid.uuid4()),
+               "action":"light","channel":14,"on":True}
+        await owner.apply(saved,'"'+snapshot['revision']+'"')
+        out.flush()
+        assert targets(wire)[14]==1 and not app.sessions and not app.canonical_runtime.sessions
+        # The real HID ingress exposes the physical edge serial and observed
+        # hook level before the canonical pickup frame is presented.
+        owner.stand._handset_physical_edge_serial+=1
+        hid['space_pressed']=False
+        owner.overlay.set_elements([LightingCommand(i,int(i==13),0,False) for i in range(18)])
+        out.flush()
+        assert targets(wire)=={i:int(i==13) for i in range(18)}
+        snapshot=owner.snapshot()
+        assert not snapshot['writable'] and not snapshot['speech'] and not snapshot['manual']
+        assert snapshot['visit']!=saved['visit']
+        with pytest.raises(Refusal):
+            await owner.apply(saved,'"'+snapshot['revision']+'"')
+        assert not app.sessions and not app.canonical_runtime.sessions
+    finally:
+        owner.detach(False);out.close();adapter.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('bad', ['space_pressed','pressed_buttons','input_desynchronized','physical_ready','pending','alert'])
+async def test_idle_maintenance_requires_actual_safe_hid_and_no_alert(bad):
+    owner,_,out,adapter,_=physical_owner()
+    app=owner.stand.application
+    app.sessions.clear();app.canonical_runtime.sessions.clear()
+    owner.stand._physical_pending_count=0
+    hid={'level_source':'last_observed_hid','status':'active','space_pressed':True,
+         'pressed_buttons':[],'input_desynchronized':False,'physical_ready':True,
+         'reader_alive':True,'semantic_input_accepted':True}
+    owner.stand._input_diagnostics=lambda:dict(hid)
+    if bad=='pending':owner.stand._physical_pending_count=1
+    elif bad=='alert':owner.stand.operator=N(has_active_alerts=lambda:True)
+    elif bad=='pressed_buttons':hid[bad]=[3]
+    else:hid[bad]=not hid[bad]
+    try:
+        snapshot=owner.snapshot()
+        assert not snapshot['writable'] and not snapshot['speech']
+        assert snapshot['light_receipt'] is None and not any(out.snapshot().values())
+    finally:
+        owner.detach(False);out.close();adapter.close()
