@@ -5,20 +5,34 @@ from app.foundation.api import build_application
 from app.foundation.config import Settings
 from app.foundation.domain import Event
 from app.foundation.age_policy import POLICIES
-from app.foundation.game_engine import start, timer_step, next_deadline, current_challenge
+from app.foundation.game_engine import start, timer_step, next_deadline, desired_buttons
 
 
-async def admit_spoken_game(app, session_id, send):
-    state=app.canonical_runtime.sessions[session_id]
-    assert state.mode=='awaiting_handset' and state.pending_game_id=='odd_one_out'
-    assert state.game_engine_state is None and session_id not in app._game_timer_scopes
-    assert (await send('HandsetLifted'))['reason']=='game_started'
-    for content_id in ('PHRASE_020','GAME_PROMPT'):
-        owner=dict(app._active_audio[session_id])
-        assert owner['content_id']==content_id
-        await send('AudioCompleted',**owner,response_id=content_id)
-    assert state.active_game_id=='odd_one_out' and state.game_audio_stage=='playing'
-    assert state.game_engine_state.phase=='playing'
+async def admit_quiet_game(app, session_id, send):
+    # The on-hook catalogue's fourth slot is the real visual pair game.
+    # Odd-one-out is available only in the handset-up catalogue and cannot be
+    # carried through a Clinical hangup. Do not fabricate its closed handset.
+    await send('ButtonPressed', 1)
+    await send('ButtonReleased', 1)
+    state = app.canonical_runtime.sessions[session_id]
+    assert state.mode == 'game_menu' and state.handset == 'down'
+    assert state.scene_menu_descriptor['items'][3]['id'] == 'find_pair'
+    assert (await send('ButtonPressed', 4))['reason'] == 'game_started'
+    await send('ButtonReleased', 4)
+    assert state.active_game_id == 'find_pair' and state.game_audio_stage == 'playing'
+    assert state.game_engine_state.phase == 'playing'
+    assert session_id not in app._active_audio
+
+
+async def lift_for_spoken_help(app, session_id, send):
+    state = app.canonical_runtime.sessions[session_id]
+    run = state.game_engine_state.run_id
+    await send('HandsetLifted')
+    if state.active_audio_id == 'WELCOME_RING':
+        owner = dict(app._active_audio[session_id])
+        await send('AudioCompleted', **owner, response_id=owner['content_id'])
+    assert state.handset == 'up' and state.game_engine_state.run_id == run
+    assert state.audio_open
 
 
 @pytest.mark.parametrize('band',tuple(POLICIES))
@@ -49,12 +63,7 @@ async def game():
         if button is not None: payload['button_id']=button
         return await app.receive_async(Event(kind,'timer-game',sequence,clock[0],'test',payload,f't:{sequence}',clock[0]),text)
     try:
-        await send('ButtonPressed',1)
-        await send('ButtonReleased',1)
-        assert (await send('ButtonPressed',4))['reason']=='game_handset_required'
-        await send('ButtonReleased',4)
-        await admit_spoken_game(app,'timer-game',send)
-        await send('HandsetPlaced')
+        await admit_quiet_game(app, 'timer-game', send)
         assert app.canonical_runtime.sessions['timer-game'].handset=='down'
         assert 'timer-game' not in app._active_audio
         yield app,clock,send
@@ -85,16 +94,20 @@ async def test_actual_boundary_silent_onhook_and_no_penalty(game):
     assert len(await app.flush_game_timers())==1
     assert state.game_engine_state.hints_emitted==2
     assert state.game_engine_state.hint_deadline is None
-    # The final silent hint still opens an answer window, never a third hint.
+    # The visual pair stays available indefinitely after two bounded hints.
+    # Unlike a spoken prompt there is no audio terminal to rearm the window.
     clock[0]=154.
-    assert (await app.flush_game_timers())[0]['reason']=='game_response_window_elapsed'
+    assert await app.flush_game_timers()==[]
     assert state.game_engine_state.hints_emitted==2
     assert state.game_engine_state.round==original.round and state.game_level==0
     assert app.led.output.snapshot()==before and 'timer-game' not in app._active_audio
     assert app._engagement_owners['timer-game']['deadline']==idle_deadline
     assert 'timer-game' not in app._game_timer_scopes
-    answer=current_challenge(state.game_engine_state).answer
-    assert (await send('ButtonPressed',answer))['reason']=='game_progress'
+    first, second=desired_buttons(state.game_engine_state)
+    assert (await send('ButtonPressed',first))['reason']=='game_pair_partial'
+    await send('ButtonReleased',first)
+    assert (await send('ButtonPressed',second))['reason']=='game_progress'
+    await send('ButtonReleased',second)
     assert state.game_engine_state.hints_emitted==0
     assert app._game_timer_scopes['timer-game'][-1]==172.
 
@@ -114,8 +127,11 @@ async def test_external_timer_cannot_spoof_source_time_or_ownership(game):
 @pytest.mark.parametrize('action',['help','exit','reset','disconnect'])
 async def test_late_timer_revoked_by_actual_navigation(game,action):
     app,clock,send=game
+    if action=='help':
+        await lift_for_spoken_help(app, 'timer-game', send)
     scope=app._game_timer_scopes['timer-game']
-    if action=='help': await send('SpeechReceived',text='Позови взрослого')
+    if action=='help':
+        assert (await send('SpeechReceived',text='Позови взрослого'))['reason']=='help_requested'
     elif action=='exit':
         assert (await send('ButtonPressed',7))['reason']=='game_exit_pending'
         clock[0]+=6.
@@ -131,6 +147,7 @@ async def test_late_timer_revoked_by_actual_navigation(game,action):
 @pytest.mark.asyncio
 async def test_scope_rechecked_after_awaited_ingress_race(game):
     app,clock,send=game
+    await lift_for_spoken_help(app, 'timer-game', send)
     scope=app._game_timer_scopes['timer-game']
     original=app._receive_canonical_event
     entered,release=asyncio.Event(),asyncio.Event()
@@ -144,7 +161,7 @@ async def test_scope_rechecked_after_awaited_ingress_race(game):
     task=asyncio.create_task(app._fire_game_timer('timer-game',scope))
     try:
         await asyncio.wait_for(entered.wait(),2)
-        await send('SpeechReceived',text='Позови взрослого')
+        assert (await send('SpeechReceived',text='Позови взрослого'))['reason']=='help_requested'
         frame=dict(app.led.output.snapshot())
         release.set()
         assert (await asyncio.wait_for(task,2))['reason']=='game_timer_stale'
@@ -217,13 +234,11 @@ async def test_background_task_is_cancelled_on_help_and_cleanup():
         return await app.receive_async(Event(kind,'background-game',sequence,clock[0],'test',
             payload,f'b:{sequence}',clock[0]),text)
     try:
-        for kind,button in [('ButtonPressed',1),('ButtonReleased',1),('ButtonPressed',4),('ButtonReleased',4)]:
-            await send(kind,button)
-        await admit_spoken_game(app,'background-game',send)
-        await send('HandsetPlaced')
+        await admit_quiet_game(app, 'background-game', send)
+        await lift_for_spoken_help(app, 'background-game', send)
         task=app._game_timer_tasks['background-game']
         assert not task.done()
-        await send('SpeechReceived',text='Позови взрослого')
+        assert (await send('SpeechReceived',text='Позови взрослого'))['reason']=='help_requested'
         await asyncio.sleep(0)
         assert task.done()
         assert 'background-game' not in app._game_timer_tasks
