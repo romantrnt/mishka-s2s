@@ -2965,8 +2965,10 @@ class CanonicalRuntime(SceneMenuMixin):
         engine = state.game_engine_state
         challenge = current_challenge(engine)
         spec = next(item for item in ALL_GAME_SPECS if item.game_id == engine.game_id)
-        from .word_game import introduction
+        from .word_game import introduction, opening_parts
         word_prompt = introduction(engine.age_band, opening=engine.round == 0)
+        word_opening = (opening_parts(engine.age_band)
+                        if engine.game_id == "word_game" and engine.round == 0 and text is None else None)
         prompt = text or (challenge.prompt if challenge else {
             "free_lights":"Нажимай кнопки и смотри, как расходится свет.",
             "repeat_pattern":"Посмотри на огоньки. Потом повтори их порядок.",
@@ -2993,6 +2995,7 @@ class CanonicalRuntime(SceneMenuMixin):
             "phrase_id":(challenge.phrase_id if challenge else spec.instruction_phrase_id
                          if engine.game_id in {'free_lights','repeat_pattern'} else None) if text is None else None,
             "answer_buttons":answer_buttons,
+            **({"word_opening_parts": word_opening} if word_opening else {}),
             "exit_hint": exit_hint,
             "display":(getattr(challenge, "display", "digits") if challenge
                        else ("colors" if engine.painted else "digits") if engine.game_id == "free_lights"
@@ -3832,6 +3835,11 @@ class CanonicalRuntime(SceneMenuMixin):
         if event.event_type == "SpeechStarted":
             if self.exhibition_mode and state.mode != 'bear_dialogue':
                 return self._session_action_noop(state, 'speech_started_background')
+            if (state.mode == 'game_active' and state.active_game_id == 'word_game'
+                    and state.game_audio_stage == 'prompt' and state.active_audio_id == 'GAME_PROMPT'):
+                # Ambient speech/onset alone never owns an active word cue.
+                # Its verified same-game answer may retire playback below.
+                return self._session_action_noop(state, 'speech_started_game_waiting')
             if (not state.audio_open or state.interaction_idle or state.safety_severity != 'none'
                     or state.mode not in {'exhibition_name_question', 'exhibition_name_capture',
                         'exhibition_age_selection', 'game_active', 'root_menu', 'menu_ready',
@@ -6748,7 +6756,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 if (state.mode == 'game_active' and state.active_game_id == 'word_game'
                         and state.game_engine_state is not None
                         and state.game_engine_state.game_id == 'word_game'):
-                    early = (self.exhibition_mode and early_word_authorized and personal_welcome_answer_verified
+                    early = (early_word_authorized and personal_welcome_answer_verified
                         and state.audio_open and state.game_audio_stage == 'prompt'
                         and state.active_audio_id == 'GAME_PROMPT' and state.audio_status == 'playing'
                         and bool(state.playback_lease) and state.game_engine_state.seven_exit_phase == 'idle')

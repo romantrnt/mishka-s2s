@@ -17,9 +17,9 @@ from app.foundation.s2s import AudioChunk, CachedTTSProvider, SoundDevicePlaybac
 
 
 class GameRuntime:
-    def __init__(self, band="4-5"):
+    def __init__(self, band="4-5", *, runtime_mode="exhibition"):
         self.clock = [10.]
-        self.app, *_ = build_application(settings=Settings(profile="mock"),
+        self.app, *_ = build_application(settings=Settings(profile="mock", runtime_mode=runtime_mode),
             monotonic_now=lambda:self.clock[0], background_scheduler=False)
         self.state = CanonicalState("game-runtime", mode="root_menu", handset="up", age_band=band)
         self.state.age_years = {"1-3":2, "4-5":4, "6-7":6}[band]

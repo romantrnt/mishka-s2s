@@ -21,16 +21,23 @@ _FILLER = frozenset("я моё мое это называю назову выб�
 OPENING_WORD = "кот"
 # Both first prompts explicitly identify Mishka’s word and the child’s turn.
 # Put the rule reminder before the cue so a child can answer immediately.
-_OPENING_CUE = f"Моё слово — {OPENING_WORD}. Теперь твоё слово на букву Т."
-INTRO_WORDS = f"Играем в слова на последнюю букву. Не повторяем слова. {_OPENING_CUE}"
-INTRO_CHAIN = f"Называем обычные слова на последнюю букву, без имён и повторов. Мягкий и твёрдый знак, ы пропускаем. {_OPENING_CUE}"
+OPENING_CUE = f"Моё слово — {OPENING_WORD}. Теперь твоё слово на букву Т."
+INTRO_WORD_RULES = "Играем в слова на последнюю букву. Не повторяем слова."
+INTRO_CHAIN_RULES = "Называем обычные слова на последнюю букву, без имён и повторов. Мягкий и твёрдый знак, ы пропускаем."
+INTRO_WORDS = f"{INTRO_WORD_RULES} {OPENING_CUE}"
+INTRO_CHAIN = f"{INTRO_CHAIN_RULES} {OPENING_CUE}"
 CONTINUE_WORDS = "Продолжаем цепочку, слово на последнюю букву."
+
+
+def opening_parts(band):
+    """Authored rule and final turn cue, with space for a known exit rule."""
+    return (INTRO_CHAIN_RULES if band in {"5-7", "6-7"} else INTRO_WORD_RULES, OPENING_CUE)
 
 
 def introduction(band, *, opening=True):
     if not opening:
         return CONTINUE_WORDS
-    return INTRO_CHAIN if band in {"5-7", "6-7"} else INTRO_WORDS
+    return " ".join(opening_parts(band))
 
 
 def spelling(word):

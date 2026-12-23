@@ -13,7 +13,7 @@ import wave
 from .domain import PlaybackHandle
 from .lighting import BUTTON_DIGIT_ELEMENTS, BUTTON_FILL_ELEMENTS, LIGHTING_ELEMENT_IDS, PICTOGRAM_ELEMENTS, LightingCommand
 from .private_welcome import valid_pcm
-from .word_game import INTRO_WORDS, INTRO_CHAIN
+from .word_game import INTRO_WORDS, INTRO_CHAIN, INTRO_WORD_RULES, INTRO_CHAIN_RULES, OPENING_CUE
 
 GAME_PCM_IDS = frozenset({"GAME_PROMPT", "GAME_HINT"})
 _GAME_CONTENT_VERSION = "game_v2"
@@ -38,7 +38,9 @@ STATIC_GAME_PHRASES = (
     "Посмотри на огонёк — попробуй нажать эту кнопку!",
     "Нажимай кнопки и смотри, как расходится свет.",
     "Посмотри на огоньки. Потом повтори их порядок.",
-    INTRO_WORDS, INTRO_CHAIN,
+    INTRO_WORD_RULES, INTRO_CHAIN_RULES,
+    "А если захочешь выйти, удерживай стрелочку, пока не загорятся все кнопки.",
+    OPENING_CUE, INTRO_WORDS, INTRO_CHAIN,
     "Чтобы выйти, удерживай стрелочку, пока не загорятся все кнопки.",
     "Чтобы выйти, удерживай стрелочку.",
 )
@@ -123,6 +125,16 @@ class GamePresentationMixin:
                              None if fb_id == "GAME_PRAISE" else fb_id))
         if rules_intro:
             segments.append((rules_intro, (), None))
+        # The authored Words opening is rules -> exit instruction -> explicit
+        # turn handoff. Keep the final word + required letter as one semantic
+        # segment, including in the streaming renderer and its prewarm plan.
+        exit_hint = effect.get("exit_hint")
+        opening = effect.get("word_opening_parts")
+        if (effect.get("game_id") == "word_game" and exit_hint and opening
+                and prompt == " ".join(opening)):
+            intro_rules, handoff = opening
+            segments.extend(((intro_rules, (), None), (exit_hint, (), None), (handoff, (), None)))
+            prompt = exit_hint = None
         if prompt:
             buttons = tuple(effect.get("answer_buttons") or ()) if effect.get("game_id") == "quiz" else ()
             segments.append((prompt, buttons, effect.get("phrase_asset_id")))
@@ -141,8 +153,8 @@ class GamePresentationMixin:
                     segments.append((phrase, (button,), None))
             segments.append(("Что из этого лишнее?" if effect.get("game_id") == "odd_one_out"
                              else "Нажми свой ответ.", (), None))
-        if effect.get("exit_hint"):
-            segments.append((effect["exit_hint"], (), None))
+        if exit_hint:
+            segments.append((exit_hint, (), None))
         return segments
 
     def _load_game_asset(self, phrase_id, token):

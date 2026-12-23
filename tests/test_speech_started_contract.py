@@ -131,7 +131,7 @@ def test_stale_version_duplicate_and_old_output_cannot_interrupt_a_successor():
     assert h.state.snapshot() == before
 
 
-@pytest.mark.parametrize('game_id', ['word_game', 'quiz', 'odd_one_out'])
+@pytest.mark.parametrize('game_id', ['quiz', 'odd_one_out'])
 def test_playing_prompt_opens_the_same_question_without_advancement(game_id):
     h = SpeechOnset(content=None)
     h.game_prompt(game_id)
@@ -151,10 +151,28 @@ def test_playing_prompt_opens_the_same_question_without_advancement(game_id):
     assert not any(e['type'] in {'game_prompt', 'speak', 'dialogue_prompt'} for e in result['effects'])
     assert h.send('AudioCompleted', {'response_id': 'GAME_PROMPT', 'playback_lease': lease})['effects'] == []
     assert h.state.game_engine_state.round == engine.round
-    if game_id != 'word_game':
-        result = h.send('VoiceIntentReady', {'intent': 'free_speech'}, text=str(question.answer))
-        assert result['reason'] == 'game_progress'
-        assert h.state.game_engine_state.round == engine.round + 1
+    result = h.send('VoiceIntentReady', {'intent': 'free_speech'}, text=str(question.answer))
+    assert result['reason'] == 'game_progress'
+    assert h.state.game_engine_state.round == engine.round + 1
+
+
+def test_clinical_word_prompt_needs_a_verified_word_to_yield_not_raw_onset():
+    h = SpeechOnset(content=None)
+    h.game_prompt('word_game')
+    before = deepcopy(h.state.snapshot())
+    lease = h.state.playback_lease
+    assert h.interrupt()['reason'] == 'speech_started_game_waiting'
+    assert h.state.snapshot() == before
+    result = h.send('VoiceIntentReady', {'intent': 'free_speech'}, text='Тигр')
+    assert result['reason'] == 'word_game_prompt_waiting' and h.state.playback_lease == lease
+    # The application has separately verified the exact current word and
+    # admission/ownership; the reducer can commit that turn, not raw onset.
+    result = h.send('VoiceIntentReady', {'intent': 'free_speech'}, text='Тигр',
+        early_word_authorized=True, personal_welcome_answer_verified=True)
+    assert result['reason'] == 'word_game_turn'
+    assert {'type':'audio_stop'} in result['effects']
+    assert h.state.playback_lease is None and h.state.game_engine_state.round == 0
+    assert h.send('AudioCompleted', {'response_id':'GAME_PROMPT', 'playback_lease':lease})['effects'] == []
 
 
 @pytest.mark.parametrize('game_id', ['word_game', 'quiz', 'odd_one_out', 'repeat_pattern'])
@@ -348,7 +366,8 @@ def test_real_owned_audio_started_ack_opens_interruption_without_changing_the_qu
     assert h.state.audio_status == 'playing'
     before['audio_status'] = 'playing'
     assert h.state.snapshot() == before
-    assert h.interrupt()['reason'] == 'speech_started_interrupted'
+    expected = 'speech_started_game_waiting' if game_id == 'word_game' else 'speech_started_interrupted'
+    assert h.interrupt()['reason'] == expected
 
 
 @pytest.mark.parametrize('mutation', ['down', 'closed', 'wrong_id', 'wrong_lease', 'missing_lease',

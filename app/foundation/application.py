@@ -6444,9 +6444,11 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             current = self.canonical_runtime.sessions.get(session_id)
             if current is None or not current.audio_open or current.handset != "up":
                 return False
-            if (self.canonical_runtime.exhibition_mode and (current.mode != "bear_dialogue"
+            word_prompt = (current.mode == 'game_active' and current.active_game_id == 'word_game'
+                and current.game_audio_stage == 'prompt' and current.active_audio_id == 'GAME_PROMPT')
+            if (word_prompt or (self.canonical_runtime.exhibition_mode and (current.mode != "bear_dialogue"
                     or current.safety_severity != "none" or current.pending_initiative
-                    or current.pending_game_offer)):
+                    or current.pending_game_offer))):
                 return False  # Preserve audio/ASR ownership until recognized and verified.
 
             pending_decode = getattr(self.s2s_audio, "pending_tasks", {}).get(session_id)
