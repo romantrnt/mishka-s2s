@@ -10,7 +10,7 @@ def make(enabled=True):
     async def approved(text):
         return N(allowed=text!='forbidden',blocked=text=='forbidden')
     traces=[]
-    async def echo(sid,text,output_observer):
+    async def echo(sid,text,output_observer,ownership_guard,expected_scope):
         traces.append(('start',text));output_observer({'state':'planned','text':text})
         try:
             await asyncio.sleep(.2)
@@ -18,7 +18,7 @@ def make(enabled=True):
         except asyncio.CancelledError:
             traces.append(('interrupted',text));raise
     engine=N(response_validator=N(fail_closed=True,enable_llm=True,enable_regex=True,mini=object(),validate=approved),
-        speak_text=echo)
+        speak_text=echo,_capture_cancel_scope=lambda sid:(None,None,None))
     app=N(sessions={'x':N(handset_up=True)},canonical_runtime=N(sessions={'x':node}),
           _session_epochs={'x':1},bounded_s2s=engine,_active_audio={},led=N(output=out,exhibition_effects=N(output=out)),
           _journal_audio_plan=lambda s,id,t,src,**kwargs:traces.append((src,t)) or {},
@@ -102,3 +102,88 @@ async def test_http_role_origin_revision_and_real_fields_without_hardware():
         assert len(stand.lighting_output.commands)==1
         assert (await c.post(path,json=body,headers=h)).status_code==200 and len(stand.lighting_output.commands)==1
         owner.detach(True)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('field,value', [('safety_severity','concern'),('non_critical_alert_kind','child_complaint'),('pending_game_offer','word_game'),('dialogue_information_kind','weather')])
+async def test_manual_speech_rejects_protected_dialogue_state(field,value):
+    owner,node,_,log=make();setattr(node,field,value)
+    assert not owner.snapshot()['speech']
+    with pytest.raises(Refusal):await owner.speak(owner.context(),'Привет.')
+    assert not log
+
+@pytest.mark.asyncio
+async def test_manual_real_queue_interrupts_ordinary_chat_and_retires_same_owner():
+    from app.foundation.s2s import (BoundedConversationEngine, ConversationContext,
+        MockLLMProvider, MockTTSProvider, MockPlaybackController, RVCProvider, CachedTTSProvider)
+    from app.foundation.config import Settings
+    started,released=asyncio.Event(),asyncio.Event()
+    delivered=[]
+    class Playback(MockPlaybackController):
+        async def play(self,audio):
+            await super().play(audio)
+            delivered.append(audio.token)
+            if len(delivered)==1:
+                started.set();await released.wait()
+    playback=Playback();tts=CachedTTSProvider(MockTTSProvider())
+    engine=BoundedConversationEngine(MockLLMProvider(['<say>В лесу растёт дерево.</say>']),tts,RVCProvider(),playback,
+        settings=Settings(profile='mock',voice_conversion='off'),allow_quick_replies=False)
+    owner,node,_,log=make();owner.stand.application.bounded_s2s=engine
+    context=ConversationContext('x','canonical_product','bear_dialogue',('__all__',),(),5,120,2)
+    turn=asyncio.create_task(engine.run_text_turn('Расскажи о лесе.',context))
+    try:
+        await asyncio.wait_for(started.wait(),3)
+        old=engine.active_queues['x'];assert engine.active_tasks['x'] is not None
+        engine.response_validator.mini=object()
+        validated=[]
+        async def approved(text,*args,**kwargs):
+            validated.append(text); return N(allowed=True,blocked=False)
+        engine.response_validator.validate=approved
+        owner.snapshot();await owner.speak(owner.context(),'Привет,  друг.')
+        await asyncio.wait_for(owner.worker,3)
+        assert old.closed and turn.done() and not engine.active_queues and not engine.active_tasks
+        assert validated==['Привет, друг.'] and ('operator','Привет, друг.') in log
+        assert len(delivered)==2 and delivered[0]!=delivered[1] and not tts.cache
+        assert owner.phase=='Озвучено'
+    finally:
+        released.set()
+        if owner.worker and not owner.worker.done(): owner.worker.cancel()
+        if not turn.done(): turn.cancel()
+        await asyncio.gather(turn,*([owner.worker] if owner.worker else []),return_exceptions=True)
+        await engine.cancel_session('x')
+
+@pytest.mark.asyncio
+async def test_manual_validation_does_not_interrupt_new_owner():
+    owner,node,_,log=make();engine=owner.stand.application.bounded_s2s
+    token=[1]; engine._capture_cancel_scope=lambda sid:(None,None,token[0])
+    async def approved(text):
+        token[0]+=1
+        return N(allowed=True,blocked=False)
+    engine.response_validator.validate=approved
+    owner.snapshot()
+    with pytest.raises(Refusal) as e:await owner.speak(owner.context(),'Привет.')
+    assert e.value.reason=='state_changed' and not log
+
+@pytest.mark.asyncio
+async def test_real_guarded_speech_does_not_restart_after_alert_during_old_cleanup():
+    from app.foundation.s2s import (BoundedConversationEngine, MockLLMProvider, MockTTSProvider, MockPlaybackController, RVCProvider)
+    from app.foundation.config import Settings
+    entered,release=asyncio.Event(),asyncio.Event()
+    class Playback(MockPlaybackController):
+        async def stop(self):
+            entered.set();await release.wait();await super().stop()
+    owner,node,_,log=make()
+    e=BoundedConversationEngine(MockLLMProvider(),MockTTSProvider(),RVCProvider(),Playback(),settings=Settings(profile='mock'))
+    owner.stand.application.bounded_s2s=e
+    e.response_validator.mini=object()
+    async def approved(text): return N(allowed=True,blocked=False)
+    e.response_validator.validate=approved
+    owner.snapshot();await owner.speak(owner.context(),'Привет.')
+    try:
+        await asyncio.wait_for(entered.wait(),2)
+        node.safety_severity='urgent';release.set()
+        await asyncio.wait_for(owner.worker,2)
+        assert not log and not e.active_queues and not e.active_tasks
+        assert owner.phase=='Команда не принята'
+    finally:
+        release.set()
+        await asyncio.gather(owner.worker,return_exceptions=True)

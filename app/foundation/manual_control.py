@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from .lighting import LightingCommand
 from .runtime_settings_control import _origin, _unique_object
 from .validation import MockMiniLLMValidator
+from .s2s import InputNormalizer
 
 def targets(sink):
     raw = sink.snapshot()
@@ -78,12 +79,18 @@ class ManualOwner:
                     not getattr(self.stand,'_closed',True) and node.mode not in {
                      "safety_stop","support_intake","wellbeing_check","complaint_intake","session_closed"}
                     and not getattr(node,"support_alert_kind",None) and not getattr(node,"safety_stop",False)
+                    and not getattr(node,"non_critical_alert_kind",None)
+                    and getattr(node,"safety_severity", "none") == "none"
                     and self.stand.physical_hardware_ready())
     def voice_allowed(self,c):
         _,sid,node,record,e,_=c
         v=getattr(e,'response_validator',None)
         return bool(self.allowed(c) and node.mode=="bear_dialogue" and node.handset=="up" and node.audio_open
-           and record.handset_up and not node.active_audio_id and not node.playback_lease
+           and record.handset_up and getattr(node, "interaction_open", True)
+           and not getattr(node, "pending_initiative", None)
+           and not getattr(node, "pending_game_offer", None)
+           and not getattr(node, "dialogue_information_kind", None)
+           and not node.active_audio_id and not node.playback_lease
            and not self.stand.application._active_audio.get(sid)
            and v and v.enable_regex and v.enable_llm and v.fail_closed and v.mini
            and not isinstance(v.mini,MockMiniLLMValidator))
@@ -103,7 +110,7 @@ class ManualOwner:
         if c[0]!=self.key:
             self.detach(False)
             if self.worker and not self.worker.done():self.worker.cancel()
-            self.worker=None;self.rates=[]; self.phase=""; self.ticket=secrets.token_urlsafe(12); self.rev+=1
+            self.rates=[]; self.phase=""; self.ticket=secrets.token_urlsafe(12); self.rev+=1
             self.cache.clear(); self.key=c[0]
         return c
     def snapshot(self):
@@ -138,6 +145,11 @@ class ManualOwner:
         if not self.voice_allowed(c):raise Refusal(409,'voice_unavailable')
         s=self.stand; a=s.application; sid=c[1];engine=c[4]; key=c[0]
         guard=s._audio_owner_guard(sid,physical=True)
+        initial_scope=engine._capture_cancel_scope(sid)
+        text=InputNormalizer().normalize(text)
+        if (not text or len(text)>280 or InputNormalizer().normalize(text)!=text
+                or any(unicodedata.category(x).startswith("C") or x in "<>" for x in text)):
+            raise Refusal(422,"invalid_text")
         def current():
             n=self.context()
             return n[0]==key and self.voice_allowed(n) and guard()
@@ -145,11 +157,15 @@ class ManualOwner:
             decision=await asyncio.wait_for(engine.response_validator.validate(text),2.5)
             if not decision.allowed or decision.blocked: raise Refusal(422,'speech_not_approved')
         except TimeoutError: raise Refusal(503,'validation_unavailable')
-        if not current():raise Refusal(409,'state_changed')
+        if not current() or engine._capture_cancel_scope(sid)!=initial_scope:raise Refusal(409,'state_changed')
         if self.worker and not self.worker.done():
             self.worker.cancel()
             await asyncio.gather(self.worker,return_exceptions=True)
             if not current():raise Refusal(409,'state_changed')
+            after=engine._capture_cancel_scope(sid)
+            if after[2]!=initial_scope[2] or (after[0] is not None and after[0] is not initial_scope[0]) or (after[1] is not None and after[1] is not initial_scope[1]):
+                raise Refusal(409,'state_changed')
+            initial_scope=after
         self.phase='Генерация'
         async def run():
             handle=None;task=None
@@ -162,14 +178,15 @@ class ManualOwner:
                                                  private=a._journal_private_output(sid))
                 elif handle is not None:a._journal_audio_state(handle,phase)
             try:
-                if not current():return
-                task=asyncio.create_task(engine.speak_text(sid,text,output_observer=observe))
+                if not current() or engine._capture_cancel_scope(sid)!=initial_scope: return
+                task=asyncio.create_task(engine.speak_text(sid,text,output_observer=observe,
+                    ownership_guard=current, expected_scope=initial_scope))
                 async with asyncio.timeout(35):
                     while not task.done():
                         if not current():raise asyncio.CancelledError
                         await asyncio.wait({task},timeout=.04)
                     result=await task
-                if self.key==key:self.phase='Подготовлено' if result and result.chunks and not result.fallback_reason else 'Команда не принята'
+                if self.key==key:self.phase='Озвучено' if current() and result and result.chunks and not result.fallback_reason else 'Команда не принята'
             except (Exception,asyncio.CancelledError):
                 if self.key==key:self.phase='Команда не принята'
                 if handle is not None:a._journal_audio_state(handle,'cancelled')

@@ -3731,7 +3731,7 @@ class AudioSynthesisQueue:
         # Include an in-flight synthesis/conversion in the two buffered slots.
         # The currently playing chunk is the only additional PCM owner.
         slots = asyncio.Semaphore(2)
-        cancelled = lambda: self.cancel.cancelled(session_id, token)
+        cancelled = lambda: self.cancel.cancelled(session_id, token) or not getattr(self, "_external_owner_guard", lambda: True)()
         if not getattr(self.tts, "prepares_name_parts", False):
             text = prepare_provider_tts_text(provider, text)
         iterator = stream_method(text, token, cancelled, first_chunk=(chunk_index == 0)).__aiter__()
@@ -3886,8 +3886,11 @@ class AudioSynthesisQueue:
 
                     self.playback.active_token = token
                     started = time.perf_counter()
+                    stream_options = {}
+                    if hasattr(self, "_external_owner_guard") and isinstance(self.playback, SoundDevicePlaybackController):
+                        stream_options["owner_current"] = lambda: not cancelled()
                     result = await asyncio.wait_for(
-                        self.playback.play_stream(_native_chunks(), on_chunk=_on_chunk),
+                        self.playback.play_stream(_native_chunks(), on_chunk=_on_chunk, **stream_options),
                         self.config.playback_timeout_s,
                     )
                     self._check_playback_result(result, cancelled)
@@ -3975,7 +3978,7 @@ class AudioSynthesisQueue:
                 if self.error is not None:
                     self._transition(chunk_index,"failed")
                     continue
-                cancelled=lambda:self.cancel.cancelled(session_id,token)
+                cancelled=lambda:self.cancel.cancelled(session_id,token) or not getattr(self, "_external_owner_guard", lambda: True)()
                 stage="silero_tts"; started=time.perf_counter()
                 provider = getattr(self.tts, "provider_name", type(self.tts).__name__.lower())
                 self.metrics.event("tts_started", provider=provider, chunk_index=chunk_index, token=token,
@@ -4143,8 +4146,13 @@ class AudioSynthesisQueue:
                     if hasattr(self.metrics, "mark_playback_start"):
                         self.metrics.mark_playback_start(session_id)
                     playback_started=True
+                    if cancelled():
+                        raise asyncio.CancelledError
                     self._notify_first_pcm(audio)
-                    result = await asyncio.wait_for(self.playback.play(audio),self.config.playback_timeout_s)
+                    playback = (self.playback.play_owned_pcm(audio, lambda: not cancelled())
+                                if hasattr(self, "_external_owner_guard") and isinstance(self.playback, SoundDevicePlaybackController)
+                                else self.playback.play(audio))
+                    result = await asyncio.wait_for(playback,self.config.playback_timeout_s)
                     self._check_playback_result(result, cancelled)
                     self.metrics.observe(stage,started); self.metrics.observe_voice_stage(session_id, "playback", started, generation_id=self.trace_generation_id)
                     if cancelled():
@@ -4705,17 +4713,34 @@ class BoundedConversationEngine:
         if self.active_queues.get(session_id) is queue:
             self.active_queues.pop(session_id, None)
 
-    async def speak_text(self, session_id: str, text: str, *, output_observer=None) -> TurnResult:
+    async def speak_text(self, session_id: str, text: str, *, output_observer=None,
+                         ownership_guard=None, expected_scope=None) -> TurnResult:
         """Synthesize trusted application text through the normal audio path."""
         output_observer = self.output_observer if output_observer is None else output_observer
         authored = text
         text = self.normalizer.normalize(text)
         if not text or len(text) > getattr(self, '_authored_speech_max_chars', self.config.max_response_chars):
             return TurnResult((), (), True, "provider_or_validation_failure")
-        await self.cancel_session(session_id)
+        # The manual operator supplies the exact ordinary-chat owner it saw
+        # before validation. An intervening voice turn or alert wins.
+        if ownership_guard is not None:
+            if not ownership_guard() or self._capture_cancel_scope(session_id) != expected_scope:
+                raise asyncio.CancelledError(_AUDIO_OWNER_CANCELLED)
+            await self.cancel_session(session_id, ownership_guard=ownership_guard, _scope=expected_scope)
+            task, old_queue, generation = self._capture_cancel_scope(session_id)
+            if (not ownership_guard() or generation != (expected_scope[2] or 0) + 1
+                    or task is not None or old_queue is not None):
+                raise asyncio.CancelledError(_AUDIO_OWNER_CANCELLED)
+        else:
+            await self.cancel_session(session_id)
         token = self.cancel.start(session_id)
+        tts = self.tts
+        if ownership_guard is not None:
+            # Arbitrary operator-authored speech must not be cached as a public phrase.
+            while isinstance(tts, CachedTTSProvider):
+                tts = tts.delegate
         queue = AudioSynthesisQueue(
-            self.tts, self.voice,
+            tts, self.voice,
             self.playback, self.cancel, self.config, self.metrics,
             trace_generation_id=token,
             voice_mode=getattr(self.settings, "voice_conversion", "rvc_v2"),
@@ -4726,8 +4751,16 @@ class BoundedConversationEngine:
         )
         await queue.start(session_id, token)
         self.active_queues[session_id] = queue
+        task = asyncio.current_task()
+        if ownership_guard is not None:
+            self.active_tasks[session_id] = task
+            self.task_started_at[session_id] = time.monotonic()
+            queue._external_owner_guard = ownership_guard
+            queue._cleanup_ownership_guard = ownership_guard
         try:
             decision = await self.response_validator.validate_trusted(text, generation_id=token)
+            if ownership_guard is not None and not ownership_guard():
+                raise asyncio.CancelledError(_AUDIO_OWNER_CANCELLED)
             if decision.blocked:
                 await queue.abort(session_id, invalidate=False)
                 return TurnResult((), (), True, "provider_or_validation_failure")
@@ -4742,7 +4775,7 @@ class BoundedConversationEngine:
             await queue.submit(spoken)
             await queue.wait_first_audio(self.config.first_audio_gate_s)
             await queue.finish()
-            if queue.closed or self.cancel.cancelled(session_id, token):
+            if queue.closed or self.cancel.cancelled(session_id, token) or (ownership_guard is not None and not ownership_guard()):
                 # abort() can drain a queued sentinel before finish() sees it.
                 # An interrupted narration must never acknowledge completion.
                 raise asyncio.CancelledError(_AUDIO_OWNER_CANCELLED)
@@ -4757,6 +4790,10 @@ class BoundedConversationEngine:
         finally:
             if self.active_queues.get(session_id) is queue:
                 self.active_queues.pop(session_id, None)
+
+            if ownership_guard is not None and self.active_tasks.get(session_id) is task:
+                self.active_tasks.pop(session_id, None)
+                self.task_started_at.pop(session_id, None)
 
     def _bound_history(self, history, *, protect_last: bool = False):
         items = list(history)
