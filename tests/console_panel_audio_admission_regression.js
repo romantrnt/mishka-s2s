@@ -4,8 +4,8 @@ const root=process.argv[2]||'app/foundation/console';
 const source=fs.readFileSync(`${root}/console.js`,'utf8'),phone=fs.readFileSync(`${root}/phone.js`,'utf8');
 // Reuse the existing actual console/phone VM fixture, without executing its suite.
 const existing=fs.readFileSync('tests/console_phone_regression.js','utf8');
-const fixtureContext={assert,vm,source,phone,console};
-vm.runInNewContext(existing.slice(existing.indexOf('function snapshotFences(){'),existing.indexOf('function serverInstanceRecovery(){'))+';this.fixture=snapshotFences;',fixtureContext);
+const fixtureContext={assert,vm,source,phone,console,Event};
+vm.runInNewContext(existing.slice(existing.indexOf('function snapshotFences('),existing.indexOf('function serverInstanceRecovery(){'))+';this.fixture=snapshotFences;',fixtureContext);
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 function setup(){
  const {context,fields,snapshot}=fixtureContext.fixture(),requests=[];let unlock,unlocks=0;
@@ -105,10 +105,38 @@ async function gestureAndQueue(){
  assert.strictEqual(local.requests.length,0,'local media unlock without advertised action cannot enable a runtime session');
 }
 function physicalLighting(){
- const key={dataset:{},setAttribute(){}};const c=vm.createContext({keys:new Map([[2,key]]),channels:{2:[13,12]},state:{physical_lighting:{13:1,12:0}},simulator:null,model:null,input:{pressed:()=>new Set()},canMutate:()=>false});
+ const key={dataset:{},setAttribute(){}};const c=vm.createContext({Event,connected:()=>true,bridge:{media:()=>({inputReady:true})},stage:{dispatchEvent:e=>{assert.equal(e.type,'clinic-device');return true;}},keys:new Map([[2,key]]),channels:{2:[13,12]},state:{physical_lighting:{13:1,12:0}},simulator:null,model:null,input:{pressed:()=>new Set()},canMutate:()=>false});
  vm.runInContext(phone.slice(phone.indexOf('function renderMechanical('),phone.indexOf('function cleanup(')),c);c.renderMechanical();
  assert.strictEqual(key.dataset.fill,'true');assert.strictEqual(key.dataset.digit,'false');assert.strictEqual(key.disabled,true);
  c.state.physical_lighting={13:0,12:1};c.renderMechanical();assert.strictEqual(key.dataset.fill,'false');assert.strictEqual(key.dataset.digit,'true');
+}
+// Fixed V12 presentation receives the real redacted snapshot through the
+// existing phone bridge. This tests that interface without private CAD bytes.
+function fixedFrameProjection(){
+ if(!phone.includes('clinic-device'))return; // exact original has no fixed camera
+ const map={1:[14,15],2:[13,12],3:[10,11],4:[9,8],5:[6,7],6:[3,2,4,5],7:[1,0,17,16]};
+ const keys=new Map(Object.keys(map).map(id=>[Number(id),{dataset:{},setAttribute(){}}]));
+ let connected=true,inputReady=true;const frames=[];
+ const stage={dispatchEvent:event=>{assert.equal(event.type,'clinic-device');frames.push(JSON.parse(JSON.stringify(stage._clinicFrame)));return true;}};
+ const c=vm.createContext({Event,keys,channels:map,stage,
+  connected:()=>connected,bridge:{media:()=>({inputReady})},state:null,
+  simulator:null,model:null,input:{pressed:()=>new Set()},canMutate:()=>false});
+ vm.runInContext(phone.slice(phone.indexOf('function renderMechanical('),phone.indexOf('function cleanup(')),c);
+ for(const simulated of [false,true])for(let channel=0;channel<18;channel++){
+  const lights=Object.fromEntries(Array.from({length:18},(_,i)=>[i,Number(i===channel)]));
+  c.state={session:{handset_up:true},physical_lighting:simulated?{17:1}:lights};
+  c.simulator=simulated?{devices:{lighting:lights,handset:{state:'down'},buttons:[]}}:null;
+  c.renderMechanical();
+  assert.deepStrictEqual(frames.at(-1),{lights,handset:simulated?'down':'up'});
+  for(const [id,key] of keys)for(const [offset,role] of ['fill','digit','symbol'].entries())
+   assert.equal(key.dataset[role],String(map[id][offset]===channel),role+' follows only its logical channel');
+ }
+ for(const blocked of ['disconnect','admission','missing']){
+  connected=blocked!=='disconnect';inputReady=blocked!=='admission';
+  if(blocked==='missing')c.state=null;
+  c.renderMechanical();assert.deepStrictEqual(frames.at(-1),{lights:null,handset:'unknown'},blocked+' cannot project stale physical light');
+ }
+ console.log('V12 fixed projection: every 18 target channels in simulator and physical observer, independent roles and stale snapshot fence passed');
 }
 async function physicalObserver(){
  const h=setup();h.context.current=null;
@@ -398,4 +426,4 @@ function dayChoices(){
  const withoutInfo={...value,session:{...value.session,node:'safety_stop'},canonical_state:{mode:'safety_stop'}};
  assert(!h.context.interactionGuide(withoutInfo, {})?.[1]?.includes('Готовлю ответ'));
 }
-(async()=>{await keyAdmission();observerHardware();observerAdvice();physicalMenuAndQuietHold();coldBootAndReconnect();sevenRoles();dayChoices();quietDayHint();await staleContextEnd();await explicitSound();physicalLighting();await staleUnlock();await gestureAndQueue();await physicalObserver();console.log('panel audio: explicit media gesture, exact owner/version, End, reconnect, stale FIFO and honest physical observer passed');})().catch(error=>{console.error(error);process.exitCode=1;});
+(async()=>{await keyAdmission();observerHardware();observerAdvice();physicalMenuAndQuietHold();coldBootAndReconnect();sevenRoles();dayChoices();quietDayHint();await staleContextEnd();await explicitSound();physicalLighting();fixedFrameProjection();await staleUnlock();await gestureAndQueue();await physicalObserver();console.log('panel audio: explicit media gesture, exact owner/version, End, reconnect, stale FIFO and honest physical observer passed');})().catch(error=>{console.error(error);process.exitCode=1;});
