@@ -779,6 +779,12 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if not support_current():
                 return None
             phase = phase if phase in {"preparing", "processing", "output"} else "listening"
+            # Safe support has its own geometry, not a separate microphone owner.
+            # Like free chat, retain the previous frame until physical capture
+            # accepts input; a later eligible frame resumes this exact scene.
+            defer = getattr(self, '_defer_dialogue_listening', None)
+            if defer is not None and defer(session_id, state, phase):
+                return dict(self.runtime_status.get("dialogue_lighting") or {})
             anchors = (BUTTON_DIGIT_ELEMENTS[5][1],)
             fills = tuple(BUTTON_FILL_ELEMENTS[button] for button in (4, 5, 7))
             wave, breathing = getattr(self.led, "start_wave", None), getattr(self.led, "start_breathing", None)

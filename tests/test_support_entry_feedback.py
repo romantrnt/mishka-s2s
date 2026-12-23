@@ -80,7 +80,9 @@ async def test_entry_before_validator_and_tts_then_owned_terminal(mode):
         assert h.state.mode == 'bear_dialogue' and h.state.safety_severity == 'none'
         assert {'speech', 'button_7'} <= set(h.state.expected_inputs) and 'button_5' not in h.state.expected_inputs
         assert h.app.runtime_status['dialogue_lighting_phase'] == 'preparing'
-        assert h.app.led.effect_snapshot()['effect'] == 'breathing'
+        # Preparing/speaking deliberately stays steady; only the completed
+        # and admitted listener may breathe.
+        assert h.app.led.effect_snapshot()['effect'] == 'steady'
         assert_conversation_channels(h)
         assert not h.render.texts and not h.played
         allow.set()
@@ -90,6 +92,7 @@ async def test_entry_before_validator_and_tts_then_owned_terminal(mode):
         await pending
         assert h.played[-1].response_id == 'DIALOGUE_INTRO'
         assert h.app.runtime_status['dialogue_lighting_phase'] == 'output'
+        assert h.app.led.effect_snapshot()['effect'] == 'steady'
         assert_conversation_channels(h)
         h.app.led.advance_effects(h.app.monotonic_now() + 2.)
         assert_conversation_channels(h)
@@ -145,7 +148,13 @@ async def test_pending_handset_lift_plays_the_same_public_intro():
         assert h.state.mode == 'awaiting_handset' and not h.played
         await h.release(4)
         await h.send('HandsetLifted')
-        # In this non-exhibition fixture no physical invitation remains.
+        # The selected section opens only after the actual owned pickup
+        # ring finishes, including this non-exhibition synthetic fixture.
+        assert h.state.pickup_ring_pending
+        assert h.state.mode == 'awaiting_handset'
+        assert h.state.active_audio_id in {'RINGTONE', 'WELCOME_RING'}
+        assert not h.render.texts
+        await h.complete()
         assert not h.state.pickup_ring_pending
         assert h.state.mode == 'support_menu' and h.state.active_audio_id == 'MENU_SUPPORT'
         await h.button(2)

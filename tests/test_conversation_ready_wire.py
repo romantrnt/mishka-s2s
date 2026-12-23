@@ -54,13 +54,20 @@ async def test_turn_invitation_waits_for_real_admission_even_on_falling_breath(t
             await advance(elapsed)
             assert h.app.runtime_status["dialogue_lighting_phase"] == "output"
             speaking = wire.snapshot()
+            speaking_generation = h.app.led.exhibition_effects.generation
+            assert h.app.led.exhibition_effects.effect == "steady"
             t = time.monotonic()
             stand._headless_output_finished(owner)
             assert HEADLESS_OUTPUT_TAIL_S == .55 and stand._headless_output_resume_at >= t + .55
             await h.done()
             stand.lighting_output.flush()
             assert stand._pending_listening and wire.snapshot() == speaking
-            assert 4 in speaking and speaking <= BEAR
+            assert h.app.led.exhibition_effects.generation == speaking_generation
+            assert h.app.led.exhibition_effects.effect == "steady"
+            # The accepted wide DIALOGUE_INTRO holds its shape and is steady;
+            # only CLINIC_INTRO remains focused on the bear. Breathing starts
+            # after native admission in both, not after AudioCompleted alone.
+            assert speaking == (BEAR if route == 1 else WIDE)
             assert not stand._headless_audio_accepting()
             stand._enqueue_headless_audio_frame((0.,)*512)
             assert stand._headless_audio_queue.empty()
@@ -74,10 +81,13 @@ async def test_turn_invitation_waits_for_real_admission_even_on_falling_breath(t
             stand.lighting_output.flush()
             assert stand._pending_listening is None
             assert h.app.runtime_status["dialogue_lighting_phase"] == "listening"
+            assert h.app.led.exhibition_effects.effect == "breathing"
+            assert h.app.led.exhibition_effects.generation > speaking_generation
             assert wire.snapshot() == WIDE
             rising = {channel: ms for channel, on, ms in
                       (map(int, line.split(b',')) for line in wire.lines[cursor:]) if on}
-            assert set(rising) >= WIDE - BEAR and set(rising.values()) == {180}
+            assert set(rising) >= WIDE - speaking
+            assert set(rising.values()) <= {180}
             await advance(.12)
             assert wire.snapshot() == WIDE
             await advance(2.1)
@@ -113,5 +123,62 @@ async def test_revoked_microphone_block_cannot_relight_a_departed_conversation(t
             assert wire.snapshot() == before and before != WIDE
             if not exit_key:
                 assert not before
+        finally:
+            stand.hardware_mode = "simulator"
+
+
+@pytest.mark.parametrize("terminal", ["admit", "hangup"])
+async def test_safe_support_defers_listening_until_the_actual_microphone_owner(tmp_path, terminal):
+    async with phone(tmp_path, stream=False) as (h, tap, edge, advance, _):
+        stand = h.stand
+        wire = stand.lighting_output.adapter.transport
+        try:
+            owner = await enter(h, tap, edge, advance, 6)
+            # Finish the actual entry prompt, then install the safe-support
+            # scene on the same real stand/capture binding. No audio device is used.
+            await h.done()
+            state = h.state
+            state.mode = h.app.sessions.get("stand").current_node = "support_intake"
+            state.safety_severity = "none"
+            state.state_version += 1
+            stand._pending_listening = None
+            await h.app._set_dialogue_lighting_phase("stand", "output")
+            stand.lighting_output.flush()
+            speaking = wire.snapshot()
+            generation = h.app.led.exhibition_effects.generation
+            await h.app._set_dialogue_lighting_phase("stand", "listening")
+            stand.lighting_output.flush()
+            assert stand._pending_listening == stand._listening_owner("stand", state)
+            assert h.app.runtime_status["dialogue_lighting_phase"] == "output"
+            assert h.app.led.exhibition_effects.generation == generation
+            assert wire.snapshot() == speaking
+            assert not stand._headless_audio_accepting()
+            # A denied callback cannot consume the pending owner.
+            assert await h.app._set_dialogue_lighting_phase("stand", "listening", current=lambda: False) is None
+            assert stand._pending_listening == stand._listening_owner("stand", state)
+            stand._headless_output_finished(owner)
+            stand._headless_output_resume_at = time.monotonic() - .01
+            assert stand._headless_audio_accepting()
+            stand._enqueue_headless_audio_frame((0.,) * 512)
+            assert not stand._headless_audio_queue.empty()
+            if terminal == "hangup":
+                await edge(0, True)
+                before = wire.snapshot()
+                await mic(stand)
+                stand.lighting_output.flush()
+                assert wire.snapshot() == before == set()
+                assert h.state is None
+            else:
+                await mic(stand)
+                stand.lighting_output.flush()
+                assert stand._pending_listening is None
+                assert h.app.runtime_status["dialogue_lighting_phase"] == "listening"
+                assert h.app.led.exhibition_effects.effect == "breathing"
+                assert h.app.led.exhibition_effects.generation > generation
+                # Preserve the support-specific fill and help digit, rather
+                # than swapping to the wide free-chat listening shape.
+                assert wire.snapshot() == speaking
+                await advance(1.1)
+                assert wire.snapshot() < speaking
         finally:
             stand.hardware_mode = "simulator"
