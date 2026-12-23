@@ -159,9 +159,10 @@ svg.cad-diagram.key-map .key-art .key-art-cap[data-state=on]{fill:var(--key-tone
 svg.station-plate .key-art .key-art-cap{fill:transparent;stroke:none;opacity:1;mix-blend-mode:multiply}
 svg.station-plate .key-art .key-art-cap[data-state=on]{fill:var(--key-tone);stroke:none;opacity:1}
 svg:is(.cad-diagram.key-map,.station-plate) .key-art .key-art-mark{fill:var(--ink);stroke:none;opacity:.63}
-svg.station-plate .key-art .key-art-mark{fill:#4b5053;stroke:none;opacity:1}
+svg.station-plate .key-art .key-art-mark:not([data-state=on]){fill:#4b5053;stroke:none;opacity:1}
 svg:is(.cad-diagram.key-map,.station-plate) .key-art[data-fill=on] .key-art-mark:not([data-state=on]){fill:#182026;opacity:.84}
 svg:is(.cad-diagram.key-map,.station-plate) .key-art .key-art-mark[data-state=on]{fill:#fff;stroke:#353a40;stroke-width:3;paint-order:stroke;opacity:1}
+svg:is(.cad-diagram.key-map,.station-plate) .key-art[data-fill=on] .key-art-mark[data-state=on]{stroke:none}
 svg .key-art .key-backmark{fill:#000;stroke:none;opacity:1;pointer-events:none}
 html[data-clinic-theme=dark] svg.cad-diagram.key-map .key-art .key-backmark{stroke:#b0b3b7;stroke-width:3;paint-order:stroke}
 svg .key-art .art-selection{stroke:var(--ink);stroke-width:1.75;vector-effect:non-scaling-stroke;stroke-dasharray:3 2;fill:none;pointer-events:none}
