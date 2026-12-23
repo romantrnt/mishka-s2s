@@ -12,6 +12,7 @@ from time import monotonic
 from .age_policy import POLICIES
 from .private_welcome import valid_pcm
 from .domain import Event, PlaybackHandle
+from .spoken_wording import GENERATED_WORDING_INSTRUCTION, uses_disallowed_interjection, without_interjection
 from .story_creative_context import (extract_story_context_hint, record_story_context_hint,
     sanitize_profile_story_hints, sanitize_story_hint, story_prompt_context)
 
@@ -34,7 +35,7 @@ _CONTRACT_REASONS={'schema_or_age_band','schema_or_empty_text','schema_safety_ta
     'unsafe_ending','forbidden_topic','name_overuse','duration'}
 _DIAGNOSTIC_STAGES={'admission','prepare','generation','structure','semantic','tts','voice','pcm'}
 _DIAGNOSTIC_REASONS={'begin','render_unavailable','owner_stale','invalid_part','wire_limit','invalid_json',
-    'invalid_keys','invalid_plot','invalid_paragraph','duplicate_paragraph','body_limit','contract_rejected',
+    'invalid_keys','invalid_plot','invalid_paragraph','duplicate_paragraph','wording_rejected','body_limit','contract_rejected',
     'sentence_limit','markup_rejected','blocked','invalid_audio','sample_rate_changed','duration_ceiling',
     'duration_rejected','ready','admission_rejected','jobs_busy','job_started','job_timeout','job_cancelled',
     'render_none','caller_cancelled','exception','volume_short','volume_rejected','sentence_long','duration_projection','stream_ready','ack_done'}
@@ -368,6 +369,7 @@ def story_messages(theme,band,constraints,*,custom_topic=None,session_context=()
               'Use only original characters and names; do not borrow named characters from existing stories. '
               'Avoid all medical settings, clinical vocabulary and timetables, including «врач», «кабинет», «расписание», even in fiction. '
               'Never call the listener or any character «малыш». Keep software, database, hardware and model jargon or technical identifiers out of the story. '
+              f'{GENERATED_WORDING_INSTRUCTION} '
               'Return ONLY JSON with exact keys title,plot,age_band,estimated_duration_sec,safety_tags,ending_state. Plot is an object with exactly setting,problem,attempt,resolution, each a distinct nonempty paragraph of complete sentences. Do not repeat the story in a separate text field; the application joins the four paragraphs. '
               f'estimated_duration_sec must be a JSON integer from {lower} to {upper}, never float, string, boolean or null. '
               'ending_state must be safe_resolved. Full text at most 6000 characters; no markup. '
@@ -635,19 +637,39 @@ class PersonalStoryService:
             contract_ok, contract_reason = validate_generated_story(candidate, brief)
             if not contract_ok and (structure_repairs or contract_reason not in {'name_overuse', 'duration'}):
                 return self._reject('structure', 'contract_rejected',contract_reason=contract_reason)
-            text=candidate['text']; sentences=[v for v in re.split(r'[.!?]+',text) if v.strip()]
-            max_words=max((len(v.split()) for v in sentences),default=0)
-            if not sentences:return self._reject('structure','sentence_limit',sentences=0,max_sentence_words=0)
+            text=candidate['text']
             if re.search(r'[<>]|https?://',text): return self._reject('structure','markup_rejected')
             if not RegexSafetyFilter().check(candidate['title']+'. '+text)[0]:
                 return self._reject('structure','blocked')
+            original_wording = None
+            if contract_ok and any(uses_disallowed_interjection(value) for value in (candidate['title'], *parts)):
+                # Wording changes are confined to generated output. Preserve
+                # paragraph boundaries and run the same structural/text safety
+                # gates again; never use rewriting to rescue unsafe original text.
+                original_wording = candidate['title']+'. '+text
+                title = without_interjection(candidate['title'])
+                parts = [without_interjection(part) for part in parts]
+                if (not title or any(not part or part != part.strip() or part[-1] not in '.!?' for part in parts)
+                        or len(set(parts)) != 4 or any(uses_disallowed_interjection(v) for v in (title, *parts))):
+                    return self._reject('structure','wording_rejected')
+                candidate.update(title=title, plot=dict(zip(keys, parts)), text=' '.join(parts))
+                text = candidate['text']
+                contract_ok, contract_reason = validate_generated_story(candidate, brief)
+                if not contract_ok:
+                    return self._reject('structure','contract_rejected',contract_reason=contract_reason)
+                if re.search(r'[<>]|https?://',text) or not RegexSafetyFilter().check(title+'. '+text)[0]:
+                    return self._reject('structure','blocked')
+            sentences=[v for v in re.split(r'[.!?]+',text) if v.strip()]
+            max_words=max((len(v.split()) for v in sentences),default=0)
+            if not sentences:return self._reject('structure','sentence_limit',sentences=0,max_sentence_words=0)
             volumes=[len(' '.join(re.findall(r'[а-яё]+',part,re.I))) for part in parts]
             volume=sum(volumes)+3
             short=sum(value<paragraph_minimum for value in volumes)
             long=max_words>POLICIES[band].max_words
             if contract_ok and not long and volume>=minimum and not short:
                 audio,projection=await self._render_pcm(candidate,band,token,current,
-                    allow_duration_repair=not duration_repairs,on_chunk=on_chunk,on_text=on_text)
+                    allow_duration_repair=not duration_repairs,on_chunk=on_chunk,on_text=on_text,
+                    original_wording=original_wording)
                 if projection is None:
                     if audio is not None and current() and callable(self.created_story_observer):
                         try:
@@ -751,7 +773,7 @@ class PersonalStoryService:
             messages = _story_repair_messages(provider, messages, feedback)
         return None
 
-    async def _render_pcm(self,candidate,band,token,current,*,allow_duration_repair,on_chunk=None,on_text=None):
+    async def _render_pcm(self,candidate,band,token,current,*,allow_duration_repair,on_chunk=None,on_text=None,original_wording=None):
         from .s2s import CachedTTSProvider, ResilientVoiceProvider
         e=self.engine;lower,upper=DURATION_BOUNDS[band]
         text=candidate['text'];sentences=[v for v in re.split(r'[.!?]+',text) if v.strip()]
@@ -764,6 +786,10 @@ class PersonalStoryService:
         # Whole-text safety before any synthesis. Model tags are not authority.
         validate=getattr(e.response_validator,'validate_story',e.response_validator.validate)
         self._diagnostic('semantic','begin',characters=len(text),sentences=len(sentences),max_sentence_words=max_words)
+        if original_wording is not None:
+            decision=await validate(original_wording)
+            if not current():return self._reject('semantic','owner_stale'),None
+            if not decision.allowed:return self._reject('semantic','blocked',code=getattr(decision,'reason',None)),None
         decision=await validate(candidate['title']+'. '+text)
         if not current():return self._reject('semantic','owner_stale'),None
         if not decision.allowed:return self._reject('semantic','blocked',code=getattr(decision,'reason',None)),None

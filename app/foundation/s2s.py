@@ -5000,7 +5000,9 @@ class BoundedConversationEngine:
         topic_instruction = ("Open developer dialogue: accept any topic unless it violates the safety rules. "
                              if "__all__" in context.allowed_topics else
                              "Allowed topics: "+", ".join(context.allowed_topics)+". ")
+        from .spoken_wording import GENERATED_WORDING_INSTRUCTION, uses_disallowed_interjection, without_interjection
         policy = ((context.system_prompt + ' ') if context.system_prompt else '') + topic_instruction + 'Forbidden: ' + ', '.join(context.forbidden_topics) + '.'
+        policy += GENERATED_WORDING_INSTRUCTION
         if not structured:
             from .system_prompt import JSON_WIRE_INSTRUCTION, LEGACY_XML_WIRE_INSTRUCTION
             policy = policy.replace(JSON_WIRE_INSTRUCTION, LEGACY_XML_WIRE_INSTRUCTION)
@@ -5176,6 +5178,7 @@ class BoundedConversationEngine:
             and (word_turn is None or word_turn.accepted)) if structured else None
         try:
             chunks=[]; actions=[]; spoken_chars=0; raw_spoken=""; deferred_chunks=[]
+            original_blocks = []
             activity_receipt = None
             activity_rejected = False
             initiative_output = None
@@ -5212,6 +5215,11 @@ class BoundedConversationEngine:
                     await out_q.put(("err", exc))
 
             async def close_chunks(values):
+                # Final acoustic invariant after chunking and contextual repairs.
+                # If an otherwise clean block was recomposed into the forbidden
+                # word, never send it to the private pre-stream or playback.
+                if word_turn is None and any(uses_disallowed_interjection(self.normalizer.normalize(v)) for v in values):
+                    raise ValueError("generated_wording_rejected")
                 if values and not chunks:
                     if self.cancel.cancelled(context.session_id, token):
                         raise asyncio.CancelledError
@@ -5375,6 +5383,27 @@ class BoundedConversationEngine:
                 if item.kind=="say":
                     if activity_rejected or any(action.value in {"offer_game", "open_catalog", "play_story", "request_information"} for action in actions):
                         raise ValueError("game_offer_mixed_with_speech")
+                    # A closed <say>, an atomic JSON reply or its complete safe
+                    # prefix. Apply wording only on the model-output side, before
+                    # chunking and before speculative private synthesis. Authored
+                    # game moves and the child's input remain byte-for-byte intact.
+                    # XML and plain-text providers may encode punctuation or letters;
+                    # inspect the same decoded form that will actually be spoken.
+                    acoustic_text = self.normalizer.normalize(item.value)
+                    original_blocks.append(acoustic_text)
+                    if word_turn is None and uses_disallowed_interjection(acoustic_text):
+                        original = " ".join(original_blocks)
+                        self.output_safety.validate(original, self.config.max_response_chars)
+                        if len(original.split()) > age_words:
+                            raise ValueError("age_word_budget_exceeded")
+                        options = {"spoken_requirement": spoken_requirement} if structured or initiative_semantics else {}
+                        decision = await self.response_validator.validate(original, context=context.history[-4:],
+                            generation_id=token, **options)
+                        if self.cancel.cancelled(context.session_id, token):
+                            raise asyncio.CancelledError
+                        if decision.blocked:
+                            raise ResponseValidationError(decision.reason, decision.source, decision.latency_ms)
+                        item = replace(item, value=without_interjection(acoustic_text))
                     raw_spoken += item.value
                     # The structured bridge delivered a single, closed, schema-checked
                     # say object. Keep the original output check and validate any
