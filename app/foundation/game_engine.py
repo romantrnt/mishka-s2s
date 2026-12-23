@@ -87,6 +87,8 @@ class GameState:
     demonstration_index: int = 0
     demonstration_on: bool = True
     demonstration_deadline: float | None = None
+    # A passive reminder can show only the uncompleted suffix of a pattern.
+    demonstration_resume_index: int = 0
     answer_index: int = 0
     age_band: str = '3-5'
     level: int = 0
@@ -154,10 +156,25 @@ def _light_pair(state: GameState) -> tuple[int, int]:
     if state.game_id == 'press_together':
         # Start with neighbouring pairs (two fingers, no speed limit), then
         # introduce wider two-hand reaches. The youngest path stays adjacent.
-        chords = ((1, 2), (3, 4), (2, 3))
-        if state.age_band != '1-3':
-            chords += ((1, 3), (2, 4), (1, 4))
-        return chords[state.round % len(chords)]
+        adjacent = ((1, 2), (3, 4), (2, 3))
+        if state.age_band == '1-3':
+            # Keep easy reaches but vary the seam between cycles.
+            cycle, index = divmod(state.round, len(adjacent))
+            return adjacent[(cycle + index) % len(adjacent)]
+        distant = ((1, 3), (2, 4), (1, 4))
+        chords = adjacent + distant
+        cycle, index = divmod(state.round, len(chords))
+        if not cycle:
+            return chords[index]
+        # The child has learned the six two-key reaches. Give them each once
+        # in a varied later cycle, with an adjacent opening and a separated
+        # final pair so the same challenge cannot repeat across a seam.
+        first = adjacent[cycle % len(adjacent)]
+        rng = random.Random(state.seed + 101 * cycle)
+        last = rng.choice(distant)
+        middle = [pair for pair in chords if pair not in {first, last}]
+        rng.shuffle(middle)
+        return (first, *middle, last)[index]
     # Two separated islands first. Then cover every pair once per set.
     pairs = [(1, 3), (2, 4), (1, 4), (2, 3), (3, 4), (1, 2)]
     cycle, index = divmod(state.round, len(pairs))
@@ -361,7 +378,9 @@ def _apply_game_button(state: GameState, button: int, now: float,
         index = state.answer_index + 1
         if index == len(state.pattern):
             return _progress(state)
-        state = replace(state, answer_index=index)
+        # A correct step is genuine progress. The next step gets a full
+        # age-policy wait window, not whatever remains of the previous one.
+        state = arm_wait(replace(state, answer_index=index), now, reset_hints=False)
         return GameTransition(state, desired_buttons(state), 'sequence_partial')
     if state.game_id == 'find_pair':
         if state.quiet_start and button in state.found:
@@ -369,7 +388,10 @@ def _apply_game_button(state: GameState, button: int, now: float,
         if button not in desired_buttons(state):
             return GameTransition(state, desired_buttons(state), 'retry')
         state = replace(state, found=tuple(sorted(set(state.found) | {button})))
-        return _progress(state) if len(state.found) == 2 else GameTransition(state, desired_buttons(state), 'pair_partial')
+        if len(state.found) == 2:
+            return _progress(state)
+        state = arm_wait(state, now, reset_hints=False)
+        return GameTransition(state, desired_buttons(state), 'pair_partial')
     if state.game_id == 'press_together':
         pair = set(desired_buttons(state))
         # Two observed down intervals must overlap; an extra wrong held key cannot score.
@@ -566,7 +588,8 @@ def timer_step(state: GameState, now: float) -> GameTransition:
                             demonstration_on=True, demonstration_deadline=now + .7,
                             timer_generation=state.timer_generation + 1)
         else:
-            state = arm_wait(replace(state, phase='playing', demonstration_deadline=None, answer_index=0), now, reset_hints=False)
+            state = arm_wait(replace(state, phase='playing', demonstration_deadline=None,
+                answer_index=state.demonstration_resume_index, demonstration_resume_index=0), now, reset_hints=False)
             return GameTransition(state, desired_buttons(state), 'sequence_input', 'PHRASE_042')
         return GameTransition(state, desired_buttons(state), 'sequence_demonstration')
     if state.game_id == 'hold_light' and not state.hold_ready:
@@ -600,15 +623,24 @@ def timer_step(state: GameState, now: float) -> GameTransition:
                         challenge_attempts=state.challenge_attempts + 1)
         return GameTransition(state, desired_buttons(state), 'wait_hint', speech_text=hint_text)
     if hint and state.game_id == 'repeat_pattern':
-        state = begin_demonstration(state, now)
+        # Silence or slow movement is not a wrong answer. Demonstrate the
+        # remaining lights, preserving every already-correct step. A genuine
+        # wrong answer still takes the existing full-pattern retry path.
+        state = begin_demonstration(state, now, resume_index=state.answer_index)
         return GameTransition(state, desired_buttons(state), 'sequence_demonstration', 'PHRASE_041')
     phrase = next(spec.instruction_phrase_id for spec in AVAILABLE_GAME_SPECS if spec.game_id == state.game_id) if hint else None
     return GameTransition(state, desired_buttons(state), 'wait_hint' if hint else 'response_window_elapsed', phrase)
 
 
-def begin_demonstration(state: GameState, now: float) -> GameState:
+def begin_demonstration(state: GameState, now: float, *, resume_index: int | None = None) -> GameState:
     """Bounded demonstrations. The timings are UI choices, not age norms."""
-    if state.immersive:
+    # The voice route may first own PHRASE_041 before showing the reminder.
+    # That terminal restarts the pending demonstration via this same function.
+    resume = (state.demonstration_resume_index if resume_index is None else resume_index)
+    resume = resume if 0 < resume < len(state.pattern) else 0
+    if resume:
+        pattern = state.pattern
+    elif state.immersive:
         pool = game_answer_buttons(state)
         cap = 3 if state.age_band == '1-3' else 5 if state.age_band == '4-5' else 7
         if state.quiet_start:
@@ -628,6 +660,7 @@ def begin_demonstration(state: GameState, now: float) -> GameState:
     else:
         pattern = BUTTONS[:min(4, state.round + 2)]
     return replace(state, phase='demonstrate', pattern=pattern,
-        demonstration_index=-1, demonstration_on=False, demonstration_deadline=now + DEMONSTRATION_LEAD_IN_S,
-        answer_index=0, response_deadline=None, hint_deadline=None, waiting_quiet_first_frame=False,
+        demonstration_index=resume - 1, demonstration_on=False, demonstration_deadline=now + DEMONSTRATION_LEAD_IN_S,
+        demonstration_resume_index=resume, answer_index=resume,
+        response_deadline=None, hint_deadline=None, waiting_quiet_first_frame=False,
         timer_generation=state.timer_generation + 1, down_times=(), hold_ready=False)

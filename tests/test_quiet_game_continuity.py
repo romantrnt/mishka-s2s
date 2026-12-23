@@ -469,3 +469,107 @@ async def test_overlap_without_timer_dispatch_cannot_exit_on_late_release(seven_
         assert (await edge(7, False))['reason'] != 'game_exited_by_long_button'
         assert state().mode == 'game_active' and state().game_engine_state.round == 0
         await silence()
+
+
+@pytest.mark.parametrize('protocol', ['legacy', 'fill_color'])
+@pytest.mark.parametrize('runtime', ['clinical', 'exhibition'])
+async def test_slow_correct_sequence_step_rearms_wait_and_reminder_keeps_confirmed_prefix(protocol, runtime):
+    from app.foundation.game_engine import next_deadline
+    async with phone(protocol, runtime_mode=runtime) as (h, wire, state, edge, advance, tap, silence):
+        await choose(3, tap, advance)
+        app = h.stand.application
+        async def tick_due():
+            due = next_deadline(state().game_engine_state)
+            assert due is not None
+            await advance(max(0., due - h.clock.now()) + .001)
+        initial = state().game_engine_state
+        for _ in range(2 * len(initial.pattern) + 2):
+            if state().game_engine_state.phase == 'playing':
+                break
+            await tick_due()
+        engine = state().game_engine_state
+        assert engine.phase == 'playing' and engine.answer_index == 0
+        old_scope = app._game_timer_scopes['stand']
+        old_due = next_deadline(engine)
+        # A child answers correctly near the first reminder boundary. Do not
+        # make the next movement race the previous step's timer.
+        await advance(old_due - h.clock.now() - .25)
+        await tap(engine.pattern[0], held=.07)
+        partial = state().game_engine_state
+        assert partial.answer_index == 1 and partial.round == engine.round
+        assert next_deadline(partial) > old_due + 1.
+        assert await app._fire_game_timer('stand', old_scope) is None
+        await advance(.5)
+        assert state().game_engine_state.phase == 'playing'
+        assert state().game_engine_state.answer_index == 1
+        assert digits(wire) == {engine.pattern[0]}
+        # A long pause after this confirmed prefix may request a reminder,
+        # but must not take away the completed first answer.
+        await tick_due()
+        hint = state().game_engine_state
+        assert hint.phase == 'demonstrate' and hint.answer_index == 1
+        assert hint.pattern == engine.pattern and hint.run_id == engine.run_id
+        assert not fills(wire)
+        observed = []
+        for _ in range(2 * len(engine.pattern) + 2):
+            if state().game_engine_state.phase == 'playing':
+                break
+            await tick_due()
+            if state().game_engine_state.phase == 'demonstrate' and fills(wire):
+                observed.append(next(iter(fills(wire))))
+        assert observed == list(engine.pattern[1:])
+        assert state().game_engine_state.answer_index == 1
+        assert digits(wire) == {engine.pattern[0]}
+        await tap(engine.pattern[1])
+        assert state().game_engine_state.round == engine.round + 1
+        await silence()
+
+
+async def test_together_second_cycle_varies_order_without_unreachable_or_repeated_chords():
+    async with phone('fill_color') as (h, wire, state, edge, advance, tap, silence):
+        await choose(5, tap, advance)
+        seen = []
+        for i in range(12):
+            await advance(.6)
+            targets = desired_buttons(state().game_engine_state)
+            assert len(targets) == 2 and set(targets) <= {1, 2, 3, 4}
+            assert fills(wire) == set(targets)
+            if seen:
+                assert targets != seen[-1]
+            seen.append(targets)
+            a, b = reversed(targets) if i % 2 else targets
+            await edge(a, True)
+            await advance(.15)
+            assert (await edge(b, True))['reason'] == 'game_progress'
+            await edge(b, False); await edge(a, False)
+            assert state().game_engine_state.round == i + 1
+            await silence()
+        assert len(set(seen[:6])) == len(set(seen[6:])) == 6
+        assert seen[:6] != seen[6:]
+        assert all(abs(a-b) == 1 for a,b in seen[:3])
+
+
+async def test_two_lights_fresh_collection_rearms_wait_without_rewarding_repeated_marker():
+    from app.foundation.game_engine import next_deadline
+    async with phone('fill_color') as (h, wire, state, edge, advance, tap, silence):
+        await choose(4, tap, advance)
+        app = h.stand.application
+        original = state().game_engine_state
+        first, second = desired_buttons(original)
+        old_scope = app._game_timer_scopes['stand']
+        old_due = next_deadline(original)
+        await advance(old_due - h.clock.now() - .25)
+        assert (await tap(first))[0]['reason'] == 'game_pair_partial'
+        partial = state().game_engine_state
+        assert partial.found == (first,) and partial.round == 0
+        assert next_deadline(partial) > old_due + 1.
+        new_due = next_deadline(partial)
+        assert await app._fire_game_timer('stand', old_scope) is None
+        await advance(.5)
+        assert fills(wire) == {second} and digits(wire) == {first}
+        await tap(first)
+        assert next_deadline(state().game_engine_state) == new_due
+        assert state().game_engine_state.round == 0
+        assert (await tap(second))[0]['reason'] == 'game_progress'
+        assert state().game_engine_state.round == 1
+        await silence()

@@ -56,10 +56,16 @@ async def test_actual_demo_frames_then_input_and_endless_progress(sequence_game)
     app,clock,send,choose,frame,tick,terminal=sequence_game
     await choose()
     state=app.canonical_runtime.sessions['sequence']
+    previous=()
     for level in range(5):
         assert state.game_engine_state.phase=='demonstrate'
         pattern=state.game_engine_state.pattern
-        assert len(pattern)==min(5,2+level//2)
+        # Quiet mode teaches by adding one cue to the same learned phrase,
+        # then starts a fresh two-light phrase after the age-specific cap.
+        assert len(pattern)==2+level%4
+        if level%4:
+            assert pattern[:len(previous)]==previous
+        previous=pattern
         if not level:frame([])
         await tick()
         for button in pattern:
@@ -71,9 +77,11 @@ async def test_actual_demo_frames_then_input_and_endless_progress(sequence_game)
         assert state.game_engine_state.phase=='playing'
         frame(game_answer_buttons(state.game_engine_state))
         for button in pattern:
-            await send('ButtonReleased',button)
-            result=await send('ButtonPressed',button)
-            if button==7:result=await send('ButtonReleased',button)
+            pressed=await send('ButtonPressed',button)
+            clock[0]+=.06
+            released=await send('ButtonReleased',button)
+            result=released if button==7 else pressed
+            assert state.game_engine_state.held==()
         assert result['reason']=='game_progress'
         assert state.game_level==level+1 and state.game_progress['repeat_pattern']==level+1
     assert state.mode=='game_active' and 'sequence' in app._game_timer_scopes
@@ -265,3 +273,45 @@ async def test_actual_uart_success_lands_on_next_pattern_before_demo_deadline(se
     await tick()
     frame([next_engine.pattern[0]])
     assert app._game_timer_scopes['sequence'][-1]==pytest.approx(clock[0]+.7)
+
+
+@pytest.mark.asyncio
+async def test_spoken_reminder_keeps_partial_sequence_across_owned_instruction(sequence_game):
+    from app.foundation.game_engine import next_deadline
+    app, clock, send, choose, frame, tick, terminal = sequence_game
+    await choose(up=True)
+    await terminal(); await terminal()
+    state = app.canonical_runtime.sessions['sequence']
+    pattern = state.game_engine_state.pattern
+    for _ in range(1 + 2 * len(pattern)):
+        await tick()
+    assert state.game_engine_state.phase == 'playing'
+    await terminal()  # PHRASE_042 handoff
+    old = app._game_timer_scopes['sequence']
+    clock[0] = old[-1] - .2
+    await send('ButtonPressed', pattern[0]); clock[0] += .06
+    await send('ButtonReleased', pattern[0])
+    assert state.game_engine_state.answer_index == 1
+    assert next_deadline(state.game_engine_state) > old[-1] + 1.
+    clock[0] = old[-1] + .1
+    assert await app._fire_game_timer('sequence', old) is None
+    await tick()  # delayed automatic reminder, not a mistake
+    assert state.game_engine_state.phase == 'instruction'
+    assert state.game_engine_state.answer_index == 1
+    assert 'sequence' not in app._game_timer_scopes
+    owner = dict(app._active_audio['sequence'])
+    assert owner['content_id'] == 'PHRASE_041'
+    await terminal(owner=owner)
+    assert state.game_engine_state.phase == 'demonstrate'
+    assert state.game_engine_state.answer_index == 1
+    frame([])
+    for button in pattern[1:]:
+        await tick(); frame([button])
+        await tick(); frame([])
+    await tick()
+    assert state.game_engine_state.phase == 'playing' and state.game_engine_state.answer_index == 1
+    await terminal()  # PHRASE_042 for remaining cues
+    await send('ButtonPressed', pattern[1]); clock[0] += .06
+    result = await send('ButtonReleased', pattern[1])
+    assert state.game_engine_state.round == 1 and state.game_engine_state.answer_index == 0
+    assert state.mode == 'game_active'
