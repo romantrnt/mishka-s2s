@@ -170,12 +170,19 @@ class OwnedSpeechMixin:
                 task.cancel()
 
     def _menu_light_callback(self, handle):
+        import copy
         from .canonical_services import BUTTON_ELEMENTS
         from .lighting import LIGHTING_ELEMENT_IDS, LightingCommand
+        owner = self.canonical_runtime.sessions.get(handle.session_id)
+        descriptor = copy.deepcopy(owner.scene_menu_descriptor) if owner is not None else None
+        generation = getattr(owner, 'scene_menu_generation', None)
         def cue(buttons):
             state = self.canonical_runtime.sessions.get(handle.session_id)
             lease = self._active_audio.get(handle.session_id)
             if (not lease or lease.get('playback_id') != handle.playback_id or not state
+                    or state is not owner or state.scene_menu_generation != generation
+                    or state.scene_menu_descriptor != descriptor
+                    or self._session_epochs.get(handle.session_id, 0) != handle.generation
                     or state.playback_lease != handle.playback_lease or not state.audio_open
                     or state.active_audio_id != handle.response_id or state.scene_menu_phase != 'narrating'
                     or state.mode != MENU_PCM_MODES.get(handle.response_id)):

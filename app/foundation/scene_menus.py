@@ -354,7 +354,15 @@ class SceneMenuMixin:
             changed = False
         if changed:
             state.state_version += 1
-            if not already_seen:
+            # A previously heard section normally redraws silently. But an
+            # explicit replay still owns the old numbered map: never turn its
+            # next key into a different title just because the section is seen.
+            replaying_old_map = ((state.active_audio_id == SCENE_AUDIO.get(state.mode)
+                                  and bool(state.playback_lease))
+                                 or listing_requested
+                                 or any(e.get('type') == 'narrate_scene_menu' for e in effects))
+            if not already_seen or replaying_old_map:
+                listing_requested = listing_requested or replaying_old_map
                 # Revoke the old spoken mapping, not just its visual projection.
                 # The triggering edge is consumed; a fresh edge may interrupt the
                 # replacement narration but cannot silently select its new slot.
@@ -415,6 +423,12 @@ class SceneMenuMixin:
                     and state.scene_menu_phase=='ready' and page.items)):
             state.expected_inputs.append('speech')
         if state.mode == 'fixed_story_menu':
+            if (reason in {'personal_story_failure_finished', 'personal_story_failure_audio_failed'}
+                    and page.items and not already_seen):
+                # The failure recording owned the new page's entry. Giving
+                # only its section name afterwards leaves a first-time child
+                # without the spoken numbered choices.
+                listing_requested = True
             if reason in {'fixed_story_playback_failed', 'story_choice_wave_complete', 'story_choice_prompt_failed'}:
                 if self._recording_slots_changed(state, page):
                     listing_requested = True
@@ -427,6 +441,10 @@ class SceneMenuMixin:
                         listing_requested = True
             if reason == 'scene_menu_refresh' and state.scene_menu_refresh_required:
                 listing_requested = True
+        if reason == 'scene_menu_refresh' and state.scene_menu_refresh_required:
+            # An interrupted or failed replacement map remains unconfirmed
+            # even if a different layout was heard earlier in the visit.
+            listing_requested = True
         should_prompt = (
             listing_requested
             or entering
