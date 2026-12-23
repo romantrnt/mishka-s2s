@@ -146,7 +146,7 @@ async def test_manual_real_queue_interrupts_ordinary_chat_and_retires_same_owner
         assert old.closed and turn.done() and not engine.active_queues and not engine.active_tasks
         assert validated==['Привет, друг.'] and ('operator','Привет, друг.') in log
         assert len(delivered)==2 and delivered[0]!=delivered[1] and not tts.cache
-        assert owner.phase=='Озвучено'
+        assert owner.snapshot()['speech_reason']=='playback_unconfirmed'  # mock sink is not a host write
     finally:
         released.set()
         if owner.worker and not owner.worker.done(): owner.worker.cancel()
@@ -425,5 +425,56 @@ async def test_idle_maintenance_requires_actual_safe_hid_and_no_alert(bad):
         snapshot=owner.snapshot()
         assert not snapshot['writable'] and not snapshot['speech']
         assert snapshot['light_receipt'] is None and not any(out.snapshot().values())
+    finally:
+        owner.detach(False);out.close();adapter.close()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('interrupt',[False,True])
+async def test_manual_native_speech_owns_visit_not_its_led_frame(monkeypatch,interrupt):
+    """Real queue, physical UART generation and SoundDevice writes; only USB/PCM devices are substituted."""
+    import sys
+    from test_native_audio_stream_queue import NativeTTS
+    from app.foundation.s2s import (BoundedConversationEngine,MockLLMProvider,SoundDevicePlaybackController,
+        RVCProvider,CachedTTSProvider)
+    from app.foundation.config import Settings
+    from app.foundation import s2s
+    owner,node,out,adapter,wire=physical_owner()
+    playback=SoundDevicePlaybackController(generated_gain=SoundDevicePlaybackController.C21_GENERATED_GAIN)
+    writes=[];states=[];phases=[]
+    class Stream:
+        def __init__(self,**kw): pass
+        def start(self): pass
+        def write(self,pcm):writes.append(pcm.copy());return False
+        def stop(self):pass
+        def close(self):pass
+        def abort(self):pass
+    monkeypatch.setitem(sys.modules,'sounddevice',N(OutputStream=Stream))
+    monkeypatch.setattr(s2s,'_ensure_sounddevice_ready',lambda *args:None)
+    async def lighting(sid,phase,**kw):
+        phases.append(phase)
+        # Both set_steady and start_breathing begin a fresh effect by this call.
+        out.invalidate_pending()
+        out.set_elements([LightingCommand(4,int(phase=='output'))])
+        if phase=='output' and interrupt:node.safety_severity='urgent'
+        states.append(owner.snapshot()['speech_phase'])
+    e=BoundedConversationEngine(MockLLMProvider([]),CachedTTSProvider(NativeTTS()),RVCProvider(),playback,
+        settings=Settings(profile='mock',voice_conversion='off'),lifecycle_hook=lighting)
+    e.response_validator.mini=object()
+    async def approved(*args,**kw):return N(allowed=True,blocked=False)
+    e.response_validator.validate=approved
+    owner.stand.application.bounded_s2s=e
+    try:
+        snap=owner.snapshot()
+        req=str(uuid.uuid4())
+        await owner.apply({'visit':snap['visit'],'request_id':req,'action':'say','text':'Привет.'},'"'+snap['revision']+'"')
+        await asyncio.wait_for(owner.worker,3)
+        latest=owner.snapshot(); receipt=latest['speech_receipt']
+        assert latest['visit']==snap['visit'] and receipt['request_id']==req
+        assert 'output' in phases and out.owner_generation()>0 and not latest['speech_active']
+        if interrupt:
+            assert receipt['status']=='interrupted' and not writes and not receipt['host_pcm_completed']
+        else:
+            assert receipt['status']=='completed' and receipt['pcm_samples']==24 and receipt['host_pcm_completed']
+            assert 'listening' in phases and writes and any((w != 0).any() for w in writes)
     finally:
         owner.detach(False);out.close();adapter.close()

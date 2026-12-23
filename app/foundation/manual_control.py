@@ -184,6 +184,7 @@ class ManualOwner:
         self.rates=[];self.cache=OrderedDict(); self.overlay=None; self.lease=None; self.worker=None
         self.phase=""; self.busy=False; self.lock=asyncio.Lock()
         self.light_receipts={}; self.last_light_request=None
+        self.speech_receipt=None
     def context(self):
         s=self.stand; a=s.application; sid=s.active_session_id
         node=a.canonical_runtime.sessions.get(sid); record=a.sessions.get(sid)
@@ -196,6 +197,14 @@ class ManualOwner:
              getattr(s,'_lighting_fault_generation',0),id(output),generation() if callable(generation) else None,
              id(getattr(a,'_journal_visits',{}).get(sid)))
         return key,sid,node,record,engine,output
+    @staticmethod
+    def _speech_owner(key):
+        # The physical writer advances its frame generation for every ordinary
+        # lighting effect, including the frame emitted by this very utterance.
+        # Keep endpoint identity, fault/hook epochs, mode and visit; discard
+        # ONLY the replaceable frame generation (immediately before visit).
+        return None if key is None else (*key[:-2],key[-1])
+
     def _verified_idle(self,c):
         """Read only the existing safe maintenance state; never create a visit."""
         _,sid,node,record,_,_=c
@@ -288,10 +297,13 @@ class ManualOwner:
     def scope(self):
         c=self.context()
         if c[0]!=self.key:
+            changed_visit = self._speech_owner(c[0]) != self._speech_owner(self.key)
             self.detach(False)
-            if self.worker and not self.worker.done():self.worker.cancel()
-            self.phase="";self.ticket=secrets.token_urlsafe(12); self.rev+=1
-            self.cache.clear();self.light_receipts.clear();self.last_light_request=None
+            if changed_visit:
+                if self.worker and not self.worker.done():self.worker.cancel()
+                self.phase="";self.speech_receipt=None;self.ticket=secrets.token_urlsafe(12)
+                self.cache.clear()
+            self.rev+=1;self.light_receipts.clear();self.last_light_request=None
             c=self.context();self.key=c[0]
         return c
     def _light_receipt(self, request_id):
@@ -323,7 +335,11 @@ class ManualOwner:
         except (ValueError,TypeError,KeyError,AttributeError,OSError): vals=None;allowed=False
         known=getattr(getattr(c[5],'adapter',None),'known_wire_targets',None)
         wire=list(known()) if vals is not None and callable(known) else None
-        return dict(online=vals is not None,writable=allowed,speech=allowed and self.voice_allowed(c),
+        sr=dict(self.speech_receipt) if self.speech_receipt else None
+        return dict(speech_phase=sr['status'] if sr else 'idle',
+          speech_active=bool(sr and sr['status'] in {'generating','playing'}),
+          speech_reason=sr['reason'] if sr else '',speech_receipt=sr,
+          online=vals is not None,writable=allowed,speech=allowed and self.voice_allowed(c),
           channels=vals,wire_channels=wire,channel_semantics='desired_binary_targets',
           handset=(getattr(c[2],'handset','down' if self._verified_idle(c) else 'unknown')
                    if vals is not None else 'unknown'),
@@ -370,9 +386,9 @@ class ManualOwner:
                 self.rev+=1
             self.lease=asyncio.get_running_loop().call_later(30,expire)
         return result
-    async def speak(self,c,text):
+    async def speak(self,c,text,request_id=None):
         if not self.voice_allowed(c):raise Refusal(409,'voice_unavailable')
-        s=self.stand; a=s.application; sid=c[1];engine=c[4]; key=c[0]
+        s=self.stand; a=s.application; sid=c[1];engine=c[4]; key=self._speech_owner(c[0])
         guard=s._audio_owner_guard(sid,physical=True)
         initial_scope=engine._capture_cancel_scope(sid)
         text=InputNormalizer().normalize(text)
@@ -381,9 +397,13 @@ class ManualOwner:
             raise Refusal(422,"invalid_text")
         def current():
             n=self.context()
-            return n[0]==key and self.voice_allowed(n) and guard()
+            return self._speech_owner(n[0])==key and self.voice_allowed(n) and guard()
         try:
-            decision=await asyncio.wait_for(engine.response_validator.validate(text),2.5)
+            # Use the same configured validator deadline as ordinary speech.
+            # A second, shorter timer used to discard valid answers from a warm-up.
+            decision=await engine.response_validator.validate(text)
+            if getattr(decision,'source',None) in {'validator_timeout','validator_error'}:
+                raise Refusal(503,'validation_unavailable')
             if not decision.allowed or decision.blocked: raise Refusal(422,'speech_not_approved')
         except TimeoutError: raise Refusal(503,'validation_unavailable')
         if not current() or engine._capture_cancel_scope(sid)!=initial_scope:raise Refusal(409,'state_changed')
@@ -395,7 +415,15 @@ class ManualOwner:
             if after[2]!=initial_scope[2] or (after[0] is not None and after[0] is not initial_scope[0]) or (after[1] is not None and after[1] is not initial_scope[1]):
                 raise Refusal(409,'state_changed')
             initial_scope=after
+        receipt={'request_id':request_id,'status':'generating','reason':'',
+                 'host_pcm_started':False,'host_pcm_completed':False,'pcm_samples':0}
+        self.speech_receipt=receipt
         self.phase='Генерация'
+        def mark(status,reason=''):
+            if self.speech_receipt is receipt:
+                receipt.update(status=status,reason=reason)
+                self.phase={'generating':'Генерация','playing':'Воспроизведение',
+                            'completed':'Озвучено'}.get(status,'Команда не принята')
         async def run():
             handle=None;task=None
             def observe(event):
@@ -405,24 +433,40 @@ class ManualOwner:
                 if phase=='planned':
                     handle=a._journal_audio_plan(sid,'OPERATOR_SPEECH',event.get('text'),'operator',
                                                  private=a._journal_private_output(sid))
+                elif phase=='started' and event.get('operator_pcm_written'):
+                    receipt['host_pcm_started']=True;mark('playing')
+                    if handle is not None:a._journal_audio_state(handle,'started')
+                elif phase=='completed':
+                    samples=event.get('operator_pcm_samples',0)
+                    if type(samples) is int and samples>0:
+                        receipt.update(host_pcm_started=True,host_pcm_completed=True,pcm_samples=samples)
+                    if handle is not None:a._journal_audio_state(handle,'completed' if receipt['host_pcm_completed'] else 'failed')
                 elif handle is not None:a._journal_audio_state(handle,phase)
             try:
-                if not current() or engine._capture_cancel_scope(sid)!=initial_scope: return
+                if not current() or engine._capture_cancel_scope(sid)!=initial_scope:
+                    mark('interrupted','state_changed');return
                 task=asyncio.create_task(engine.speak_text(sid,text,output_observer=observe,
                     ownership_guard=current, expected_scope=initial_scope))
-                async with asyncio.timeout(35):
+                # Bounded by the actual configured synthesis/playback deadlines as well.
+                async with asyncio.timeout(max(35., float(getattr(getattr(engine,'config',None),'playback_timeout_s',35.))+5.)):
                     while not task.done():
                         if not current():raise asyncio.CancelledError
                         await asyncio.wait({task},timeout=.04)
                     result=await task
-                if self.key==key:self.phase='Озвучено' if current() and result and result.chunks and not result.fallback_reason else 'Команда не принята'
-            except (Exception,asyncio.CancelledError):
-                if self.key==key:self.phase='Команда не принята'
+                if not current():mark('interrupted','state_changed')
+                elif result and result.chunks and not result.fallback_reason and receipt['host_pcm_completed']:
+                    mark('completed')
+                else:mark('error','playback_unconfirmed')
+            except asyncio.CancelledError:
+                mark('interrupted','state_changed')
                 if handle is not None:a._journal_audio_state(handle,'cancelled')
+            except Exception:
+                mark('error','playback_failed')
+                if handle is not None:a._journal_audio_state(handle,'failed')
             finally:
                 if task and not task.done():
                     task.cancel();await asyncio.gather(task,return_exceptions=True)
-                if self.key==key:self.rev+=1
+                if self.speech_receipt is receipt:self.rev+=1
         self.worker=asyncio.create_task(run())
     async def apply(self,b,etag):
         if not isinstance(b,dict) or type(b.get('request_id')) is not str:raise Refusal(422,'invalid_command')
@@ -449,7 +493,7 @@ class ManualOwner:
             if action=='say':
                 text=b['text']
                 if type(text) is not str or not (1<=len(text.strip())<=280) or any(unicodedata.category(x).startswith('C') or x in '<>' for x in text):raise Refusal(422,'invalid_text')
-                self.rates.append((now,action));await self.speak(c,text.strip())
+                self.rates.append((now,action));await self.speak(c,text.strip(),b['request_id'])
             else:
                 if action=='light' and (type(b['channel']) is not int or not 0<=b['channel']<18 or type(b['on']) is not bool):raise Refusal(422,'invalid_channel')
                 # A release is always available to the active lease, but

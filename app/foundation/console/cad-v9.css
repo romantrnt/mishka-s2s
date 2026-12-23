@@ -172,3 +172,14 @@ body .manual-grid button.manual-cell[data-artwork=owner]{box-shadow:none}
 body .manual-grid button.manual-cell[data-artwork=owner][aria-pressed=true]{box-shadow:inset 0 3px 0 var(--channel-tone)}
 /* Hide the legacy conditional circular glyph on the invisible CAD hit target. */
 body[data-phone] .phone-stage:has(#station-fixed) .key-7::after{content:none!important;display:none!important}
+
+/* Authoritative operator ownership is distinct from the visitor's light state. */
+.manual-ownership{display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin:9px 0;color:var(--ink);font:560 13px/1.35 var(--ui)}
+.manual-ownership>span{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;border-left:3px solid var(--ink);padding:3px 8px;background:var(--wash);max-width:100%;box-sizing:border-box}
+.manual-ownership>span[data-owner=speech]{border-color:#b28220}
+.manual-ownership small{color:var(--muted);font:450 12px/1.35 var(--ui)}
+.manual-speech .speech-state[data-phase=playing],.manual-speech .speech-state[data-phase=generating]{color:var(--ink);font-weight:620}
+.manual-error{color:#ae3a28;margin:10px 0 0;font:520 13px/1.45 var(--ui)}
+html[data-clinic-theme=dark] .manual-error{color:#f29c8c}
+
+.manual-instrument header:has(.manual-ownership){display:block}.manual-instrument .manual-ownership{flex-direction:row;flex-wrap:wrap}

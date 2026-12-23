@@ -3450,6 +3450,8 @@ class AudioSynthesisQueue:
                 "kind": "output", "source": "dialogue", "session_id": self.session_id,
                 "turn_id": self.turn_id, "token": self.token, "chunk_index": chunk_index,
                 "state": state, "text": self._observer_texts[chunk_index],
+                **({"operator_pcm_written": True} if state == "started" and getattr(self,"_operator_pcm_receipts",False) else {}),
+                **({"operator_pcm_samples": self._operator_pcm_samples} if owned_pcm and getattr(self,"_operator_pcm_receipts",False) else {}),
                 **({"chat_pcm_completed": True} if owned_pcm and getattr(self, "_ordinary_chat_receipts", False) else {}),
                 **({"chat_pcm_planned": True} if state == "planned" and getattr(self, "_ordinary_chat_receipts", False) else {}),
             })
@@ -3889,6 +3891,8 @@ class AudioSynthesisQueue:
                     stream_options = {}
                     if hasattr(self, "_external_owner_guard") and isinstance(self.playback, SoundDevicePlaybackController):
                         stream_options["owner_current"] = lambda: not cancelled()
+                        if getattr(self,"_operator_pcm_receipts",False):
+                            stream_options["on_first_pcm_written"] = lambda: self._observe_output(chunk_index,"started")
                     result = await asyncio.wait_for(
                         self.playback.play_stream(_native_chunks(), on_chunk=_on_chunk, **stream_options),
                         self.config.playback_timeout_s,
@@ -3897,6 +3901,8 @@ class AudioSynthesisQueue:
                     native_completed = bool(native_eof and native_samples > 0
                         and isinstance(result, PCMPlaybackResult) and result.completed and result.stream_started
                         and result.start_position_samples == 0 and result.written_samples >= native_samples)
+                    if native_completed and getattr(self,"_operator_pcm_receipts",False):
+                        self._operator_pcm_samples=native_samples
                     self.metrics.observe("playback", started)
                     self.metrics.observe_voice_stage(session_id, "playback", started, generation_id=self.trace_generation_id)
                     if cancelled():
@@ -4755,6 +4761,7 @@ class BoundedConversationEngine:
         if ownership_guard is not None:
             self.active_tasks[session_id] = task
             self.task_started_at[session_id] = time.monotonic()
+            queue._operator_pcm_receipts = True
             queue._external_owner_guard = ownership_guard
             queue._cleanup_ownership_guard = ownership_guard
         try:
