@@ -71,6 +71,7 @@ class DeviceInput {
 
 function mountPhone() {
   const $=id=>document.getElementById(id);
+  document.getElementById("phone-stage")?.addEventListener?.("mishka-view",e=>model?.setView?.(e.detail));
   const modes={
     idle:'Ожидание',profile_ready:'Готов к началу',menu_ready:'Меню готово',root_menu:'Главное меню',
     game_menu:'Выбор игры',game_active:'Игра',fixed_story_menu:'Выбор записанной сказки',fixed_story_playing:'Записанная сказка',
@@ -173,7 +174,7 @@ function mountPhone() {
       ? bridge.currentLightPair?.(state) || [] : [];
     const gameExit=Boolean(guide && !guide.stale && scene?.mode==='game_active'
       && ['play','hold'].includes(scene.game_seven_action));
-    model?.update(simulator,pressed,typeof state!=='undefined'?state?.lighting_effects:null);
+    const fresh=typeof state!=='undefined'&&state&&connected()&&bridge.media().inputReady;stage._clinicFrame={lights:!fresh?null:(simulator?.devices?.lighting??state?.physical_lighting??state?.lighting??null),handset:!fresh?'unknown':(simulator?.devices?.handset?.state??(typeof state?.session?.handset_up==='boolean'?(state.session.handset_up?'up':'down'):'unknown'))};stage.dispatchEvent(new Event('clinic-device'));model?.update(simulator,pressed,typeof state!=='undefined'?state?.lighting_effects:null);
     for(const [id,key] of keys) {
       const canonical=simulator?.devices?.buttons?.find(item=>item.id===id);
       const down=pressed.has(id)||Boolean(canonical?.pressed);
@@ -497,7 +498,7 @@ function mountPhone() {
   function update(value) {
     if(!value?.simulator){
       if(!value?.session||!bridge.acceptSnapshot(value,state))return;
-      if(!state||simulator){cleanup();rendererGeneration++;model?.destroy();model=null;stage.dataset.renderer='observer';for(const key of keys.values())for(const property of ['left','top','width','height'])key.style.removeProperty(property);}
+      if(!state||simulator){cleanup();rendererGeneration++;model?.destroy();model=null;stage.dataset.renderer=$('clinic-camera')?'fixed':'observer';for(const key of keys.values())for(const property of ['left','top','width','height'])key.style.removeProperty(property);}
       state=value;simulator=null;render();return;
     }
     if(!bridge.acceptSnapshot(value,state))return;
@@ -617,7 +618,7 @@ function mountPhone() {
     rendererGeneration++;
     const failed=model;model=null;
     failed?.destroy();
-    stage.dataset.renderer='flat';
+    stage.dataset.renderer=$('clinic-camera')?'fixed':'flat';
     for(const key of keys.values())for(const property of ['left','top','width','height'])key.style.removeProperty(property);
     $('phone-render-notice').textContent=message;
     renderMechanical();
@@ -625,7 +626,7 @@ function mountPhone() {
   async function threeView() {
     const generation=++rendererGeneration;
     try {
-      if(state&&!simulator)return;
+      if($('clinic-camera')){stage.dataset.renderer='fixed';return;}if(state&&!simulator)return;
       const {createPhoneModel}=await import('./phone-model.js?v=3-fill-channel-fix');
       if(generation!==rendererGeneration||stopped)return;
       model=createPhoneModel(stage,{press:id=>input.press(id,'model'),release:(id,cancel)=>input.release(id,cancel,'model'),handset,project:(id,x,y,w,ratio)=>{const key=keys.get(id);key.style.left=`${x*100}%`;key.style.top=`${y*100}%`;key.style.width=`${w*stage.clientWidth}px`;key.style.height=`${w*stage.clientWidth*ratio}px`;},onFailure:message=>flatView(message,generation)});

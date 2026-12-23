@@ -53,7 +53,7 @@ const pendingParameters=()=>server.parameters.map(p=>p.key==='volume'?{...p,valu
   assert.deepStrictEqual(body,{revision:'rev-1',changes:{volume:80}});
   assert.strictEqual(request.options.headers['If-Match'],'rev-1');
   assert.strictEqual(request.options.headers['x-operator-csrf'],'test-csrf-only');
-  assert(text(get('operator-settings-fields')).includes('Сохранено · со следующего воспроизведения'));
+  assert(text(get('operator-settings-fields')).includes('Сохранено')); assert(text(get('operator-settings-fields')).includes('Со следующего воспроизведения'));
   assert(text(get('operator-settings-fields')).includes('Сейчас: 100 %'),'saved does not claim applied');
   assert.strictEqual(get('operator-settings-save').disabled,true);
   input(0,101);const previousCount=requests.length;await submit();

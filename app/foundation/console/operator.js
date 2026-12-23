@@ -62,8 +62,8 @@
   const journalStages={vad:'Выделение речи',stt:'Распознавание речи',playback:'Воспроизведение звука',audio_pipeline:'Подготовка звука',dialogue_response:'Подготовка ответа Мишки',storage:'Локальная запись журнала'};
   const journalReactions={retry_input:'Ожидается повторный ввод',canonical_recovery:'Восстановление по правилам текущего сценария',safe_fallback:'Безопасный резервный ответ'};
   const significantReasons = {
-    urgent_safety: {level:'urgent', badge:'Срочный сигнал', reason:'Сигнал безопасности · телефон остановлен'},
-    help_requested: {level:'urgent', badge:'Срочный сигнал', reason:'Запрошена помощь взрослого · телефон остановлен'},
+    urgent_safety: {level:'urgent', badge:'Срочный сигнал', reason:'Сигнал безопасности'},
+    help_requested: {level:'urgent', badge:'Срочный сигнал', reason:'Запрошена помощь взрослого'},
     concern_dialogue_empathy: {level:'notice', badge:'Обращение', reason:'Жалоба или дискомфорт · без блокировки'},
     ambiguous_pain_clarify: {level:'notice', badge:'Обращение', reason:'Упоминание боли · Мишка уточняет самочувствие'},
     ambiguous_fear_clarify: {level:'notice', badge:'Обращение', reason:'Упоминание страха · Мишка уточняет самочувствие'},
@@ -79,7 +79,7 @@
   const makeBadge=(text,tone)=>{const b=document.createElement('span');b.className='badge';if(tone)b.dataset.tone=tone;b.textContent=text;return b;};
 
   function clearJournal() {
-    $('operator-journal-feed')?.replaceChildren();
+    if($('operator-journal-feed')){ $('operator-journal-feed')._clinicVisit=null; $('operator-journal-feed')._addressing=null; $('operator-journal-feed').replaceChildren(); }
     $('operator-significant-list')?.replaceChildren();
     if($('operator-significant-panel')) $('operator-significant-panel').dataset.empty='true';
     setText('operator-significant-count','0');
@@ -103,8 +103,7 @@
         // A later device action cannot make an earlier quote significant.
         if(next.kind==='input'||next.kind==='lifecycle') break;
         if(next.kind==='decision') {
-          if(next.action&&!['SpeechReceived','VoiceIntentReady'].includes(next.action)) continue;
-          if(next.accepted===false) break;
+          if(!['SpeechReceived','VoiceIntentReady'].includes(next.action)||next.accepted!==true) break;
           if(next.reason&&Object.hasOwn(significantReasons,next.reason)) {match=significantReasons[next.reason];break;}
           if(next.to_mode==='safety_stop'&&next.accepted===true) match=significantReasons.urgent_safety;
           break;
@@ -144,6 +143,7 @@
   function updateRowSignificance(li, sig) {
     const slot=li._sigSlot;
     if(!slot) return;
+    li._clinicSignal=sig?{level:sig.level,badge:sig.badge,reason:sig.reason}:null;
     if(sig) {
       li.dataset.significance=sig.level;
       li.dataset.significant='true';
@@ -185,7 +185,7 @@
       if(item.from_mode||item.to_mode) field('Переход',`${label(modes,item.from_mode,item.from_mode||'Неизвестно')} → ${label(modes,item.to_mode,item.to_mode||'Неизвестно')}`);
       field('Действие',label(events,item.action,item.action));field('Причина',item.reason);field('Код',item.code);
     } else if(item.kind==='output') {
-      sourceBadge=makeBadge('Мишка','mishka');
+      sourceBadge=makeBadge(item.source==='operator'?'Оператор голосом Мишки':'Мишка','mishka');
       title.textContent='Ответ Мишки';
       if(typeof item.text==='string'&&item.text.trim()) quoteText=item.text;
       field('Этап',item.state?label(outputStates,item.state):undefined);
@@ -214,9 +214,19 @@
     head.append(title);
     body.append(head);
     if(quoteText) {const q=document.createElement('div');q.className='operator-row-quote';q.textContent=quoteText;body.append(q);}
-    if(typeof item.label==='string'&&item.label&&item.label!==title.textContent) {const detail=document.createElement('div');detail.className='operator-row-detail';detail.textContent=item.label;body.append(detail);}
+    if(typeof item.label==='string'&&item.label&&item.label!==title.textContent) {const detail=document.createElement('div');detail.className='operator-row-detail';detail.textContent=item.label;detail.setAttribute?.('translate','no');body.append(detail);}
     body.append(sigSlot,fields);
     li.append(time,body);
+    // A compact read model for the same, role-authorized event stream. No extra I/O,
+    // cache, retention or patient fields. The original journal retains full provenance.
+    const actionTitle=title.textContent;let actor='device',x=actionTitle,raw=false,keyId=null,part='';
+    if(item.kind==='input'&&['text','voice'].includes(item.source)){actor='child';x=quoteText||actionTitle;raw=Boolean(quoteText);part=item.source==='voice'?'Распознано ASR · возможны ошибки':''}
+    else if(item.kind==='input'&&item.source==='button'){keyId=Number.isInteger(item.button_id)&&item.button_id>=1&&item.button_id<=7?item.button_id:null;part=label({pressed:'Нажата',released:'Отпущена',hold:'Удержание',long_hold:'Удержание'},item.edge,'Кнопка')}
+    else if(item.kind==='input'&&item.source==='handset'){x=item.handset==='up'?'Трубка поднята':item.handset==='down'?'Трубка положена':actionTitle}
+    else if(item.kind==='output'){actor='bear';x=quoteText||actionTitle;raw=Boolean(quoteText);part=item.state?label(outputStates,item.state):''}
+    else if(item.kind==='game'&&(item.question||item.hint||item.answer)){actor=item.answer&&!item.question&&!item.hint?'child':'bear';x=String(item.question||item.hint||item.answer);raw=true;part='Игра'}
+    if(item.kind!=='decision'||item.accepted!==true)li._clinic={seq:item.sequence,at:item.at,kind:item.kind,operator:item.source==='operator',actor,x,raw,keyId,state:part,sessionStart:item.kind==='lifecycle'&&item.state==='started'};
+    for(const element of [body.querySelector?.('.operator-row-quote'),...Array.from(fields.children||[]).filter(v=>v.tagName==='DD'&&['Вопрос','Ответ','Подсказка','Событие','Причина','Код'].includes(v.previousElementSibling?.textContent))])element?.setAttribute?.('translate','no');
     li.dataset.category=feedCategory(item,sig);
     updateRowSignificance(li,sig);
     li.hidden=!matchesJournalFilter(li);
@@ -231,7 +241,7 @@
     if(panel) panel.dataset.empty=String(list.length===0);
     if(empty) empty.hidden=list.length>0;
     container.replaceChildren(...list.map(entry=>{
-      const li=document.createElement('li');li.className='operator-significant-item';li.dataset.level=entry.level;
+      const li=document.createElement('li');li.className='operator-significant-item';li.dataset.level=entry.level;li.dataset.sequence=String(entry.sequence);
       const meta=document.createElement('div');meta.className='operator-significant-meta';
       const stamp=new Date(entry.at);const time=document.createElement('time');
       time.textContent=localClock.format(stamp);time.dateTime=stamp.toISOString();
@@ -275,10 +285,24 @@
     if(new Set(data.events.map(item=>item.sequence)).size!==data.events.length) throw new Error('invalid_journal');
     const ordered=data.events.slice().sort((a,b)=>a.sequence-b.sequence);
     const nextVisit=typeof data.visit_id==='string'?data.visit_id:(ordered[0]?.at||'');
-    const signature=JSON.stringify([data.mode,nextVisit,ordered,data.error,data.unsaved]);
+    // Extra fields are optional: old backends remain anonymous. No inference from speech.
+    const a=data.addressing,byId=new Map(ordered.map(e=>[e.sequence,e]));
+    const names=(a&&nextVisit&&a.visit_id===nextVisit&&Array.isArray(a.changes)?a.changes:[]).slice(0,2048).filter(v=>{
+      const e=byId.get(v?.after);return e?.kind==='decision'&&e.accepted===true&&(v.name===null||
+        (typeof v.name==='string'&&v.name.length<=64&&/^[\p{L}][\p{L} ’'-]*$/u.test(v.name)&&
+        ['exhibition_age_question_started','exhibition_name_corrected'].includes(e.reason)))
+    }).sort((a,b)=>a.after-b.after);
+    const signature=JSON.stringify([data.mode,nextVisit,ordered,data.error,data.unsaved,names]);
     if(signature===journalSignature) return;
     const {bySequence,list}=extractSignificant(ordered);
     const feed=$('operator-journal-feed'),follow=journalAtBottom()||nextVisit!==journalVisit,priorScroll=feed.scrollTop;
+    feed._clinicVisit=nextVisit;
+    feed._addressing={names,spans:new Map()};for(const n of names){
+      const e=byId.get(n.input);if(e?.kind!=='input'||!['voice','text'].includes(e.source)||typeof e.text!=='string'||
+        !n.name||typeof n.literal!=='string'||n.literal.toLowerCase()!==n.name.toLowerCase()||!(n.input<n.after))continue;
+      const pos=e.text.indexOf(n.literal);if(pos!==-1&&e.text.indexOf(n.literal,pos+1)===-1)
+        feed._addressing.spans.set(n.input,{start:pos,end:pos+n.literal.length})
+    }
     const priorCount=feed.children.length;
     if(nextVisit===journalVisit&&ordered.length>=priorCount&&JSON.stringify(ordered.slice(0,priorCount))===journalEventsSignature) {
       for(const item of ordered.slice(0,priorCount)) {
@@ -458,7 +482,7 @@
       if(directions.length===2)fields.splice(3,1,...directions);
       else fields.splice(4,0,...directions);
     }
-    $('operator-health').replaceChildren(...fields.map(([a,b])=>{const div=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=a;dd.textContent=b;div.append(dt,dd);return div;}));
+    $('operator-health').replaceChildren(...fields.map(([a,b])=>{const div=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');div.dataset.clinicHealth=a;div.dataset.clinicValue=b;dt.textContent=a;dd.textContent=b;div.append(dt,dd);return div;}));
     const put=(id,val)=>{const el=$(id);if(el&&el.textContent!==val)el.textContent=val;};
     put('operator-health-title','Состояние компонентов');
     const isIdleMode=m=>['idle','session_closed','awaiting_handset','profile_ready','unknown'].includes(m);

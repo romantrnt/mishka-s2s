@@ -1,0 +1,3 @@
+# Private clinic display kit
+
+The approved clinical workstation needs a separately distributed display kit. Raw STEP, thumbnails derived from it, geometric registration, compiled UI embedding those projections, and the clinic's private vector artwork must not be added to public Git. Copy only the pinned runtime files from the privately held kit to their exact paths before boot, verify their SHA-256 manifest, and test using real authentication. The previous edition remains available without the kit. Do not copy the GPT Sites review build or its synthetic login, state, audio or controls into any clinical or operator deployment. The editable approved UI source is retained in the private design worktree; a private checksum receipt identifies the version installed.

@@ -6359,6 +6359,8 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
     stand._admits_physical_users = api.state.lifecycle.admits_users
     from .runtime_settings_control import install_runtime_settings
     install_runtime_settings(api, stand)
+    from .manual_control import install_manual
+    install_manual(api,stand)
     if phone_client is not None:
         from .max_json import MaxJsonBoundary
         MaxJsonBoundary(stand.application, phone_client, session_id=stand.active_session_id,
@@ -6503,7 +6505,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
             return serve
         for asset_name, media_type in (
             ("phone.js", "application/javascript"), ("phone.css", "text/css"),
-            ("phone-model.js", "application/javascript"),
+            ("phone-model.js", "application/javascript"), ("cad-phone.js","application/javascript"), ("cad-v9.css","text/css"), ("device-studio-up.webp","image/webp"), ("device-studio-down.webp","image/webp"), ("paper.js", "application/javascript"), ("mishka-brand.svg", "image/svg+xml"), ("clinic.js", "application/javascript"), ("clinic.css", "text/css"), ("vendor/ibmplexsans-latin.woff2","font/woff2"), ("vendor/ibmplexsans-cyrillic.woff2","font/woff2"),
             ("vendor/three.module.min.js", "application/javascript"),
             ("vendor/three.core.min.js", "application/javascript"),
             ("vendor/LICENSE.three", "text/plain"),

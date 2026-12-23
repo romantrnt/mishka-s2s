@@ -6,23 +6,26 @@
 <link rel="stylesheet" href="/console/console.css?v=20261219-status">
 <link rel="stylesheet" href="/console/phone.css?v=20261222-clinical">
 <link rel="stylesheet" href="/console/operator-settings.css?v=20261215-clinical">
-</head>
+<script defer src="/console/paper.js"></script>
+<link rel="stylesheet" href="/console/clinic.css"><script defer src="/console/clinic.js"></script>
+<link rel="stylesheet" href="/console/cad-v9.css"></head>
 <body data-phone="true">
 <div id="engineer-root" class="phone-console">
 <header class="toolbar">
-  <div class="brand">
-    <a class="brand-link" href="/console" aria-label="Наше Здоровье × ARCHIDIGITAL — Телефон">
-      <img class="brand-banner" src="/console/mishka-brand-banner.png" alt="Наше Здоровье × ARCHIDIGITAL" width="1158" height="124">
-    </a>
-  </div>
   <nav class="nav-tabs" aria-label="Разделы">
     <a class="nav-tab" href="/console/operator">Оператор</a>
     <a class="nav-tab" href="/console" aria-current="page">Телефон</a>
   </nav>
+  <div class="brand">
+    <a class="brand-link" href="/console" aria-label="Наше Здоровье × ARCHIDIGITAL — Телефон">
+      <img class="brand-banner" src="/console/mishka-brand.svg" alt="Наше Здоровье × ARCHIDIGITAL" width="1158" height="124">
+    </a>
+  </div>
   <div class="toolbar-actions">
     <span id="connection" class="status-chip offline" role="status">Нет связи</span>
     <span id="phone-mic-indicator" class="phone-mic-indicator" data-simulator-control>Микрофон выключен</span>
-    <button id="phone-open-tools" class="tool-button" type="button" aria-haspopup="dialog">Инструменты</button>
+    <button id="phone-open-tools" class="tool-button" type="button" aria-haspopup="dialog">Сервисные команды</button>
+    <span id="clinic-prefs"></span>
     <form class="logout-form" method="post" action="/stand/logout"><button type="submit">Выйти</button></form>
   </div>
 </header>
@@ -37,18 +40,20 @@
       <span id="phone-handset-badge" class="phone-meta-item">Трубка: неизвестно</span>
     </div>
     <details class="phone-options">
-      <summary>Возможности устройства</summary>
+      <summary>Доступность оборудования</summary>
       <ul id="phone-availability" class="phone-availability" aria-label="Доступность управления"></ul>
     </details>
   </section>
 
+  <div id="clinic-views"></div>
   <section class="panel phone-control-panel" aria-label="Управление устройством">
     <div class="phone-experience">
       <div id="phone-stage" class="phone-stage" data-renderer="three" aria-label="Бирюзовый телефон Мишка, семь кнопок на лапе">
         <div class="phone-paw" aria-label="Кнопки телефона"><button type="button" class="phone-key key-1" data-phone-key="1" aria-label="Кнопка 1" disabled><span>1</span></button><button type="button" class="phone-key key-2" data-phone-key="2" aria-label="Кнопка 2" disabled><span>2</span></button><button type="button" class="phone-key key-3" data-phone-key="3" aria-label="Кнопка 3" disabled><span>3</span></button><button type="button" class="phone-key key-4" data-phone-key="4" aria-label="Кнопка 4" disabled><span>4</span></button><button type="button" class="phone-key key-5" data-phone-key="5" aria-label="Кнопка 5" disabled><span>5</span></button><button type="button" class="phone-key key-6" data-phone-key="6" aria-label="Кнопка 6" disabled><svg viewBox="0 0 100 100" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M20 27a14 14 0 1 1 22-17 38 38 0 0 1 17 0 14 14 0 1 1 22 17 38 38 0 1 1-61 0Zm15 14a4 4 0 1 0 0 .1Zm30 0a4 4 0 1 0 0 .1ZM50 46c-28 0-29 32 0 32s28-32 0-32Zm0 3c-13 0-12 10 0 10s12-10 0-10Z"/></svg><span>6</span></button><button type="button" class="phone-key key-7" data-phone-key="7" aria-label="Кнопка 7" disabled><svg viewBox="0 0 100 100" aria-hidden="true"><path fill="currentColor" d="M39 12a25 25 0 0 0-18 44 30 30 0 0 1 30-31A25 25 0 0 0 39 12Z"/><path fill="currentColor" d="M26 53a23 23 0 0 1 43-12A19 19 0 1 1 75 78H25a13 13 0 1 1 1-25Z"/></svg><span>7</span></button></div>
       </div>
+      <div id="clinic-camera"></div>
       <div class="phone-conversation" aria-label="Управление разговором">
-        <h1 id="phone-instruction" aria-live="polite">Подключение к телефону…</h1>
+        <span class="mode-caption">Текущий режим</span><h1 id="phone-instruction" aria-live="polite">Подключение к телефону…</h1>
         <p id="phone-support-alert" role="status" aria-live="polite" hidden></p>
         <p id="phone-error" class="phone-error" role="alert" hidden></p>
         <ol id="phone-choices" class="phone-choices" aria-label="Кнопки на лапе" role="list" hidden></ol>
@@ -69,11 +74,11 @@
     </div>
   </section>
 
+  <div id="manual-root"></div>
   <section id="operator-settings" class="panel operator-settings-panel" aria-labelledby="operator-settings-title" aria-busy="true">
     <div class="panel-heading">
       <div>
         <h2 id="operator-settings-title">Настройки телефона</h2>
-        <p>Параметры устройства, подсветки и диалога. Время применения указано у каждого параметра.</p>
       </div>
       <button id="operator-settings-refresh" class="tool-button" type="button">Обновить настройки</button>
     </div>
@@ -88,7 +93,7 @@
       </div>
     </div>
     <form id="operator-settings-form" hidden novalidate>
-      <div id="operator-settings-fields"></div>
+      <div id="clinic-setting-opts"></div><div class="stand-find"><input type="search" id="settings-find" placeholder="Найти параметр" aria-label="Найти параметр телефона" autocomplete="off" spellcheck="false"><output id="settings-find-status" aria-live="polite"></output></div><div class="setting-workspace"><div class="setting-ledger"><div class="setting-columns" aria-hidden="true"><span>Параметр</span><span>Значение</span><span>Когда применяется</span></div><div id="operator-settings-fields"></div></div><aside id="clinic-inspector"></aside></div>
       <div class="operator-settings-actions">
         <button id="operator-settings-save" class="primary-button" type="submit" disabled>Сохранить изменения</button>
         <button id="operator-settings-defaults" type="button" disabled>Вернуть значения по умолчанию</button>
@@ -140,7 +145,7 @@
 </div>
 
 <dialog id="phone-tools" class="phone-tools" aria-labelledby="phone-tools-title">
-  <div class="phone-tools-header"><h2 id="phone-tools-title">Инструменты</h2><button id="phone-close-tools" type="button" aria-label="Закрыть инструменты">Закрыть ×</button></div>
+  <div class="phone-tools-header"><h2 id="phone-tools-title">Сервисные команды</h2><button id="phone-close-tools" type="button" aria-label="Закрыть инструменты">Закрыть ×</button></div>
   <p id="phone-tools-intro" class="phone-tools-intro">Виртуальное устройство использует тот же сценарий Мишки. RFID проходит через синтетическое чтение Max.</p>
   <section class="phone-tool-section" data-simulator-control><h3>Карта RFID</h3><p>Тестовые профили (вымышленные данные для демонстрации).</p><div class="phone-rfid-options"><button type="button" data-phone-card="demo-1">demo-1</button><button type="button" data-phone-card="demo-2">demo-2</button><button type="button" data-phone-card="unknown">unknown</button><button type="button" data-phone-card="archive">archive</button></div><p id="phone-rfid-result" role="status">Карта не предъявлена</p></section>
   <section class="phone-tool-section"><h3>Сеанс и соединение</h3><dl id="phone-diagnostics"></dl><button id="phone-reset" data-simulator-control type="button">Сбросить сеанс</button></section>

@@ -108,3 +108,25 @@ html:has(.operator-console) { scroll-padding-top: calc(96px + env(safe-area-inse
   .operator-journal-fields { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .operator-journal-fields dd { margin-bottom: 4px; }
 }
+
+/* Retain the shared stand controls and original brand artwork. */
+:root{--surface-edge:clamp(12px,1.4vw,27px)}
+.toolbar{padding-inline:var(--surface-edge);background:#fff;column-gap:clamp(12px,1.8vw,28px)}
+.operator-workbench,body[data-phone] .workbench{max-width:none;width:100%;margin:0;padding-inline:var(--surface-edge);padding-top:14px;gap:12px}.operator-workspace{gap:12px}.operator-workspace .panel,.phone-control-panel{min-width:0}
+.operator-journal-filters{display:flex;flex-wrap:wrap;gap:4px;overflow:visible}.operator-journal-filters button{white-space:normal}
+.operator-context-note{margin:6px 0;color:var(--muted);font-size:12px}.operator-context-note summary{width:fit-content;cursor:pointer}.operator-context-note p{max-width:90ch}.operator-console .operator-alert[data-active="false"][data-stale="false"]{padding-block:10px}
+.operator-feed li time,.operator-meta-item{font-variant-numeric:tabular-nums}
+.toolbar a,.toolbar button,.operator-journal-filters button,.phone-main-actions button{transition:background-color .12s,border-color .12s,color .12s}.toolbar button:active,.operator-journal-filters button:active{border-color:var(--ink)}
+@media(min-width:1050px){.operator-workspace{grid-template-columns:minmax(0,1.7fr) minmax(330px,.82fr)}.operator-workspace .operator-feed{max-height:min(65vh,680px)}.phone-experience{grid-template-columns:minmax(340px,1.1fr) minmax(0,1fr);gap:clamp(22px,3vw,60px)}.phone-stage{height:clamp(310px,42vh,480px)}}
+@media(max-width:680px){.operator-workbench,body[data-phone] .workbench{padding-top:10px;gap:9px}.toolbar{row-gap:7px}.operator-console .panel-heading{row-gap:5px}.operator-journal-filters button{flex:0 1 auto;padding-inline:9px}.operator-journal-fields{grid-template-columns:minmax(66px,max-content) minmax(0,1fr)}}
+@media(prefers-reduced-motion:reduce){.toolbar a,.toolbar button,.operator-journal-filters button,.phone-main-actions button{transition:none}}
+[data-find-hidden]{display:none!important}.stand-find{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0}.stand-find input{width:min(100%,26rem);height:36px;border:1px solid var(--line);border-radius:0;background:#fff;color:var(--ink);padding:6px 9px;font:inherit}.stand-find output{color:var(--muted);font-size:12px}.stand-find input:focus-visible{outline:2px solid var(--ink);outline-offset:2px} @media(min-width:1200px){#operator-settings-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:clamp(22px,3vw,60px);align-items:start}.operator-setting{grid-template-columns:minmax(0,1.35fr) minmax(155px,.9fr)}}
+
+/* The incident rail keeps significant phrases and diagnostic tools beside the log.
+   On narrow screens retain reading order: signals, log, optional diagnostics. */
+.operator-side{display:grid;align-content:start;min-width:0;gap:12px}
+.operator-side .operator-diagnostics-grid{grid-template-columns:minmax(0,1fr)}
+.operator-side .operator-diagnostics-grid>.panel{border:0;padding:8px 0;border-top:1px solid var(--soft)}
+.operator-side .operator-health dl{grid-template-columns:repeat(auto-fit,minmax(min(126px,100%),1fr))}
+@media(min-width:1050px){#operator-journal-content .stand-find{margin-top:5px}}
+@media(max-width:1024px){.operator-side{display:contents}.operator-side>.operator-significant-panel{order:-1}.operator-side>.operator-diagnostics-disclosure{order:1}}

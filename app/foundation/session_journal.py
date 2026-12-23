@@ -36,7 +36,7 @@ _ENUMS = {
     ("input", "source"): {"voice", "text", "button", "handset"},
     ("input", "edge"): {"pressed", "released", "hold"},
     ("input", "handset"): {"up", "down"},
-    ("output", "source"): {"recorded", "generated", "authored", "dialogue"},
+    ("output", "source"): {"recorded", "generated", "authored", "dialogue", "operator"},
     ("output", "state"): {"planned", "queued", "dispatch_started", "started", "completed", "cancelled", "failed"},
     ("playback", "state"): {"queued", "dispatch_started", "started", "completed", "failed", "cancelled"},
     ("lifecycle", "state"): {"started", "ended", "reset"},
