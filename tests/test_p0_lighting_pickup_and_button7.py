@@ -19,7 +19,7 @@ from test_game_exit_affordance import GameHarness
 @pytest.mark.asyncio
 async def test_p04_talk_opening_phrase_is_rock_steady_no_breathing_and_no_digit_six_in_fill_color(tmp_path):
     """After unified pickup wave + ring completion, DIALOGUE_INTRO must hold calm
-    steady bear focus ({3: 1, 4: 1}, digit 6 wire == 0) throughout the entire
+    steady, wide dialogue fills (digit 6 wire == 0) throughout the entire
     opening phrase (NEVER breathing ON/OFF), and switch to 7-fill breathing ONLY
     when listening begins after DIALOGUE_INTRO finishes.
     """
@@ -37,7 +37,8 @@ async def test_p04_talk_opening_phrase_is_rock_steady_no_breathing_and_no_digit_
         assert h.state.active_audio_id == "DIALOGUE_INTRO"
 
         # Sample every 100 ms for 2.6 s across the entire opening phrase:
-        # Must remain STEADY {3, 4} (no breathing off at t=1.0s, no wire 2 on digit 6!).
+        # The greeting must never collapse from the full pickup to a lone bear before listening.
+        expected = {*DIALOGUE_FILL_ELEMENTS, PICTOGRAM_ELEMENTS[6]}
         for step in range(26):
             fx = h.stand.panel_snapshot()["lighting_effects"]
             assert fx["effect"] == "steady", f"unexpected effect at +{step*100}ms: {fx}"
@@ -45,9 +46,8 @@ async def test_p04_talk_opening_phrase_is_rock_steady_no_breathing_and_no_digit_
             w = _wire_states(wire)
             assert w[3] == 1 and w[4] == 1, f"bear anchor dropped at +{step*100}ms: {w}"
             assert w[2] == 0, f"digit 6 leaked wire={w[2]} during DIALOGUE_INTRO at +{step*100}ms: {w}"
-            for ch in LIGHTING_ELEMENT_IDS:
-                if ch not in (3, 4):
-                    assert w[ch] == 0, f"unexpected lit ch={ch} wire={w[ch]} at +{step*100}ms"
+            assert {ch for ch in LIGHTING_ELEMENT_IDS if w[ch]} == expected, (step, w)
+            assert all(w[ch] == 1 for ch in expected)
             await advance(0.10)
 
         # Once DIALOGUE_INTRO finishes -> wide 7-fill listening breathing with follow_fill=False (digit 6 stays 0!).

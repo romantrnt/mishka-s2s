@@ -162,7 +162,7 @@ async def test_quiet_button_6_matches_normal_pickup_wave_and_never_reenters_sile
         assert h.state.active_audio_id == "DIALOGUE_INTRO"
         fx_talk = h.stand.panel_snapshot()["lighting_effects"]
         assert fx_talk["effect"] == "steady" and fx_talk["phase"] in {"preparing", "output"}
-        assert fx_talk["breathing_elements"] == [BUTTON_FILL_ELEMENTS[6]]
+        assert set(fx_talk["breathing_elements"]) == set(BUTTON_FILL_ELEMENTS.values())
         assert fx_talk["breathing_base_elements"] == [PICTOGRAM_ELEMENTS[6]]
 
         # Duplicate completion of the ended ring cannot disturb Talk.

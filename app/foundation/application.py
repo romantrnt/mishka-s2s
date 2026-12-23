@@ -857,14 +857,17 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 stage_duration_ms=self._runtime_effect_value("lighting.dialogue_wait_stage_ms", 520),
             )
         elif phase in {"output", "preparing"} and (state.mode == "bear_dialogue" or word_game) and state.safety_severity == "none" and not state.non_critical_alert_kind:
-            # While Mishka is preparing or speaking (including DIALOGUE_INTRO right
-            # after pickup wave_hold), hold a calm steady bear focus with digit 6 off
-            # (never breathing), then bloom into 7-fill breathing only when mic opens.
+            # The greeting bridges pickup/entry to conversation: its *shape* stays
+            # wide from the warm welcome through actual output and mic admission.
+            # Steady means Mishka is speaking; breathing starts only when it can hear.
+            # Later turns and the word game keep their usual focused speaker cue.
+            opening = state.mode == "bear_dialogue" and state.active_audio_id == "DIALOGUE_INTRO"
+            speaking_fills = DIALOGUE_FILL_ELEMENTS if opening else (BUTTON_FILL_ELEMENTS[6],)
             set_steady = getattr(self.led, "set_steady", None)
             if callable(set_steady):
                 lighting = set_steady(
                     now=self.monotonic_now(),
-                    elements=(BUTTON_FILL_ELEMENTS[6],),
+                    elements=speaking_fills,
                     base_elements=anchors,
                     phase=phase,
                     transition_ms=180,
@@ -874,7 +877,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 cancel = getattr(self.led, "cancel_effects", None)
                 if callable(cancel):
                     cancel(clear=False)
-                active = {BUTTON_FILL_ELEMENTS[6], *anchors}
+                active = {*speaking_fills, *anchors}
                 self.led.set_elements(tuple(LightingCommand(element, int(element in active), 180, follow_fill=False)
                     for element in LIGHTING_ELEMENT_IDS))
                 lighting = {"effect": "steady", "phase": phase, "active_elements": sorted(active),

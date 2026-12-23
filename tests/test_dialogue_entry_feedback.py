@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from app.foundation.lighting import BUTTON_DIGIT_ELEMENTS, PICTOGRAM_ELEMENTS, FakeLightingOutput
+from app.foundation.lighting import BUTTON_DIGIT_ELEMENTS, BUTTON_FILL_ELEMENTS, PICTOGRAM_ELEMENTS, FakeLightingOutput
 from app.foundation.stand import UARTLEDController
 from test_scene_menu_runtime import Harness
 
@@ -42,6 +42,10 @@ async def test_entry_feedback_precedes_validator_tts_and_listening(mode, record_
         await allow.wait()
         return await original(*args, **kwargs)
     h.app.bounded_s2s.response_validator.validate = validate
+    def assert_greeting_shape():
+        frame = h.app.led.output.snapshot()
+        assert {int(chan) for chan, on in frame.items() if on} == {
+            *BUTTON_FILL_ELEMENTS.values(), PICTOGRAM_ELEMENTS[6]}
     pending = asyncio.create_task(h.button(6))
     try:
         await asyncio.wait_for(entered.wait(), 2)
@@ -52,17 +56,20 @@ async def test_entry_feedback_precedes_validator_tts_and_listening(mode, record_
         # Seven is Back in this scene. The arrow is a printed label.
         assert frame[str(PICTOGRAM_ELEMENTS[6])] == 1
         assert frame[str(BUTTON_DIGIT_ELEMENTS[7][1])] == 0
+        assert_greeting_shape()
         assert not h.played and not h.render.texts
         allow.set()
         await asyncio.wait_for(h.render.entered.wait(), 2)
         clocks['tts'] = time.perf_counter()
         assert h.app.runtime_status['dialogue_lighting_phase'] == 'preparing'
         assert not h.played
+        assert_greeting_shape()
         h.render.block.set()
         await pending
         clocks['first_pcm_port'] = time.perf_counter()
         assert h.app.runtime_status['dialogue_lighting_phase'] == 'output'
         assert len(h.played) == 1 and h.played[0].response_id == 'DIALOGUE_INTRO'
+        assert_greeting_shape()
         await h.complete()
         clocks['listening'] = time.perf_counter()
         assert h.app.runtime_status['dialogue_lighting_phase'] == 'listening'
