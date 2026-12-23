@@ -1584,21 +1584,38 @@ class SentenceChunker:
     preferable to splitting through a word or through its intonation.
     """
 
-    def __init__(self, max_chars=240, first_max_chars=None, *, min_sentences=2, max_sentences=3):
+    def __init__(self, max_chars=240, first_max_chars=None, *, min_sentences=2, max_sentences=3, merge_short_opener=False):
         self.max_chars=max_chars
         self.first_max_chars=first_max_chars or max_chars
         self.min_sentences=min_sentences
         self.max_sentences=max_sentences
+        self.merge_short_opener=bool(merge_short_opener)
         if self.max_chars < 16 or self.first_max_chars < 16 or not 1 <= min_sentences <= max_sentences:
             raise ValueError("chunk limits must be positive")
         self.first=True
         self.buffer=""
+
+    @staticmethod
+    def _is_short_opener(sentence: str) -> bool:
+        clean = sentence.strip()
+        return bool(clean and len(clean) <= 22 and len(clean.split()) <= 2 and not clean.endswith("?"))
 
     def feed(self, token):
         self.buffer += token
         result=[]
         while True:
             boundaries=sentence_matches(self.buffer)
+            if (self.merge_short_opener and self.first and boundaries
+                    and self._is_short_opener(self.buffer[:boundaries[0].end()])):
+                limit = max(self.first_max_chars, self.max_chars)
+                if len(boundaries) >= 2 and boundaries[1].end() <= limit:
+                    selected = boundaries[1]
+                    result.append(self.buffer[:selected.end()].strip())
+                    self.buffer = self.buffer[selected.end():].lstrip()
+                    self.first = False
+                    continue
+                if len(boundaries) == 1 and len(self.buffer) < limit:
+                    break
             if len(boundaries) >= self.min_sentences:
                 selected=boundaries[min(self.max_sentences, len(boundaries))-1]
                 result.append(self.buffer[:selected.end()].strip())
@@ -5163,7 +5180,7 @@ class BoundedConversationEngine:
             activity_rejected = False
             initiative_output = None
             chunker=SentenceChunker(self.config.max_chunk_chars, self.config.first_chunk_chars,
-                                    **({"min_sentences": 1, "max_sentences": 1} if native_streaming else {}))
+                                    **({"min_sentences": 1, "max_sentences": 1, "merge_short_opener": True} if native_streaming else {}))
             token_index=0
 
             def token_received(value):

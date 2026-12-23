@@ -855,14 +855,14 @@ class GamePresentationMixin:
                                     raise RuntimeError("incomplete_game_prompt_stream")
                                 if first_sub and chunk.samples:
                                     vals = list(chunk.samples)
-                                    # Trim leading dead silence / resampler edge blip and apply a 10ms fade-in.
+                                    # Trim only dead silence without clipping soft voiceless stops/fricatives (т/п/х).
                                     onset = 0
-                                    while onset < len(vals) and abs(vals[onset]) < 0.004:
+                                    while onset < len(vals) and abs(vals[onset]) < 0.0015:
                                         onset += 1
-                                    lead = max(0, onset - int(chunk.sample_rate * 0.015))
+                                    lead = max(0, onset - int(chunk.sample_rate * 0.025))
                                     if lead > 0 and lead < len(vals):
                                         vals = vals[lead:]
-                                    fade = min(len(vals), int(chunk.sample_rate * 0.010))
+                                    fade = min(len(vals), int(chunk.sample_rate * 0.008))
                                     for fi in range(fade):
                                         vals[fi] *= fi / max(1, fade)
                                     chunk = replace(chunk, samples=tuple(vals))
@@ -880,7 +880,7 @@ class GamePresentationMixin:
                             return
                         raise RuntimeError("empty_game_prompt_segment")
                     if current():
-                        tail = (0.,) * int(24000 * 0.05)
+                        tail = (0.,) * int(24000 * 0.11)
                         yield AudioChunk(tail, 24000, token, session_id, handle.generation), None
                         collected_samples.extend(tail)
                         self._put_cached_game_chunk(text, AudioChunk(tuple(collected_samples), 24000, 0))

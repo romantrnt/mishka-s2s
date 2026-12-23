@@ -727,6 +727,10 @@ def _local_reading(key, words, i, bounds, after, before=""):
                                   "полы", "яблоки", "ноги", "овощи", "волосы", "тарелки"}:
             return "м+оем"
     if key == "берет":
+        if not prev and not nxt:
+            # A standalone one-word option label (e.g. "Красный: берет." / "Два: берет.")
+            # is always the hat noun, never the transitive verb "берёт".
+            return "бер+ет"
         if prev in {"берет", "берёт"} and i > start + 1:
             return "бер+ет"
         if prev in {"красный", "синий", "белый", "мой", "этот", "надел", "надень", "надела",
