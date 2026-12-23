@@ -16,13 +16,15 @@ import stat
 import time
 from urllib.parse import parse_qsl
 
+from .console_editions import CLASSIC_VIEW_ASSETS
+
 LOGIN = "/stand/operator-login"
 LOGOUT = "/stand/operator-logout"
 PAGE = "/console/operator"
 COOKIE = "stand_operator_view"
 ROLE = "operator_view"
 READ_PATHS = frozenset({PAGE, "/console/cad-v9.css", "/console/operator.js", "/console/operator.css",
-                        "/console/vendor/ibmplexsans-latin.woff2", "/console/vendor/ibmplexsans-cyrillic.woff2", "/console/clinic.css", "/console/clinic.js", "/console/mishka-brand.svg", "/console/paper.js", "/console/console.css", "/console/mishka-brand-banner.png", "/stand/operator"})
+                        "/console/vendor/ibmplexsans-latin.woff2", "/console/vendor/ibmplexsans-cyrillic.woff2", "/console/clinic.css", "/console/clinic.js", "/console/mishka-brand.svg", "/console/paper.js", "/console/console.css", "/console/mishka-brand-banner.png", "/stand/operator", "/console/edition.js", "/console/edition.css", "/console/legacy-i18n.js"}) | CLASSIC_VIEW_ASSETS
 _FORWARDING = frozenset({b"forwarded", b"x-real-ip", b"x-forwarded-for",
                          b"x-forwarded-host", b"x-forwarded-proto", b"x-forwarded-port",
                          b"x-forwarded-prefix"})

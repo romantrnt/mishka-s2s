@@ -6466,16 +6466,13 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         operator_headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
                             "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
                             "Content-Security-Policy": "default-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"}
+        from .console_editions import CLASSIC_ASSETS, V12_PRIVATE_ASSETS, edition_document
         @api.get("/console/operator", include_in_schema=False)
         def operator_console(request: Request):
-            template = console_root / "operator.html"
-            if getattr(request.state, "operator_auth_mode", None) == "operator_view":
-                view = template.read_text(encoding="utf-8").replace(
-                    '<body class="operator-console">', '<body class="operator-console" data-operator-view="status">')
-                view = view.replace('action="/stand/logout"', 'action="/stand/operator-logout"').replace(
-                    '<a class="nav-tab" href="/console">Телефон</a>', '<span class="nav-tab">Только просмотр</span>')
-                return HTMLResponse(view, headers=operator_headers)
-            return FileResponse(template, headers=operator_headers)
+            return HTMLResponse(edition_document(console_root, operator=True,
+                viewer=getattr(request.state, "operator_auth_mode", None) == "operator_view",
+                edition=request.query_params.get("edition", "new"),
+                private_assets_allowed=bool(access_token and access_token.strip())), headers=operator_headers)
         @api.get("/console/operator.js", include_in_schema=False)
         def operator_js():
             return FileResponse(console_root/"operator.js", media_type="application/javascript", headers=operator_headers)
@@ -6489,7 +6486,10 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         def operator_css():
             return FileResponse(console_root/"operator.css", media_type="text/css", headers=operator_headers)
         @api.get("/console",include_in_schema=False)
-        def console(): return FileResponse(console_root/"index.html", headers={"Cache-Control": "no-store"})
+        def console(request: Request):
+            return HTMLResponse(edition_document(console_root, operator=False, viewer=False,
+                edition=request.query_params.get("edition", "new"),
+                private_assets_allowed=bool(access_token and access_token.strip())), headers={"Cache-Control": "no-store"})
         @api.get("/console/console.js",include_in_schema=False)
         def console_js(): return FileResponse(console_root/"console.js",media_type="application/javascript", headers={"Cache-Control": "no-store"})
         @api.get("/console/console.css",include_in_schema=False)
@@ -6501,9 +6501,18 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         # Exact build-owned assets only; never expose the console directory.
         def phone_asset_endpoint(name, content_type):
             def serve():
+                if name in V12_PRIVATE_ASSETS and not (access_token and access_token.strip()):
+                    return Response(status_code=401, headers={"Cache-Control": "no-store"})
+                if not (console_root/name).is_file():
+                    return Response(status_code=404, headers={"Cache-Control": "no-store"})
                 return FileResponse(console_root/name, media_type=content_type, headers={"Cache-Control": "no-store"})
             return serve
+        for asset_name, media_type in CLASSIC_ASSETS.items():
+            api.add_api_route("/console/classic/" + asset_name,
+                phone_asset_endpoint("classic/" + asset_name, media_type), methods=["GET"], include_in_schema=False)
         for asset_name, media_type in (
+            ("edition.js", "application/javascript"), ("edition.css", "text/css"),
+            ("legacy-i18n.js", "application/javascript"),
             ("phone.js", "application/javascript"), ("phone.css", "text/css"),
             ("phone-model.js", "application/javascript"), ("cad-phone.js","application/javascript"), ("cad-v9.css","text/css"), ("device-studio-up.webp","image/webp"), ("device-studio-down.webp","image/webp"), ("paper.js", "application/javascript"), ("mishka-brand.svg", "image/svg+xml"), ("clinic.js", "application/javascript"), ("clinic.css", "text/css"), ("vendor/ibmplexsans-latin.woff2","font/woff2"), ("vendor/ibmplexsans-cyrillic.woff2","font/woff2"),
             ("vendor/three.module.min.js", "application/javascript"),

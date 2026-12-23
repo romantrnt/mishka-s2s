@@ -1,0 +1,19 @@
+/* Only the original banner's two link hit areas and the edition switch. */
+.classic-brand-links { position: relative; display: inline-flex; width: fit-content !important; }
+.classic-brand-links .brand-banner { width: auto !important; max-width: min(290px,64vw) !important; }
+.classic-brand-links > a { position: absolute; inset-block: 0; }
+.classic-brand-links > a:first-of-type { inset-inline: 0 52%; }
+.classic-brand-links > a:last-of-type { inset-inline: 60% 0; }
+.classic-brand-links > a:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+#console-edition-switch { white-space: normal; text-align: center; align-content: center; text-decoration: none; }
+#console-edition-fallback { font-size: 12px; }
+/* Baseline remains light/Russian unless the operator chooses preferences. */
+.classic-preferences{display:inline-block;position:relative;z-index:5;font:500 13px/1.3 system-ui}
+.classic-preferences summary{cursor:pointer;padding:8px}
+.classic-preferences button{padding:7px;min-height:36px;margin:2px}
+.classic-preferences button[aria-pressed=true]{font-weight:750}
+html[data-classic-edition][data-clinic-theme=dark]{color-scheme:dark;--panel:#222826;--paper:#171c1b;--ink:#eef1ef;--muted:#aebbb4;--line:#47524b;--soft:#36423b}
+html[data-classic-edition][data-clinic-theme=dark] :is(body,main,header,section,details,dialog,article,aside,.panel,li,form,pre,td,th,table,fieldset,.phone-stage,.menu-row,button,input,textarea,select){background-color:var(--panel);color:var(--ink);border-color:var(--line)}
+html[data-classic-edition][data-clinic-theme=dark] body{background:var(--paper)}
+html[data-classic-edition][data-clinic-theme=dark] :is(h1,h2,h3,label,.muted,summary,legend){color:var(--ink)}
+html[data-classic-edition][data-clinic-theme=dark] .brand-banner{filter:invert(.9) hue-rotate(170deg)}

@@ -23,7 +23,12 @@ def _login_asset(name: str) -> str:
         return ""
 
 
-_BRAND_BANNER_HTML = _login_asset("mishka-brand.svg")
+# Login is intentionally pre-authentication: never inline private CAD/brand
+# derivatives. Both organizations remain accessible as ordinary safe links.
+_BRAND_BANNER_HTML = ('<div class="auth-public-brands">'
+    '<a href="https://nzdorovie.ru/" target="_blank" rel="noopener noreferrer">Наше Здоровье</a>'
+    '<span aria-hidden="true"> × </span>'
+    '<a href="https://archidigital.pro/" target="_blank" rel="noopener noreferrer">ARCHIDIGITAL</a></div>')
 
 
 _LOGIN_HTML = """<!doctype html>
@@ -59,6 +64,7 @@ body{isolation:isolate}body::before,body::after{content:"";position:fixed;inset:
 body::after{opacity:0;background-image:radial-gradient(circle at 1px 1px,rgba(17,20,20,.72) 0 .9px,transparent 1.25px);mask-image:radial-gradient(circle 145px at var(--paper-x,-300px) var(--paper-y,-300px),#000 0%,rgba(0,0,0,.75) 33%,transparent 100%);transition:opacity 180ms ease}html[data-paper-lit] body::after{opacity:1}
 @media (prefers-reduced-motion:reduce),(hover:none){body::after{display:none}}
 body{--inset:clamp(16px,2.1vw,38px);display:block;padding:0;min-height:100dvh;background:#f5f6f5}main{width:100%;max-width:none;padding:0;border:0;background:transparent}.auth-brand{padding:18px var(--inset);border-bottom:1px solid #cdd3d2;background:white}.auth-brand .brand-banner{width:min(252px,75vw);height:auto;margin:0}.auth-strip{padding:clamp(34px,6vh,66px) var(--inset) clamp(22px,3vw,42px);display:grid;grid-template-columns:minmax(200px,1fr) minmax(0,2fr);align-items:end;gap:clamp(18px,3vw,52px);border-bottom:1px solid #cdd3d2;background:#ffffffdc}.auth-strip h1{font-size:clamp(26px,3vw,46px);margin:0;letter-spacing:-.043em;font-weight:700;line-height:1.04}.auth-strip form{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:8px;align-items:end}.auth-strip input:not(:placeholder-shown){padding:10px 12px}.auth-strip label span{clip-path:inset(50%);width:1px;height:1px;overflow:hidden;padding:0;margin:-1px}.auth-strip button{margin:0;padding-inline:clamp(18px,2vw,36px)}.auth-strip .err{grid-column:1/-1}.auth-note{margin:12px var(--inset);font-size:12px;color:#4e5656} @media(max-width:850px){.auth-strip{grid-template-columns:1fr;align-items:start;gap:20px}}@media(max-width:530px){.auth-strip{padding-block:26px 22px}.auth-strip form{grid-template-columns:minmax(0,1fr)}.auth-strip button{margin-top:3px}}
+.auth-public-brands{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:650}.auth-public-brands a{color:inherit;text-decoration:underline;text-underline-offset:3px}
 __LOGIN_CSS__
 </style>
 </head>
@@ -81,10 +87,10 @@ __LOGIN_CSS__
 function clear(){cancelAnimationFrame(raf);raf=0;root.removeAttribute('data-paper-lit')}
 function render(){raf=0;if(!fine.matches||reduce.matches||document.hidden)return clear();root.style.setProperty('--paper-x',x+'px');root.style.setProperty('--paper-y',y+'px');root.dataset.paperLit=''}
 document.addEventListener('pointermove',e=>{if(e.pointerType==='touch'||!fine.matches||reduce.matches)return;x=e.clientX;y=e.clientY;if(!raf)raf=requestAnimationFrame(render)},{passive:true});document.addEventListener('pointerout',e=>{if(!e.relatedTarget)clear()},{passive:true});document.addEventListener('visibilitychange',clear);window.addEventListener('blur',clear);fine.addEventListener('change',clear);reduce.addEventListener('change',clear)})();</script>
-<script>__BRAND_MOTION__;document.querySelectorAll('.brand-native-svg').forEach(window.MishkaBrandMotion.mount)</script>
+
 <script>__LOGIN_PREFERENCES__</script>
 </body>
-</html>""".replace("__BRAND_BANNER__", _BRAND_BANNER_HTML).replace("__DEVICE_OUTLINE__", _login_asset("clinic-login-device.svg")).replace("__BRAND_MOTION__", _login_asset("brand-motion.js")).replace("__LOGIN_PREFERENCES__", _login_asset("clinic-login.js")).replace("__LOGIN_CSS__", _login_asset("clinic-login.css"))
+</html>""".replace("__BRAND_BANNER__", _BRAND_BANNER_HTML).replace("__DEVICE_OUTLINE__", "").replace("__LOGIN_PREFERENCES__", _login_asset("clinic-login.js")).replace("__LOGIN_CSS__", _login_asset("clinic-login.css"))
 
 
 def normalize_origin(value: str) -> str:
