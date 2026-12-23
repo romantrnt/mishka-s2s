@@ -124,7 +124,13 @@ _META_OR_GREETING_RE = re.compile(
     r'^(?:(?:я\s+)?(?:не\s+знаю|не\s+помню|забыл[а]?|без\s+разницы|вс[её]\s+равно|'
     r'придумай\s+сам[а]?|какую\s+хочешь|любую|любой|ничего|никакую|никакой|не\s+понимаю|'
     r'что\s+угодно|давай\s+любую|подскажи|помоги)|'
+    r'(?:я\s+)?(?:хочу|давай|можно|придумай|придумаем|сочини|сочиним|расскажи|сделай)?\s*'
+    r'(?:мне\s+)?(?:новую\s+|другую\s+)?(?:сказку|сказочку|историю)(?:\s+(?:хочу|давай|мне))?|'
     r'привет|пока|здравствуй(?:те)?|спасибо|пожалуйста|да|нет|неа|ага|угу|хорошо|ладно|окей|ок)$',
+    re.I,
+)
+_FICTIONAL_NAMED_HERO_RE = re.compile(
+    r'^(.+?)(?:,)?\s+(?:по\s+имени|котор(?:ого|ую)\s+зовут)\s+([А-Яа-яЁё][А-Яа-яЁё-]{1,23})$',
     re.I,
 )
 _HESITATION_WORDS = frozenset({'ээ', 'эээ', 'эм', 'мм', 'ммм', 'хм', 'ну', 'типа', 'короче', 'вот'})
@@ -150,6 +156,33 @@ def _is_private_known(parses) -> bool:
     return True
 
 
+def _clean_fictional_named_hero(raw_part: str) -> tuple[str | None, bool]:
+    """Allow '<safe common hero> по имени <Name>' in ephemeral story requests (never bare names or archives)."""
+    part = ' '.join(raw_part.split()).strip(' .,:;!?—–-…')
+    if not part or _INJECTION_RE.search(part) or PROFANITY_PATTERN.search(part):
+        return None, False
+    match = _FICTIONAL_NAMED_HERO_RE.fullmatch(part)
+    if not match:
+        return None, False
+    hero_raw, char_name = match.group(1).strip(' ,'), match.group(2).strip()
+    if not hero_raw or not char_name or _BLOCKED.search(char_name) or _INJECTION_RE.search(char_name):
+        return None, False
+    hero_clean, hero_unsafe = _clean_open_subject(hero_raw)
+    if hero_unsafe:
+        return None, True
+    if not hero_clean or hero_clean == 'меня':
+        return None, False
+    morph = _morphology()
+    if morph is not None:
+        parses = [p for p in morph.parse(char_name.casefold()) if p.is_known]
+        if parses:
+            top_tags = set(parses[0].tag.grammemes)
+            if ({'Surn', 'Patr', 'Geox', 'Orgn', 'Abbr'} & top_tags) and 'Name' not in top_tags:
+                return None, True
+    pretty_name = char_name[:1].upper() + char_name[1:]
+    return f'{hero_clean} по имени {pretty_name}', False
+
+
 def _clean_open_subject(raw_part: str) -> tuple[str | None, bool]:
     part = ' '.join(raw_part.split()).strip(' .,:;!?—–-…')
     if not part:
@@ -163,6 +196,10 @@ def _clean_open_subject(raw_part: str) -> tuple[str | None, bool]:
         return None, False
     if _SELF_SUBJECT_RE.fullmatch(part):
         return 'меня', False
+    if _FICTIONAL_NAMED_HERO_RE.fullmatch(part):
+        named_hero, named_unsafe = _clean_fictional_named_hero(part)
+        if named_hero is not None or named_unsafe:
+            return named_hero, named_unsafe
     if _BLOCKED.search(part) or _INJECTION_RE.search(part) or PROFANITY_PATTERN.search(part):
         return None, True
     if _META_OR_GREETING_RE.fullmatch(part):

@@ -1117,6 +1117,91 @@ def _incidental_guest_detail(head: str) -> bool:
         r"хотел[а]?|заболел[а]?|рисовал[а]?|можешь", head))
 
 
+_GARBLED_NAME_CUE_TOKENS = frozenset({
+    "мизут", "мезут", "мязут", "мзут",
+    "мизовут", "мезовут", "мязовут", "мнязовут", "минязовут", "миназовут",
+    "менязову", "менязут", "минязут", "менязвт", "меназовут",
+})
+_UNFRAMED_PREPOSITIONS = frozenset({
+    "про", "о", "об", "обо", "в", "во", "на", "с", "со", "к", "ко",
+    "от", "из", "для", "за", "по", "без", "под", "над", "перед",
+    "через", "при", "до", "после", "у",
+})
+
+
+def _edit_distance(a: str, b: str) -> int:
+    if a == b:
+        return 0
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        curr = [i]
+        for j, cb in enumerate(b, 1):
+            curr.append(min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = curr
+    return prev[-1]
+
+
+def _looks_like_garbled_name_cue(token: str) -> bool:
+    norm = token.casefold().replace("ё", "е")
+    if norm in _GARBLED_NAME_CUE_TOKENS:
+        return True
+    if not (4 <= len(norm) <= 12 and norm.startswith("м") and "з" in norm
+            and norm.endswith(("ут", "уть", "ову", "овут", "ать"))):
+        return False
+    if _edit_distance(norm, "менязовут") > 4:
+        return False
+    from .word_game import _morphology
+    morph = _morphology()
+    if morph is not None and any(p.is_known for p in morph.parse(norm)):
+        return False
+    return True
+
+
+def _match_garbled_name_cue(text: str) -> tuple[str, bool] | None:
+    """Recover colloquial ('меня звать Рома') or ASR-corrupted ('мизут Рома') intro cues."""
+    colloquial = re.match(r"^меня\s+звать(?:\s*[,.;:…—–-]+\s*|\s+)(.+)$", text, re.I)
+    if colloquial:
+        return colloquial[1].strip(" ,.;:…—–-"), False
+    two_tok = re.match(
+        r"^(?:мен|мя|миня|мина|мня|меня)\s+(?:зовут|зут|зову|зоут|звут|звать|зовуть)"
+        r"(?:\s*[,.;:…—–-]+\s*|\s+)(.+)$",
+        text,
+        re.I,
+    )
+    if two_tok:
+        return two_tok[1].strip(" ,.;:…—–-"), True
+    one_tok = re.match(r"^([А-Яа-яЁё]{4,12})(?:\s*[,.;:…—–-]+\s*|\s+)(.+)$", text, re.I)
+    if one_tok and _looks_like_garbled_name_cue(one_tok[1]):
+        return one_tok[2].strip(" ,.;:…—–-"), True
+    return None
+
+
+def _bare_instrumental_name(token: str) -> str | None:
+    """Convert an unambiguous bare instrumental Russian given name ('Ромой' -> 'Рома')."""
+    from .word_game import _morphology
+    morph = _morphology()
+    if morph is None:
+        return None
+    low = token.casefold()
+    parses = [p for p in morph.parse(low) if p.is_known]
+    if not parses:
+        return None
+    if any("nomn" in p.tag for p in parses):
+        return None
+    ablt_names = [
+        p for p in parses
+        if "Name" in p.tag and "ablt" in p.tag and "sing" in p.tag
+        and not any(t in p.tag for t in ("Surn", "Patr", "Geox"))
+    ]
+    if not ablt_names:
+        return None
+    lemmas = {p.normal_form for p in ablt_names}
+    if len(lemmas) != 1:
+        return None
+    lemma = next(iter(lemmas))
+    return lemma[:1].upper() + lemma[1:]
+
+
 def _exhibition_name_body(value: str) -> tuple[str, str, bool]:
     text = _strip_explicit_name_reply_prefix(" ".join(str(value or "").strip().split()))
     text = re.sub(
@@ -1131,8 +1216,17 @@ def _exhibition_name_body(value: str) -> tuple[str, str, bool]:
         return reverse[0], "меня зовут", uncertain or reverse[1]
     cue = (re.match(r"^(меня\s*зовут|зовут)\s*[,.;:…—–-]?\s*(.+)$", text, re.I)
         or re.match(r"^(мо[её]\s+имя|зови\s+меня|это\s+я|(?:а\s+)?я)(?:\s*[,.;:…—–-]+\s*|\s+)(.+)$", text, re.I))
-    body = cue[2].strip(" ,.;:…—–-") if cue else text
-    cue_label = cue[1].casefold() if cue else ""
+    garbled = None if cue else _match_garbled_name_cue(text)
+    if cue:
+        body = cue[2].strip(" ,.;:…—–-")
+        cue_label = cue[1].casefold()
+    elif garbled is not None:
+        body, garbled_uncertain = garbled
+        cue_label = "меня зовут"
+        uncertain = uncertain or garbled_uncertain
+    else:
+        body = text
+        cue_label = ""
     if cue_label == "зовут":
         cue_label = "меня зовут"
     elif cue_label.startswith("а "):
@@ -1161,9 +1255,10 @@ def exhibition_name_uncertain(value: str) -> bool:
     clause = re.split(r"[,.;!?…]", body, maxsplit=1)[0]
     words = re.findall(r"[^\W\d_]+(?:-[^\W\d_]+)*", clause, re.UNICODE)
     role = _name_reply_role(words[0]) if words else None
+    bare_inst = (not cue and len(words) == 1 and _bare_instrumental_name(words[0]) is not None)
     fragment = role == "imperative" or (cue in {"", "я", "это я"} and
         (role == "function" or (words and re.fullmatch(_NAME_CUE_FRAGMENT, words[0], re.I))))
-    return bool(uncertain or fragment or (not cue and text.strip(" .!?…").casefold() in _NAME_ADDRESSES)
+    return bool(uncertain or bare_inst or fragment or (not cue and text.strip(" .!?…").casefold() in _NAME_ADDRESSES)
         or re.search(r"\bили\b", clause, re.I)
         or re.search(r"[,;]\s*(?:нет|точнее|вернее)\b", body, re.I)
         or re.search(rf"[,;]\s*{_NAME_UNCERTAINTY_PREFIX}[ .!?…]*$", body, re.I)
@@ -1214,8 +1309,16 @@ def exhibition_name_correction(value: str) -> str | None:
     match = re.match(r"^(?:нет|неа|точнее|поправлю)(?:\s*[,;:—–-]\s*|\s+)"
         r"((?:меня\s+зовут|мо[её]\s+имя|зови\s+меня|это\s+я|я)(?:\s*[,;:—–-]\s*|\s+).+)$", text, re.I)
     if not match:
+        contrast = re.fullmatch(r"(?:(?:нет|неа|точнее|поправлю)[\s,;:—–-]+)?не\s+[^\s,;.!?…]+\s*,?\s*а\s+(.+)", text, re.I)
+        if contrast:
+            cand = contrast[1].strip()
+            return cand if normalize_exhibition_name(cand) is not None else None
         return None
     body = match[1]
+    neg_self = re.fullmatch(r"я\s+не\s+[^\s,;.!?…]+\s*[,;—–-]*\s*(?:а\s+)?(?:я\s+)?(.+)", body, re.I)
+    if neg_self:
+        cand = neg_self[1].strip()
+        return cand if normalize_exhibition_name(cand) is not None else None
     if re.match(r"^я(?:\s|[,;:—–-])", body, re.I) and normalize_exhibition_age(re.sub(r"^я(?:\s*[,;:—–-]\s*|\s+)", "", body, count=1, flags=re.I), allow_extended=True) is not None:
         return None
     return body
@@ -1248,6 +1351,8 @@ def _bare_name_is_address_or_other_speech(text: str, candidate: str, cue: str) -
     # first-person digression is not uncertainty about the first name.
     if re.match(rf"^[^\W\d_]+[,;]\s*{_NAME_UNCERTAINTY_PREFIX}\b", candidate, re.I):
         return False
+    if parts[1] in _UNFRAMED_PREPOSITIONS:
+        return True
     if parts[1] == "мне":
         return normalize_exhibition_age(" ".join(parts[1:]), allow_extended=True) is None
     for word in parts[1:3]:
@@ -1369,6 +1474,27 @@ def _exhibition_name_candidate(value: str, *, for_identity: bool) -> str | None:
         selected.append(part)
     if not selected:
         return None
+    if for_identity and not cue and len(selected) == 1:
+        inst = _bare_instrumental_name(selected[0])
+        if inst is not None:
+            return inst
+    if for_identity and not cue and len(selected) >= 2:
+        from .word_game import _morphology
+        morph = _morphology()
+        if morph is not None:
+            p0 = [p for p in morph.parse(selected[0].casefold()) if p.is_known]
+            p1 = [p for p in morph.parse(selected[1].casefold()) if p.is_known]
+            p0_roles = {r for p in p0 if p.tag.case == "nomn" for r in ("Name", "Surn") if r in p.tag}
+            p1_roles = {r for p in p1 if p.tag.case == "nomn" for r in ("Name", "Surn") if r in p.tag}
+            if p0_roles == {"Surn"} and p1_roles == {"Name"}:
+                selected = [selected[1]]
+            elif not p0 and any("Name" in p.tag for p in p1):
+                # An unrecognized ASR garble preceding a real Russian given name must
+                # never silently commit the garbled first token as the child's name.
+                return None
+            elif (p0 and not any(t in p.tag for p in p0 for t in ("Name", "Surn"))
+                  and not any("nomn" in p.tag for p in p0)):
+                return None
     name = selected[0]  # Onboarding needs a first name, never surname/extra tokens.
     if not re.fullmatch(r"[^\W\d_]+(?:[‐‑-][^\W\d_]+){0,2}", name, flags=re.UNICODE):
         return None
@@ -2640,7 +2766,7 @@ class CanonicalRuntime(SceneMenuMixin):
             'personal_story_topic_requested', clear_audio=True)
 
     @staticmethod
-    def _story_starting_acknowledgement(custom_topic: str) -> str:
+    def _story_starting_acknowledgement(custom_topic: str, *, spoken_name: str | None = None) -> str:
         """Speak the child's topic naturally ('меня' -> 'тебя', single nominative noun -> accusative)."""
         spoken = str(custom_topic or "").strip()
         spoken = re.sub(r"\bсо\s+мной\b", "с тобой", spoken, flags=re.I)
@@ -2658,9 +2784,18 @@ class CanonicalRuntime(SceneMenuMixin):
                         spoken = next(iter(accs_forms))
             except (ImportError, OSError, ValueError, RuntimeError):
                 pass
+        if spoken_name:
+            return f"Хорошо, {spoken_name}, придумаю сказку про {spoken}."
         return f"Хорошо, придумаю сказку про {spoken}."
 
-    def _request_personal_story(self, state, theme, *, button=None, reason="personal_story_requested", custom_topic=None):
+    def _request_personal_story(self, state, theme, *, button=None, reason="personal_story_requested",
+                                custom_topic=None, spoken_guest_name=None):
+        ack_name = None
+        if spoken_guest_name and state.profile_status != "identified":
+            clean_name = normalize_exhibition_name(f"Меня зовут {spoken_guest_name}")
+            if clean_name:
+                self._store_exhibition_name(state, clean_name, self.now())
+                ack_name = clean_name
         selected = next((item for item in state.personal_story_selection if item['id'] == theme), None)
         self._begin_story_memory(state, 'PERSONAL_STORY', 'authored',
                                  custom_topic or (selected.get('title') if selected else None))
@@ -2688,7 +2823,7 @@ class CanonicalRuntime(SceneMenuMixin):
         return self._decision(state, [{'type': 'audio_stop'},
             # Replace the chooser immediately, before voice or model latency.
             {"type": "lighting_wave_intent", "pattern": "story_preparing_wave", **({"button_id": button} if button else {})},
-            *([] if local else ([self._dialogue_prompt('PERSONAL_STORY_STARTING', self._story_starting_acknowledgement(custom_topic))] if custom_topic else [{'type': 'speak', 'phrase_id': 'PHRASE_079'}])),
+            *([] if local else ([self._dialogue_prompt('PERSONAL_STORY_STARTING', self._story_starting_acknowledgement(custom_topic, spoken_name=ack_name))] if custom_topic else [{'type': 'speak', 'phrase_id': 'PHRASE_079'}])),
             {"type": "generate_personal_story", "brief": brief}], reason)
 
     def _start_fixed_story(self, state, story_id):
@@ -6417,7 +6552,8 @@ class CanonicalRuntime(SceneMenuMixin):
                 if state.mode == 'bear_dialogue':
                     state.activity_return_mode = 'bear_dialogue'
                 return self._request_personal_story(state, str(event.payload.get('custom_story_theme') or 'лес'),
-                    custom_topic=str(event.payload['custom_story_topic']))
+                    custom_topic=str(event.payload['custom_story_topic']),
+                    spoken_guest_name=event.payload.get('custom_story_guest_name'))
             if intent == 'open_root_menu' and personal_welcome_answer_verified and severity == 'none':
                 from .voice_controls import explicit_root_requested
                 if explicit_root_requested(transient_text):
@@ -6759,7 +6895,8 @@ class CanonicalRuntime(SceneMenuMixin):
                 mapped_theme = str(event.payload.get("custom_story_theme") or "лес")
                 self._finish_story_memory(state, 'cancelled')
                 decision = self._request_personal_story(state, mapped_theme, reason="personal_story_theme_switched",
-                                                        custom_topic=str(custom_topic))
+                                                        custom_topic=str(custom_topic),
+                                                        spoken_guest_name=event.payload.get("custom_story_guest_name"))
                 return decision
             if state.mode in {"personal_story_generating", "personal_story_validating"} and intent in {"generated","validated","validation_failed"}:
                 return self._decision(state, [], "personal_story_result_untrusted")
@@ -6848,7 +6985,8 @@ class CanonicalRuntime(SceneMenuMixin):
                 if intent == "__custom_story__" and event.payload.get("custom_story_topic"):
                     state.voice_retry_count = 0
                     mapped_theme = str(event.payload.get("custom_story_theme") or "лес")
-                    return self._request_personal_story(state, mapped_theme, custom_topic=str(event.payload["custom_story_topic"]))
+                    return self._request_personal_story(state, mapped_theme, custom_topic=str(event.payload["custom_story_topic"]),
+                                                        spoken_guest_name=event.payload.get("custom_story_guest_name"))
                 selected = next((item for item in state.personal_story_selection if item['id'] == intent), None)
                 if selected is None:
                     if state.substate == 'individual_story_topic':

@@ -2910,40 +2910,49 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if (current.mode == "personal_story_theme"
                     and not str(payload.get("intent", "")).startswith(("menu_", "open_"))):
                 from .menu_content import catalogue_choice
+                from .personal_story import parse_story_request_with_identity
                 capable = PersonalStoryService(self.bounded_s2s).capable()
-                explicit = parse_story_topic_request(transient_text, require_invent=True) if capable else None
-                answer = (parse_story_topic_request(transient_text, allow_bare=True, allow_answer=True)
+                explicit = parse_story_request_with_identity(transient_text, require_invent=True) if capable else None
+                answer = (parse_story_request_with_identity(transient_text, allow_bare=True, allow_answer=True)
                     if capable and current.substate == 'individual_story_topic' else None)
                 matched = None if explicit or answer else catalogue_choice(
                     transient_text, 'personal_story_theme', current.age_band, descriptor=current.scene_menu_descriptor)
-                custom = explicit or answer or (parse_story_topic_request(transient_text, allow_bare=True) if capable else None)
+                custom = explicit or answer or (parse_story_request_with_identity(transient_text, allow_bare=True) if capable else None)
                 if matched:
                     payload["intent"] = matched
                 elif custom:
-                    bucket, topic = custom
+                    bucket, topic, spoken_name = custom
                     payload["intent"] = "__custom_story__"
                     payload["custom_story_theme"] = bucket
                     payload["custom_story_topic"] = topic
+                    if spoken_name:
+                        payload["custom_story_guest_name"] = spoken_name
                 else:
                     payload["intent"] = "unsupported_story_theme"
             elif current.mode in {"personal_story_generating", "personal_story_validating", "personal_story_playing"}:
-                switched = parse_story_topic_request(transient_text, require_switch=True)
+                from .personal_story import parse_story_request_with_identity
+                switched = parse_story_request_with_identity(transient_text, require_switch=True)
                 if switched and PersonalStoryService(self.bounded_s2s).capable():
                     self._discard_personal_story(event.session_id)
-                    bucket, topic = switched
+                    bucket, topic, spoken_name = switched
                     payload["intent"] = "__switch_story__"
                     payload["custom_story_theme"] = bucket
                     payload["custom_story_topic"] = topic
+                    if spoken_name:
+                        payload["custom_story_guest_name"] = spoken_name
             elif (current.mode in {"bear_dialogue", "root_menu", "menu_ready", "game_menu", "fixed_story_menu",
                     "schedule_weather", "support_menu", "exhibition_menu_tutorial_buttons", "exhibition_menu_replay_buttons"}
                     or (current.mode == "exhibition_menu_wave" and _speech_ingress_guard is not None
                         and getattr(_speech_ingress_guard, "menu_tour_capture_current", lambda: False)())):
-                invented = parse_story_topic_request(transient_text, require_invent=True)
+                from .personal_story import parse_story_request_with_identity
+                invented = parse_story_request_with_identity(transient_text, require_invent=True)
                 if invented and PersonalStoryService(self.bounded_s2s).capable():
-                    bucket, topic = invented
+                    bucket, topic, spoken_name = invented
                     payload["intent"] = "__invent_story__"
                     payload["custom_story_theme"] = bucket
                     payload["custom_story_topic"] = topic
+                    if spoken_name:
+                        payload["custom_story_guest_name"] = spoken_name
         # Transport-supplied timestamps cannot make the real welcome clock due.
         if (event.event_type == "WelcomeTimerFired" and current is not None
                 and current.welcome_deadline_monotonic is not None

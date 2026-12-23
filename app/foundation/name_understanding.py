@@ -100,7 +100,8 @@ _TOGETHER = r"(?:мамой|папой|бабушкой|дедушкой|бра�
 _HERE = r"(?:(?:сейчас|здесь|тут|сегодня|сюда) )?"
 _SCHOOL = r"в (?:школу|садик|детский сад)"
 _ATTEND = r"(?:(?:еще|пока|уже) )?(?:не )?"
-_COMPANY = rf"с {_TOGETHER}(?: и {_TOGETHER})?"
+_COMPANION_NAME = rf"(?:\s+(?!(?:меня|зовут|имя|зови|а|и|но)\b){_NAME_TOKEN})?"
+_COMPANY = rf"с {_TOGETHER}{_COMPANION_NAME}(?: и {_TOGETHER}{_COMPANION_NAME})?"
 _WITH_COMPANION = re.compile(
     rf"(?:{_HERE}я {_HERE}(?:(?:пришел|пришла|приехала?) )?{_COMPANY}|"
     rf"{_HERE}мы {_HERE}(?:(?:пришли|приехали) {_COMPANY}|{_COMPANY}(?: (?:пришли|приехали))?)|"
@@ -615,7 +616,7 @@ def focused_name_reply(value: str, *, for_identity: bool = True) -> str | None:
     separator = r"[,;:]?\s+" if for_identity else r"\s+"
     correction = r"нет[ ,]+точнее|точнее|вернее|то есть"
     if for_identity:
-        correction = r"(?:(?:ой|ну)[ ,]+)?(?:нет[ ,]+)?(?:точнее|вернее|то есть)"
+        correction = r"(?:(?:ой|ну)[ ,]+нет(?:[ ,]+(?:точнее|вернее|то есть))?|(?:(?:ой|ну)[ ,]+)?(?:нет[ ,]+)?(?:точнее|вернее|то есть))"
     marker = re.match(rf"{_NAME_TOKEN}{opening}(?:{correction}|но (?:можно |лучше )?просто)\b", tail, re.I)
     if marker:
         age = rf"(?:[ ,;]+{_OWN_AGE_FRAGMENT})?" if for_identity else ""

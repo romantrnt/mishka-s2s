@@ -156,6 +156,77 @@ def _expand_story_digit_counts(text: str) -> str:
     )
 
 
+_STORY_SELF_INTRO_TRAILING_RE = re.compile(
+    r'^(.+?)(?:[\s,;:.!?—–]+(?:(?:а|и)\s+)?|\s+)(?:меня\s+зовут|мо[её]\s+имя|зови\s+меня)\s+'
+    r'([А-Яа-яЁё][А-Яа-яЁё-]{1,23})\s*[.!?…]*$',
+    re.I,
+)
+_STORY_SELF_INTRO_LEADING_RE = re.compile(
+    r'^(?:(?:привет|приветик|здравствуй(?:те)?|мишка|здоровяк)[,!\s]+)*'
+    r'(?:меня\s+зовут|мо[её]\s+имя|зови\s+меня)\s+([А-Яа-яЁё][А-Яа-яЁё-]{1,23})'
+    r'(?:[\s,;:.!?—–]+(?:(?:а|и)\s+)?)(.+)$',
+    re.I,
+)
+_EXPLICIT_STORY_FRAME_RE = re.compile(
+    r'\b(?:сказк[ауи]|истори[юяи])\s+(?:про|о|об|с)\b|'
+    r'\b(?:хочу|придумай|придумаем|сочини|сочиним|расскажи|сделай)\b.*\b(?:сказк|истори)\w*\b',
+    re.I,
+)
+
+
+def extract_story_self_introduction(text: str | None) -> tuple[str, str | None]:
+    """Split an explicit first-person self-introduction ('меня зовут Рома') from a story request.
+
+    Never captures a fictional character's name ('про ёжика по имени Рома').
+    """
+    raw = ' '.join(str(text or '').split()).strip()
+    if not raw or len(raw) > 200:
+        return raw, None
+    from .canonical_contract import normalize_exhibition_name
+
+    def _valid_guest(token: str) -> str | None:
+        return normalize_exhibition_name(f'Меня зовут {token}')
+
+    trailing = _STORY_SELF_INTRO_TRAILING_RE.fullmatch(raw)
+    if trailing:
+        rest, raw_name = trailing.group(1).strip(' ,;:.!?—–'), trailing.group(2).strip()
+        name = _valid_guest(raw_name)
+        if rest and name:
+            return rest, name
+    leading = _STORY_SELF_INTRO_LEADING_RE.fullmatch(raw)
+    if leading:
+        raw_name, rest = leading.group(1).strip(), leading.group(2).strip(' ,;:.!?—–')
+        name = _valid_guest(raw_name)
+        if rest and name:
+            return rest, name
+    return raw, None
+
+
+def parse_story_request_with_identity(
+    text: str | None,
+    *,
+    allow_bare: bool = False,
+    allow_answer: bool = False,
+    require_switch: bool = False,
+    require_invent: bool = False,
+) -> tuple[str, str, str | None] | None:
+    """Extract (bucket_theme, clean_topic, spoken_guest_name) from story requests."""
+    raw_in = ' '.join(str(text or '').split()).strip()
+    if not raw_in or len(raw_in) > 200:
+        return None
+    story_part, spoken_name = extract_story_self_introduction(raw_in)
+    parsed = parse_story_topic_request(
+        story_part,
+        allow_bare=allow_bare,
+        allow_answer=allow_answer,
+        require_switch=require_switch,
+        require_invent=require_invent,
+    )
+    if parsed is None:
+        return None
+    return parsed[0], parsed[1], spoken_name
+
+
 def parse_story_topic_request(
     text: str | None,
     *,
@@ -165,7 +236,8 @@ def parse_story_topic_request(
     require_invent: bool = False,
 ) -> tuple[str, str] | None:
     """Extract (bucket_theme, clean_topic) from safe story topic or switch requests."""
-    raw = _expand_story_digit_counts(' '.join(str(text or '').split()).strip())
+    story_only, _ = extract_story_self_introduction(text)
+    raw = _expand_story_digit_counts(' '.join(str(story_only or '').split()).strip())
     from .menu_content import has_alternative
     if not raw or len(raw) > 160 or _QUOTES_OR_MARKUP_RE.search(raw) or has_alternative(raw):
         return None
@@ -197,7 +269,7 @@ def parse_story_topic_request(
         )
         match = re.fullmatch(
             r'(?:(?:(?:я\s+)?хочу|(?:давай\s+)?(?:придумай|придумаем|сочини|сочиним|расскажи|сделай)(?:\s+мне)?|давай|можно)(?:\s+(?:новую|другую))?\s+)?'
-            r'(?:сказку|историю)\s+(?:про|о|об|с)\s+(.+)|'
+            r'(?:сказку|историю)\s+(?:(?:я\s+)?хочу\s+)?(?:про|о|об|с)\s+(.+)|'
             r'(?:(?:я\s+)?хочу|(?:давай\s+)?(?:придумай|придумаем|сочини|сочиним))(?:\s+мне)?\s+про\s+(.+)',
             cleaned_yo, re.I,
         )
@@ -213,16 +285,17 @@ def parse_story_topic_request(
         if known is not None:
             return known, THEMES[known]
         match = re.fullmatch(
-            r'(?:(?:давай|хочу|можно|пожалуйста)\s+)*(?:лучше\s+)?'
-            r'(?:(?:придумай|сочини|расскажи|сделай)(?:\s+мне)?(?:\s+(?:новую|другую))?\s+)?'
-            r'(?:(?:сказку|историю)\s+)?(?:про|о|об|с)\s+(.+)',
+            r'(?:(?:я|давай|хочу|можно|пожалуйста)\s+)*(?:лучше\s+)?'
+            r'(?:(?:придумай|придумаем|сочини|сочиним|расскажи|сделай)(?:\s+мне)?(?:\s+(?:новую|другую))?\s+)?'
+            r'(?:(?:сказку|историю)\s+(?:(?:я\s+)?хочу\s+)?)?(?:про|о|об|с)\s+(.+)',
             cleaned_yo, re.I,
         )
         if match and (allow_bare or 'сказк' in cleaned or 'истор' in cleaned or 'придумай' in cleaned or 'сочини' in cleaned or 'лучше' in cleaned):
             topic = sanitize_story_hint(match.group(1))
         else:
             topic = None
-    if not topic and allow_answer and not require_switch and not require_invent:
+    if (not topic and allow_answer and not require_switch and not require_invent
+            and not _EXPLICIT_STORY_FRAME_RE.search(cleaned_yo)):
         topic = sanitize_story_hint(cleaned_yo)
     if not topic:
         return None
@@ -263,8 +336,10 @@ def story_messages(theme,band,constraints,*,custom_topic=None,session_context=()
     clean_notes = brief.get('session_context', ())
     prompt_profile = brief.get('profile_hints', {})
     listener_story = bool(clean_topic and re.match(r'^меня(?: и |$)', clean_topic))
+    named_fictional_hero = bool(clean_topic and re.search(r'\bпо\s+имени\s+[А-Яа-яЁё]', clean_topic, re.I))
     extra_ctx = (
         ' Every required_subjects item must contribute to the plot. All requested subjects, including fictional characters, must actively participate across setting, problem, attempt and resolution, never just a mention, toy, drawing or dream. profile_hints.interests and session_context are optional, only if consistent with topic_request. Never quote chat. '
+        + ('The child explicitly gave the fictional hero a name in topic_request (e.g. «по имени ...»); keep that exact animal/fictional character and name as the main hero throughout the story. ' if named_fictional_hero else '')
         + (
             ('The listener explicitly requested a story about themselves. Make the listener the active hero of a clearly fictional adventure. Narrate in second person, present tense, using «ты» without the listener name anywhere, including the title. Do not invent a home, family, appearance, health, location or past experiences. Use only the given age_band and any age_years or grammatical_gender. Other requested subjects must remain central. '
              if listener_story else
