@@ -54,6 +54,10 @@ async def test_live_console_editions_are_private_and_have_exact_static_assets():
             assert (await admin.get("/console/classic/vendor/three.core.min.js")).status_code==200
             assert (await admin.get("/console/classic/index.html")).status_code==404
             assert (await admin.get("/console/classic/manual-fixture.js")).status_code==404
+            # The exact owner-supplied key vectors are bundled in the
+            # authenticated renderer; neither source JSON nor raw reference is served.
+            for private_source in ("key-artwork.json", "owner-reference.png"):
+                assert (await admin.get("/console/"+private_source)).status_code==404
         async with httpx.AsyncClient(transport=transport, base_url=ORIGIN) as viewer:
             login = await viewer.post("/stand/operator-login", data={"username":"view-fixture","password":"fixture-password"},
                 headers={"Origin":ORIGIN})

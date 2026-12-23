@@ -150,3 +150,20 @@ body .instrument-surface .instrument-plate svg.cad-mini{width:min(100%,470px);he
 .footer-mark:focus-visible{outline:2px solid var(--ink)}
 .manual-receipt{display:flex;flex-wrap:wrap;gap:4px 16px;justify-content:space-between;font:450 12px/1.35 var(--ui);color:var(--muted);margin:8px 0 0}
 .manual-receipt span:empty{display:none}
+
+/* Exact owner-supplied key contours and artwork (derived private resource).
+   Artwork state = logical command, not observed illumination. */
+svg:is(.cad-diagram.key-map,.station-plate) .key-art .key-art-cap{fill:color-mix(in srgb,var(--key-tone) 26%,#31363f);stroke:none;opacity:1}
+svg:is(.cad-diagram.key-map,.station-plate) .key-art .key-art-cap[data-state=on]{fill:var(--key-tone);stroke:none;opacity:1}
+svg:is(.cad-diagram.key-map,.station-plate) .key-art .key-art-cap[data-state=unknown]{fill:color-mix(in srgb,var(--key-tone) 20%,#555b65);opacity:.7}
+svg:is(.cad-diagram.key-map,.station-plate) .key-art .key-art-mark{fill:#afb3bc;stroke:none;opacity:1}
+svg:is(.cad-diagram.key-map,.station-plate) .key-art .key-art-mark[data-state=unknown]{fill:#c5c6cb;opacity:.72}
+svg:is(.cad-diagram.key-map,.station-plate) .key-art[data-fill=on] .key-art-mark:not([data-state=on]){fill:color-mix(in srgb,var(--key-ink) 70%,var(--key-tone))}
+svg:is(.cad-diagram.key-map,.station-plate) .key-art .key-art-mark[data-state=on]{fill:#fff;stroke:none;opacity:1}
+svg .key-art .art-selection{stroke:var(--ink);stroke-width:1.75;vector-effect:non-scaling-stroke;stroke-dasharray:3 2;fill:none;pointer-events:none}
+svg .key-art .art-comp{display:none;pointer-events:none;fill:none;stroke:#e5b55d;stroke-width:1.7;vector-effect:non-scaling-stroke;stroke-dasharray:1.6 2.8}
+svg .key-art .art-comp[data-on=true]{display:block}
+body .manual-grid button.manual-cell[data-artwork=owner]{box-shadow:inset 0 3px 0 color-mix(in srgb,var(--channel-tone) 38%,var(--panel))}
+body .manual-grid button.manual-cell[data-artwork=owner][aria-pressed=true]{box-shadow:inset 0 3px 0 var(--channel-tone)}
+svg.cad-diagram.key-map .key-art[data-active=true] .key-art-cap:not([data-on=true]){stroke:none;fill:color-mix(in srgb,var(--key-tone) 26%,#31363f)}
+svg.cad-diagram.key-map .key-art[data-active=true] .key-art-cap[data-state=unknown]{fill:color-mix(in srgb,var(--key-tone) 20%,#555b65)}
