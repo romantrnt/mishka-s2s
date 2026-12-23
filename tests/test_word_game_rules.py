@@ -194,7 +194,9 @@ async def test_announced_chain_governs_actual_asr_tractor_then_cheese(band):
     render = quick_public_audio(h)
     try:
         await h.launch('word_game')
-        assert any(rules.introduction(band) in text for text in render.texts)
+        intro_rules, cue = rules.opening_parts(band)
+        exit_hint = 'А если захочешь выйти, удерживай стрелочку, пока не загорятся все кнопки.'
+        assert any(text == f'{intro_rules} {exit_hint} {cue}' for text in render.texts)
         h.app.bounded_s2s.llm = NoWordModel()
         for word in ('Трактором', 'Сыр'):
             h.app.s2s_audio.recognizer = MockSpeechRecognizer(word, .99)
