@@ -181,6 +181,7 @@
 
   function journalRow(item, sig) {
     const li=document.createElement('li'),time=document.createElement('time'),body=document.createElement('div');
+    li.dataset.sequence=String(item.sequence);li.dataset.kind=item.kind;
     const stamp=new Date(item.at);time.textContent=localClock.format(stamp);time.dateTime=stamp.toISOString();
     const head=document.createElement('div');head.className='operator-row-head';
     const title=document.createElement('span');title.className='operator-row-title';
@@ -265,6 +266,7 @@
         const target=journalRows.get(entry.sequence);
         if(!target) return;
         if(target.hidden) { if($('journal-find'))$('journal-find').value=''; setJournalFilter('all'); }
+        if(typeof window.mishkaShowRecord==='function')window.mishkaShowRecord(entry.sequence);
         target.scrollIntoView?.({block:'center'});
         target.classList?.add('is-focused');
         setTimeout(()=>target.classList?.remove('is-focused'),1600);
@@ -284,6 +286,7 @@
     applyJournalFilter();
   }
 
+  window.mishkaRevealJournalRow=seq=>{const target=journalRows.get(seq);if(!target)return;if(target.hidden){if($('journal-find'))$('journal-find').value='';setJournalFilter('all');}};
   function journalAtBottom() {
     const feed=$('operator-journal-feed');return feed.scrollHeight-feed.clientHeight-feed.scrollTop<=24;
   }

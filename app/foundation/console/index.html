@@ -1,156 +1,143 @@
-<!doctype html>
-<html lang="ru" data-ui="folio">
+<!DOCTYPE html>
+
+<html data-ui="console" lang="ru">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#f5f6f5"><title>Телефон Мишки</title><link rel="icon" href="data:,">
-<link rel="stylesheet" href="/console/console.css?v=20261219-status">
-<link rel="stylesheet" href="/console/phone.css?v=20261222-clinical">
-<link rel="stylesheet" href="/console/operator-settings.css?v=20261215-clinical">
-<link rel="stylesheet" href="/console/studio.css?v=1"><script src="/console/studio.js?v=1" defer></script></head>
+<meta charset="utf-8"/><meta content="width=device-width,initial-scale=1" name="viewport"/>
+<meta content="#f5f6f5" name="theme-color"/><title>Телефон Мишки</title><link href="data:," rel="icon"/>
+<link href="/console/console.css?v=20261219-status" rel="stylesheet"/>
+<link href="/console/phone.css?v=20261222-clinical" rel="stylesheet"/>
+<link href="/console/operator-settings.css?v=20261215-clinical" rel="stylesheet"/>
+<link href="/console/studio.css?v=2" rel="stylesheet"/><script defer="" src="/console/studio.js?v=2"></script></head>
 <body data-phone="true">
-<div id="engineer-root" class="phone-console">
-<a class="skip-main" href="#studio-main">К содержанию</a><div class="studio-paper" aria-hidden="true"></div><header class="toolbar">
-  <div class="brand">
-    <a class="brand-link" href="/console" aria-label="Наше Здоровье × ARCHIDIGITAL — Телефон">
-      <img class="brand-banner" src="/console/mishka-brand-banner.png" alt="Наше Здоровье × ARCHIDIGITAL" width="1158" height="124">
-    </a>
-  </div>
-  <nav class="nav-tabs" aria-label="Разделы">
-    <a class="nav-tab" href="/console/operator">Оператор</a>
-    <a class="nav-tab" href="/console" aria-current="page">Телефон</a>
-  </nav>
-  <div class="toolbar-actions">
-    <span id="connection" class="status-chip offline" role="status">Нет связи</span>
-    <span id="phone-mic-indicator" class="phone-mic-indicator" data-simulator-control>Микрофон выключен</span>
-    <button id="phone-open-tools" class="tool-button" type="button" aria-haspopup="dialog">Инструменты</button>
-    <form class="logout-form" method="post" action="/stand/logout"><button type="submit">Выйти</button></form>
-  </div>
+<div class="phone-console" id="engineer-root">
+<a class="skip-main" href="#studio-main">К содержанию</a><div aria-hidden="true" class="studio-paper"></div><header class="toolbar">
+<div class="brand">
+<a aria-label="Наше Здоровье × ARCHIDIGITAL — Телефон" class="brand-link" href="/console">
+<img alt="Наше Здоровье × ARCHIDIGITAL" class="brand-banner" height="124" src="/console/mishka-brand-banner.png" width="1158"/>
+</a>
+</div>
+<nav aria-label="Разделы" class="nav-tabs">
+<a class="nav-tab" href="/console/operator">Оператор</a>
+<a aria-current="page" class="nav-tab" href="/console">Телефон</a>
+</nav>
+<div class="toolbar-actions">
+<span class="status-chip offline" id="connection" role="status">Нет связи</span>
+<span class="phone-mic-indicator" data-simulator-control="" id="phone-mic-indicator">Микрофон выключен</span>
+<button aria-haspopup="dialog" class="tool-button" id="phone-open-tools" type="button">Инструменты</button>
+<form action="/stand/logout" class="logout-form" method="post"><button type="submit">Выйти</button></form>
+</div>
 </header>
+<main class="workbench" id="studio-main" tabindex="-1"><div class="workspace-line"><h1>Телефон</h1><nav aria-label="Разделы телефона" class="view-nav"><a aria-current="true" href="#phone-control">Устройство</a><a href="#operator-settings">Параметры</a><a href="#technical">Техника</a></nav></div>
+<section class="tester-guide"><div class="guide-title"><span class="guide-step">BUTTON CONTRACT</span><strong id="guide-title">Тест продолжается</strong></div><p id="guide-text">Button colors are loaded from the runtime contract.</p><div aria-label="Canonical button mapping" class="guide-map" id="button-legend"></div></section>
+<section aria-label="Состояние телефона и доступность" class="status-strip phone-status-strip">
+<div class="status-strip-main device-line">
+<span class="status-pill" data-live="false" data-state="offline" id="phone-connection" role="status">Подключение…</span>
+<span class="phone-meta-item" id="phone-mode-badge">Режим неизвестен</span>
+<span class="phone-meta-item" id="phone-handset-badge">Трубка: неизвестно</span>
+</div>
+<details class="phone-options">
+<summary>Возможности устройства</summary>
+<ul aria-label="Доступность управления" class="phone-availability" id="phone-availability"></ul>
+</details>
+</section>
+<section aria-label="Управление устройством" class="panel phone-control-panel" data-workspace-page="phone-control" id="phone-control">
+<div class="phone-experience">
+<div class="studio-phone-shell"><div aria-label="Интерактивная модель телефона" class="phone-stage" data-renderer="three" id="phone-stage">
+<div aria-label="Кнопки телефона" class="phone-paw"><button aria-label="Кнопка 1" class="phone-key key-1" data-phone-key="1" disabled="" type="button"><span>1</span></button><button aria-label="Кнопка 2" class="phone-key key-2" data-phone-key="2" disabled="" type="button"><span>2</span></button><button aria-label="Кнопка 3" class="phone-key key-3" data-phone-key="3" disabled="" type="button"><span>3</span></button><button aria-label="Кнопка 4" class="phone-key key-4" data-phone-key="4" disabled="" type="button"><span>4</span></button><button aria-label="Кнопка 5" class="phone-key key-5" data-phone-key="5" disabled="" type="button"><span>5</span></button><button aria-label="Кнопка 6" class="phone-key key-6" data-phone-key="6" disabled="" type="button"><svg aria-hidden="true" viewbox="0 0 100 100"><path d="M20 27a14 14 0 1 1 22-17 38 38 0 0 1 17 0 14 14 0 1 1 22 17 38 38 0 1 1-61 0Zm15 14a4 4 0 1 0 0 .1Zm30 0a4 4 0 1 0 0 .1ZM50 46c-28 0-29 32 0 32s28-32 0-32Zm0 3c-13 0-12 10 0 10s12-10 0-10Z" fill="currentColor" fill-rule="evenodd"></path></svg><span>6</span></button><button aria-label="Кнопка 7" class="phone-key key-7" data-phone-key="7" disabled="" type="button"><svg aria-hidden="true" viewbox="0 0 100 100"><path d="M39 12a25 25 0 0 0-18 44 30 30 0 0 1 30-31A25 25 0 0 0 39 12Z" fill="currentColor"></path><path d="M26 53a23 23 0 0 1 43-12A19 19 0 1 1 75 78H25a13 13 0 1 1 1-25Z" fill="currentColor"></path></svg><span>7</span></button></div>
+</div>
+<details class="view-controls" id="view-controls"><summary>Ракурс модели</summary><div class="view-fields"><label>Поворот <output id="view-y-value">0°</output><input id="view-y" max="60" min="-60" type="range" value="0"/></label><label>Наклон <output id="view-x-value">0°</output><input id="view-x" max="25" min="-25" type="range" value="0"/></label><label>Масштаб <output id="view-z-value">100%</output><input id="view-z" max="140" min="80" step="5" type="range" value="100"/></label><button id="view-reset" type="button">Исходный вид</button></div></details></div><div aria-label="Управление разговором" class="phone-conversation">
+<h2 aria-live="polite" id="phone-instruction">Подключение к телефону…</h2>
+<p aria-live="polite" hidden="" id="phone-support-alert" role="status"></p>
+<p class="phone-error" hidden="" id="phone-error" role="alert"></p>
+<ol aria-label="Кнопки на лапе" class="phone-choices" hidden="" id="phone-choices" role="list"></ol>
 
-<main id="studio-main" class="workbench"><div class="studio-opening phone-opening"><div><h1>Телефон Мишки</h1><nav class="studio-index" aria-label="На странице"><a href="#phone-control">Устройство</a><a href="#operator-settings">Настройки</a><a href="#technical">Диагностика</a></nav></div></div>
-  <section class="tester-guide"><div class="guide-title"><span class="guide-step">BUTTON CONTRACT</span><strong id="guide-title">Тест продолжается</strong></div><p id="guide-text">Button colors are loaded from the runtime contract.</p><div id="button-legend" class="guide-map" aria-label="Canonical button mapping"></div></section>
+<p class="phone-media-status" id="phone-media-status" role="status">Микрофон выключен</p>
 
-  <section class="status-strip phone-status-strip" aria-label="Состояние телефона и доступность">
-    <div class="status-strip-main">
-      <span id="phone-connection" class="status-pill" role="status" data-live="false" data-state="offline">Подключение…</span>
-      <span id="phone-mode-badge" class="phone-meta-item">Режим неизвестен</span>
-      <span id="phone-handset-badge" class="phone-meta-item">Трубка: неизвестно</span>
-    </div>
-    <details class="phone-options">
-      <summary>Возможности устройства</summary>
-      <ul id="phone-availability" class="phone-availability" aria-label="Доступность управления"></ul>
-    </details>
-  </section>
-
-  <section id="phone-control" class="panel phone-control-panel" aria-label="Управление устройством">
-    <div class="phone-experience">
-      <div class="studio-phone-shell"><div id="phone-stage" class="phone-stage" data-renderer="three" aria-label="Бирюзовый телефон Мишка, семь кнопок на лапе">
-        <div class="phone-paw" aria-label="Кнопки телефона"><button type="button" class="phone-key key-1" data-phone-key="1" aria-label="Кнопка 1" disabled><span>1</span></button><button type="button" class="phone-key key-2" data-phone-key="2" aria-label="Кнопка 2" disabled><span>2</span></button><button type="button" class="phone-key key-3" data-phone-key="3" aria-label="Кнопка 3" disabled><span>3</span></button><button type="button" class="phone-key key-4" data-phone-key="4" aria-label="Кнопка 4" disabled><span>4</span></button><button type="button" class="phone-key key-5" data-phone-key="5" aria-label="Кнопка 5" disabled><span>5</span></button><button type="button" class="phone-key key-6" data-phone-key="6" aria-label="Кнопка 6" disabled><svg viewBox="0 0 100 100" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M20 27a14 14 0 1 1 22-17 38 38 0 0 1 17 0 14 14 0 1 1 22 17 38 38 0 1 1-61 0Zm15 14a4 4 0 1 0 0 .1Zm30 0a4 4 0 1 0 0 .1ZM50 46c-28 0-29 32 0 32s28-32 0-32Zm0 3c-13 0-12 10 0 10s12-10 0-10Z"/></svg><span>6</span></button><button type="button" class="phone-key key-7" data-phone-key="7" aria-label="Кнопка 7" disabled><svg viewBox="0 0 100 100" aria-hidden="true"><path fill="currentColor" d="M39 12a25 25 0 0 0-18 44 30 30 0 0 1 30-31A25 25 0 0 0 39 12Z"/><path fill="currentColor" d="M26 53a23 23 0 0 1 43-12A19 19 0 1 1 75 78H25a13 13 0 1 1 1-25Z"/></svg><span>7</span></button></div>
-      </div>
-      <details id="view-controls" class="view-controls"><summary>Ракурс модели</summary><div class="view-fields"><label>Поворот <output id="view-y-value">0°</output><input id="view-y" type="range" min="-60" max="60" value="0"></label><label>Наклон <output id="view-x-value">0°</output><input id="view-x" type="range" min="-25" max="25" value="0"></label><label>Масштаб <output id="view-z-value">100%</output><input id="view-z" type="range" min="80" max="140" step="5" value="100"></label><button id="view-reset" type="button">Исходный вид</button></div></details></div><div class="phone-conversation" aria-label="Управление разговором">
-        <h2 id="phone-instruction" aria-live="polite">Подключение к телефону…</h2>
-        <p id="phone-support-alert" role="status" aria-live="polite" hidden></p>
-        <p id="phone-error" class="phone-error" role="alert" hidden></p>
-        <ol id="phone-choices" class="phone-choices" aria-label="Кнопки на лапе" role="list" hidden></ol>
-        <div class="phone-main-actions" data-simulator-control>
-          <button id="phone-start" type="button" class="phone-primary" hidden disabled>Начать</button>
-          <button id="phone-end" type="button" hidden disabled>Завершить</button>
-          <button id="phone-handset" type="button" disabled>Поднять трубку</button>
-          <button id="phone-sound" type="button">Включить звук</button>
-          <button id="phone-microphone" type="button" disabled>Включить микрофон</button>
-          <button id="phone-skip-interview" type="button" hidden disabled>Сразу к занятиям</button>
-        </div>
-        <p id="phone-media-status" class="phone-media-status" role="status">Микрофон выключен</p>
-        <p class="phone-shortcuts" id="phone-shortcuts" hidden data-simulator-control>1–7 — кнопки на лапе <span aria-hidden="true">·</span> Пробел — трубка</p>
-        <p id="phone-context">Ожидание состояния устройства</p>
-        <p id="phone-render-notice" class="phone-render-notice" role="status"></p>
-        <details class="phone-transcript"><summary>Что говорит Мишка</summary><p id="phone-prompt">Записанная реплика появится здесь. Текст личных ответов скрыт.</p></details>
-      </div>
-    </div>
-  </section>
-
-  <section id="operator-settings" class="panel operator-settings-panel" aria-labelledby="operator-settings-title" aria-busy="true">
-    <div class="panel-heading">
-      <div>
-        <h2 id="operator-settings-title">Настройки телефона</h2>
-        <p>Параметры устройства, подсветки и диалога. Время применения указано у каждого параметра.</p>
-      </div>
-      <button id="operator-settings-refresh" class="tool-button" type="button">Обновить настройки</button>
-    </div>
-
-    <p id="operator-settings-status" class="operator-settings-status" role="status" aria-live="polite">Загрузка настроек…</p>
-    <p id="operator-settings-error" class="operator-settings-error" role="alert" hidden></p>
-    <div id="operator-settings-conflict" class="operator-settings-conflict" hidden>
-      <p id="operator-settings-conflict-text"></p>
-      <div class="control-row">
-        <button id="operator-settings-keep" type="button" hidden>Оставить мой черновик</button>
-        <button id="operator-settings-discard" type="button">Принять сохранённые значения</button>
-      </div>
-    </div>
-    <form id="operator-settings-form" hidden novalidate>
-      <div class="studio-find"><label for="settings-find">Найти параметр</label><input type="search" id="settings-find" autocomplete="off" placeholder="Например, громкость"><output id="settings-find-count" for="settings-find" aria-live="polite"></output></div><div id="operator-settings-fields"></div>
-      <div class="operator-settings-actions">
-        <button id="operator-settings-save" class="primary-button" type="submit" disabled>Сохранить изменения</button>
-        <button id="operator-settings-defaults" type="button" disabled>Вернуть значения по умолчанию</button>
-        <span id="operator-settings-draft" role="status">Нет несохранённых изменений</span>
-      </div>
-    </form>
-    <p id="operator-settings-restart" class="operator-note" hidden></p>
-  </section>
-
-  <details id="technical" class="panel details-panel phone-diagnostics-disclosure">
-    <summary>Подробности и диагностика</summary>
-    <div class="details-panel-body phone-diagnostics-grid">
-      <div class="phone-diag-actions">
-        <span id="health" class="status-chip">HEALTH —</span>
-        <button id="reset" class="tool-button" type="button">Сбросить сеанс</button>
-        <button id="export" class="tool-button" type="button">Скачать диагностику</button>
-      </div>
-
-      <section class="panel compact led-panel"><div class="panel-heading"><div><h2>Подсветка (18 каналов)</h2><span class="subheading">Каналы 0–17</span></div><span id="wave-state">LIGHTS OFF</span></div><div id="led-elements" class="led-elements" aria-label="Восемнадцать каналов подсветки"></div><div id="effects-summary" class="effects-summary">Ожидание эффектов подсветки.</div></section>
-      <section class="panel compact story-panel"><div class="panel-heading"><div><h2>Воспроизведение сказки</h2><span class="subheading">Текущее состояние</span></div><span id="story-playback-badge">INACTIVE</span></div><dl class="story-readout"><dt>Сказка</dt><dd id="story-id">—</dd><dt>Статус</dt><dd id="story-playback">—</dd><dt>Событие</dt><dd id="story-last-event">—</dd><dt>Позиция</dt><dd id="story-checkpoint">—</dd></dl></section>
-
-      <section class="panel compact status-panel"><div class="panel-heading"><div><h2>Состояние подсистем</h2><span class="subheading">Технические индикаторы</span></div><span id="degraded-reason">—</span></div><div id="runtime-status-list" class="runtime-status-list"><div><span>Сервер</span><b id="server-status">disconnected</b></div><div><span>Контур</span><b id="health-status">unknown</b></div><div><span>Программный контур</span><b id="software-status">unknown</b></div><div><span>Автономный звук</span><b id="headless-status">unknown</b></div><div><span>Веб-панель</span><b id="webpanel-status">unknown</b></div><div><span>Симулятор</span><b id="simulated-status">unknown</b></div><div><span>Физический телефон</span><b id="physical-status">unknown</b></div><div><span>Аудиоконтент</span><b id="audio-content-status">unknown</b></div><div><span>Гостевой режим</span><b id="guest-status">unknown</b></div><div><span>Идентификация</span><b id="identity-status">unknown</b></div><div><span>Считыватель Max</span><b id="reader-status">unknown</b></div><div><span>Продакшн</span><b id="production-status">unknown</b></div></div></section>
-
-      <section class="panel compact"><div class="panel-heading"><h2>Сеанс</h2><span id="session-mode-label">SESSION MODE</span></div><label>ID сеанса<input id="session" value="stand" maxlength="48"></label><dl><dt>Состояние</dt><dd id="state">—</dd><dt>Сценарий</dt><dd id="node">—</dd><dt>Задержка</dt><dd id="latency">—</dd></dl></section>
-      <section class="panel compact"><div class="panel-heading"><h2>Устройство</h2><span>runtime</span></div><dl><dt>Трубка</dt><dd id="device-handset">DOWN</dd><dt>Карта</dt><dd id="device-card" aria-live="polite">Нет активной карты</dd><dt>Режим</dt><dd id="device-mode">SIMULATOR</dd><dt>Кнопки</dt><dd>7 / PTY</dd><dt>Подсветка</dt><dd id="device-led">runtime command</dd><dt>Экран</dt><dd id="device-display">—</dd><dt>UART</dt><dd id="device-uart">JSONL / CRC32</dd></dl></section>
-      <section class="panel compact button-diagnostics"><div class="panel-heading"><h2>Кнопки</h2><span>ввод и каналы</span></div><table><thead><tr><th>КНОПКА</th><th>ВВОД</th><th>LED</th><th>ДОСТУП</th></tr></thead><tbody id="button-status"></tbody></table></section>
-      <section class="panel compact"><div class="panel-heading"><h2>Конвейер</h2><span id="pipeline-mode">runtime</span></div><details class="technical-details"><summary>Технические данные JSON</summary><pre id="pipeline">{}</pre></details><div id="fallback" class="notice hidden"></div></section>
-
-      <section class="panel live-dialogue"><div class="panel-heading"><div><h2>Поток реплик</h2><span class="subheading">Метрики LLM и TTS</span></div><div class="live-dialogue-summary"><span id="live-status">IDLE</span><span id="live-latency">—</span><span id="live-tokens">0 TOKENS</span></div></div>
-        <div id="live-dialogue-metrics" class="live-metrics" aria-label="Метрики диалога"><span><b id="live-llm">LLM —</b><small>last / avg</small></span><span><b id="live-tts">TTS —</b><small>last / avg</small></span><span><b id="live-ttfa">TTFA —</b><small>first audio</small></span><span><b id="live-chunks">0 CHUNKS</b><small>stream</small></span><span><b id="live-audio">0 AUDIO</b><small>ready / played</small></span><span><b id="live-fallbacks">0 FALLBACK</b><small>safe route</small></span></div>
-        <div id="live-dialogue-feed" class="dialogue-feed" aria-live="polite"><div id="live-dialogue-empty" class="dialogue-empty">Здесь появятся вход пользователя, действия устройства, ответы Мишки и потоковые метрики.</div></div>
-      </section>
-
-      <section class="panel wide debug"><div class="panel-heading"><h2>Лента событий</h2><span>Техническая проекция</span></div><div id="events" class="log"></div></section>
-      <section class="panel debug"><div class="panel-heading"><h2>Кадры транспорта</h2><span>Только диагностика</span></div><details class="technical-details"><summary>Показать кадры</summary><div id="frames" class="log"></div></details></section>
-      <section class="panel debug"><div class="panel-heading"><h2>Эффекты и ошибки</h2><span>Подробности</span></div><div id="results" class="log"></div></section>
-    </div>
-  </details>
-
-  <div class="phone-shell">
-    <div class="device-header"><div><span class="field-label">HANDSET</span><strong id="handset-state">HANDSET DOWN</strong></div><div class="state-readout"><span class="field-label">CANONICAL STATE</span><strong id="phone-display">Тёмное ожидание</strong></div></div>
-    <div id="buttons" class="button-grid" aria-label="Семь физических кнопок"></div>
-    <div class="phone-footer"><span id="runtime-state">Тёмное ожидание</span><span id="audio-state">AUDIO: IDLE</span></div>
-  </div>
-  <div class="device-actions"><button id="handset-up" class="primary-button">Поднять трубку</button><button id="handset-down" class="secondary-button">Положить / stop</button></div>
-  <section class="panel compact input-panel"><h2>Input</h2><div class="control-row audio-unlock"><button id="enable-audio" class="primary-button">Включить звук</button><span id="audio-help">Нужно один раз нажать перед тестом голоса.</span></div><form id="text-form"><input id="text" placeholder="Поговорить с Мишкой — кнопка 6 в главном меню" maxlength="512"><button class="primary-button">Send</button></form><div class="quick-prompts"><button type="button" data-prompt="Привет">Привет</button><button type="button" data-prompt="Как настроение?">Настроение</button><button type="button" data-prompt="Расскажи сказку">Сказка</button><button type="button" data-prompt="Мне немного грустно">Мне грустно</button></div><div class="control-row"><button id="mic" class="secondary-button">Start microphone</button><span id="mic-state">idle</span></div><label class="file">WAV ≤15 s<input id="wav" type="file" accept="audio/wav,.wav"></label><button id="send-raw" class="secondary-button full">Send raw UART</button><textarea id="raw" rows="3" aria-label="Raw UART frame" placeholder="JSONL frame"></textarea></section>
+<p id="phone-context">Ожидание состояния устройства</p>
+<p class="phone-render-notice" id="phone-render-notice" role="status"></p>
+<details class="phone-transcript"><summary>Что говорит Мишка</summary><p id="phone-prompt">Записанная реплика появится здесь. Текст личных ответов скрыт.</p></details>
+</div>
+</div>
+<div class="phone-main-actions" data-simulator-control="">
+<button class="phone-primary" disabled="" hidden="" id="phone-start" type="button">Начать</button>
+<button disabled="" hidden="" id="phone-end" type="button">Завершить</button>
+<button disabled="" id="phone-handset" type="button">Поднять трубку</button>
+<button id="phone-sound" type="button">Включить звук</button>
+<button disabled="" id="phone-microphone" type="button">Включить микрофон</button>
+<button disabled="" hidden="" id="phone-skip-interview" type="button">Сразу к занятиям</button>
+<p class="phone-shortcuts" data-simulator-control="" hidden="" id="phone-shortcuts">1–7 — кнопки. Пробел — трубка.</p></div></section>
+<section aria-busy="true" aria-labelledby="operator-settings-title" class="panel operator-settings-panel" data-workspace-page="operator-settings" id="operator-settings">
+<div class="panel-heading">
+<div>
+<h2 id="operator-settings-title">Параметры телефона</h2>
+<p>Параметры устройства, подсветки и диалога. Время применения указано у каждого параметра.</p>
+</div>
+<button class="tool-button" id="operator-settings-refresh" type="button">Обновить настройки</button>
+</div>
+<p aria-live="polite" class="operator-settings-status" id="operator-settings-status" role="status">Загрузка настроек…</p>
+<p class="operator-settings-error" hidden="" id="operator-settings-error" role="alert"></p>
+<div class="operator-settings-conflict" hidden="" id="operator-settings-conflict">
+<p id="operator-settings-conflict-text"></p>
+<div class="control-row">
+<button hidden="" id="operator-settings-keep" type="button">Оставить мой черновик</button>
+<button id="operator-settings-discard" type="button">Принять сохранённые значения</button>
+</div>
+</div>
+<form hidden="" id="operator-settings-form" novalidate="">
+<div class="studio-find"><label for="settings-find">Найти параметр</label><input autocomplete="off" id="settings-find" placeholder="Например, громкость" type="search"/><output aria-live="polite" for="settings-find" id="settings-find-count"></output></div><div id="operator-settings-fields"></div>
+<div class="operator-settings-actions">
+<button class="primary-button" disabled="" id="operator-settings-save" type="submit">Сохранить изменения</button>
+<button disabled="" id="operator-settings-defaults" type="button">Вернуть значения по умолчанию</button>
+<span id="operator-settings-draft" role="status">Нет несохранённых изменений</span>
+</div>
+</form>
+<p class="operator-note" hidden="" id="operator-settings-restart"></p>
+</section>
+<details class="panel details-panel phone-diagnostics-disclosure" data-workspace-page="technical" id="technical">
+<summary>Подробности и диагностика</summary>
+<div class="details-panel-body phone-diagnostics-grid">
+<div class="phone-diag-actions">
+<span class="status-chip" id="health">HEALTH —</span>
+<button class="tool-button" id="reset" type="button">Сбросить сеанс</button>
+<button class="tool-button" id="export" type="button">Скачать диагностику</button>
+</div>
+<section class="panel compact led-panel"><div class="panel-heading"><div><h2>Подсветка (18 каналов)</h2><span class="subheading">Каналы 0–17</span></div><span id="wave-state">LIGHTS OFF</span></div><div aria-label="Восемнадцать каналов подсветки" class="led-elements" id="led-elements"></div><div class="effects-summary" id="effects-summary">Ожидание эффектов подсветки.</div></section>
+<section class="panel compact story-panel"><div class="panel-heading"><div><h2>Воспроизведение сказки</h2><span class="subheading">Текущее состояние</span></div><span id="story-playback-badge">INACTIVE</span></div><dl class="story-readout"><dt>Сказка</dt><dd id="story-id">—</dd><dt>Статус</dt><dd id="story-playback">—</dd><dt>Событие</dt><dd id="story-last-event">—</dd><dt>Позиция</dt><dd id="story-checkpoint">—</dd></dl></section>
+<section class="panel compact status-panel"><div class="panel-heading"><div><h2>Состояние подсистем</h2><span class="subheading">Технические индикаторы</span></div><span id="degraded-reason">—</span></div><div class="runtime-status-list" id="runtime-status-list"><div><span>Сервер</span><b id="server-status">disconnected</b></div><div><span>Контур</span><b id="health-status">unknown</b></div><div><span>Программный контур</span><b id="software-status">unknown</b></div><div><span>Автономный звук</span><b id="headless-status">unknown</b></div><div><span>Веб-панель</span><b id="webpanel-status">unknown</b></div><div><span>Симулятор</span><b id="simulated-status">unknown</b></div><div><span>Физический телефон</span><b id="physical-status">unknown</b></div><div><span>Аудиоконтент</span><b id="audio-content-status">unknown</b></div><div><span>Гостевой режим</span><b id="guest-status">unknown</b></div><div><span>Идентификация</span><b id="identity-status">unknown</b></div><div><span>Считыватель Max</span><b id="reader-status">unknown</b></div><div><span>Продакшн</span><b id="production-status">unknown</b></div></div></section>
+<section class="panel compact"><div class="panel-heading"><h2>Сеанс</h2><span id="session-mode-label">SESSION MODE</span></div><label>ID сеанса<input id="session" maxlength="48" value="stand"/></label><dl><dt>Состояние</dt><dd id="state">—</dd><dt>Сценарий</dt><dd id="node">—</dd><dt>Задержка</dt><dd id="latency">—</dd></dl></section>
+<section class="panel compact"><div class="panel-heading"><h2>Устройство</h2><span>runtime</span></div><dl><dt>Трубка</dt><dd id="device-handset">DOWN</dd><dt>Карта</dt><dd id="device-card" aria-live="polite">Нет активной карты</dd><dt>Режим</dt><dd id="device-mode">SIMULATOR</dd><dt>Кнопки</dt><dd>7 / PTY</dd><dt>Подсветка</dt><dd id="device-led">runtime command</dd><dt>Экран</dt><dd id="device-display">—</dd><dt>UART</dt><dd id="device-uart">JSONL / CRC32</dd></dl></section>
+<section class="panel compact button-diagnostics"><div class="panel-heading"><h2>Кнопки</h2><span>ввод и каналы</span></div><table><thead><tr><th>КНОПКА</th><th>ВВОД</th><th>LED</th><th>ДОСТУП</th></tr></thead><tbody id="button-status"></tbody></table></section>
+<section class="panel compact"><div class="panel-heading"><h2>Конвейер</h2><span id="pipeline-mode">runtime</span></div><details class="technical-details"><summary>Технические данные JSON</summary><pre id="pipeline">{}</pre></details><div class="notice hidden" id="fallback"></div></section>
+<section class="panel live-dialogue"><div class="panel-heading"><div><h2>Поток реплик</h2><span class="subheading">Метрики LLM и TTS</span></div><div class="live-dialogue-summary"><span id="live-status">IDLE</span><span id="live-latency">—</span><span id="live-tokens">0 TOKENS</span></div></div>
+<div aria-label="Метрики диалога" class="live-metrics" id="live-dialogue-metrics"><span><b id="live-llm">LLM —</b><small>last / avg</small></span><span><b id="live-tts">TTS —</b><small>last / avg</small></span><span><b id="live-ttfa">TTFA —</b><small>first audio</small></span><span><b id="live-chunks">0 CHUNKS</b><small>stream</small></span><span><b id="live-audio">0 AUDIO</b><small>ready / played</small></span><span><b id="live-fallbacks">0 FALLBACK</b><small>safe route</small></span></div>
+<div aria-live="polite" class="dialogue-feed" id="live-dialogue-feed"><div class="dialogue-empty" id="live-dialogue-empty">Здесь появятся вход пользователя, действия устройства, ответы Мишки и потоковые метрики.</div></div>
+</section>
+<section class="panel wide debug"><div class="panel-heading"><h2>Лента событий</h2><span>Техническая проекция</span></div><div class="log" id="events"></div></section>
+<section class="panel debug"><div class="panel-heading"><h2>Кадры транспорта</h2><span>Только диагностика</span></div><details class="technical-details"><summary>Показать кадры</summary><div class="log" id="frames"></div></details></section>
+<section class="panel debug"><div class="panel-heading"><h2>Эффекты и ошибки</h2><span>Подробности</span></div><div class="log" id="results"></div></section>
+</div>
+</details>
+<div class="phone-shell">
+<div class="device-header"><div><span class="field-label">HANDSET</span><strong id="handset-state">HANDSET DOWN</strong></div><div class="state-readout"><span class="field-label">CANONICAL STATE</span><strong id="phone-display">Тёмное ожидание</strong></div></div>
+<div aria-label="Семь физических кнопок" class="button-grid" id="buttons"></div>
+<div class="phone-footer"><span id="runtime-state">Тёмное ожидание</span><span id="audio-state">AUDIO: IDLE</span></div>
+</div>
+<div class="device-actions"><button class="primary-button" id="handset-up">Поднять трубку</button><button class="secondary-button" id="handset-down">Положить / stop</button></div>
+<section class="panel compact input-panel"><h2>Input</h2><div class="control-row audio-unlock"><button class="primary-button" id="enable-audio">Включить звук</button><span id="audio-help">Нужно один раз нажать перед тестом голоса.</span></div><form id="text-form"><input id="text" maxlength="512" placeholder="Поговорить с Мишкой — кнопка 6 в главном меню"/><button class="primary-button">Send</button></form><div class="quick-prompts"><button data-prompt="Привет" type="button">Привет</button><button data-prompt="Как настроение?" type="button">Настроение</button><button data-prompt="Расскажи сказку" type="button">Сказка</button><button data-prompt="Мне немного грустно" type="button">Мне грустно</button></div><div class="control-row"><button class="secondary-button" id="mic">Start microphone</button><span id="mic-state">idle</span></div><label class="file">WAV ≤15 s<input accept="audio/wav,.wav" id="wav" type="file"/></label><button class="secondary-button full" id="send-raw">Send raw UART</button><textarea aria-label="Raw UART frame" id="raw" placeholder="JSONL frame" rows="3"></textarea></section>
 </main>
 <template id="log-row"><div class="log-row"><span class="log-meta"></span><div class="log-content"><div class="log-summary"></div></div></div></template>
 </div>
-
-<dialog id="phone-tools" class="phone-tools" aria-labelledby="phone-tools-title">
-  <div class="phone-tools-header"><h2 id="phone-tools-title">Инструменты</h2><button id="phone-close-tools" type="button" aria-label="Закрыть инструменты">Закрыть ×</button></div>
-  <p id="phone-tools-intro" class="phone-tools-intro">Виртуальное устройство использует тот же сценарий Мишки. RFID проходит через синтетическое чтение Max.</p>
-  <section class="phone-tool-section" data-simulator-control><h3>Карта RFID</h3><p>Тестовые профили (вымышленные данные для демонстрации).</p><div class="phone-rfid-options"><button type="button" data-phone-card="demo-1">demo-1</button><button type="button" data-phone-card="demo-2">demo-2</button><button type="button" data-phone-card="unknown">unknown</button><button type="button" data-phone-card="archive">archive</button></div><p id="phone-rfid-result" role="status">Карта не предъявлена</p></section>
-  <section class="phone-tool-section"><h3>Сеанс и соединение</h3><dl id="phone-diagnostics"></dl><button id="phone-reset" data-simulator-control type="button">Сбросить сеанс</button></section>
-  <section class="phone-tool-section" data-simulator-control><h3>Сбой устройства ввода</h3><div class="phone-fault-actions"><button id="phone-input-disconnect" type="button">Отключить устройство</button><button id="phone-input-reconnect" type="button">Восстановить соединение</button></div><form id="phone-delay-form"><label for="phone-delay">Задержка ввода, мс</label><div><input id="phone-delay" type="number" min="0" max="2000" step="100" value="0"><button type="submit">Применить</button></div></form><p>Это сбой виртуального ввода. Соединение браузера показывается отдельно.</p></section>
-  <section class="phone-tool-section" data-simulator-control><h3>Отдельные режимы ввода</h3><p>Текст и WAV передаются отдельно от записи микрофона.</p><form id="phone-text-form"><label for="phone-text">Текстовый ввод</label><input id="phone-text" maxlength="512" autocomplete="off" placeholder="Введите реплику"><button type="submit">Отправить текст</button></form><label class="phone-file-label" for="phone-wav">Аудиофайл WAV, до 15 секунд<input id="phone-wav" type="file" accept="audio/wav,.wav"></label></section>
-  <section class="phone-tool-section" data-simulator-control><h3>Журнал устройства</h3><div class="phone-journal-actions"><button id="phone-refresh-journal" type="button">Обновить журнал</button><span id="phone-journal-status"></span></div><ol id="phone-journal" class="phone-journal"></ol></section>
+<dialog aria-labelledby="phone-tools-title" class="phone-tools" id="phone-tools">
+<div class="phone-tools-header"><h2 id="phone-tools-title">Инструменты</h2><button aria-label="Закрыть инструменты" id="phone-close-tools" type="button">Закрыть ×</button></div>
+<p class="phone-tools-intro" id="phone-tools-intro">Виртуальное устройство использует тот же сценарий Мишки. RFID проходит через синтетическое чтение Max.</p>
+<section class="phone-tool-section" data-simulator-control=""><h3>Карта RFID</h3><p>Тестовые профили (вымышленные данные для демонстрации).</p><div class="phone-rfid-options"><button data-phone-card="demo-1" type="button">demo-1</button><button data-phone-card="demo-2" type="button">demo-2</button><button data-phone-card="unknown" type="button">unknown</button><button data-phone-card="archive" type="button">archive</button></div><p id="phone-rfid-result" role="status">Карта не предъявлена</p></section>
+<section class="phone-tool-section"><h3>Сеанс и соединение</h3><dl id="phone-diagnostics"></dl><button data-simulator-control="" id="phone-reset" type="button">Сбросить сеанс</button></section>
+<section class="phone-tool-section" data-simulator-control=""><h3>Сбой устройства ввода</h3><div class="phone-fault-actions"><button id="phone-input-disconnect" type="button">Отключить устройство</button><button id="phone-input-reconnect" type="button">Восстановить соединение</button></div><form id="phone-delay-form"><label for="phone-delay">Задержка ввода, мс</label><div><input id="phone-delay" max="2000" min="0" step="100" type="number" value="0"/><button type="submit">Применить</button></div></form><p>Это сбой виртуального ввода. Соединение браузера показывается отдельно.</p></section>
+<section class="phone-tool-section" data-simulator-control=""><h3>Отдельные режимы ввода</h3><p>Текст и WAV передаются отдельно от записи микрофона.</p><form id="phone-text-form"><label for="phone-text">Текстовый ввод</label><input autocomplete="off" id="phone-text" maxlength="512" placeholder="Введите реплику"/><button type="submit">Отправить текст</button></form><label class="phone-file-label" for="phone-wav">Аудиофайл WAV, до 15 секунд<input accept="audio/wav,.wav" id="phone-wav" type="file"/></label></section>
+<section class="phone-tool-section" data-simulator-control=""><h3>Журнал устройства</h3><div class="phone-journal-actions"><button id="phone-refresh-journal" type="button">Обновить журнал</button><span id="phone-journal-status"></span></div><ol class="phone-journal" id="phone-journal"></ol></section>
 </dialog>
-
-<footer class="operator-footer">Панель управления телефоном и настройками. Геоданные: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a>.</footer>
+<footer class="operator-footer">Панель управления телефоном и настройками. Геоданные: <a href="https://www.openstreetmap.org/copyright" rel="noopener noreferrer" target="_blank">© OpenStreetMap contributors</a>.</footer>
 <script src="/console/console.js?v=20261222-clinical2"></script>
-<script type="module" src="/console/phone.js?v=20261220-public-menu"></script>
-<script src="/console/operator-settings.js?v=20261215-clinical" defer></script>
+<script src="/console/phone.js?v=20261220-public-menu" type="module"></script>
+<script defer="" src="/console/operator-settings.js?v=20261215-clinical"></script>
 </body></html>

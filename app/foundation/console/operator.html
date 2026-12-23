@@ -1,133 +1,122 @@
-<!doctype html>
-<html lang="ru" data-ui="folio">
+<!DOCTYPE html>
+
+<html data-ui="console" lang="ru">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#f5f6f5"><title>Телефон Мишки — оператор</title>
-<link rel="icon" href="data:,">
-<link rel="stylesheet" href="/console/console.css?v=20261219-status">
-<link rel="stylesheet" href="/console/operator.css?v=20261222-clinical">
-<script src="/console/operator.js?v=20261220-light" defer></script>
-<link rel="stylesheet" href="/console/studio.css?v=1"><script src="/console/studio.js?v=1" defer></script></head>
+<meta charset="utf-8"/><meta content="width=device-width,initial-scale=1" name="viewport"/>
+<meta content="#f5f6f5" name="theme-color"/><title>Телефон Мишки — оператор</title>
+<link href="data:," rel="icon"/>
+<link href="/console/console.css?v=20261219-status" rel="stylesheet"/>
+<link href="/console/operator.css?v=20261222-clinical" rel="stylesheet"/>
+<script defer="" src="/console/operator.js?v=20261220-light"></script>
+<link href="/console/studio.css?v=2" rel="stylesheet"/><script defer="" src="/console/studio.js?v=2"></script></head>
 <body class="operator-console">
-<a class="skip-main" href="#studio-main">К содержанию</a><div class="studio-paper" aria-hidden="true"></div><header class="toolbar">
-  <div class="brand">
-    <a class="brand-link" href="/console/operator" aria-label="Наше Здоровье × ARCHIDIGITAL — Оператор">
-      <img class="brand-banner" src="/console/mishka-brand-banner.png" alt="Наше Здоровье × ARCHIDIGITAL" width="1158" height="124">
-    </a>
-  </div>
-  <nav class="nav-tabs" aria-label="Разделы">
-    <a class="nav-tab" href="/console/operator" aria-current="page">Оператор</a>
-    <a class="nav-tab" href="/console">Телефон</a>
-  </nav>
-  <div class="toolbar-actions">
-    <span id="operator-connection" class="status-chip offline" role="status">Подключение…</span>
-    <button id="operator-refresh" class="tool-button" type="button">Обновить</button>
-    <form class="logout-form" method="post" action="/stand/logout"><button type="submit">Выйти</button></form>
-  </div>
+<a class="skip-main" href="#studio-main">К содержанию</a><div aria-hidden="true" class="studio-paper"></div><header class="toolbar">
+<div class="brand">
+<a aria-label="Наше Здоровье × ARCHIDIGITAL — Оператор" class="brand-link" href="/console/operator">
+<img alt="Наше Здоровье × ARCHIDIGITAL" class="brand-banner" height="124" src="/console/mishka-brand-banner.png" width="1158"/>
+</a>
+</div>
+<nav aria-label="Разделы" class="nav-tabs">
+<a aria-current="page" class="nav-tab" href="/console/operator">Оператор</a>
+<a class="nav-tab" href="/console">Телефон</a>
+</nav>
+<div class="toolbar-actions">
+<span class="status-chip offline" id="operator-connection" role="status">Подключение…</span>
+<button class="tool-button" id="operator-refresh" type="button">Обновить</button>
+<form action="/stand/logout" class="logout-form" method="post"><button type="submit">Выйти</button></form>
+</div>
 </header>
+<main class="operator-workbench" id="studio-main" tabindex="-1"><div class="workspace-line"><h1>Сеанс</h1><nav aria-label="Режим пульта" class="view-nav"><a aria-current="true" href="#session">Хронология</a><a href="#signals">Сигналы</a><a href="#technical">Техника</a></nav></div>
 
-<main id="studio-main" class="operator-workbench">
-  <div class="studio-opening"><div><h1>Пульт оператора</h1><nav class="studio-index" aria-label="На странице"><a href="#operator-journal-panel">Лента сеанса</a><a href="#operator-significant-panel">Отмеченные фразы</a><a href="#technical">Диагностика</a></nav></div><svg class="studio-drawing" viewBox="0 0 280 126" fill="none" aria-hidden="true"><g stroke="#284640" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M37 118c2-20 8-29 21-33l14-4m17-1c14 2 22 17 26 37M66 79l1 7c7 5 15 3 19-4l-2-9"/><path fill="#fff" d="M57 47c-6-4-7 6-1 11 1 11 8 21 20 21 12 0 23-11 24-24l-3-18-28-9Z"/><path fill="#315c52" d="M55 49c-8-4-7-13-3-14-2-6 4-11 10-10 0-5 8-8 12-4 5-6 12-3 15 1 9-4 18 2 18 10 5 2 4 10-2 12-10-1-18-7-23-12-5 8-14 11-22 11l-2 8Z"/><path d="M86 50h.5m11-2h.5m-6 4 2 5-4 1m-5 5c3 2 6 2 9 0M51 111l4-16m40 20 3-13"/><path fill="#d2e8de" d="m101 51 9-3c5 0 11 12 14 20l5 8c2 6 1 10-5 13l-6 2c-4-1-5-7-3-10l-8-18c-4 0-9-5-6-12Z"/><path fill="#fff" d="m77 111 22-24 10-14 6-6c2-2 4 0 3 2l-4 6 6-6c2-1 3 1 2 3l-5 8c-2 4-5 7-10 8l-18 29"/><path stroke="#569289" d="M126 89c13 21 14 20 18 14 6-8-3-5-1 3 4 16 21 14 28 5s0-12-5-8c-5 5 6 13 19 9 14-4 14-10 26-9"/><path fill="#d2e8de" d="m201 102 8-15 29 1 12 14-6 6-40-1Z"/><path d="m215 91 18 1m-15 4 8 1m4 0h3"/><path stroke="#51847c" d="m127 52 6-2m-11-3 3-5"/></g></svg></div>
+<section aria-label="Состояние телефона и сессии" class="status-strip operator-status-bar" data-stale="false" id="operator-status-bar">
+<div class="status-strip-main">
+<span class="status-pill" data-state="offline" id="operator-primary-state">Подключение…</span>
+<span class="operator-meta-item" id="operator-handset-state">Трубка: неизвестно</span>
+<span class="operator-meta-item" id="operator-mode">Режим: неизвестен</span>
+</div>
+<div class="status-strip-meta">
+<span id="operator-venue-badge">Клиника «Наше Здоровье» · Санкт-Петербург</span>
+<span id="operator-updated">Ожидание данных</span>
+</div>
+</section>
+<p class="operator-error" hidden="" id="operator-error" role="status"></p>
+<section aria-labelledby="operator-alert-title" aria-live="polite" class="panel operator-alert" data-active="false" data-stale="false" id="operator-alert">
+<div class="operator-alert-head">
+<span class="badge" hidden="" id="operator-alert-badge"></span>
+<h2 id="operator-alert-title">Проверяем сигналы внимания…</h2>
+</div>
+<p class="operator-alert-text" id="operator-alert-text">Данные ещё не получены.</p>
+<p class="operator-boundary" hidden="" id="operator-alert-boundary">Локальный сигнал. Доставка уведомления взрослому и оказание помощи системой не подтверждаются.</p>
+</section>
+<p class="operator-error" hidden="" id="operator-story-renewal"></p>
 
-  <section id="operator-status-bar" class="status-strip operator-status-bar" aria-label="Состояние телефона и сессии" data-stale="false">
-    <div class="status-strip-main">
-      <span id="operator-primary-state" class="status-pill" data-state="offline">Подключение…</span>
-      <span id="operator-handset-state" class="operator-meta-item">Трубка: неизвестно</span>
-      <span id="operator-mode" class="operator-meta-item">Режим: неизвестен</span>
-    </div>
-    <div class="status-strip-meta">
-      <span id="operator-venue-badge">Клиника «Наше Здоровье» · Санкт-Петербург</span>
-      <span id="operator-updated">Ожидание данных</span>
-    </div>
-  </section>
-
-  <p id="operator-error" class="operator-error" role="status" hidden></p>
-
-  <section id="operator-alert" class="panel operator-alert" aria-labelledby="operator-alert-title" aria-live="polite" data-active="false" data-stale="false">
-    <div class="operator-alert-head">
-      <span id="operator-alert-badge" class="badge" hidden></span>
-      <h2 id="operator-alert-title">Проверяем сигналы внимания…</h2>
-    </div>
-    <p id="operator-alert-text" class="operator-alert-text">Данные ещё не получены.</p>
-    <p id="operator-alert-boundary" class="operator-boundary" hidden>Локальный сигнал. Доставка уведомления взрослому и оказание помощи системой не подтверждаются.</p>
-  </section>
-
-  <p id="operator-story-renewal" class="operator-error" hidden></p>
-
-  <div class="operator-workspace">
-    <section id="operator-journal-panel" class="panel operator-journal-panel" aria-labelledby="operator-journal-title">
-      <div class="panel-heading">
-        <div>
-          <h2 id="operator-journal-title">Лента сеанса</h2>
-          <p id="operator-journal-status" role="status">Загрузка журнала…</p>
-        </div>
-        <span id="operator-journal-count" role="status"></span>
-      </div>
-      <div class="studio-find"><label for="journal-find">Найти в ленте</label><input id="journal-find" type="search" autocomplete="off" placeholder="Слово или событие"><output id="journal-find-count" for="journal-find" aria-live="polite"></output></div><div id="operator-journal-filters" class="operator-journal-filters" role="group" aria-label="Фильтр ленты">
-        <button type="button" data-journal-filter="all" aria-pressed="true">Вся сессия</button>
-        <button type="button" data-journal-filter="speech" aria-pressed="false">Реплики</button>
-        <button type="button" data-journal-filter="significant" aria-pressed="false">Значимые</button>
-        <button type="button" data-journal-filter="activities" aria-pressed="false">Игры и сказки</button>
-        <button type="button" data-journal-filter="events" aria-pressed="false">События</button>
-      </div>
-      <p id="operator-journal-error" class="operator-journal-error" role="status" hidden></p>
-      <div id="operator-journal-content" hidden>
-        <details class="feed-guide"><summary>Как читать ленту</summary><p class="operator-note">Новые события внизу. Распознавание речи может ошибаться. Завершение воспроизведения не означает, что ребёнок услышал ответ.</p></details>
-        <ol id="operator-journal-feed" class="operator-feed operator-journal-feed" role="log" aria-label="События текущего сеанса" aria-live="off" tabindex="0"></ol>
-        <p id="operator-journal-empty" class="operator-empty">События появятся, когда начнётся сессия.</p>
-        <button id="operator-journal-latest" class="tool-button" type="button" hidden>К новым событиям</button>
-      </div>
-    </section>
-
-    <div class="studio-rail">
-    <aside id="operator-significant-panel" class="panel operator-significant-panel" aria-labelledby="operator-significant-title" data-empty="true">
-      <div class="panel-heading">
-        <div>
-          <h2 id="operator-significant-title">Значимые фразы</h2>
-          <p>Выделенные системой реплики ребёнка</p>
-        </div>
-        <span id="operator-significant-count" class="badge">0</span>
-      </div>
-      <ol id="operator-significant-list" class="operator-significant-list"></ol>
-      <p id="operator-significant-empty" class="operator-empty">Выделенных фраз в текущей сессии нет.</p>
-    </aside>
-    <section class="panel session-readback" id="session-readback" aria-labelledby="readback-title" hidden><div class="panel-heading"><h2 id="readback-title">Ход сеанса</h2></div><dl><div><dt>Период журнала</dt><dd id="readback-time">—</dd></div><div><dt>Последний ввод</dt><dd id="readback-input">—</dd></div><div><dt>Последний ответ</dt><dd id="readback-output">—</dd></div><div><dt>Воспроизведение</dt><dd id="readback-playback">—</dd></div></dl></section>
-    </div>
-  </div>
-
-  <details id="technical" class="panel details-panel operator-diagnostics-disclosure">
-    <summary>Компоненты и технические логи</summary>
-    <div class="details-panel-body operator-diagnostics-grid">
-      <section class="panel operator-health" aria-labelledby="operator-health-title">
-        <div class="panel-heading"><h2 id="operator-health-title">Состояние компонентов</h2></div>
-        <dl id="operator-health"></dl>
-        <p id="operator-story-detail" class="operator-boundary" hidden></p>
-      </section>
-      <section class="panel operator-timeline-panel" aria-labelledby="operator-timeline-title">
-        <div class="panel-heading">
-          <div><h2 id="operator-timeline-title">Технические события</h2><p>Новые сверху</p></div>
-          <label>Показать
+<section aria-label="Хронология сеанса" class="session-workspace" data-workspace-page="session" id="session"><div class="session-editor"><section aria-label="Выбранное событие" class="event-inspector" id="event-inspector"><div class="inspect-tools"><span id="event-speaker">Сеанс</span><button aria-pressed="true" id="event-follow" title="Автоматически выбирать свежую реплику" type="button">Следить за репликами</button></div><div class="inspect-content"><time id="event-time"></time><p id="event-quote">Ожидание событий</p><p id="event-detail"></p></div><div class="inspect-transport"><button aria-label="Предыдущее событие" id="event-prev" title="Предыдущее событие" type="button">‹</button><span id="event-position">—</span><button aria-label="Следующее событие" id="event-next" title="Следующее событие" type="button">›</button></div></section><section aria-labelledby="operator-journal-title" class="panel operator-journal-panel" id="operator-journal-panel">
+<div class="panel-heading">
+<div>
+<h2 id="operator-journal-title">События</h2>
+<p id="operator-journal-status" role="status">Загрузка журнала…</p>
+</div>
+<span id="operator-journal-count" role="status"></span>
+</div>
+<div class="studio-find"><label class="visually-hidden" for="journal-find">Найти в ленте</label><input autocomplete="off" id="journal-find" placeholder="Слово или событие" type="search"/><output aria-live="polite" for="journal-find" id="journal-find-count"></output></div><div aria-label="Фильтр ленты" class="operator-journal-filters" id="operator-journal-filters" role="group">
+<button aria-pressed="true" data-journal-filter="all" type="button">Вся сессия</button>
+<button aria-pressed="false" data-journal-filter="speech" type="button">Реплики</button>
+<button aria-pressed="false" data-journal-filter="significant" type="button">Значимые</button>
+<button aria-pressed="false" data-journal-filter="activities" type="button">Игры и сказки</button>
+<button aria-pressed="false" data-journal-filter="events" type="button">События</button>
+</div>
+<p class="operator-journal-error" hidden="" id="operator-journal-error" role="status"></p>
+<div hidden="" id="operator-journal-content">
+<details class="feed-guide"><summary>Как читать ленту</summary><p class="operator-note">Новые события внизу. Распознавание речи может ошибаться. Завершение воспроизведения не означает, что ребёнок услышал ответ.</p></details>
+<ol aria-label="События текущего сеанса" aria-live="off" class="operator-feed operator-journal-feed" id="operator-journal-feed" role="log" tabindex="0"></ol>
+<p class="operator-empty" id="operator-journal-empty">Здесь появится первое событие сеанса.</p>
+<button class="tool-button" hidden="" id="operator-journal-latest" type="button">К новым событиям</button>
+</div>
+</section></div><section aria-label="Временная дорожка" id="track-panel"><div class="track-heading"><h2>Дорожки событий</h2><span id="track-length">Ожидание журнала</span></div><div aria-label="События по времени" id="event-tracks"></div></section></section><div aria-label="Сигналы и последние действия" class="studio-rail" data-workspace-page="signals" id="signals">
+<aside aria-labelledby="operator-significant-title" class="panel operator-significant-panel" data-empty="true" id="operator-significant-panel">
+<div class="panel-heading">
+<div>
+<h2 id="operator-significant-title">Отмеченные фразы</h2>
+<p>Выделенные системой реплики ребёнка</p>
+</div>
+<span class="badge" id="operator-significant-count">0</span>
+</div>
+<ol class="operator-significant-list" id="operator-significant-list"></ol>
+<p class="operator-empty" id="operator-significant-empty">Выделенных фраз в текущей сессии нет.</p>
+</aside>
+<section aria-labelledby="readback-title" class="panel session-readback" hidden="" id="session-readback"><div class="panel-heading"><h2 id="readback-title">Ход сеанса</h2></div><dl><div><dt>Период журнала</dt><dd id="readback-time">—</dd></div><div><dt>Последний ввод</dt><dd id="readback-input">—</dd></div><div><dt>Последний ответ</dt><dd id="readback-output">—</dd></div><div><dt>Воспроизведение</dt><dd id="readback-playback">—</dd></div></dl></section>
+</div><details class="panel details-panel operator-diagnostics-disclosure" data-workspace-page="technical" id="technical">
+<summary>Компоненты и технические логи</summary>
+<div class="details-panel-body operator-diagnostics-grid">
+<section aria-labelledby="operator-health-title" class="panel operator-health">
+<div class="panel-heading"><h2 id="operator-health-title">Состояние компонентов</h2></div>
+<dl id="operator-health"></dl>
+<p class="operator-boundary" hidden="" id="operator-story-detail"></p>
+</section>
+<section aria-labelledby="operator-timeline-title" class="panel operator-timeline-panel">
+<div class="panel-heading">
+<div><h2 id="operator-timeline-title">Технические события</h2><p>Новые сверху</p></div>
+<label>Показать
             <select id="operator-filter">
-              <option value="all">Все события</option>
-              <option value="controls">Управление</option>
-              <option value="audio">Звук</option>
-              <option value="alerts">Сигналы</option>
-            </select>
-          </label>
-        </div>
-        <p id="operator-gap" class="operator-note" hidden>Часть ранних событий недоступна: процесс перезапущен или буфер заполнен.</p>
-        <ol id="operator-timeline" class="operator-feed"></ol>
-        <p id="operator-timeline-empty" class="operator-empty">События появятся при использовании телефона.</p>
-      </section>
-      <section class="panel operator-logs-panel" aria-labelledby="operator-logs-title">
-        <div class="panel-heading"><div><h2 id="operator-logs-title">Технические логи</h2><p>Ошибки и смена состояния</p></div></div>
-        <ol id="operator-logs" class="operator-feed"></ol>
-        <p id="operator-logs-empty" class="operator-empty">Ошибок и изменений компонентов пока нет.</p>
-      </section>
-    </div>
-  </details>
-
-  <footer class="operator-footer">В техническом журнале хранятся последние 240 событий с момента запуска. Настройки устройства и площадки — в панели «Телефон». Геоданные: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a>.</footer>
+<option value="all">Все события</option>
+<option value="controls">Управление</option>
+<option value="audio">Звук</option>
+<option value="alerts">Сигналы</option>
+</select>
+</label>
+</div>
+<p class="operator-note" hidden="" id="operator-gap">Часть ранних событий недоступна: процесс перезапущен или буфер заполнен.</p>
+<ol class="operator-feed" id="operator-timeline"></ol>
+<p class="operator-empty" id="operator-timeline-empty">События появятся при использовании телефона.</p>
+</section>
+<section aria-labelledby="operator-logs-title" class="panel operator-logs-panel">
+<div class="panel-heading"><div><h2 id="operator-logs-title">Технические логи</h2><p>Ошибки и смена состояния</p></div></div>
+<ol class="operator-feed" id="operator-logs"></ol>
+<p class="operator-empty" id="operator-logs-empty">Ошибок и изменений компонентов пока нет.</p>
+</section>
+</div>
+</details>
+<footer class="operator-footer">В техническом журнале хранятся последние 240 событий с момента запуска. Настройки устройства и площадки — в панели «Телефон». Геоданные: <a href="https://www.openstreetmap.org/copyright" rel="noopener noreferrer" target="_blank">© OpenStreetMap contributors</a>.</footer>
 </main>
 </body>
 </html>

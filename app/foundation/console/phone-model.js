@@ -153,6 +153,11 @@ export function createPhoneModel(stage, handlers) {
   renderer.domElement.addEventListener('lostpointercapture',event=>finish(event,true));
   renderer.domElement.addEventListener('pointermove',move);
   renderer.domElement.addEventListener('webglcontextlost',event=>{event.preventDefault();handlers.onFailure('3D недоступен: включено плоское управление.');});
+  let visible=true;
+  const visibility=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
+    visible=Boolean(entries[entries.length-1]?.isIntersecting);
+  }):null;
+  visibility?.observe(stage);
   let projectionDirty=true;
   const resize=()=>{
     const {width,height}=stage.getBoundingClientRect();if(!width||!height)return;
@@ -175,6 +180,7 @@ export function createPhoneModel(stage, handlers) {
   };
   const animate=now=>{
     if(destroyed)return;
+    if(!visible||document.hidden){lastTime=now;frame=requestAnimationFrame(animate);return;}
     const delta=Math.min(.06,(now-lastTime)/1000);lastTime=now;
     handsetValue+=(Number(up)-handsetValue)*(reduced.matches?1:1-Math.exp(-delta*9));
     handset.position.set(-.06*handsetValue,.77*handsetValue,.37*handsetValue);handset.rotation.z=-.08*handsetValue;
@@ -248,6 +254,6 @@ export function createPhoneModel(stage, handlers) {
         }
       }
     },
-    destroy() {destroyed=true;cancelAnimationFrame(frame);observer.disconnect();if(activePointer?.button)handlers.release(activePointer.button,true);scene.traverse(object=>{object.geometry?.dispose();const materials=Array.isArray(object.material)?object.material:[object.material];for(const material of materials){material?.map?.dispose();material?.dispose();}});renderer.dispose();renderer.domElement.remove();},
+    destroy() {destroyed=true;cancelAnimationFrame(frame);observer.disconnect();visibility?.disconnect();if(activePointer?.button)handlers.release(activePointer.button,true);scene.traverse(object=>{object.geometry?.dispose();const materials=Array.isArray(object.material)?object.material:[object.material];for(const material of materials){material?.map?.dispose();material?.dispose();}});renderer.dispose();renderer.domElement.remove();},
   };
 }

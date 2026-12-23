@@ -13,7 +13,7 @@ def build(out):
     out.mkdir(parents=True,exist_ok=True)
     if any(out.iterdir()): raise ValueError('Use a new empty output directory; no existing files are removed.')
     asset=out/'console';asset.mkdir();(asset/'vendor').mkdir()
-    for name in ('console.css','operator.css','operator.js','phone.css','operator-settings.css','operator-settings.js','studio.css','studio.js','mishka-brand-banner.png','phone-model.js','button-cap.svg','vendor/three.core.min.js','vendor/three.module.min.js','vendor/LICENSE.three'):
+    for name in ('console.css','operator.css','operator.js','phone.css','operator-settings.css','operator-settings.js','studio.css','studio.js','mishka-brand-banner.png','phone-model.js','button-cap.svg','vendor/three.core.min.js','vendor/three.module.min.js','vendor/LICENSE.three','vendor/golos-text.ttf','vendor/OFL-Golos-Text.txt'):
         shutil.copyfile(C/name,asset/name)
     shutil.copyfile(P/'sample-io.js',out/'sample-io.js');shutil.copyfile(P/'phone-review.js',out/'phone-review.js')
     params=[]

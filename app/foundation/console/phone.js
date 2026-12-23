@@ -578,6 +578,7 @@ function mountPhone() {
   window.addEventListener('pointerup',event=>{const id=pointers.get(event.pointerId);pointers.delete(event.pointerId);if(id)input.release(id,false,event.pointerId);});
   window.addEventListener('pointercancel',event=>{const id=pointers.get(event.pointerId);pointers.delete(event.pointerId);if(id)input.release(id,true,event.pointerId);});
   window.addEventListener('keydown',event=>{
+      if($('phone-control')?.hidden)return;
     if(event.defaultPrevented||event.repeat||tools.open||['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)||document.activeElement?.isContentEditable)return;
     const id=Number(event.key);
     if(keys.has(id)){event.preventDefault();input.press(id,event.code);}

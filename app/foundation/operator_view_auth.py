@@ -22,7 +22,7 @@ PAGE = "/console/operator"
 COOKIE = "stand_operator_view"
 ROLE = "operator_view"
 READ_PATHS = frozenset({PAGE, "/console/operator.js", "/console/operator.css",
-                        "/console/studio.js", "/console/studio.css",
+                        "/console/studio.js", "/console/studio.css", "/console/vendor/golos-text.ttf", "/console/vendor/OFL-Golos-Text.txt",
                         "/console/console.css", "/console/mishka-brand-banner.png", "/stand/operator"})
 _FORWARDING = frozenset({b"forwarded", b"x-real-ip", b"x-forwarded-for",
                          b"x-forwarded-host", b"x-forwarded-proto", b"x-forwarded-port",

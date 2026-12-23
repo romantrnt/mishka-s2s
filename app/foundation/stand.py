@@ -6505,6 +6505,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
             ("phone.js", "application/javascript"), ("phone.css", "text/css"),
             ("phone-model.js", "application/javascript"),
             ("studio.css", "text/css"), ("studio.js", "application/javascript"),
+            ("vendor/golos-text.ttf", "font/ttf"), ("vendor/OFL-Golos-Text.txt", "text/plain"),
             ("vendor/three.module.min.js", "application/javascript"),
             ("vendor/three.core.min.js", "application/javascript"),
             ("vendor/LICENSE.three", "text/plain"),
