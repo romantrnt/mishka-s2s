@@ -6,8 +6,9 @@ from app.foundation.game_engine import current_challenge
 
 @pytest.mark.asyncio
 async def test_admitted_sources_have_game_local_ordinal_and_duplicate_is_rejected():
-    app, *_ = build_application(settings=Settings(profile='mock', runtime_mode='clinical'), background_scheduler=False)
-    tick = 0
+    tick = 0.
+    app, *_ = build_application(settings=Settings(profile='mock', runtime_mode='clinical'),
+        monotonic_now=lambda: tick, background_scheduler=False)
     audio_sequence = 0
     async def send(kind, sequence, source='physical', button=None, correlation=None):
         nonlocal tick
@@ -43,12 +44,21 @@ async def test_admitted_sources_have_game_local_ordinal_and_duplicate_is_rejecte
         assert duplicate['reason'] != 'game_progress'
         assert state.game_engine_state.round == 1
         assert state.game_engine_state.last_sequence==ordinal
+        # The panel answer must physically release before a solo seven
+        # gesture. A stale duplicated release afterwards must remain inert.
+        await send('ButtonReleased',2,'panel',answer)
+        assert answer not in state.accepted_buttons_down
         await send('ButtonPressed',97,button=7)
         assert state.mode=='game_active'
-        tick += 5
-        await send('ButtonReleased',98,button=7)
+        for step in range(1,8):
+            scope=app._game_timer_scopes['sourcegame']
+            tick=scope[-1]
+            fired=await app.flush_game_timers()
+            assert len(fired)==1
+            assert fired[0]['reason']==('game_exited_by_long_button' if step==7 else 'game_exit_progress')
         assert state.mode=='game_menu' and state.game_engine_state is None
-        await send('ButtonReleased',2,'panel',answer)
+        await send('ButtonReleased',98,button=7)
+        await send('ButtonReleased',2,'panel',answer,correlation='late-duplicate-release')
         assert answer not in state.accepted_buttons_down
         assert state.mode=='game_menu' and state.game_engine_state is None
         assert (await send('ButtonPressed',101,button=4))['reason']=='game_started'
