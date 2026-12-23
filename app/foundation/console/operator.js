@@ -182,6 +182,9 @@
   function journalRow(item, sig) {
     const li=document.createElement('li'),time=document.createElement('time'),body=document.createElement('div');
     li.dataset.sequence=String(item.sequence);li.dataset.kind=item.kind;
+    if(item.kind==='input'&&item.source==='button'&&Number.isInteger(item.button_id)&&item.button_id>=1&&item.button_id<=7){li.dataset.key=String(item.button_id);li.dataset.edge=String(item.edge||'')}
+    if(item.kind==='input'&&item.source==='handset'&&['up','down'].includes(item.handset))li.dataset.handset=item.handset;
+    if(item.kind==='game'&&typeof item.question==='string'&&item.question.trim())li.dataset.gamePrompt=item.question;
     const stamp=new Date(item.at);time.textContent=localClock.format(stamp);time.dateTime=stamp.toISOString();
     const head=document.createElement('div');head.className='operator-row-head';
     const title=document.createElement('span');title.className='operator-row-title';

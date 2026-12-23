@@ -8,25 +8,21 @@
 <link href="/console/console.css?v=20261219-status" rel="stylesheet"/>
 <link href="/console/operator.css?v=20261222-clinical" rel="stylesheet"/>
 <script defer="" src="/console/operator.js?v=20261220-light"></script>
-<link href="/console/studio.css?v=2" rel="stylesheet"/><script defer="" src="/console/studio.js?v=2"></script></head>
+<link href="/console/studio.css?v=3" rel="stylesheet"/><script defer="" src="/console/studio.js?v=3"></script></head>
 <body class="operator-console">
 <a class="skip-main" href="#studio-main">К содержанию</a><div aria-hidden="true" class="studio-paper"></div><header class="toolbar">
-<div class="brand">
-<a aria-label="Наше Здоровье × ARCHIDIGITAL — Оператор" class="brand-link" href="/console/operator">
-<img alt="Наше Здоровье × ARCHIDIGITAL" class="brand-banner" height="124" src="/console/mishka-brand-banner.png" width="1158"/>
-</a>
-</div>
+<div class="brand product-brand"><span class="product-cap"><svg aria-hidden="true" viewBox="0 0 100 100"><path fill="currentColor" fill-rule="evenodd" d="M20 27a14 14 0 1 1 22-17 38 38 0 0 1 17 0 14 14 0 1 1 22 17 38 38 0 1 1-61 0Zm15 14a4 4 0 1 0 0 .1Zm30 0a4 4 0 1 0 0 .1ZM50 46c-28 0-29 32 0 32s28-32 0-32Zm0 3c-13 0-12 10 0 10s12-10 0-10Z"/></svg></span><span class="product-title">Мишка</span></div>
 <nav aria-label="Разделы" class="nav-tabs">
 <a aria-current="page" class="nav-tab" href="/console/operator">Оператор</a>
 <a class="nav-tab" href="/console">Телефон</a>
 </nav>
 <div class="toolbar-actions">
 <span class="status-chip offline" id="operator-connection" role="status">Подключение…</span>
-<button class="tool-button" id="operator-refresh" type="button">Обновить</button>
-<form action="/stand/logout" class="logout-form" method="post"><button type="submit">Выйти</button></form>
+<details class="utility-menu"><summary title="Действия пульта" aria-label="Действия пульта">•••</summary><div class="utility-body"><button class="tool-button" id="operator-refresh" type="button">Обновить</button>
+<form action="/stand/logout" class="logout-form" method="post"><button type="submit">Выйти</button></form></div></details>
 </div>
 </header>
-<main class="operator-workbench" id="studio-main" tabindex="-1"><div class="workspace-line"><h1>Сеанс</h1><nav aria-label="Режим пульта" class="view-nav"><a aria-current="true" href="#session">Хронология</a><a href="#signals">Сигналы</a><a href="#technical">Техника</a></nav></div>
+<main class="operator-workbench" id="studio-main" tabindex="-1"><div class="workspace-line"><h1 id="workspace-name">Сеанс</h1><nav aria-label="Режим пульта" class="view-nav"><a aria-current="true" href="#listen">Сейчас</a><a href="#session">Журнал</a><a href="#signals">Сигналы</a><a href="#technical">Техника</a></nav></div>
 
 <section aria-label="Состояние телефона и сессии" class="status-strip operator-status-bar" data-stale="false" id="operator-status-bar">
 <div class="status-strip-main">
@@ -50,7 +46,15 @@
 </section>
 <p class="operator-error" hidden="" id="operator-story-renewal"></p>
 
-<section aria-label="Хронология сеанса" class="session-workspace" data-workspace-page="session" id="session"><div class="session-editor"><section aria-label="Выбранное событие" class="event-inspector" id="event-inspector"><div class="inspect-tools"><span id="event-speaker">Сеанс</span><button aria-pressed="true" id="event-follow" title="Автоматически выбирать свежую реплику" type="button">Следить за репликами</button></div><div class="inspect-content"><time id="event-time"></time><p id="event-quote">Ожидание событий</p><p id="event-detail"></p></div><div class="inspect-transport"><button aria-label="Предыдущее событие" id="event-prev" title="Предыдущее событие" type="button">‹</button><span id="event-position">—</span><button aria-label="Следующее событие" id="event-next" title="Следующее событие" type="button">›</button></div></section><section aria-labelledby="operator-journal-title" class="panel operator-journal-panel" id="operator-journal-panel">
+<section id="listen" data-workspace-page="listen" aria-label="Текущий сеанс" class="listen-room">
+<div class="voices"><div class="section-title"><h2>Реплики</h2><a href="#session" class="text-action">Все события <span aria-hidden="true">↗</span></a></div>
+<ol id="utterances" aria-label="Последние реплики"></ol><p id="no-utterances">Реплик пока нет.</p></div>
+<aside class="dial-side"><div class="section-title"><h2>Нажатия</h2><span id="dial-caption"></span></div><svg aria-label="Расположение семи кнопок телефона" viewBox="15 -55 288 267" role="group" id="key-map">
+<path class="map-ground" d="M37 145C49 179 81 198 157 201c60 3 114-5 128-33-4 35-68 44-130 40-68-2-106-21-118-63Z"/>
+<g id="map-hook" role="button" tabindex="0" aria-label="Последнее событие трубки"><title>Последнее событие трубки</title><path class="map-receiver-under" d="M42 8Q28 0 35-14C72-54 224-57 277-21Q293-10 284 5Q277 18 261 10C213-20 92-20 56 8Q50 12 42 8Z"/><path class="map-receiver" d="M41 3Q29-4 35-17C73-56 224-59 277-24Q292-15 283-1Q277 12 261 5C212-25 91-25 55 4Q48 8 41 3Z"/></g><path class="map-silhouette" d="M45 87C51 40 95 18 153 18C215 17 259 36 274 74C288 109 290 145 277 167C261 192 221 201 171 201C113 201 67 194 43 169C23 149 28 122 45 87Z"/>
+<path class="map-seam" d="M40 143c4 32 42 51 129 51 49 1 94-8 108-32"/>
+</svg>
+<div id="dial-status" aria-live="polite">Пока нет нажатий.</div><button id="dial-source" type="button" class="text-action">В журнал <span aria-hidden="true">↗</span></button></aside></section><section aria-label="Хронология сеанса" class="session-workspace" data-workspace-page="session" id="session"><div class="session-editor"><section aria-label="Выбранное событие" class="event-inspector" id="event-inspector"><div class="inspect-tools"><span id="event-speaker">Сеанс</span><button aria-pressed="true" id="event-follow" title="Автоматически выбирать свежую реплику" type="button">Следить за репликами</button></div><div class="inspect-content"><time id="event-time"></time><p id="event-quote">Ожидание событий</p><p id="event-detail"></p></div><div class="inspect-transport"><button aria-label="Предыдущее событие" id="event-prev" title="Предыдущее событие" type="button">‹</button><span id="event-position">—</span><button aria-label="Следующее событие" id="event-next" title="Следующее событие" type="button">›</button></div></section><section aria-labelledby="operator-journal-title" class="panel operator-journal-panel" id="operator-journal-panel">
 <div class="panel-heading">
 <div>
 <h2 id="operator-journal-title">События</h2>
@@ -117,6 +121,6 @@
 </div>
 </details>
 <footer class="operator-footer">В техническом журнале хранятся последние 240 событий с момента запуска. Настройки устройства и площадки — в панели «Телефон». Геоданные: <a href="https://www.openstreetmap.org/copyright" rel="noopener noreferrer" target="_blank">© OpenStreetMap contributors</a>.</footer>
-</main>
+</main><div class="brand-credit"><img width="1158" height="124" src="/console/mishka-brand-banner.png" alt="Наше Здоровье × ARCHIDIGITAL"/></div>
 </body>
 </html>

@@ -7,15 +7,11 @@
 <link href="/console/console.css?v=20261219-status" rel="stylesheet"/>
 <link href="/console/phone.css?v=20261222-clinical" rel="stylesheet"/>
 <link href="/console/operator-settings.css?v=20261215-clinical" rel="stylesheet"/>
-<link href="/console/studio.css?v=2" rel="stylesheet"/><script defer="" src="/console/studio.js?v=2"></script></head>
+<link href="/console/studio.css?v=3" rel="stylesheet"/><script defer="" src="/console/studio.js?v=3"></script></head>
 <body data-phone="true">
 <div class="phone-console" id="engineer-root">
 <a class="skip-main" href="#studio-main">К содержанию</a><div aria-hidden="true" class="studio-paper"></div><header class="toolbar">
-<div class="brand">
-<a aria-label="Наше Здоровье × ARCHIDIGITAL — Телефон" class="brand-link" href="/console">
-<img alt="Наше Здоровье × ARCHIDIGITAL" class="brand-banner" height="124" src="/console/mishka-brand-banner.png" width="1158"/>
-</a>
-</div>
+<div class="brand product-brand"><span class="product-cap"><svg aria-hidden="true" viewBox="0 0 100 100"><path fill="currentColor" fill-rule="evenodd" d="M20 27a14 14 0 1 1 22-17 38 38 0 0 1 17 0 14 14 0 1 1 22 17 38 38 0 1 1-61 0Zm15 14a4 4 0 1 0 0 .1Zm30 0a4 4 0 1 0 0 .1ZM50 46c-28 0-29 32 0 32s28-32 0-32Zm0 3c-13 0-12 10 0 10s12-10 0-10Z"/></svg></span><span class="product-title">Мишка</span></div>
 <nav aria-label="Разделы" class="nav-tabs">
 <a class="nav-tab" href="/console/operator">Оператор</a>
 <a aria-current="page" class="nav-tab" href="/console">Телефон</a>
@@ -84,7 +80,7 @@
 </div>
 </div>
 <form hidden="" id="operator-settings-form" novalidate="">
-<div class="studio-find"><label for="settings-find">Найти параметр</label><input autocomplete="off" id="settings-find" placeholder="Например, громкость" type="search"/><output aria-live="polite" for="settings-find" id="settings-find-count"></output></div><div id="operator-settings-fields"></div>
+<div class="studio-find"><label for="settings-find">Найти параметр</label><input autocomplete="off" id="settings-find" placeholder="Например, громкость" type="search"/><label class="sr-control" for="settings-scope">Показать</label><select id="settings-scope" aria-label="Какие параметры показать"><option value="all">Все параметры</option><option value="draft">Мои изменения</option><option value="unsupported">Недоступные</option></select><output aria-live="polite" for="settings-find" id="settings-find-count"></output></div><div id="operator-settings-fields"></div>
 <div class="operator-settings-actions">
 <button class="primary-button" disabled="" id="operator-settings-save" type="submit">Сохранить изменения</button>
 <button disabled="" id="operator-settings-defaults" type="button">Вернуть значения по умолчанию</button>
@@ -124,7 +120,7 @@
 </div>
 <div class="device-actions"><button class="primary-button" id="handset-up">Поднять трубку</button><button class="secondary-button" id="handset-down">Положить / stop</button></div>
 <section class="panel compact input-panel"><h2>Input</h2><div class="control-row audio-unlock"><button class="primary-button" id="enable-audio">Включить звук</button><span id="audio-help">Нужно один раз нажать перед тестом голоса.</span></div><form id="text-form"><input id="text" maxlength="512" placeholder="Поговорить с Мишкой — кнопка 6 в главном меню"/><button class="primary-button">Send</button></form><div class="quick-prompts"><button data-prompt="Привет" type="button">Привет</button><button data-prompt="Как настроение?" type="button">Настроение</button><button data-prompt="Расскажи сказку" type="button">Сказка</button><button data-prompt="Мне немного грустно" type="button">Мне грустно</button></div><div class="control-row"><button class="secondary-button" id="mic">Start microphone</button><span id="mic-state">idle</span></div><label class="file">WAV ≤15 s<input accept="audio/wav,.wav" id="wav" type="file"/></label><button class="secondary-button full" id="send-raw">Send raw UART</button><textarea aria-label="Raw UART frame" id="raw" placeholder="JSONL frame" rows="3"></textarea></section>
-</main>
+</main><div class="brand-credit"><img width="1158" height="124" src="/console/mishka-brand-banner.png" alt="Наше Здоровье × ARCHIDIGITAL"/></div>
 <template id="log-row"><div class="log-row"><span class="log-meta"></span><div class="log-content"><div class="log-summary"></div></div></div></template>
 </div>
 <dialog aria-labelledby="phone-tools-title" class="phone-tools" id="phone-tools">

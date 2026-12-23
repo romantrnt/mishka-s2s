@@ -31,12 +31,12 @@ def build(out):
             if a['href']=='/console/operator':a['href']='/index.html'
             elif a['href']=='/console':a['href']='/phone.html'
         for form in soup.select('.logout-form'):form.decompose()
-        bar=snippet('<div class="review-bar"><span><strong>Предпросмотр</strong> · Без связи со стендом</span><label for="review-scenario">Сценарий <select id="review-scenario"><option value="game">Игра в слова</option><option value="quiet">Тихий старт</option><option value="attention">Запрос помощи</option><option value="fault">Отключение устройства</option><option value="offline">Нет связи</option></select></label></div>')
-        soup.select_one('.toolbar').insert_before(bar);soup.title.string='Мишка · '+('Пульт оператора' if src=='operator.html' else 'Телефон')+' · Предпросмотр'
+        bar=snippet('<div class="review-bar"><span><strong>Демо</strong><span class="review-disconnect"> · без стенда</span></span><label for="review-scenario">Сценарий <select id="review-scenario"><option value="game">Игра в слова</option><option value="quiet">Тихий старт</option><option value="attention">Запрос помощи</option><option value="fault">Отключение устройства</option><option value="offline">Нет связи</option></select></label></div>')
+        soup.select_one('.toolbar').append(bar);soup.title.string='Мишка · '+('Пульт оператора' if src=='operator.html' else 'Телефон')+' · Предпросмотр'
         if src=='operator.html':
             # Real renderer and filters consume synthetic snapshots and nothing else.
             soup.select_one('.operator-footer').clear();soup.select_one('.operator-footer').append('Вымышленный сеанс для проверки интерфейса. Записи ребёнка, персональные данные и связь со стендом не используются.')
-            soup.select_one('#operator-venue-badge').string='Демонстрационная сессия'
+            soup.select_one('#operator-venue-badge').string='Демонстрационная сессия';soup.select_one('#operator-venue-badge')['hidden']='hidden'
         else:
             soup.body.append(soup.new_tag('script',type='module',src='/phone-review.js'))
             for el in soup.select('.tester-guide,.phone-mic-indicator,#connection,#phone-open-tools,#phone-tools,.phone-shell,.device-actions,.input-panel,#phone-start,#phone-end,#phone-sound,#phone-microphone,#phone-skip-interview,#phone-media-status,#phone-availability,.phone-options'):el.decompose()
