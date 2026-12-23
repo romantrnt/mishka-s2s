@@ -81,7 +81,7 @@ async function act(payload){
  pending=true;invalidate();publish({...snapshot,busy:true,busyAction:payload.action,error:null});
  try{
   const requestId=crypto.randomUUID();
-  const r=await fetch(api,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Operator-CSRF':s.csrf,'If-Match':'"'+s.revision+'"'},body:JSON.stringify({...payload,visit:s.visit,request_id:requestId}),signal:AbortSignal.timeout(10000)});
+  const r=await fetch(api,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Operator-CSRF':s.csrf,'If-Match':'"'+s.revision+'"'},body:JSON.stringify({...payload,visit:s.visit,request_id:requestId}),signal:AbortSignal.timeout(payload.action==='say'?15000:10000)});
   const next=await r.json().catch(()=>({}));
   if(!r.ok){publish({...snapshot,error:{action:payload.action,message:httpError(r.status,next.error)}});return false}
   if(!next.visit)throw Error('invalid_response');
