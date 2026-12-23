@@ -626,6 +626,53 @@ class ExhibitionLightingEngine:
         if self.effect == "breathing":
             self._breathing_gate = (_element_id(element_id), available)
 
+    def set_steady(
+        self,
+        *,
+        now: float | None = None,
+        elements: Sequence[int] = (),
+        base_elements: Sequence[int] = (),
+        phase: str = "output",
+        transition_ms: int = 180,
+        follow_fill: bool = False,
+    ) -> dict[str, object]:
+        """Hold a calm, non-breathing steady frame (e.g. while Mishka is speaking)."""
+        now = self.monotonic_now() if now is None else float(now)
+        phase = str(phase or "output")
+        normalized_elements = frozenset(_element_id(int(eid)) for eid in elements)
+        normalized_base = frozenset(_element_id(int(eid)) for eid in base_elements)
+        active = normalized_elements | normalized_base
+        follow_fill = bool(follow_fill)
+        self._breathing_gate = None
+        self._start_generation("steady", now)
+        self._breathing_elements = normalized_elements
+        self._breathing_base_elements = normalized_base
+        self.breathing_phase = phase
+        self._breathing_follow_fill = follow_fill
+        commands = tuple(
+            LightingCommand(
+                element_id,
+                1 if element_id in active else 0,
+                max(0, int(transition_ms)),
+                follow_fill=(follow_fill or element_id in active or element_id not in INDICATOR_ELEMENTS),
+            )
+            for element_id in LIGHTING_ELEMENT_IDS
+        )
+        self._emit(
+            commands,
+            {
+                "effect": "steady",
+                "phase": phase,
+                "protocol": "binary_transition",
+                "at_monotonic": now,
+                "state": 1 if active else 0,
+                "transition_ms": max(0, int(transition_ms)),
+                "active_elements": sorted(active),
+                "brightness_percent": 100 if active else 0,
+            },
+        )
+        return self.snapshot()
+
     def start_breathing(
         self, *, now: float | None = None, elements: Sequence[int] | None = None,
         base_elements: Sequence[int] | None = None, phase: str = "breathing",
@@ -804,7 +851,7 @@ class ExhibitionLightingEngine:
         self.wave_phase = "game_retry"
         self._wave_final_commands = tuple(next_commands) if next_commands else None
         elems = tuple(_element_id(int(eid)) for eid in final_breathing_elements)
-        self._wave_final_breathing = (elems, str(final_breathing_phase or "breathing"), final_breathing_phase_duration_ms, True) if elems else None
+        self._wave_final_breathing = (elems, str(final_breathing_phase or "breathing"), final_breathing_phase_duration_ms, False) if elems else None
         return self.snapshot()
 
     def start_profile_ready(self, *, now: float | None = None) -> dict[str, object]:
@@ -1082,7 +1129,7 @@ class ExhibitionLightingEngine:
         now = self.monotonic_now() if now is None else float(now)
         if self.pickup_active:
             self._advance_pickup(now)
-        if self.effect in {"idle", "wave_paused", "wave_hold"} or self.started_at_monotonic is None:
+        if self.effect in {"idle", "steady", "wave_paused", "wave_hold"} or self.started_at_monotonic is None:
             return None
         elapsed_ms = max(0.0, (now - self.started_at_monotonic) * 1000.0)
         if self.effect == "breathing":
@@ -1282,7 +1329,7 @@ class ExhibitionLightingEngine:
         return {"active": self.effect != "idle" or self.pickup_active,
                 "pickup_stage": self._pickup_stage if self.pickup_active else None,
                 "pickup_started_ms": round(self._pickup_at * 1000) if self.pickup_active else None,
-                "effect": self.effect, "generation": self.generation, "clock": "monotonic_injected", "task_active": self.task_active, "scheduler": "background_wakeup" if self.background_scheduler else "manual_fake_clock", "phase": self.breathing_phase if self.effect == "breathing" else self.wave_phase, "breathing_elements": sorted(self._breathing_elements), "breathing_base_elements": sorted(self._breathing_base_elements), "breathing_phase_ms": self._breathing_phase_ms, "wave_stage": self.wave_stage, "wave_phase": self.wave_phase, "wave_loop": self._wave_loop, "wave_stage_ms": self._wave_stage_ms, "frame_count": self.frame_count, "state": frame.get("state"), "transition_ms": frame.get("transition_ms"), "protocol": frame.get("protocol"), "brightness_percent": frame.get("brightness_percent"), "requested_brightness_percent": frame.get("requested_brightness_percent"), "on_slots": frame.get("on_slots"), "pwm_slots": frame.get("pwm_slots"), "elements": list(LIGHTING_ELEMENT_IDS), "last_frame": frame, "last_error": dict(self.last_error) if self.last_error else None}
+                "effect": self.effect, "generation": self.generation, "clock": "monotonic_injected", "task_active": self.task_active, "scheduler": "background_wakeup" if self.background_scheduler else "manual_fake_clock", "phase": self.breathing_phase if self.effect in {"breathing", "steady"} else self.wave_phase, "breathing_elements": sorted(self._breathing_elements), "breathing_base_elements": sorted(self._breathing_base_elements), "active_elements": sorted(self._breathing_elements | self._breathing_base_elements) if self.effect in {"breathing", "steady"} else list(frame.get("active_elements") or ()), "breathing_phase_ms": self._breathing_phase_ms, "wave_stage": self.wave_stage, "wave_phase": self.wave_phase, "wave_loop": self._wave_loop, "wave_stage_ms": self._wave_stage_ms, "frame_count": self.frame_count, "state": frame.get("state"), "transition_ms": frame.get("transition_ms"), "protocol": frame.get("protocol"), "brightness_percent": frame.get("brightness_percent"), "requested_brightness_percent": frame.get("requested_brightness_percent"), "on_slots": frame.get("on_slots"), "pwm_slots": frame.get("pwm_slots"), "elements": list(LIGHTING_ELEMENT_IDS), "last_frame": frame, "last_error": dict(self.last_error) if self.last_error else None}
 
 
 

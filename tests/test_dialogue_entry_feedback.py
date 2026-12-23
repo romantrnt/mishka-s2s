@@ -27,10 +27,15 @@ async def test_entry_feedback_precedes_validator_tts_and_listening(mode, record_
     original = h.app.bounded_s2s.response_validator.validate
     clocks = {'tap': time.perf_counter()}
     original_breathing = h.app.led.start_breathing
+    original_steady = h.app.led.set_steady
     def breathing(**kwargs):
         clocks.setdefault('first_feedback', time.perf_counter())
         return original_breathing(**kwargs)
+    def steady(**kwargs):
+        clocks.setdefault('first_feedback', time.perf_counter())
+        return original_steady(**kwargs)
     h.app.led.start_breathing = breathing
+    h.app.led.set_steady = steady
     async def validate(*args, **kwargs):
         clocks['validator'] = time.perf_counter()
         entered.set()
@@ -42,7 +47,7 @@ async def test_entry_feedback_precedes_validator_tts_and_listening(mode, record_
         await asyncio.wait_for(entered.wait(), 2)
         clocks['feedback_observed'] = time.perf_counter()
         assert h.app.runtime_status['dialogue_lighting_phase'] == 'preparing'
-        assert h.app.led.exhibition_effects.effect == 'breathing'
+        assert h.app.led.exhibition_effects.effect == 'steady'
         frame = h.app.led.output.snapshot()
         # Seven is Back in this scene. The arrow is a printed label.
         assert frame[str(PICTOGRAM_ELEMENTS[6])] == 1
@@ -110,7 +115,7 @@ async def test_early_dialogue_feedback_and_tour_cancel_precede_old_audio_cleanup
     try:
         await asyncio.wait_for(entered.wait(), 2)
         assert h.app.runtime_status['dialogue_lighting_phase'] == 'preparing'
-        assert h.app.led.exhibition_effects.effect == 'breathing'
+        assert h.app.led.exhibition_effects.effect == 'steady'
         assert not h.app._menu_tutorial_tasks and not h.app._lighting_wave_tasks
         assert not h.render.texts and not h.played
         release.set()

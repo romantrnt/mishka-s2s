@@ -161,7 +161,7 @@ async def test_quiet_button_6_matches_normal_pickup_wave_and_never_reenters_sile
         assert h.state.mode == "bear_dialogue" and not h.state.pickup_ring_pending
         assert h.state.active_audio_id == "DIALOGUE_INTRO"
         fx_talk = h.stand.panel_snapshot()["lighting_effects"]
-        assert fx_talk["effect"] == "breathing" and fx_talk["phase"] in {"preparing", "output"}
+        assert fx_talk["effect"] == "steady" and fx_talk["phase"] in {"preparing", "output"}
         assert fx_talk["breathing_elements"] == [BUTTON_FILL_ELEMENTS[6]]
         assert fx_talk["breathing_base_elements"] == [PICTOGRAM_ELEMENTS[6]]
 
@@ -531,7 +531,7 @@ async def test_deferred_pickup_matches_normal_pickup_frame_by_frame_and_never_re
         h.stand.lighting_output.flush()
         assert h.state.mode == "bear_dialogue"
         states_after = _wire_states(wire)
-        assert states_after[3] == 1 and states_after[4] == 1 and states_after[5] == 0 and states_after[2] != 1
+        assert states_after[3] == 1 and states_after[4] == 1 and states_after[5] == 0 and states_after[2] == 0
 
     # Replay normal pickup from idle on identical fill_color hardware adapter.
     norm_frames = []

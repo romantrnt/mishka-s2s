@@ -582,6 +582,13 @@ class UARTLEDController:
         self.exhibition_effects.cancel_effects(clear=False)
         self.output.clear_all(transition_ms)
 
+    def set_steady(self, *, now: float | None = None, elements=(), base_elements=(), phase: str = "output",
+                   transition_ms: int = 180, follow_fill: bool = False):
+        return self.exhibition_effects.set_steady(
+            now=now, elements=elements, base_elements=base_elements, phase=phase,
+            transition_ms=transition_ms, follow_fill=follow_fill,
+        )
+
     def start_breathing(self, *, now: float | None = None, elements=None, base_elements=None, phase: str = "breathing", preserve_current: bool = False,
                         phase_duration_ms: int = 1000, follow_fill: bool = True, entry_rise_ms: int | None = None):
         return self.exhibition_effects.start_breathing(
@@ -1240,10 +1247,23 @@ class HardwareIntegrationStand:
         return (sid, self.application._session_epochs.get(sid, 0), state.state_version,
                 self.application._profile_context_generations.get(sid, 0))
 
+    @staticmethod
+    def _is_dialogue_listening_scene(state) -> bool:
+        if state is None:
+            return False
+        if state.mode == "bear_dialogue":
+            return True
+        if (state.mode == "game_active" and state.active_game_id == "word_game"
+                and state.game_audio_stage in {"starting", "prompt", "playing"}):
+            return True
+        if state.mode == "support_intake" and is_information_dialogue(state.mode, state.safety_severity):
+            return True
+        return False
+
     def _defer_dialogue_listening(self, sid, state, phase):
         self._pending_listening = None
         if (phase != "listening" or self.hardware_mode != "physical" or sid != self.active_session_id
-                or state.mode != "bear_dialogue"
+                or not self._is_dialogue_listening_scene(state)
                 or state.safety_severity != "none" or state.pending_initiative or state.pending_game_offer):
             return False
         # A previous ring may finish after it has already queued the intro.
@@ -1258,7 +1278,7 @@ class HardwareIntegrationStand:
     async def _resume_listening_light(self, sid, guard):
         owner, self._pending_listening = self._pending_listening, None
         state = self.application.canonical_runtime.sessions.get(sid)
-        if (not state or state.mode != "bear_dialogue" or state.active_audio_id
+        if (not state or not self._is_dialogue_listening_scene(state) or state.active_audio_id
                 or state.safety_severity != "none" or state.pending_initiative or state.pending_game_offer
                 or self._listening_owner(sid, state) != owner or not guard()):
             return
@@ -4265,38 +4285,8 @@ class HardwareIntegrationStand:
                     self.application._session_epochs.get(event.session_id, 0),
                     self.application._profile_context_generations.get(event.session_id, 0))
                     if source == "physical_hid" and type(input_generation) is int else None)
-                if event.event_type == 'ButtonPressed':
-                    cur_state = self.application.canonical_runtime.sessions.get(event.session_id)
-                    btn_id = event.payload.get('button_id') if isinstance(event.payload, dict) else None
-                    # The sequence owns both the cues and the dark gaps (including
-                    # its lead-in). An optimistic fill here can reach the UART
-                    # before the game rejects the tap. Still dispatch both edges.
-                    engine = getattr(cur_state, "game_engine_state", None)
-                    showing_pattern = (engine is not None and engine.game_id == "repeat_pattern"
-                                       and engine.phase == "demonstrate")
-                    # Spoken games own their exact cue frames. A pre-emptive
-                    # fill can stick on a rejected choice or a pending arrow.
-                    spoken_game = (engine is not None and engine.game_id in {"quiz", "odd_one_out", "word_game"})
-                    runtime = self.application.canonical_runtime
-                    repeated_menu_entry = (physical_menu_scope is not None
-                        and runtime.physical_menu_repeat_guard_applies(cur_state, btn_id)
-                        and runtime.button_transition_debounced(cur_state, btn_id,
-                            self.application.monotonic_now(), physical_menu_scope=physical_menu_scope))
-                    if (cur_state is not None and cur_state.mode != 'safety_stop'
-                            and not showing_pattern and not spoken_game and not repeated_menu_entry
-                            and cur_state.safety_severity != 'urgent' and cur_state.handset == 'up'
-                            and isinstance(btn_id, int) and 1 <= btn_id <= 7
-                            # A generic button hint also exists on parked Home;
-                            # a Five the reducer will reject must not light up.
-                            and (btn_id != 5 or cur_state.five_available())
-                            and (f'button_{btn_id}' in cur_state.expected_inputs or 'button' in cur_state.expected_inputs)):
-                        try:
-                            from .lighting import BUTTON_FILL_ELEMENTS
-                            fill_el = BUTTON_FILL_ELEMENTS.get(btn_id)
-                            if fill_el is not None:
-                                self.application.led.set_element(fill_el, 1, transition_ms=0)
-                        except Exception:
-                            pass
+                # Lighting is owned solely by the canonical decision below; never poke a
+                # speculative pre-dispatch fill that could stick on rejected/no-op presses.
                 with self.application.canonical_runtime.button_input_scope(
                         f'physical:{getattr(self, "_hid_generation", 0)}:{source}',
                         physical_menu_scope=physical_menu_scope):

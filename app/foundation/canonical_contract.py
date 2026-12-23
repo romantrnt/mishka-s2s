@@ -2450,6 +2450,8 @@ class CanonicalRuntime(SceneMenuMixin):
             state.dialogue_memory.touch(self.now())
             state.dialogue_memory.last_game = result
         state.mode, state.active_game_id = target_mode, None
+        if target_mode in {"root_menu", "menu_ready"}:
+            state.root_menu_back_guard_until = self.monotonic_now() + 0.65
         state.game_return_mode = None
         state.activity_return_mode = "bear_dialogue" if to_stories and returning else None
         state.game_audio_stage = "idle"
@@ -2911,12 +2913,6 @@ class CanonicalRuntime(SceneMenuMixin):
         state.game_return_mode = ("bear_dialogue" if from_dialogue
                                   else "game_menu" if state.mode == "game_menu"
                                   else None)
-        # Only four-key games launched from Games can offer two short steps
-        # back to Home. Never repurpose an answer removed by a quiz hint.
-        if (state.game_return_mode == "game_menu"
-                and engine.game_id in {"catch_light", "find_pair", "press_together", "repeat_pattern"}
-                and game_answer_buttons(engine, include_narrowed=False) == (1, 2, 3, 4)):
-            engine = replace(engine, short_back_to_menu=True)
         state.game_engine_state = engine
         state.game_audio_stage = "starting" if state.audio_open else "playing"
         if not state.audio_open:

@@ -782,18 +782,23 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             anchors = (BUTTON_DIGIT_ELEMENTS[5][1],)
             fills = tuple(BUTTON_FILL_ELEMENTS[button] for button in (4, 5, 7))
             wave, breathing = getattr(self.led, "start_wave", None), getattr(self.led, "start_breathing", None)
+            set_steady = getattr(self.led, "set_steady", None)
             if phase in {"preparing", "processing"} and callable(wave):
                 lighting = wave(now=self.monotonic_now(), groups=tuple((element,) for element in fills),
-                    base_elements=anchors, loop=True, stage_duration_ms=self._runtime_effect_value("lighting.dialogue_wait_stage_ms", 520))
+                    base_elements=anchors, loop=True, follow_fill=False,
+                    stage_duration_ms=self._runtime_effect_value("lighting.dialogue_wait_stage_ms", 520))
             elif phase == "listening" and callable(breathing):
                 lighting = breathing(now=self.monotonic_now(), elements=(BUTTON_FILL_ELEMENTS[4],),
-                    base_elements=anchors, phase=phase, **self._runtime_breathing_options())
+                    base_elements=anchors, phase=phase, follow_fill=False, **self._runtime_breathing_options())
+            elif callable(set_steady):
+                lighting = set_steady(now=self.monotonic_now(), elements=(BUTTON_FILL_ELEMENTS[4],),
+                    base_elements=anchors, phase=phase, transition_ms=180, follow_fill=False)
             else:
                 cancel = getattr(self.led, "cancel_effects", None)
                 if callable(cancel):
                     cancel(clear=False)
                 active = {BUTTON_FILL_ELEMENTS[4], *anchors}
-                self.led.set_elements(tuple(LightingCommand(element, int(element in active), 0)
+                self.led.set_elements(tuple(LightingCommand(element, int(element in active), 0, follow_fill=False)
                     for element in LIGHTING_ELEMENT_IDS))
                 lighting = {"effect": "steady", "phase": phase, "active_elements": sorted(active),
                     "protocol": "binary_transition"}
@@ -807,15 +812,31 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         if state.mode == "bear_dialogue" and (state.pending_initiative or state.pending_game_offer):
             ready = (state.pending_initiative.ready if state.pending_initiative else state.game_offer_ready)
             ready = ready and not state.active_audio_id and "button_1" in state.expected_inputs
-            breathing = getattr(self.led, "start_breathing", None)
-            if not callable(breathing):
-                return None
-            target = 1 if ready else 6
-            frame = breathing(now=self.monotonic_now(), phase="listening" if ready else "output",
-                elements=(BUTTON_FILL_ELEMENTS[target],),
-                base_elements=(BUTTON_DIGIT_ELEMENTS[1][1] if ready else PICTOGRAM_ELEMENTS[6],),
-                **self._runtime_breathing_options())
-            return dict(frame)
+            if ready:
+                breathing = getattr(self.led, "start_breathing", None)
+                if not callable(breathing):
+                    return None
+                frame = breathing(now=self.monotonic_now(), phase="listening",
+                    elements=(BUTTON_FILL_ELEMENTS[1],),
+                    base_elements=(BUTTON_DIGIT_ELEMENTS[1][1],),
+                    follow_fill=False,
+                    **self._runtime_breathing_options())
+                return dict(frame)
+            set_steady = getattr(self.led, "set_steady", None)
+            if callable(set_steady):
+                frame = set_steady(now=self.monotonic_now(),
+                    elements=(BUTTON_FILL_ELEMENTS[6],),
+                    base_elements=(PICTOGRAM_ELEMENTS[6],),
+                    phase="output", transition_ms=180, follow_fill=False)
+                return dict(frame)
+            cancel = getattr(self.led, "cancel_effects", None)
+            if callable(cancel):
+                cancel(clear=False)
+            active = {BUTTON_FILL_ELEMENTS[6], PICTOGRAM_ELEMENTS[6]}
+            self.led.set_elements(tuple(LightingCommand(element, int(element in active), 180, follow_fill=False)
+                for element in LIGHTING_ELEMENT_IDS))
+            return {"effect": "steady", "phase": "output", "active_elements": sorted(active),
+                    "protocol": "binary_transition"}
         defer = getattr(self, '_defer_dialogue_listening', None)
         if defer is not None and defer(session_id, state, phase):
             # Preserve the current frame until the physical input accepts audio.
@@ -832,8 +853,32 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 groups=tuple((element_id,) for element_id in fills),
                 base_elements=anchors,
                 loop=True,
+                follow_fill=False,
                 stage_duration_ms=self._runtime_effect_value("lighting.dialogue_wait_stage_ms", 520),
             )
+        elif phase in {"output", "preparing"} and (state.mode == "bear_dialogue" or word_game) and state.safety_severity == "none" and not state.non_critical_alert_kind:
+            # While Mishka is preparing or speaking (including DIALOGUE_INTRO right
+            # after pickup wave_hold), hold a calm steady bear focus with digit 6 off
+            # (never breathing), then bloom into 7-fill breathing only when mic opens.
+            set_steady = getattr(self.led, "set_steady", None)
+            if callable(set_steady):
+                lighting = set_steady(
+                    now=self.monotonic_now(),
+                    elements=(BUTTON_FILL_ELEMENTS[6],),
+                    base_elements=anchors,
+                    phase=phase,
+                    transition_ms=180,
+                    follow_fill=False,
+                )
+            else:
+                cancel = getattr(self.led, "cancel_effects", None)
+                if callable(cancel):
+                    cancel(clear=False)
+                active = {BUTTON_FILL_ELEMENTS[6], *anchors}
+                self.led.set_elements(tuple(LightingCommand(element, int(element in active), 180, follow_fill=False)
+                    for element in LIGHTING_ELEMENT_IDS))
+                lighting = {"effect": "steady", "phase": phase, "active_elements": sorted(active),
+                    "protocol": "binary_transition"}
         else:
             phase = phase if phase in {"output", "preparing"} else "listening"
             start_breathing = getattr(self.led, "start_breathing", None)
@@ -841,16 +886,11 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 return None
             options = self._runtime_breathing_options()
             if ((state.mode == "bear_dialogue" or word_game) and state.safety_severity == "none"
-                    and not state.non_critical_alert_kind):
-                # The same breathing clock used to make both turns look identical.
-                # Focus on the bear while speaking, open the field on mic admission.
-                if phase == "listening":
-                    options["entry_rise_ms"] = 180
-                else:
-                    fills = (BUTTON_FILL_ELEMENTS[6],)
+                    and not state.non_critical_alert_kind and phase == "listening"):
+                options["entry_rise_ms"] = 180
             lighting = start_breathing(
                 now=self.monotonic_now(), elements=fills, base_elements=anchors, phase=phase,
-                **options,
+                follow_fill=False, **options,
             )
         self.runtime_status["dialogue_lighting_phase"] = phase
         self.runtime_status["dialogue_lighting"] = dict(lighting)
@@ -4366,6 +4406,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         and getattr(self.audio, "menu_cues_supported", False)
                         and getattr(self.audio, "private_pcm_stream_supported", False)):
                     buttons = ()
+                    if not effect.get("transition_ms"):
+                        effect["transition_ms"] = 140
                 if (not state_owner.audio_open and snapshot.get("mode") in
                         {"fixed_story_menu", "personal_story_theme", "schedule_weather"}):
                     digits = tuple(BUTTON_DIGIT_ELEMENTS[int(item["slot"])][1] for item in descriptor["items"])
@@ -4767,7 +4809,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     effect["lighting_effect"] = dict(start_breathing(
                         now=self.monotonic_now(), elements=DIALOGUE_FILL_ELEMENTS,
                         base_elements=(), phase="listening", preserve_current=True,
-                        **self._runtime_breathing_options()))
+                        follow_fill=False, **self._runtime_breathing_options()))
                     effect["resolution"] = "name_listening_lighting"
                     continue
                 if preset == "LISTENING" and callable(start_breathing):
@@ -4775,7 +4817,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         now=self.monotonic_now(), elements=DIALOGUE_FILL_ELEMENTS,
                         base_elements=tuple(element for element in DIALOGUE_ANCHOR_ELEMENTS
                             if element != BUTTON_DIGIT_ELEMENTS[7][1] or not _seven_is_exit_only(state_owner)), phase="listening",
-                        preserve_current=True, **self._runtime_breathing_options(),
+                        preserve_current=True, follow_fill=False, **self._runtime_breathing_options(),
                     ))
                     effect["resolution"] = "canonical_listening_lighting"
                     continue
@@ -4829,7 +4871,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                 elements=tuple(e for e in fill_elements if e not in steady),
                                 base_elements=steady,
                                 phase="press_together",
-                                preserve_current=False, **self._runtime_breathing_options(),
+                                preserve_current=False, follow_fill=False, **self._runtime_breathing_options(),
                             )
                             continue
                     commands = game_light_commands(effect.get("buttons", ()), effect.get("display", "digits"))
@@ -5914,7 +5956,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         and is_information_dialogue(state_after_audio.mode, state_after_audio.safety_severity)
                         and result.get("reason") in {"dialogue_prompt_finished", "typed_information_finished"})
                     or (state_after_audio.mode == "game_active" and state_after_audio.active_game_id == "word_game"
-                        and state_after_audio.game_audio_stage == "playing")):
+                        and state_after_audio.game_audio_stage == "playing"
+                        and not (getattr(getattr(self.led, "exhibition_effects", None), "effect", None) == "wave"
+                                 and getattr(getattr(self.led, "exhibition_effects", None), "wave_phase", None) == "game_success"))):
                 await self._set_dialogue_lighting_phase(event.session_id, "listening")
         if event.event_type in {"AudioCompleted", "AudioFailed"} and callback_lease is not None:
             if self._active_audio.get(event.session_id) is callback_lease:

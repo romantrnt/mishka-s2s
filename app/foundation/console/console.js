@@ -1990,15 +1990,15 @@ function interactionGuide(state, media) {
     if (session?.node==='bear_dialogue' && session.handset_up && scene?.mode===session.node
         && scene.handset==='up' && !scene.support_alert && !scene.pending_game_offer
         && session.enabled_buttons?.length===1 && session.enabled_buttons[0]===7
-        && scene.expected_inputs?.includes('speech') && !scene.expected_inputs.includes('button_1')
-        && fx?.effect==='breathing') {
-      const fills=fx.breathing_elements;
-      if (fx.phase==='listening' && fills?.length===7
+        && scene.expected_inputs?.includes('speech') && !scene.expected_inputs.includes('button_1')) {
+      const fills=fx?.breathing_elements;
+      if (fx?.effect==='breathing' && fx.phase==='listening' && fills?.length===7
           && [1,3,6,9,10,13,14].every(id=>fills.includes(id))
           && state.audio_input?.stand_status?.state==='active'
           && ['idle','finished'].includes(state.audio_status))
         return ['Твоя очередь', 'Семь огоньков приглашают ответить. Говори в трубку.'];
-      if (['preparing','output'].includes(fx.phase) && fills?.length===1 && fills[0]===3) {
+      if (['steady','breathing'].includes(fx?.effect) && ['preparing','output'].includes(fx.phase)
+          && (fills?.length===1 && fills[0]===3 || fx.active_elements?.includes(3))) {
         if (state.audio_status==='playing') return ['Мишка говорит', 'Семь огоньков подскажут, когда отвечать.'];
         if (['idle','queued','preparing'].includes(state.audio_status))
           return ['Мишка готовит ответ', 'Сейчас подсвечена кнопка с медвежонком.'];

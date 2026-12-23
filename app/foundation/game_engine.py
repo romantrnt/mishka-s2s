@@ -17,11 +17,9 @@ DEMONSTRATION_LEAD_IN_S = 0.45
 
 
 def _exit_recognition_s(state: 'GameState') -> float:
-    # The exit gesture cannot become an instant audio interrupt just because
-    # the last hint narrowed the answer choices and no longer offers seven.
-    if state.short_back_to_menu or state.game_id == "word_game" or current_challenge(state) is not None:
-        return EXIT_RECOGNITION_S
-    return EXIT_RECOGNITION_S if 7 in game_answer_buttons(state) else 0.0
+    # Every hold-exit game uses the same 0.50 s hold recognition threshold so a
+    # brief stray tap on 7 never interrupts audio or aborts an active round.
+    return EXIT_RECOGNITION_S
 
 @dataclass(frozen=True)
 class GameSpec:
