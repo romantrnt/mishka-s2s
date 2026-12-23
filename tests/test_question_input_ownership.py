@@ -215,15 +215,38 @@ def test_miss_narrowing_seven_does_not_reduce_hold_recognition():
         assert tap(r, 6)["reason"] == "game_retry"
         assert 7 not in game_answer_buttons(r.state.game_engine_state)
         old = r.state.playback_lease
-        r.press(7)
+        assert r.press(7)["reason"] == "game_exit_pending"
         assert next_deadline(r.state.game_engine_state) == r.clock + EXIT_RECOGNITION_S
         r.clock += .13
-        assert r.press(4)["reason"] == "game_exit_aborted"
-        r.release(7)
+        # Overlap permanently disqualifies this hold. The new key down is
+        # admitted as ordinary paused input, not swallowed by an exit branch.
+        overlap = r.press(4)
+        assert overlap["reason"] == "game_prompt_waiting"
+        assert not overlap["effects"] and r.state.game_engine_state.held == (4, 7)
+        assert r.state.game_engine_state.seven_exit_phase == "idle"
+        assert next_deadline(r.state.game_engine_state) is None
         r.release(4)
-        assert r.state.playback_lease == old
+        r.clock += EXIT_READY_S + .02
+        assert r.release(7)["reason"] != "game_exited_by_long_button"
+        assert r.state.mode == "game_active" and r.state.playback_lease == old
         assert r.state.game_engine_state.wrong_attempts == 1
         assert not r.state.game_engine_state.held
+        # Narrowing did not remove the back gesture. A new solo hold is
+        # recognized on the controller deadline even during the same prompt.
+        assert r.press(7)["reason"] == "game_exit_pending"
+        e = r.state.game_engine_state
+        assert next_deadline(e) == r.clock + EXIT_RECOGNITION_S
+        for step in (1, 7):
+            e = r.state.game_engine_state
+            r.clock = e.seven_exit_down_at + (EXIT_RECOGNITION_S if step == 1 else EXIT_READY_S)
+            result = r.send("GameTimer", {"run_id": e.run_id, "round_generation": e.round_generation,
+                "timer_generation": e.timer_generation, "gesture_generation": e.seven_gesture_generation,
+                "deadline": next_deadline(e)})
+            assert result["reason"] == ("game_exit_progress" if step == 1 else "game_exited_by_long_button")
+        assert r.state.mode == "game_menu" and r.state.game_engine_state is None
+        assert 7 in r.state.accepted_buttons_down
+        r.release(7)
+        assert r.state.mode == "game_menu"
 
 
 @pytest.mark.parametrize("tail", [1, 4, 40])

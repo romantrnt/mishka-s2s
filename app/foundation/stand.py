@@ -3096,14 +3096,19 @@ class HardwareIntegrationStand:
                 last_rate = chunk_audio.sample_rate
                 if stream_started is None:
                     stream_started = self.monotonic_now()
-                if callable(on_cue) and (first_frame or cue_buttons):
+                # Game streams use () for a real segment boundary that
+                # restores the full answer frame; None is PCM continuation.
+                # Other media keep the historical first/nonempty cue contract.
+                game_prompt = handle.response_id in {"GAME_PROMPT", "GAME_HINT"}
+                cue_due = cue_buttons is not None if game_prompt else (first_frame or bool(cue_buttons))
+                if callable(on_cue) and cue_due:
                     target_at = max(self.monotonic_now(), stream_started + queued_s)
                     stream_started = target_at - queued_s
                     async def _fire_cue(at_t, btns):
                         delay = at_t - self.monotonic_now()
                         if delay > 0:
                             await asyncio.sleep(delay)
-                        if current():
+                        if current() and transport_generation == self.playback._generation:
                             on_cue(btns)
                     cue_tasks.append(asyncio.create_task(_fire_cue(target_at, cue_buttons)))
                 for offset in range(0, len(chunk_audio.samples), 4096):
@@ -3237,7 +3242,8 @@ class HardwareIntegrationStand:
             play_stream = getattr(self.playback, "play_stream", None)
             if not callable(play_stream):
                 raise RuntimeError("private_pcm_stream_unsupported")
-            cues_by_idx: dict[int, tuple[int, ...]] = {}
+            cues_by_idx: dict[int, tuple[int, ...] | None] = {}
+            game_prompt = handle.response_id in {"GAME_PROMPT", "GAME_HINT"}
             sent_any = False
 
             async def audio_chunks():
@@ -3275,7 +3281,7 @@ class HardwareIntegrationStand:
                             return
                         chunk_audio, cue_buttons = item
                         pending = asyncio.create_task(checked_next())
-                        cues_by_idx[idx] = tuple(cue_buttons or ())
+                        cues_by_idx[idx] = None if cue_buttons is None else tuple(cue_buttons)
                         idx += 1
                         sent_any = True
                         yield replace(chunk_audio, token=handle.token, session_id=handle.session_id,
@@ -3298,9 +3304,10 @@ class HardwareIntegrationStand:
                 if idx == 0 and handle.response_id in {"GAME_PROMPT", "GAME_HINT"} and current():
                     self.application._game_audio_started(
                         handle.session_id, handle.playback_id, handle.playback_lease, handle.generation)
-                btns = cues_by_idx.pop(idx, ())
-                if not wait_for_write and callable(on_cue) and (idx == 0 or btns) and current():
-                    on_cue(btns)
+                btns = cues_by_idx.pop(idx, None)
+                cue_due = btns is not None if game_prompt else (idx == 0 or bool(btns))
+                if not wait_for_write and callable(on_cue) and cue_due and current():
+                    on_cue(btns if game_prompt else tuple(btns or ()))
 
             async with contextlib.aclosing(audio_chunks()) as chunks:
                 options = {"on_first_pcm_written": first_story_write} if wait_for_write else {}
