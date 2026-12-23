@@ -1,0 +1,2 @@
+# Identity artwork
+The two static drawings are composed from the actual paths at https://nzdorovie.ru/img/logo.svg and https://archidigital.pro/assets/images/footer/footer-logo.svg. No PNG, image tracing, external font dependency or live requests. Static fallback and interactive component share geometry. Colors adapt for contrast. The contrast glyph on interaction uses a normalized DejaVu Serif Italic outline (see vendor/LICENSE.brand-hover), not a claim about either brand's original font.

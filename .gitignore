@@ -60,3 +60,8 @@ vendor/rvc/
 /app/foundation/console/device-studio-up.webp
 /app/foundation/console/mishka-brand.svg
 /app/foundation/console/studio-registration.json
+
+# Private editable artwork inputs used to compile the protected display kit.
+/app/foundation/console/key-artwork.json
+/web/clinic/src/brand-paths.json
+/web/clinic/node_modules

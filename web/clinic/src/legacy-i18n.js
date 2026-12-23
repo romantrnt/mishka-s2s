@@ -1,0 +1,1 @@
+import{translatePage}from'./locale.js';if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',translatePage);else translatePage();
