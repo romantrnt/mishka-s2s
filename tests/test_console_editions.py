@@ -34,9 +34,14 @@ async def test_live_console_editions_are_private_and_have_exact_static_assets():
             for page in ("/console", "/console/operator"):
                 new = await admin.get(page)
                 assert new.status_code == 200 and "/console/clinic.js" in new.text
-                assert f'href="{page}?edition=classic"' in new.text
+                # The React preferences menu is the only edition selector in the
+                # new UI. edition.js exposes the same-role navigation hook.
+                assert 'id="console-edition-switch"' not in new.text
+                assert f'href="{page}?edition=classic"' not in new.text
+                assert 'src="/console/edition.js" data-switch="true" data-classic="false"' in new.text
                 classic = await admin.get(page+"?edition=classic")
                 assert classic.status_code == 200 and "/console/clinic.js" not in classic.text
+                assert classic.text.count('id="console-edition-switch"') == 1
                 assert f'href="{page}?edition=new"' in classic.text
                 assert "/console/edition.js" in classic.text
                 assert "/stand/logout" in classic.text
@@ -58,6 +63,8 @@ async def test_live_console_editions_are_private_and_have_exact_static_assets():
                 assert doc.status_code==200 and 'data-operator-view="status"' in doc.text
                 assert "/stand/operator-logout" in doc.text and "/stand/logout" not in doc.text
                 assert 'href="/console"' not in doc.text and 'href="/console?edition=classic"' not in doc.text
+                assert doc.text.count('id="console-edition-switch"') == (1 if edition == "classic" else 0)
+                assert f'data-switch="true" data-classic="{str(edition == "classic").lower()}"' in doc.text
                 val=(await viewer.get("/stand/operator")).json()
                 assert val["items"]==[] and val["transcripts_enabled"] is False
             for path in ("/console/edition.js","/console/classic/operator.js",

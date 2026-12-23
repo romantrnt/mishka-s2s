@@ -66,9 +66,15 @@ def edition_document(root: Path, *, operator: bool, viewer: bool, edition: str,
         document = document.replace('href="/console"', 'href="/console?edition=classic"')
     target = "/console/operator" if operator else "/console"
     destination = target + ("?edition=new" if classic else "?edition=classic")
-    label = "Новый интерфейс" if classic else "Исходный интерфейс"
-    switch = (f'<a class="tool-button" id="console-edition-switch" href="{escape(destination)}">{label}</a>'
-              if available else '<span role="status" id="console-edition-fallback">Исходный интерфейс · новый недоступен</span>')
+    # The new desk already has its edition picker inside Preferences.
+    # Preserve a single keyboard-accessible return on the untouched classic desk,
+    # and keep the explicit status when the private display kit is absent.
+    if not available:
+        switch = '<span role="status" id="console-edition-fallback">Исходный интерфейс · новый недоступен</span>'
+    elif classic:
+        switch = f'<a class="tool-button" id="console-edition-switch" href="{escape(destination)}">Новый интерфейс</a>'
+    else:
+        switch = ""
 
     document = document.replace('<form class="logout-form"', switch + '<form class="logout-form"', 1)
     supports_locale = classic and (root / "legacy-i18n.js").is_file()
