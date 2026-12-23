@@ -1174,11 +1174,13 @@ def _match_garbled_name_cue(text: str) -> tuple[str, bool] | None:
 def _bare_instrumental_name(token: str) -> str | None:
     """Convert an unambiguous bare instrumental Russian given name ('Ромой' -> 'Рома')."""
     from .word_game import _morphology
-    morph = _morphology()
-    if morph is None:
+    try:
+        morph = _morphology()
+        parses = [p for p in morph.parse(token.casefold()) if p.is_known] if morph else []
+    except (ImportError, OSError, ValueError, RuntimeError):
+        # Like the other name helpers, dictionary evidence is optional.
+        # Fail without inventing a lemma; the literal/fallback policy remains.
         return None
-    low = token.casefold()
-    parses = [p for p in morph.parse(low) if p.is_known]
     if not parses:
         return None
     if any("nomn" in p.tag for p in parses):
