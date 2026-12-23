@@ -6504,6 +6504,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         for asset_name, media_type in (
             ("phone.js", "application/javascript"), ("phone.css", "text/css"),
             ("phone-model.js", "application/javascript"),
+            ("studio.css", "text/css"), ("studio.js", "application/javascript"),
             ("vendor/three.module.min.js", "application/javascript"),
             ("vendor/three.core.min.js", "application/javascript"),
             ("vendor/LICENSE.three", "text/plain"),

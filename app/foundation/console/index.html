@@ -1,15 +1,15 @@
 <!doctype html>
-<html lang="ru">
+<html lang="ru" data-ui="folio">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#f5f6f5"><title>Телефон Мишки</title><link rel="icon" href="data:,">
 <link rel="stylesheet" href="/console/console.css?v=20261219-status">
 <link rel="stylesheet" href="/console/phone.css?v=20261222-clinical">
 <link rel="stylesheet" href="/console/operator-settings.css?v=20261215-clinical">
-</head>
+<link rel="stylesheet" href="/console/studio.css?v=1"><script src="/console/studio.js?v=1" defer></script></head>
 <body data-phone="true">
 <div id="engineer-root" class="phone-console">
-<header class="toolbar">
+<a class="skip-main" href="#studio-main">К содержанию</a><div class="studio-paper" aria-hidden="true"></div><header class="toolbar">
   <div class="brand">
     <a class="brand-link" href="/console" aria-label="Наше Здоровье × ARCHIDIGITAL — Телефон">
       <img class="brand-banner" src="/console/mishka-brand-banner.png" alt="Наше Здоровье × ARCHIDIGITAL" width="1158" height="124">
@@ -27,7 +27,7 @@
   </div>
 </header>
 
-<main class="workbench">
+<main id="studio-main" class="workbench"><div class="studio-opening phone-opening"><div><h1>Телефон Мишки</h1><nav class="studio-index" aria-label="На странице"><a href="#phone-control">Устройство</a><a href="#operator-settings">Настройки</a><a href="#technical">Диагностика</a></nav></div></div>
   <section class="tester-guide"><div class="guide-title"><span class="guide-step">BUTTON CONTRACT</span><strong id="guide-title">Тест продолжается</strong></div><p id="guide-text">Button colors are loaded from the runtime contract.</p><div id="button-legend" class="guide-map" aria-label="Canonical button mapping"></div></section>
 
   <section class="status-strip phone-status-strip" aria-label="Состояние телефона и доступность">
@@ -42,13 +42,13 @@
     </details>
   </section>
 
-  <section class="panel phone-control-panel" aria-label="Управление устройством">
+  <section id="phone-control" class="panel phone-control-panel" aria-label="Управление устройством">
     <div class="phone-experience">
-      <div id="phone-stage" class="phone-stage" data-renderer="three" aria-label="Бирюзовый телефон Мишка, семь кнопок на лапе">
+      <div class="studio-phone-shell"><div id="phone-stage" class="phone-stage" data-renderer="three" aria-label="Бирюзовый телефон Мишка, семь кнопок на лапе">
         <div class="phone-paw" aria-label="Кнопки телефона"><button type="button" class="phone-key key-1" data-phone-key="1" aria-label="Кнопка 1" disabled><span>1</span></button><button type="button" class="phone-key key-2" data-phone-key="2" aria-label="Кнопка 2" disabled><span>2</span></button><button type="button" class="phone-key key-3" data-phone-key="3" aria-label="Кнопка 3" disabled><span>3</span></button><button type="button" class="phone-key key-4" data-phone-key="4" aria-label="Кнопка 4" disabled><span>4</span></button><button type="button" class="phone-key key-5" data-phone-key="5" aria-label="Кнопка 5" disabled><span>5</span></button><button type="button" class="phone-key key-6" data-phone-key="6" aria-label="Кнопка 6" disabled><svg viewBox="0 0 100 100" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M20 27a14 14 0 1 1 22-17 38 38 0 0 1 17 0 14 14 0 1 1 22 17 38 38 0 1 1-61 0Zm15 14a4 4 0 1 0 0 .1Zm30 0a4 4 0 1 0 0 .1ZM50 46c-28 0-29 32 0 32s28-32 0-32Zm0 3c-13 0-12 10 0 10s12-10 0-10Z"/></svg><span>6</span></button><button type="button" class="phone-key key-7" data-phone-key="7" aria-label="Кнопка 7" disabled><svg viewBox="0 0 100 100" aria-hidden="true"><path fill="currentColor" d="M39 12a25 25 0 0 0-18 44 30 30 0 0 1 30-31A25 25 0 0 0 39 12Z"/><path fill="currentColor" d="M26 53a23 23 0 0 1 43-12A19 19 0 1 1 75 78H25a13 13 0 1 1 1-25Z"/></svg><span>7</span></button></div>
       </div>
-      <div class="phone-conversation" aria-label="Управление разговором">
-        <h1 id="phone-instruction" aria-live="polite">Подключение к телефону…</h1>
+      <details id="view-controls" class="view-controls"><summary>Ракурс модели</summary><div class="view-fields"><label>Поворот <output id="view-y-value">0°</output><input id="view-y" type="range" min="-60" max="60" value="0"></label><label>Наклон <output id="view-x-value">0°</output><input id="view-x" type="range" min="-25" max="25" value="0"></label><label>Масштаб <output id="view-z-value">100%</output><input id="view-z" type="range" min="80" max="140" step="5" value="100"></label><button id="view-reset" type="button">Исходный вид</button></div></details></div><div class="phone-conversation" aria-label="Управление разговором">
+        <h2 id="phone-instruction" aria-live="polite">Подключение к телефону…</h2>
         <p id="phone-support-alert" role="status" aria-live="polite" hidden></p>
         <p id="phone-error" class="phone-error" role="alert" hidden></p>
         <ol id="phone-choices" class="phone-choices" aria-label="Кнопки на лапе" role="list" hidden></ol>
@@ -88,7 +88,7 @@
       </div>
     </div>
     <form id="operator-settings-form" hidden novalidate>
-      <div id="operator-settings-fields"></div>
+      <div class="studio-find"><label for="settings-find">Найти параметр</label><input type="search" id="settings-find" autocomplete="off" placeholder="Например, громкость"><output id="settings-find-count" for="settings-find" aria-live="polite"></output></div><div id="operator-settings-fields"></div>
       <div class="operator-settings-actions">
         <button id="operator-settings-save" class="primary-button" type="submit" disabled>Сохранить изменения</button>
         <button id="operator-settings-defaults" type="button" disabled>Вернуть значения по умолчанию</button>
@@ -98,7 +98,7 @@
     <p id="operator-settings-restart" class="operator-note" hidden></p>
   </section>
 
-  <details class="panel details-panel phone-diagnostics-disclosure">
+  <details id="technical" class="panel details-panel phone-diagnostics-disclosure">
     <summary>Подробности и диагностика</summary>
     <div class="details-panel-body phone-diagnostics-grid">
       <div class="phone-diag-actions">

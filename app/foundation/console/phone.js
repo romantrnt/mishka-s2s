@@ -632,6 +632,7 @@ function mountPhone() {
       stage.dataset.renderer='three';model.update(simulator,input.pressed());$('phone-render-notice').textContent='';
     } catch(error){flatView('3D недоступен: включено плоское управление.',generation);}
   }
+  stage.addEventListener('mishka-view',event=>model?.setView(event.detail));
   window.mishkaPhoneUpdate=update;
   window.mishkaPhoneError=showError;
   window.mishkaPhoneMedia=renderMedia;

@@ -78,7 +78,19 @@
   const setText=(id,value)=>{const el=$(id);if(el&&el.textContent!==value) el.textContent=value;};
   const makeBadge=(text,tone)=>{const b=document.createElement('span');b.className='badge';if(tone)b.dataset.tone=tone;b.textContent=text;return b;};
 
+  function updateReadback(rows) {
+    const panel=$('session-readback');if(!panel)return;
+    panel.hidden=!rows.length;
+    const time=item=>localClock.format(new Date(item.at));
+    if(!rows.length){for(const id of ['time','input','output','playback'])setText('readback-'+id,'—');return;}
+    const input=rows.filter(x=>x.kind==='input').at(-1),output=rows.filter(x=>x.kind==='output').at(-1),play=rows.filter(x=>x.kind==='playback').at(-1);
+    setText('readback-time',time(rows[0])+' – '+time(rows[rows.length-1])+' МСК');
+    setText('readback-input',input?time(input)+' · '+(input.source==='button'?'кнопка '+input.button_id:label(journalSources,input.source,'ввод')):'Ещё не зарегистрирован');
+    setText('readback-output',output?time(output)+' · '+label(outputStates,output.state,'Этап не указан'):'Ещё не зарегистрирован');
+    setText('readback-playback',play?time(play)+' · '+label(playbackStates,play.state):'Нет подтверждения в журнале');
+  }
   function clearJournal() {
+    updateReadback([]);
     $('operator-journal-feed')?.replaceChildren();
     $('operator-significant-list')?.replaceChildren();
     if($('operator-significant-panel')) $('operator-significant-panel').dataset.empty='true';
@@ -87,7 +99,7 @@
     if($('operator-journal-content')) $('operator-journal-content').hidden=true;
     if($('operator-journal-latest')) $('operator-journal-latest').hidden=true;
     setText('operator-journal-count','');
-    journalRows.clear();
+    journalRows.clear();if($('journal-find'))$('journal-find').value='';journalMatchCount();
     journalSignature='';journalVisit='';journalEventsSignature='';
   }
 
@@ -129,6 +141,8 @@
   }
 
   function matchesJournalFilter(li) {
+    const q=typeof document.querySelectorAll==='function' && $('journal-find')?.value;
+    if(typeof q==='string' && q.trim() && !li.textContent.toLocaleLowerCase('ru').includes(q.trim().toLocaleLowerCase('ru'))) return false;
     if(journalFilter==='all') return true;
     if(journalFilter==='significant') return li.dataset.significant==='true';
     if(journalFilter==='speech') return li.dataset.category==='speech'||li.dataset.category==='significant';
@@ -139,8 +153,16 @@
     const feed=$('operator-journal-feed');
     if(!feed) return;
     for(const li of feed.children) li.hidden=!matchesJournalFilter(li);
+    journalMatchCount();
   }
 
+  function journalMatchCount() {
+    const input=$('journal-find'),count=$('journal-find-count'),feed=$('operator-journal-feed');
+    if(!input||!count||!feed)return;
+    const looking=typeof input.value==='string'&&input.value.trim();
+    const hits=Array.from(feed.children).filter(row=>!row.hidden).length;
+    count.textContent=looking||journalFilter!=='all'?(hits?'Показано: '+hits:'Совпадений нет'):'';
+  }
   function updateRowSignificance(li, sig) {
     const slot=li._sigSlot;
     if(!slot) return;
@@ -183,7 +205,7 @@
       sourceBadge=makeBadge('Событие','event');
       title.textContent=item.accepted===true?'Действие принято':item.accepted===false?'Действие не принято':'Решение системы';
       if(item.from_mode||item.to_mode) field('Переход',`${label(modes,item.from_mode,item.from_mode||'Неизвестно')} → ${label(modes,item.to_mode,item.to_mode||'Неизвестно')}`);
-      field('Действие',label(events,item.action,item.action));field('Причина',item.reason);field('Код',item.code);
+      if(item.action)field('Действие',label(events,item.action,item.action));field('Причина',item.reason);field('Код',item.code);
     } else if(item.kind==='output') {
       sourceBadge=makeBadge('Мишка','mishka');
       title.textContent='Ответ Мишки';
@@ -242,7 +264,7 @@
       jump.addEventListener('click',()=>{
         const target=journalRows.get(entry.sequence);
         if(!target) return;
-        if(target.hidden) setJournalFilter('all');
+        if(target.hidden) { if($('journal-find'))$('journal-find').value=''; setJournalFilter('all'); }
         target.scrollIntoView?.({block:'center'});
         target.classList?.add('is-focused');
         setTimeout(()=>target.classList?.remove('is-focused'),1600);
@@ -275,6 +297,7 @@
     if(new Set(data.events.map(item=>item.sequence)).size!==data.events.length) throw new Error('invalid_journal');
     const ordered=data.events.slice().sort((a,b)=>a.sequence-b.sequence);
     const nextVisit=typeof data.visit_id==='string'?data.visit_id:(ordered[0]?.at||'');
+    if(nextVisit!==journalVisit && $('journal-find'))$('journal-find').value='';
     const signature=JSON.stringify([data.mode,nextVisit,ordered,data.error,data.unsaved]);
     if(signature===journalSignature) return;
     const {bySequence,list}=extractSignificant(ordered);
@@ -295,6 +318,7 @@
       journalRows.clear();
       feed.replaceChildren(...ordered.map(item=>journalRow(item,bySequence.get(item.sequence))));
     }
+    journalMatchCount();updateReadback(ordered);
     renderSignificantList(list);
     journalSignature=signature;journalVisit=nextVisit;journalEventsSignature=JSON.stringify(ordered);
     $('operator-journal-content').hidden=false;$('operator-journal-empty').hidden=ordered.length>0;
@@ -587,6 +611,7 @@
       btn.addEventListener('click',()=>setJournalFilter(btn.dataset.journalFilter||'all'));
     }
   }
+  $('journal-find')?.addEventListener('input',applyJournalFilter);
   $('operator-journal-feed').addEventListener('scroll',journalLatest);
   $('operator-journal-latest').addEventListener('click',()=>{const feed=$('operator-journal-feed');feed.scrollTop=feed.scrollHeight;feed.focus();journalLatest();});
   const stopPolls=()=>{stopPoll(statusPoll);stopPoll(journalPoll);};

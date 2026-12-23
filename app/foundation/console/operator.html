@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru">
+<html lang="ru" data-ui="folio">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#f5f6f5"><title>Телефон Мишки — оператор</title>
@@ -7,9 +7,9 @@
 <link rel="stylesheet" href="/console/console.css?v=20261219-status">
 <link rel="stylesheet" href="/console/operator.css?v=20261222-clinical">
 <script src="/console/operator.js?v=20261220-light" defer></script>
-</head>
+<link rel="stylesheet" href="/console/studio.css?v=1"><script src="/console/studio.js?v=1" defer></script></head>
 <body class="operator-console">
-<header class="toolbar">
+<a class="skip-main" href="#studio-main">К содержанию</a><div class="studio-paper" aria-hidden="true"></div><header class="toolbar">
   <div class="brand">
     <a class="brand-link" href="/console/operator" aria-label="Наше Здоровье × ARCHIDIGITAL — Оператор">
       <img class="brand-banner" src="/console/mishka-brand-banner.png" alt="Наше Здоровье × ARCHIDIGITAL" width="1158" height="124">
@@ -26,8 +26,8 @@
   </div>
 </header>
 
-<main class="operator-workbench">
-  <h1 class="visually-hidden">Панель оператора — Телефон Мишки</h1>
+<main id="studio-main" class="operator-workbench">
+  <div class="studio-opening"><div><h1>Пульт оператора</h1><nav class="studio-index" aria-label="На странице"><a href="#operator-journal-panel">Лента сеанса</a><a href="#operator-significant-panel">Отмеченные фразы</a><a href="#technical">Диагностика</a></nav></div><svg class="studio-drawing" viewBox="0 0 280 126" fill="none" aria-hidden="true"><g stroke="#284640" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M37 118c2-20 8-29 21-33l14-4m17-1c14 2 22 17 26 37M66 79l1 7c7 5 15 3 19-4l-2-9"/><path fill="#fff" d="M57 47c-6-4-7 6-1 11 1 11 8 21 20 21 12 0 23-11 24-24l-3-18-28-9Z"/><path fill="#315c52" d="M55 49c-8-4-7-13-3-14-2-6 4-11 10-10 0-5 8-8 12-4 5-6 12-3 15 1 9-4 18 2 18 10 5 2 4 10-2 12-10-1-18-7-23-12-5 8-14 11-22 11l-2 8Z"/><path d="M86 50h.5m11-2h.5m-6 4 2 5-4 1m-5 5c3 2 6 2 9 0M51 111l4-16m40 20 3-13"/><path fill="#d2e8de" d="m101 51 9-3c5 0 11 12 14 20l5 8c2 6 1 10-5 13l-6 2c-4-1-5-7-3-10l-8-18c-4 0-9-5-6-12Z"/><path fill="#fff" d="m77 111 22-24 10-14 6-6c2-2 4 0 3 2l-4 6 6-6c2-1 3 1 2 3l-5 8c-2 4-5 7-10 8l-18 29"/><path stroke="#569289" d="M126 89c13 21 14 20 18 14 6-8-3-5-1 3 4 16 21 14 28 5s0-12-5-8c-5 5 6 13 19 9 14-4 14-10 26-9"/><path fill="#d2e8de" d="m201 102 8-15 29 1 12 14-6 6-40-1Z"/><path d="m215 91 18 1m-15 4 8 1m4 0h3"/><path stroke="#51847c" d="m127 52 6-2m-11-3 3-5"/></g></svg></div>
 
   <section id="operator-status-bar" class="status-strip operator-status-bar" aria-label="Состояние телефона и сессии" data-stale="false">
     <div class="status-strip-main">
@@ -58,12 +58,12 @@
     <section id="operator-journal-panel" class="panel operator-journal-panel" aria-labelledby="operator-journal-title">
       <div class="panel-heading">
         <div>
-          <h2 id="operator-journal-title">Живая лента сессии</h2>
+          <h2 id="operator-journal-title">Лента сеанса</h2>
           <p id="operator-journal-status" role="status">Загрузка журнала…</p>
         </div>
         <span id="operator-journal-count" role="status"></span>
       </div>
-      <div id="operator-journal-filters" class="operator-journal-filters" role="group" aria-label="Фильтр ленты">
+      <div class="studio-find"><label for="journal-find">Найти в ленте</label><input id="journal-find" type="search" autocomplete="off" placeholder="Слово или событие"><output id="journal-find-count" for="journal-find" aria-live="polite"></output></div><div id="operator-journal-filters" class="operator-journal-filters" role="group" aria-label="Фильтр ленты">
         <button type="button" data-journal-filter="all" aria-pressed="true">Вся сессия</button>
         <button type="button" data-journal-filter="speech" aria-pressed="false">Реплики</button>
         <button type="button" data-journal-filter="significant" aria-pressed="false">Значимые</button>
@@ -72,13 +72,14 @@
       </div>
       <p id="operator-journal-error" class="operator-journal-error" role="status" hidden></p>
       <div id="operator-journal-content" hidden>
-        <p class="operator-note">События текущей сессии идут по времени, новые внизу. Текст ASR может содержать ошибки; завершение воспроизведения не подтверждает, что ребёнок услышал ответ.</p>
+        <details class="feed-guide"><summary>Как читать ленту</summary><p class="operator-note">Новые события внизу. Распознавание речи может ошибаться. Завершение воспроизведения не означает, что ребёнок услышал ответ.</p></details>
         <ol id="operator-journal-feed" class="operator-feed operator-journal-feed" role="log" aria-label="События текущего сеанса" aria-live="off" tabindex="0"></ol>
         <p id="operator-journal-empty" class="operator-empty">События появятся, когда начнётся сессия.</p>
         <button id="operator-journal-latest" class="tool-button" type="button" hidden>К новым событиям</button>
       </div>
     </section>
 
+    <div class="studio-rail">
     <aside id="operator-significant-panel" class="panel operator-significant-panel" aria-labelledby="operator-significant-title" data-empty="true">
       <div class="panel-heading">
         <div>
@@ -90,9 +91,11 @@
       <ol id="operator-significant-list" class="operator-significant-list"></ol>
       <p id="operator-significant-empty" class="operator-empty">Выделенных фраз в текущей сессии нет.</p>
     </aside>
+    <section class="panel session-readback" id="session-readback" aria-labelledby="readback-title" hidden><div class="panel-heading"><h2 id="readback-title">Ход сеанса</h2></div><dl><div><dt>Период журнала</dt><dd id="readback-time">—</dd></div><div><dt>Последний ввод</dt><dd id="readback-input">—</dd></div><div><dt>Последний ответ</dt><dd id="readback-output">—</dd></div><div><dt>Воспроизведение</dt><dd id="readback-playback">—</dd></div></dl></section>
+    </div>
   </div>
 
-  <details class="panel details-panel operator-diagnostics-disclosure">
+  <details id="technical" class="panel details-panel operator-diagnostics-disclosure">
     <summary>Компоненты и технические логи</summary>
     <div class="details-panel-body operator-diagnostics-grid">
       <section class="panel operator-health" aria-labelledby="operator-health-title">
@@ -124,7 +127,7 @@
     </div>
   </details>
 
-  <footer class="operator-footer">Режим хранения журнала сессии указан в заголовке ленты. Последние 240 технических событий хранятся только в памяти процесса. Настройки устройства и площадки — в панели «Телефон». Геоданные: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a>.</footer>
+  <footer class="operator-footer">В техническом журнале хранятся последние 240 событий с момента запуска. Настройки устройства и площадки — в панели «Телефон». Геоданные: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a>.</footer>
 </main>
 </body>
 </html>
