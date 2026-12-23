@@ -239,3 +239,18 @@ async def test_p06_end_to_end_self_story_with_name_vs_hedgehog_named_roma_vs_tra
         assert brief3["profile_hints"]["listener_name"] == "Рома"
     finally:
         await h3.close()
+
+
+@pytest.mark.parametrize("utterance", [
+    "Хочу сказку про кота, где меня зовут Рома",
+    "Хочу сказку про кота по имени меня зовут Рома",
+    "Хочу сказку про кота со словами меня зовут Рома",
+    "Хочу сказку про кота, не меня зовут Рома",
+    "Хочу сказку про кота, меня зовут Рома?",
+    "Меня зовут Рома? Хочу сказку про кота",
+    "Меня зовут Саша, хочу сказку про кота, меня зовут Рома",
+])
+def test_story_context_is_not_an_independent_visitor_name_declaration(utterance):
+    assert extract_story_self_introduction(utterance) == (utterance, None)
+    assert parse_story_request_with_identity(utterance, allow_bare=True, allow_answer=True) is None
+    assert parse_story_request_with_identity(utterance, require_invent=True) is None

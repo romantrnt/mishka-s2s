@@ -174,6 +174,17 @@ _EXPLICIT_STORY_FRAME_RE = re.compile(
 )
 
 
+# An ASR transcript often loses a comma or quotes. A first-person naming cue
+# inside a requested fictional situation, quoted line or negation is not
+# independent evidence about the visitor. Do not repair that boundary by
+# throwing away the final context word(s).
+_STORY_BOUND_NAME_CONTEXT = re.compile(
+    r'\b(?:где|когда|как|что|чтобы|будто|если|не|по\s+имени|(?:со\s+|с\s+)?словами|'
+    r'(?:с\s+)?фразой|(?:с\s+)?названием|в\s+которо(?:й|м))$', re.I,
+)
+_STORY_OWN_NAME_CUE = re.compile(r'\b(?:меня\s+зовут|мо[её]\s+имя|зови\s+меня)\b', re.I)
+
+
 def extract_story_self_introduction(text: str | None) -> tuple[str, str | None]:
     """Split an explicit first-person self-introduction ('меня зовут Рома') from a story request.
 
@@ -191,13 +202,15 @@ def extract_story_self_introduction(text: str | None) -> tuple[str, str | None]:
     if trailing:
         rest, raw_name = trailing.group(1).strip(' ,;:.!?—–'), trailing.group(2).strip()
         name = _valid_guest(raw_name)
-        if rest and name:
+        if (rest and name and not _STORY_BOUND_NAME_CONTEXT.search(rest)
+                and not _STORY_OWN_NAME_CUE.search(rest) and not raw.endswith('?')):
             return rest, name
     leading = _STORY_SELF_INTRO_LEADING_RE.fullmatch(raw)
     if leading:
         raw_name, rest = leading.group(1).strip(), leading.group(2).strip(' ,;:.!?—–')
         name = _valid_guest(raw_name)
-        if rest and name:
+        if (rest and name and not _STORY_OWN_NAME_CUE.search(rest)
+                and '?' not in raw[:leading.start(2)]):
             return rest, name
     return raw, None
 
@@ -239,7 +252,8 @@ def parse_story_topic_request(
     story_only, _ = extract_story_self_introduction(text)
     raw = _expand_story_digit_counts(' '.join(str(story_only or '').split()).strip())
     from .menu_content import has_alternative
-    if not raw or len(raw) > 160 or _QUOTES_OR_MARKUP_RE.search(raw) or has_alternative(raw):
+    if (not raw or len(raw) > 160 or _QUOTES_OR_MARKUP_RE.search(raw) or has_alternative(raw)
+            or _STORY_OWN_NAME_CUE.search(raw)):
         return None
     low = raw.casefold().replace('ё', 'е')
     if re.search(r'\b(?:не\s+надо|не\s+хочу|не\s+нужн\w*|хватит|стоп|отмена)\b', low):
