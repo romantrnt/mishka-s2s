@@ -6,6 +6,10 @@ GENERATED_WORDING_INSTRUCTION = (
     "Когда уместна реакция, отреагируй на конкретную мысль собеседника своими словами, "
     "не заменяй каждую реплику одним и тем же восклицанием."
 )
+# The story generator does not converse with a listener mid-narration. Keep
+# this wording constraint concise so a complete four-part repair draft fits
+# the unchanged conservative UTF-8 byte budget.
+GENERATED_STORY_WORDING_INSTRUCTION = "Never use the Russian interjection «ого» in the story narration or dialogue."
 
 # Exact Unicode word boundaries, not a suffix replacement. Allow optional
 # conventional stress marks and the reduplicated exclamation, not other words.

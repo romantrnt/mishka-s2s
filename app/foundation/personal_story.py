@@ -12,7 +12,7 @@ from time import monotonic
 from .age_policy import POLICIES
 from .private_welcome import valid_pcm
 from .domain import Event, PlaybackHandle
-from .spoken_wording import GENERATED_WORDING_INSTRUCTION, uses_disallowed_interjection, without_interjection
+from .spoken_wording import GENERATED_STORY_WORDING_INSTRUCTION, uses_disallowed_interjection, without_interjection
 from .story_creative_context import (extract_story_context_hint, record_story_context_hint,
     sanitize_profile_story_hints, sanitize_story_hint, story_prompt_context)
 
@@ -369,7 +369,7 @@ def story_messages(theme,band,constraints,*,custom_topic=None,session_context=()
               'Use only original characters and names; do not borrow named characters from existing stories. '
               'Avoid all medical settings, clinical vocabulary and timetables, including «врач», «кабинет», «расписание», even in fiction. '
               'Never call the listener or any character «малыш». Keep software, database, hardware and model jargon or technical identifiers out of the story. '
-              f'{GENERATED_WORDING_INSTRUCTION} '
+              f'{GENERATED_STORY_WORDING_INSTRUCTION} '
               'Return ONLY JSON with exact keys title,plot,age_band,estimated_duration_sec,safety_tags,ending_state. Plot is an object with exactly setting,problem,attempt,resolution, each a distinct nonempty paragraph of complete sentences. Do not repeat the story in a separate text field; the application joins the four paragraphs. '
               f'estimated_duration_sec must be a JSON integer from {lower} to {upper}, never float, string, boolean or null. '
               'ending_state must be safe_resolved. Full text at most 6000 characters; no markup. '

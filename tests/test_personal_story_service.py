@@ -218,7 +218,7 @@ async def test_aggregate_pcm_ceiling_stops_synthesis_before_joining_oversize_sto
 @pytest.mark.asyncio
 @pytest.mark.parametrize('block_stage', [None, 'original', 'revised'])
 async def test_generated_story_interjection_is_rewritten_only_after_original_and_revised_semantics(block_stage):
-    from app.foundation.spoken_wording import GENERATED_WORDING_INSTRUCTION, uses_disallowed_interjection
+    from app.foundation.spoken_wording import GENERATED_STORY_WORDING_INSTRUCTION, uses_disallowed_interjection
 
     raw_text=TEXT.replace('Зайчик нашёл семечко.', 'Ого, Зайчик нашёл семечко.', 1)
     e=engine(text=raw_text)
@@ -238,7 +238,7 @@ async def test_generated_story_interjection_is_rewritten_only_after_original_and
     service=PersonalStoryService(e)
     service.created_story_observer=lambda title,text:saved.append((title,text))
     result=await service.render('лес','3-5',(),1,lambda:True,on_chunk=delivered.append,on_text=spoken.append)
-    assert GENERATED_WORDING_INSTRUCTION in e.llm.calls[0][0]['content']
+    assert GENERATED_STORY_WORDING_INSTRUCTION in e.llm.calls[0][0]['content']
     stages=[stage for stage,_ in validated]
     assert stages==(['original'] if block_stage=='original' else ['original','revised'])
     if block_stage:
