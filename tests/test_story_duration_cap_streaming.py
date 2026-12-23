@@ -233,3 +233,104 @@ async def test_actual_app_separates_ack_start_and_ending_across_duration_repair(
             assert not app._personal_stories
     finally:
         await app.shutdown_identity()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('pause_at_prefix', [False, True])
+async def test_real_stream_late_failure_cannot_be_a_successful_story_terminal(pause_at_prefix):
+    """The actual application and stream owner use only synthetic model/PCM/sink."""
+    app, send, _, _, _ = await _make_verified_app()
+    port, streams, assets = HeadlessAudioOutput(), [], []
+    port.on_asset_play = lambda response_id, *_: assets.append(response_id)
+    port.on_cancel = lambda *_: None
+    port.on_pcm_play = lambda *_: None
+    port.on_pcm_stream_play = lambda handle, stream, on_cue=None: streams.append((handle, stream, on_cue))
+    app.audio = port
+    e, _, texts = _streaming_story_engine('3-5', 75.0, 80.0)
+    story_chars = _chars(texts[0])
+    original_synth = app.bounded_s2s.tts.synthesize
+    tail_gate, release = asyncio.Event(), asyncio.Event()
+    blocks = 0
+
+    async def stream_story(messages, request_id, cancelled, *, age_band=None):
+        async for part in e.llm.stream_story(messages, request_id, cancelled):
+            yield part
+
+    async def variable_pcm(block, token, cancelled):
+        nonlocal blocks
+        if block not in texts[0]:
+            return await original_synth(block, token, cancelled)
+        index = blocks
+        blocks += 1
+        chars = _chars(block) + bool(index)
+        if index == 3:
+            # At this point the actual renderer has admitted its first prefix.
+            tail_gate.set()
+            await release.wait()
+        if index >= 3 and pause_at_prefix:
+            # A large, finite block crosses the aggregate cap immediately.
+            # No later PCM will be available beyond the paused checkpoint.
+            size = 80000
+        else:
+            pace = 75 if index < 3 else 145
+            size = max(1, round(pace * chars / story_chars * 1000))
+        return AudioChunk((.01,) * size, 1000, token)
+
+    app.bounded_s2s.llm.stream_story_for_age = stream_story
+    app.bounded_s2s.tts.synthesize = variable_pcm
+    consumed = []
+
+    async def complete(response_id):
+        current = dict(app._active_audio['story-ctx'])
+        return await send('AudioCompleted', {**current, 'response_id': response_id})
+
+    try:
+        state = await enter(app, send)
+        result = await send('SpeechReceived', {}, 'Придумай сказку про белую сову')
+        assert result['reason'] == 'personal_story_ready'
+        await asyncio.wait_for(tail_gate.wait(), 3)
+        owner = app._personal_stories['story-ctx']
+        assert owner.streaming and not owner.complete and not owner.failed
+        handle, stream, on_cue = streams[-1]
+        on_cue(())
+        current = dict(app._active_audio['story-ctx'])
+        await send('AudioStarted', {**current, 'response_id': STORY_ID})
+        # The isolated sink has actually received every currently playable
+        # prefix block, not merely a fabricated duration/checkpoint.
+        for _ in range(len(owner.parts)):
+            part, _ = await anext(stream)
+            consumed.append(part)
+        checkpoint_ms = sum(len(part.samples) for part in consumed)
+        assert 0 < checkpoint_ms < 60000
+        if pause_at_prefix:
+            port.on_pause = lambda: {'story_id': STORY_ID, 'offset_ms': checkpoint_ms}
+            await send('ButtonPressed', {'button_id': 6})
+            await complete('PHRASE_062')
+            await send('ButtonReleased', {'button_id': 6})
+            assert state.mode == 'story_paused' and owner.checkpoint_ms == checkpoint_ms
+            await stream.aclose()
+            release.set()
+            assert await asyncio.wait_for(owner.task, 3) is None
+            assert owner.complete and owner.failed and owner.available_samples == checkpoint_ms
+            await send('ButtonPressed', {'button_id': 6})
+            result = await complete('PHRASE_064')
+            # No completed shortcut at the end of a failed draft's prefix.
+            assert result['reason'] == 'personal_story_unavailable'
+            assert state.mode == 'fixed_story_menu' and len(streams) == 1
+        else:
+            release.set()
+            with pytest.raises(RuntimeError, match='personal_story_stream_failed'):
+                async for part, _ in stream:
+                    consumed.append(part)
+            await asyncio.wait_for(owner.task, 3)
+            assert owner.complete and owner.failed
+            result = await send('AudioFailed', {**current, 'response_id': STORY_ID})
+            assert result['reason'] == 'personal_story_playback_failed'
+            assert state.mode == 'root_menu'
+        assert assets.count('PHRASE_080') == 1
+        assert state.dialogue_memory.last_story['outcome'] == 'failed'
+        assert state.dialogue_memory.last_story['playback_completed'] is False
+        assert not app._personal_stories
+    finally:
+        release.set()
+        await app.shutdown_identity()

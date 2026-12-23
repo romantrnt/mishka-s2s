@@ -1190,6 +1190,12 @@ class PersonalStoryMixin:
     def _play_personal_story(self,sid,effect,token):
         owner=self._personal_stories.get(sid)
         if not self._personal_story_scope(sid,owner,playback=True):return False
+        # A terminal renderer sets complete on both success and failure.
+        # A confirmed checkpoint may equal the entire *available prefix* of
+        # a failed stream, but never proves the generated ending exists.
+        # Route through the existing honest unavailable recovery before
+        # registering a resumed lease or returning the completed shortcut.
+        if owner.failed:return False
         audio=owner.audio
         checkpoint=effect.get('checkpoint') or {}
         offset_ms=checkpoint.get('offset_ms',0)
