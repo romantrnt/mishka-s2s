@@ -273,6 +273,15 @@ async def test_first_quiet_cue_does_not_return_after_exit_with_audio_cleanup_blo
             # lighting. The first timer must not be armed during this wait.
             assert app._game_timer_scopes.get("stand") is None
             if exit_path == "back":
+                # Selection is still physically down while its audio cleanup
+                # is blocked. Release it without waiting for that owner: a
+                # two-key overlap is not a qualified solo Back gesture.
+                assert state().game_engine_state.held == (3,)
+                released = await physical(h.stand, "button_released", 3)
+                assert released['reason'] == 'game_released'
+                assert state().game_engine_state.held == ()
+                assert state().game_engine_state.waiting_quiet_first_frame
+                assert app._game_timer_scopes.get('stand') is None
                 await physical(h.stand, "button_pressed", 7)
                 # Some age bands legitimately need to hold Back. Commit by
                 # the existing exact duration; do not move the clock again
@@ -419,6 +428,12 @@ async def test_pending_dark_writer_cannot_launch_in_wrong_view_and_can_yield_to_
             await asyncio.wait_for(entered.wait(), .5)
             run = state().game_engine_state.run_id
             if handoff == 'back':
+                assert state().game_engine_state.held == (3,)
+                released = await physical(h.stand, "button_released", 3)
+                assert released['reason'] == 'game_released'
+                assert state().game_engine_state.held == ()
+                assert state().game_engine_state.waiting_quiet_first_frame
+                assert app._game_timer_scopes.get('stand') is None
                 await physical(h.stand, "button_pressed", 7)
                 h.clock.advance(EXIT_READY_S + .025)
                 await physical(h.stand, "button_released", 7)
@@ -501,6 +516,12 @@ async def test_timed_out_old_frame_cannot_close_same_run_with_new_dark_write(pro
             # An aborted quick Back on this game's actual hold-to-exit band
             # leaves the same run and handset in place but re-owns its frame.
             wire.write = block(second_entered, second_written)
+            assert state().game_engine_state.held == (3,)
+            released = await physical(h.stand, "button_released", 3)
+            assert released['reason'] == 'game_released'
+            assert state().game_engine_state.held == ()
+            assert state().game_engine_state.waiting_quiet_first_frame
+            assert app._game_timer_scopes.get('stand') is None
             await physical(h.stand, "button_pressed", 7)
             h.clock.advance(.065)
             successor = asyncio.create_task(physical(h.stand, "button_released", 7))
