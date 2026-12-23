@@ -19,8 +19,11 @@ WORDS = tuple(word for group in zip_longest(ANIMALS, FOOD, OBJECTS) for word in 
 MAX_SEEN_WORDS = 24
 _FILLER = frozenset("я моё мое это называю назову выбираю скажу пусть будет тогда например".split())
 OPENING_WORD = "кот"
-INTRO_WORDS = f"Играем в слова на последнюю букву. Я начну: {OPENING_WORD}. Твоё слово на букву Т. Не повторяем слова."
-INTRO_CHAIN = f"Называем обычные слова на последнюю букву, без имён и повторов. Мягкий и твёрдый знак, ы пропускаем. Я начну: {OPENING_WORD}. Твоё слово на букву Т."
+# Both first prompts explicitly identify Mishka’s word and the child’s turn.
+# Put the rule reminder before the cue so a child can answer immediately.
+_OPENING_CUE = f"Моё слово — {OPENING_WORD}. Теперь твоё слово на букву Т."
+INTRO_WORDS = f"Играем в слова на последнюю букву. Не повторяем слова. {_OPENING_CUE}"
+INTRO_CHAIN = f"Называем обычные слова на последнюю букву, без имён и повторов. Мягкий и твёрдый знак, ы пропускаем. {_OPENING_CUE}"
 CONTINUE_WORDS = "Продолжаем цепочку, слово на последнюю букву."
 
 
@@ -165,15 +168,25 @@ def play(text, state, band, *, final=False, return_to_dialogue=False, hint_level
         # An authored vocabulary must not invent an answer to an uncovered letter.
         return WordTurn("Не нашёл подходящее слово, попробуй другое.", state, hint_level=hint_level)
     required = next_letter(answer)
-    _praises = ("Верно!", "Отлично!", "Хорошее слово!", "Получилось!", "Точно!")
-    praise = _praises[len(used) % len(_praises)]
-    response = (f"{praise} Речной рак, твоё слово на букву {required.upper()}." if answer == "рак"
-                else f"{praise} {answer.capitalize()}, теперь твоё слово на букву {required.upper()}.")
-    if band == "1-3":
-        # Keep the praise and chain cue inside the youngest band's 8-word limit.
-        name = "Речной рак" if answer == "рак" else answer.capitalize()
-        short_praise = praise.rstrip("!")
-        response = f"{short_praise}, {name}, тебе на букву {required.upper()}."
+    name = "Речной рак" if answer == "рак" else answer.capitalize()
+    # The first successful move and ordinary fast exchanges state the new
+    # word and the next letter without a repetitive approval ritual.
+    # A periodic success can still earn warm praise. Rejected/uncertain
+    # answers never enter this branch or advance the cadence.
+    completed_turn = (len(used) + 1) // 2
+    speak_praise = completed_turn % 3 == 0
+    cue = f"Тебе на букву {required.upper()}." if band == "1-3" else f"Твоё слово на букву {required.upper()}."
+    # The structured 1–3 speech contract permits only one sentence.
+    response = f"{name}, тебе на букву {required.upper()}." if band == "1-3" else f"{name}. {cue}"
+    if speak_praise:
+        praises = ("Верно!", "Отлично!", "Хорошее слово!", "Получилось!", "Точно!")
+        praise = praises[(completed_turn // 3 - 1) % len(praises)]
+        # Keep the optional praise and chain cue inside the youngest band's
+        # 8-word limit; keep the clue a coherent acoustic unit at every age.
+        if band == "1-3":
+            response = f"{praise.rstrip('!')}, {name}, тебе на букву {required.upper()}."
+        else:
+            response = f"{praise} {name}, твоё слово на букву {required.upper()}."
     return WordTurn(response, WordState((*used, spelling(answer)), required), True)
 
 

@@ -115,7 +115,8 @@ def test_word_game_opening_praise_and_letters() -> None:
 
     turn = word_game.play("тигр", word_game.WordState(), "5-7")
     assert turn.accepted is True
-    assert any(p in turn.text for p in ("Верно!", "Отлично!", "Хорошее слово!", "Получилось!", "Точно!"))
+    assert turn.text.startswith(turn.state.used[-1].capitalize() + ". ")
+    assert not any(p in turn.text for p in ("Верно!", "Отлично!", "Хорошее слово!", "Получилось!", "Точно!"))
     assert "букву" in turn.text
 
 
