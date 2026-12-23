@@ -3602,7 +3602,20 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             elif engagement is not None:
                 engagement['scope'] = self._engagement_scope(event.session_id)
         else:
-            self._engagement_event(event, decision, accepted=takes_ownership, voice_activity=verified_voice_activity,
+            # Free-light play owns even a tiny ripple, but deliberately does
+            # not replace the semantic revision or the narrated turn. Count
+            # that admitted physical answer as real engagement independently.
+            game_play = (
+                decision["reason"] == "game_free_play"
+                and (event.event_type == "ButtonPressed" or (
+                    event.event_type == "ButtonReleased" and event.payload.get("button_id") == 7))
+                and any(effect.get("type") == "game_lighting"
+                        and effect.get("animation") == "ripple"
+                        and effect.get("origin_button") == event.payload.get("button_id")
+                        for effect in effects)
+            )
+            self._engagement_event(event, decision, accepted=takes_ownership or game_play,
+                                   game_play=game_play, voice_activity=verified_voice_activity,
                                    voice_text=transient_text if verified_voice_activity else None)
 
         # A local safety signal must be visible before old audio cleanup awaits.

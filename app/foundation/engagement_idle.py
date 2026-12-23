@@ -56,7 +56,7 @@ class EngagementIdleMixin:
         self._engagement_owners.pop(sid,None)
         if keys: self._engagement_pressed.pop(sid,None)
 
-    def _engagement_event(self, event, decision, *, accepted, voice_activity=False, voice_text=None):
+    def _engagement_event(self, event, decision, *, accepted, game_play=False, voice_activity=False, voice_text=None):
         sid=event.session_id
         state=self.canonical_runtime.sessions.get(sid)
         reason=decision.get('reason','')
@@ -83,6 +83,9 @@ class EngagementIdleMixin:
             keys.add(button)
         elif event.event_type=='ButtonReleased' and 'stale' not in reason and 'duplicate' not in reason:
             keys.discard(event.payload.get('button_id'))
+            # The contextual short seven commits play only upon release.
+            # Ordinary release acknowledgements never extend waiting.
+            fresh=not rejected and game_play
         elif not rejected and ((event.event_type in {'HandsetLifted','SessionStarted','SessionAudioEnabled','InterviewSkipped'} or voice_activity)
                 or (event.event_type=='HandsetPlaced' and state.mode=='game_active')):
             fresh=True

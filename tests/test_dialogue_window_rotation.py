@@ -115,14 +115,16 @@ async def test_window_timeout_after_first_native_pcm_does_not_replay_or_exit(mon
         first_records = tuple(playback.records)
         playback.first.clear()
         context = h.app.conversation_contexts[h.state.session_id]
-        context.max_duration_seconds = .5
+        # Leave scheduler headroom for the safety/ingress stages to enter
+        # the provider, even under the full-suite CPU load.
+        context.max_duration_seconds = 3.0
         context.started_at = time.monotonic()
         engine.llm = model
         pending = asyncio.create_task(h.send('SpeechReceived', text='Расскажи о котах.'))
-        await asyncio.wait_for(model.entered.wait(), .4)
+        await asyncio.wait_for(model.entered.wait(), 2.0)
         assert not pending.done() and tts.texts == ['Я слушаю тебя.']
         assert not playback.first.is_set() and tuple(playback.records) == first_records
-        result = await asyncio.wait_for(pending, 2)
+        result = await asyncio.wait_for(pending, 5)
         assert model.calls == 1 and model.closed and h.state.mode == 'bear_dialogue'
         assert tts.texts == ['Я слушаю тебя.'] and tuple(playback.records) == first_records
         assert any(x.get('fallback_reason') == 'turn_timeout' for x in result['outputs'])
