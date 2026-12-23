@@ -62,37 +62,110 @@ async def test_p04_talk_opening_phrase_is_rock_steady_no_breathing_and_no_digit_
         assert w_listen[2] == 0, f"digit 6 must stay dark (wire 0) during listening: {w_listen}"
 
 
+class TimedGameHarness(GameHarness):
+    """Use injected controller time, never substitute a game engine state."""
+
+    def __init__(self):
+        from app.foundation.api import build_application
+        from app.foundation.config import Settings
+        self.sid = 'p05-timed-game'
+        self.clock = 100.
+        self.seq = 0
+        self.app, *_ = build_application(
+            settings=Settings(profile='mock', runtime_mode='clinical'),
+            monotonic_now=lambda: self.clock, background_scheduler=False)
+
+    async def send(self, kind, payload=None):
+        self.seq += 1
+        return await self.app.receive_async(Event(kind, self.sid, self.seq, self.clock,
+            'test', payload or {}, f'{self.sid}:{self.seq}', self.clock))
+
+    async def ready_to_play(self):
+        # Owned prompts and repeat-pattern demonstrations must naturally hand
+        # over to gameplay. No fabricated answer state or timer phases.
+        for _ in range(24):
+            engine = self.state.game_engine_state
+            if engine.phase == 'playing' and self.state.game_audio_stage == 'playing':
+                return
+            if self.sid in self.app._active_audio:
+                await self.terminal()
+            else:
+                scope = self.app._game_timer_scopes[self.sid]
+                self.clock = scope[-1]
+                await self.app.flush_game_timers()
+        pytest.fail('game never became playable')
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("handset_up", [False, True])
 @pytest.mark.parametrize("slot", [1, 2, 3, 4, 5])
 async def test_p05_button_7_never_exits_any_game_on_short_press_and_always_exits_on_hold(handset_up, slot):
-    """Across ALL 10 games (5 silent on-hook + 5 voice off-hook), a short tap of 7
-    must NEVER exit the game; holding 7 to ready commits exit cleanly and release
-    cannot trigger an action in the destination menu.
-    """
-    h = GameHarness()
+    """All ten chooser slots: contextual tap; owned, clocked seven-fill exit."""
+    from app.foundation.game_engine import EXIT_RECOGNITION_S, EXIT_READY_S
+    fill_order = (14, 13, 10, 9, 6, 3, 1)
+    expected_games = ('free_lights', 'quiz', 'repeat_pattern', 'odd_one_out', 'word_game') if handset_up else (
+        'free_lights', 'catch_light', 'repeat_pattern', 'find_pair', 'press_together')
+    h = TimedGameHarness()
     try:
         entry = await h.start(slot, voice=handset_up)
-        assert entry["reason"] == "game_started"
-        assert h.state.mode == "game_active"
+        assert entry['reason'] == 'game_started'
+        assert h.state.mode == 'game_active' and h.state.active_game_id == expected_games[slot - 1]
         assert not h.state.game_engine_state.short_back_to_menu
+        await h.ready_to_play()
+        run = h.state.game_engine_state.run_id
 
-        # Short press of 7 (< 0.50 s) must NOT exit the game.
-        await h.press(7)
-        assert h.state.mode == "game_active", (
-            f"short tap 7 unexpectedly exited game slot={slot} handset_up={handset_up}: mode={h.state.mode}"
-        )
-        assert h.state.game_engine_state is not None
+        # Short tap remains contextual. Only free paint necessarily ripples;
+        # quizzes/patterns score according to their current challenge.
+        press = await h.send('ButtonPressed', {'button_id': 7})
+        assert press['reason'] == 'game_exit_pending'
+        h.clock += .1
+        short = await h.send('ButtonReleased', {'button_id': 7})
+        assert h.state.mode == 'game_active' and h.state.game_engine_state.run_id == run
+        assert short['reason'] not in {'game_exited_by_button', 'game_exited_by_long_button'}
+        if h.state.active_game_id == 'free_lights':
+            assert short['reason'] == 'game_free_play'
+            assert any(e.get('animation') == 'ripple' and e.get('origin_button') == 7 for e in short['outputs'])
+        await h.ready_to_play()
 
-        # Hold 7 to ready -> clean exit!
-        await h.send("ButtonPressed", {"button_id": 7})
-        h.state.game_engine_state = h.state.game_engine_state.__class__(
-            **{**h.state.game_engine_state.__dict__, "seven_exit_phase": "ready", "seven_exit_step": 7}
-        )
-        exited = await h.send("ButtonReleased", {"button_id": 7})
-        assert exited["reason"] == "game_exited_by_long_button"
-        expected = "game_menu" if handset_up else "root_menu"
+        h.clock += .2
+        started = h.clock
+        assert (await h.send('ButtonPressed', {'button_id': 7}))['reason'] == 'game_exit_pending'
+        scopes = []
+        first = h.app._game_timer_scopes[h.sid]
+        assert first[-1] == started + EXIT_RECOGNITION_S
+        h.clock = first[-1] - .001
+        assert await h.app.flush_game_timers() == []
+        assert h.state.mode == 'game_active' and h.state.game_engine_state.seven_exit_phase == 'pending'
+        for step in range(1, 8):
+            scope = h.app._game_timer_scopes[h.sid]
+            scopes.append(scope)
+            h.clock = scope[-1]
+            results = await h.app.flush_game_timers()
+            assert len(results) == 1
+            result = results[0]
+            if step < 7:
+                assert result['reason'] == 'game_exit_progress'
+                assert h.state.mode == 'game_active' and h.state.game_engine_state.run_id == run
+                assert h.state.game_engine_state.seven_exit_step == step
+                assert {int(k) for k, v in h.app.led.output.snapshot().items() if v} == set(fill_order[:step])
+            else:
+                assert result['reason'] == 'game_exited_by_long_button'
+                assert any(e.get('preset') == 'GAME_EXIT_HOLD' and e.get('step') == 7 for e in result['outputs'])
+        expected = 'game_menu' if handset_up else 'root_menu'
+        assert h.clock == started + EXIT_READY_S
         assert h.state.mode == expected and h.state.game_engine_state is None
+        assert 7 in h.state.accepted_buttons_down  # exited before release
+        frames = dict(h.app.led.output.snapshot())
+        active_audio = dict(h.app._active_audio)
+        await h.send('ButtonLongHeld', {'button_id': 7})
+        released = await h.send('ButtonReleased', {'button_id': 7})
+        assert released['reason'] != 'game_exited_by_long_button'
+        assert h.state.mode == expected and h.state.game_engine_state is None
+        assert h.app.led.output.snapshot() == frames and h.app._active_audio == active_audio
+        assert 7 not in h.state.accepted_buttons_down
+        for scope in scopes:
+            assert await h.app._fire_game_timer(h.sid, scope) is None
+        assert await h.app.flush_game_timers() == []
     finally:
         await h.close()
 
