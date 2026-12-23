@@ -359,3 +359,25 @@ async def test_verified_explicit_contrast_introduction_without_prior_identity(ph
     async with name_capture(hint=phase == "hint") as (h, stand, decoded):
         await submit(h, stand, decoded, phase, "Нет, я не Саша, я Рома.", .8413105373738138)
         check_state(h, "Рома")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", PHASES)
+async def test_weak_explicit_contrast_waits_for_confirmation(phase):
+    async with name_capture(hint=phase == "hint") as (h, stand, decoded):
+        await submit(h, stand, decoded, phase, "Нет, я не Саша, я Рома.", .655)
+        check_state(h, "?Рома")
+        await h.complete()
+        await utter(h, stand, decoded, "Да")
+        check_state(h, "Рома")
+
+
+@pytest.mark.parametrize("text", [
+    "Нет, я не «Саша», я Рома.",
+    "Нет, я не Саша, я Рома. Позови взрослого.",
+    "Нет, я не 1, я Рома.",
+    "Нет, я не Саша, я Рома?",
+])
+def test_explicit_contrast_does_not_erase_quotation_or_separate_intent(text):
+    from app.foundation.canonical_contract import normalize_exhibition_name
+    assert normalize_exhibition_name(text) is None

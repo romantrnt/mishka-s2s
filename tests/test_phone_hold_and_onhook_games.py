@@ -128,3 +128,38 @@ async def test_actual_game_timer_exits_once_and_held_release_cannot_navigate(tmp
         assert h.state.mode=='game_menu' and h.state.active_game_id is None
         assert not h.app._game_timer_scopes and not h.app._active_audio
     finally: await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('age, band', [(2, '1-3'), (4, '4-5'), (6, '6-7')])
+@pytest.mark.parametrize('handset_up', [False, True])
+async def test_profile_selected_age_repeat_game_seven_policy_in_both_entry_routes(tmp_path, age, band, handset_up):
+    from app.foundation.game_engine import game_answer_buttons
+    from app.foundation.game_content import normalize_band
+    from test_sequence_lead_in import enter, sequence
+    h = PanelStand(tmp_path, identity=True)
+    try:
+        await enter(h, up=handset_up, age=age)
+        assert normalize_band(h.state.age_band) == band and h.state.age_years == age
+        assert h.state.handset == ('up' if handset_up else 'down')
+        assert h.state.active_game_id == 'repeat_pattern'
+        await sequence(h)
+        if handset_up and 'stand' in h.app._active_audio:
+            await h.done()
+        run = h.state.game_engine_state.run_id
+        assert h.state.game_engine_state.age_band == band
+        assert (7 in game_answer_buttons(h.state.game_engine_state)) == (age > 3)
+        assert (await h.edge(7))['reason'] == 'game_exit_pending'
+        await h.harness.advance(.08)
+        assert (await h.edge(7, 'release'))['reason'] not in {'game_exited_by_button', 'game_exited_by_long_button'}
+        assert h.state.mode == 'game_active' and h.state.game_engine_state.run_id == run
+        await h.harness.advance(.2)
+        assert (await h.edge(7))['reason'] == 'game_exit_pending'
+        await h.harness.advance(EXIT_READY_S + .025)
+        await h.app.flush_game_timers()
+        assert h.state.mode == 'game_menu' and h.state.game_engine_state is None
+        assert 7 in h.state.accepted_buttons_down
+        await h.edge(7, 'release')
+        assert h.state.mode == 'game_menu'
+    finally:
+        await h.close()

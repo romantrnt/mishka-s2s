@@ -99,7 +99,8 @@ class TimedGameHarness(GameHarness):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("handset_up", [False, True])
 @pytest.mark.parametrize("slot", [1, 2, 3, 4, 5])
-async def test_p05_button_7_never_exits_any_game_on_short_press_and_always_exits_on_hold(handset_up, slot):
+@pytest.mark.parametrize("initial", [False, True])
+async def test_p05_button_7_never_exits_any_game_on_short_press_and_always_exits_on_hold(handset_up, slot, initial):
     """All ten chooser slots: contextual tap; owned, clocked seven-fill exit."""
     from app.foundation.game_engine import EXIT_RECOGNITION_S, EXIT_READY_S
     fill_order = (14, 13, 10, 9, 6, 3, 1)
@@ -111,8 +112,10 @@ async def test_p05_button_7_never_exits_any_game_on_short_press_and_always_exits
         assert entry['reason'] == 'game_started'
         assert h.state.mode == 'game_active' and h.state.active_game_id == expected_games[slot - 1]
         assert not h.state.game_engine_state.short_back_to_menu
-        await h.ready_to_play()
+        if not initial:
+            await h.ready_to_play()
         run = h.state.game_engine_state.run_id
+        old_audio = dict(h.app._active_audio.get(h.sid, {})) if initial else None
 
         # Short tap remains contextual. Only free paint necessarily ripples;
         # quizzes/patterns score according to their current challenge.
@@ -125,7 +128,10 @@ async def test_p05_button_7_never_exits_any_game_on_short_press_and_always_exits
         if h.state.active_game_id == 'free_lights':
             assert short['reason'] == 'game_free_play'
             assert any(e.get('animation') == 'ripple' and e.get('origin_button') == 7 for e in short['outputs'])
-        await h.ready_to_play()
+        if not initial:
+            await h.ready_to_play()
+        elif old_audio and h.state.active_game_id != 'free_lights':
+            assert h.app._active_audio[h.sid] == old_audio
 
         h.clock += .2
         started = h.clock
@@ -157,6 +163,7 @@ async def test_p05_button_7_never_exits_any_game_on_short_press_and_always_exits
         assert 7 in h.state.accepted_buttons_down  # exited before release
         frames = dict(h.app.led.output.snapshot())
         active_audio = dict(h.app._active_audio)
+        await h.send('ButtonPressed', {'button_id': 7})  # duplicate down, not a new chooser command
         await h.send('ButtonLongHeld', {'button_id': 7})
         released = await h.send('ButtonReleased', {'button_id': 7})
         assert released['reason'] != 'game_exited_by_long_button'
@@ -166,6 +173,10 @@ async def test_p05_button_7_never_exits_any_game_on_short_press_and_always_exits
         for scope in scopes:
             assert await h.app._fire_game_timer(h.sid, scope) is None
         assert await h.app.flush_game_timers() == []
+        if old_audio:
+            await h.terminal(owner=old_audio)
+            assert h.state.mode == expected and h.state.game_engine_state is None
+            assert h.app.led.output.snapshot() == frames and h.app._active_audio == active_audio
     finally:
         await h.close()
 

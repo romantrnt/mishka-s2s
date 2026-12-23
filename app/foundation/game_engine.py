@@ -105,6 +105,7 @@ class GameState:
     seven_exit_step: int = 0
     seven_gesture_generation: int = 0
     seven_overlap_paint_at: float | None = None
+    # Legacy serialized field; no active game may use short Back.
     short_back_to_menu: bool = False
     waiting_quiet_first_frame: bool = False
     # Set once at entry. Raising the handset must not replace the current puzzle.
@@ -195,7 +196,7 @@ def desired_buttons(state: GameState) -> tuple[int, ...]:
     if state.game_id == 'repeat_pattern':
         return game_answer_buttons(state)
     if state.game_id == 'visual_free_play':
-        return state.held
+        return tuple(button for button in state.held if button in BUTTONS)
     if state.game_id in {'find_pair', 'press_together'}:
         pair = _light_pair(state)
         return tuple(button for button in pair if button not in state.found)
@@ -213,7 +214,8 @@ def start(game_id: str, *, sequence: int, now: float, selection_button: int, hel
     # Entry preserves actual held keys, but never invents gameplay down times.
     # Each inherited key must be released and freshly pressed in this game.
     immersive = immersive or game_id in {'free_lights', 'quiz', 'odd_one_out', 'word_game'}
-    allowed = tuple(range(1, 8)) if immersive else BUTTONS
+    # Even reserved physical keys must be tracked for an actually solo exit.
+    allowed = tuple(range(1, 8))
     held = tuple(sorted({button for button in (*held_buttons, selection_button)
                          if type(button) is int and button in allowed}))
     state = GameState(game_id, held=held, last_sequence=sequence, last_time=now,
@@ -327,7 +329,9 @@ def _answer_challenge(state: GameState, button: int) -> GameTransition:
 
 
 def hold_exit_policy(state: GameState) -> bool:
-    return bool(state.immersive) or state.game_id == 'quiz' or 7 in game_answer_buttons(state)
+    # Same gesture for every supported active game, even when seven is not
+    # a possible gameplay answer (including legacy visual-engine callers).
+    return True
 
 
 def cancel_exit_gesture(state: GameState) -> GameState:
@@ -398,7 +402,7 @@ def advance(state: GameState, *, edge: str, button: int, sequence: int, now: flo
             or edge not in {'ButtonPressed', 'ButtonReleased', 'ButtonHeld', 'ButtonLongHeld'}):
         return GameTransition(state, desired_buttons(state), 'stale')
     state = replace(state, last_sequence=sequence, last_time=now)
-    physical_buttons = tuple(range(1, 8)) if state.immersive else BUTTONS
+    physical_buttons = tuple(range(1, 8))
     if state.phase == 'completed' or type(button) is not int or button not in physical_buttons:
         return GameTransition(state, desired_buttons(state), 'ignored')
     paused = paused or (state.phase != 'playing' and state.game_id != 'free_lights')
@@ -447,8 +451,6 @@ def advance(state: GameState, *, edge: str, button: int, sequence: int, now: flo
             return GameTransition(state, desired_buttons(state), 'exit_aborted')
         if not held and (phase == 'ready' or now >= started + EXIT_READY_S):
             return GameTransition(state, desired_buttons(state), 'exit_requested')
-        if state.short_back_to_menu and phase == 'pending' and now < started + EXIT_RECOGNITION_S:
-            return GameTransition(state, (), 'back_requested')
         if phase == 'pending' and now < started + _exit_recognition_s(state) and not paused and answer_generation == state.round_generation and 7 in game_answer_buttons(state):
             return _apply_game_button(state, 7, now, held, down)
         return GameTransition(state, desired_buttons(state), 'exit_aborted')

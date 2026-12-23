@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 from .help_commands import HELP_AUDIO, HELP_PROMPTS, owns_prompt
 from .clinic_content import DEFAULT_DIALOGUE_INTRO, ChatInvitations, free_chat_hint, DEFAULT_DIALOGUE_RETURN, STORY_PAUSE_GUIDE
 
-from .game_engine import GameState, AVAILABLE_GAME_SPECS, EXIT_RECOGNITION_S, start as start_game, advance as advance_game, desired_buttons, pause as pause_game, arm_wait, next_deadline, timer_step, begin_demonstration, IMMERSIVE_GAME_SPECS, ONHOOK_GAME_SPECS, ALL_GAME_SPECS, current_challenge, game_answer_buttons, finish_prompt, hold_exit_policy, cancel_exit_gesture
+from .game_engine import GameState, AVAILABLE_GAME_SPECS, EXIT_RECOGNITION_S, start as start_game, advance as advance_game, desired_buttons, pause as pause_game, arm_wait, next_deadline, timer_step, begin_demonstration, IMMERSIVE_GAME_SPECS, ONHOOK_GAME_SPECS, ALL_GAME_SPECS, current_challenge, game_answer_buttons, finish_prompt, cancel_exit_gesture
 from .age_policy import age_details, policy_for, policy_for_band
 from .lighting import BUTTON_FILL_ELEMENTS, BUTTON_WAVE_ELEMENTS
 from .visit_profile import VisitProfile, infer_grammatical_gender, normalize_interests
@@ -41,7 +41,6 @@ GAME_MEMORY_EXIT_REASONS = frozenset({"game_completed", "word_game_finished",
 INITIATIVE_CONTROLS = 'Назад — нажми стрелочку. Для начала скажи «да» или нажми один.'
 NAME_FRAGMENT_HINT = "Назови только имя. Или нажми любую кнопку."
 NAME_SKIP_HINT = "Имя можно не говорить. Просто нажми любую кнопку."
-SHORT_GAME_BACK_HINT = "Чтобы вернуться к играм, нажми стрелочку."
 GAME_MEMORY_MAX_ROUNDS = 1_000_000
 GAME_MEMORY_RUN_ID = re.compile(r"[0-9a-f]{32}")
 EXHIBITION_WELCOME_DELAY_SECONDS = 5.0
@@ -460,11 +459,7 @@ class CanonicalState:
             playing = (engine.game_id == "free_lights" or (
                 self.game_audio_stage == "playing" and engine.phase == "playing"))
             pending = engine.seven_exit_phase == "pending" and engine.seven_answer_generation == engine.round_generation
-            if not engine.immersive:
-                value["game_seven_action"] = "confirm"
-            elif engine.short_back_to_menu and engine.seven_exit_phase in {"idle", "pending"}:
-                value["game_seven_action"] = "back"
-            elif playing and (engine.seven_exit_phase == "idle" or pending) and 7 in game_answer_buttons(engine):
+            if playing and (engine.seven_exit_phase == "idle" or pending) and 7 in game_answer_buttons(engine):
                 value["game_seven_action"] = "play"
             else:
                 value["game_seven_action"] = "hold"
@@ -1367,9 +1362,25 @@ def _bare_name_is_address_or_other_speech(text: str, candidate: str, cue: str) -
     return len(parts) > 3 or bool(re.search(r"[,;:.!?…—–]\s*[^\W\d_]", candidate))
 
 
+def _explicit_self_contrast_name_reply(value: str) -> str | None:
+    """Strictly bounded correction, never a free-form negation or quotation."""
+    text = " ".join(str(value or "").strip().split())
+    if not text or len(text) > 160 or "?" in text:
+        return None
+    # Both spans must be literal letter tokens: the normalizer may not erase
+    # quoted/reported speech, digits, or instructions before its own checks.
+    name_word = r"[^\W\d_]+(?:[-‐‑][^\W\d_]+)*"
+    if not re.fullmatch(rf"(?:нет|неа|точнее|поправлю)[ ,;:—–-]+я\s+не\s+{name_word}"
+                        rf"[ ,;—–-]+(?:а\s+)?я\s+{name_word}[ .!?…]*", text, re.I):
+        return None
+    return exhibition_name_correction(text)
+
+
 def normalize_exhibition_name(value: str) -> str | None:
     """The only return path that may propose a name for a guest."""
-    return _exhibition_name_candidate(value, for_identity=True)
+    # The same bounded syntax must be visible to the active-question intent
+    # gate before dispatch. The caller still verifies safety/ASR ownership.
+    return _exhibition_name_candidate(_explicit_self_contrast_name_reply(value) or value, for_identity=True)
 
 
 def has_onboarding_name_clause(value: str) -> bool:
@@ -2968,11 +2979,8 @@ class CanonicalRuntime(SceneMenuMixin):
         rules_intro = None
         if engine.game_id == "quiz" and text is None and not state.quiz_rules_spoken:
             rules_intro = "Нажимай нужный цвет или цифру. А если захочешь выйти, удерживай стрелочку, пока не загорятся все кнопки."
-        exit_hint = (None if engine.game_id == "quiz" else
-                     ("А если захочешь выйти, удерживай стрелочку, пока не загорятся все кнопки." if hold_exit_policy(engine)
-                      else "Чтобы выйти, удерживай стрелочку.") if engine.round == 0 and text is None else None)
-        if exit_hint and engine.short_back_to_menu:
-            exit_hint = SHORT_GAME_BACK_HINT
+        exit_hint = ("А если захочешь выйти, удерживай стрелочку, пока не загорятся все кнопки."
+                     if engine.game_id != "quiz" and engine.round == 0 and text is None else None)
         return {"type":"game_prompt", "content_id":"GAME_PROMPT", "game_id":engine.game_id,
             "challenge_id":challenge.id if challenge else None, "prompt":prompt,
             "rules_intro": rules_intro,
@@ -3165,8 +3173,6 @@ class CanonicalRuntime(SceneMenuMixin):
                 # a playable answer. Restore that prompt, without inventing
                 # a new input while it was closed.
                 outcome = replace(outcome, status='exit_aborted')
-        if outcome.status == "back_requested":
-            return self._game_exit(state, "game_exited_by_button")
         if outcome.status == "exit_requested":
             return self._game_exit(state, "game_exited_by_long_button")
         if outcome.status == 'exit_pending':
@@ -3331,7 +3337,7 @@ class CanonicalRuntime(SceneMenuMixin):
                     state.game_engine_state = replace(
                         outcome.state, phase="instruction", demonstration_deadline=None, demonstration_on=False,
                     )
-                back_hint = SHORT_GAME_BACK_HINT if engine.short_back_to_menu else "Чтобы выйти, удерживай стрелочку."
+                back_hint = "Чтобы выйти, удерживай стрелочку."
                 retry_txt = ("Попробуй ещё раз. " + back_hint
                              if state.game_attempts % 2 == 1 else "Ничего страшного, попробуй ещё раз.")
                 state.game_attempts += 1
@@ -3986,6 +3992,14 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.menu_early_choice_button = None
             if button == 6 and state.silent_entry_completed:
                 state.silent_entry_completed = False
+                engine = state.game_engine_state
+                if state.mode == 'game_active' and engine is not None:
+                    # A second hand may select a game before releasing the
+                    # activation key. Retire that inherited key level without
+                    # scoring it or stealing the game's output owner.
+                    state.game_engine_state = advance_game(engine, edge=event.event_type,
+                        button=button, sequence=engine.last_sequence + 1, now=monotonic_now,
+                        paused=True, cancelled=True).state
                 return self._decision(state, [], "silent_hold_release_consumed")
             if button == 6 and state.silent_hold_active:
                 if (event.payload.get('cancelled') is not True
@@ -4004,6 +4018,11 @@ class CanonicalRuntime(SceneMenuMixin):
                 return self._decision(state, [restore], "silent_hold_cancelled")
             if button in state.readiness_held_buttons:
                 state.readiness_held_buttons.remove(button)
+                engine = state.game_engine_state
+                if state.mode == 'game_active' and engine is not None:
+                    state.game_engine_state = advance_game(engine, edge=event.event_type,
+                        button=button, sequence=engine.last_sequence + 1, now=monotonic_now,
+                        paused=True, cancelled=True).state
                 return self._decision(state, [], "readiness_button_released")
         if event.event_type == "SilentHoldTick":
             if (not state.silent_hold_active or state.handset != "down"
@@ -4034,6 +4053,10 @@ class CanonicalRuntime(SceneMenuMixin):
             # Keep gesture ownership until release. A tour or pickup must not
             # turn an unassigned key into a Home selection on this same edge.
             if button == 5 and not state.five_available():
+                if state.mode == 'game_active' and state.game_engine_state is not None and state.substate != 'game_exit_confirmation':
+                    # An unassigned physical key is still down. The game must
+                    # see it, notably to invalidate an overlapping exit hold.
+                    return self._game_input(state, event, monotonic_now)
                 return self._session_action_noop(state, "game_ignored" if state.mode == "game_active" else "button_unassigned")
             state._pre_button_mode = state.mode
             state._pre_button_monotonic = monotonic_now
@@ -6210,10 +6233,6 @@ class CanonicalRuntime(SceneMenuMixin):
             if state.mode == "game_menu":
                 game_id = self._menu_selection(state, button)
                 return self._start_game(state, game_id, monotonic_now, button)
-            if (state.mode == "game_active" and state.game_engine_state is not None
-                    and getattr(state.game_engine_state, 'immersive', False) and button == 7
-                    and not hold_exit_policy(state.game_engine_state)):
-                return self._game_exit(state, 'game_exited_by_button')
             if state.mode == "game_active" and state.substate == "game_exit_confirmation":
                 if button == 7:
                     state.mode, state.substate, state.state_version = "root_menu", "game_exit_confirmed", state.state_version + 1
@@ -6225,9 +6244,7 @@ class CanonicalRuntime(SceneMenuMixin):
                     return self._decision(state, [{"type": "audio_stop"}, self._game_lighting(state.game_engine_state)], "game_exit_cancelled", clear_audio=True)
                 # Other game buttons cannot score or dismiss a pending exit.
                 return self._decision(state, [], "game_exit_confirmation_pending")
-            if (state.mode == "game_active" and button == 7
-                    and not (state.game_engine_state is not None
-                             and getattr(state.game_engine_state, 'immersive', False))):
+            if (state.mode == "game_active" and button == 7 and state.game_engine_state is None):
                 if state.game_engine_state is not None:
                     state.game_engine_state = pause_game(state.game_engine_state)
                 state.substate, state.state_version = "game_exit_confirmation", state.state_version + 1
@@ -6524,11 +6541,8 @@ class CanonicalRuntime(SceneMenuMixin):
             explicit_name_contrast = False
             if (self.exhibition_mode and state.mode in {"exhibition_name_question", "exhibition_name_capture"}
                     and personal_welcome_answer_verified and severity == state.safety_severity == "none"
-                    and state.profile_status == "anonymous" and state.audio_open and state.handset == "up"
-                    and re.fullmatch(r"(?:нет|неа|точнее|поправлю)[ ,;:—–-]+я\s+не\s+[^\s,;.!?…]+"
-                                     r"[ ,;—–-]+(?:а\s+)?я\s+[^\s,;.!?…]+[ .!?…]*",
-                                     (transient_text or "").strip(), re.I)):
-                contrast_reply = exhibition_name_correction(transient_text or "")
+                    and state.profile_status == "anonymous" and state.audio_open and state.handset == "up"):
+                contrast_reply = _explicit_self_contrast_name_reply(transient_text or "")
                 if contrast_reply is not None:
                     transient_text = contrast_reply
                     explicit_name_contrast = True

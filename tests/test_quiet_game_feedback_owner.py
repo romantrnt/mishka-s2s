@@ -16,7 +16,7 @@ pytestmark = pytest.mark.asyncio
 
 
 @asynccontextmanager
-async def phone(protocol='legacy', *, runtime_mode='clinical'):
+async def phone(protocol='legacy', *, runtime_mode='clinical', release_silent_entry=True):
     h = SimulatorAcceptanceHarness(Settings(profile='mock', runtime_mode=runtime_mode,
                                             hardware_mode='simulator', content_root='content'))
     stand, clock = h.stand, h.clock
@@ -75,7 +75,11 @@ async def phone(protocol='legacy', *, runtime_mode='clinical'):
         assert stand.operator.snapshot()['alert'] is None
 
     try:
-        await tap(6, 5.2)
+        if release_silent_entry:
+            await tap(6, 5.2)
+        else:
+            await edge(6, True)
+            await advance(5.2)
         assert state().mode == ('menu_ready' if runtime_mode == 'exhibition' else 'root_menu')
         assert state().handset == 'down'
         yield h, light_wire, state, edge, advance, tap, silence
@@ -174,4 +178,53 @@ async def test_short_back_owns_frame_even_while_confirmed_light_wave_is_live(but
         await advance(.55)
         assert led.wave_phase != 'game_success'
         assert state().mode == 'game_menu'
+        await silence()
+
+
+@pytest.mark.parametrize('protocol', ['legacy', 'fill_color'])
+@pytest.mark.parametrize('runtime', ['clinical', 'exhibition'])
+@pytest.mark.parametrize('seven_first', [False, True])
+async def test_unassigned_five_also_invalidates_the_entire_overlapping_seven_hold(protocol, runtime, seven_first):
+    async with phone(protocol, runtime_mode=runtime) as (h, wire, state, edge, advance, tap, silence):
+        await tap(1)
+        await tap(2)
+        run = state().game_engine_state.run_id
+        a, b = (7, 5) if seven_first else (5, 7)
+        await edge(a, True)
+        if seven_first:
+            await advance(.65)
+            assert state().game_engine_state.seven_exit_phase == 'progress'
+        await edge(b, True)
+        assert state().game_engine_state.held == (5, 7)
+        assert state().game_engine_state.seven_exit_phase == 'idle'
+        assert state().game_engine_state.round == 0
+        await edge(5, False)
+        await advance(2.)
+        assert state().mode == 'game_active' and state().game_engine_state.run_id == run
+        await edge(7, False)
+        assert state().game_engine_state.held == ()
+        await advance(.16)  # Distinct next HID down after release/debounce.
+        assert (await edge(7, True))['reason'] == 'game_exit_pending'
+        await advance(1.6)
+        assert state().mode == 'game_menu' and state().game_engine_state is None
+        await edge(7, False)
+        assert state().mode == 'game_menu'
+        await silence()
+
+
+@pytest.mark.parametrize('runtime', ['clinical', 'exhibition'])
+async def test_silent_activation_key_released_after_game_entry_does_not_block_fresh_solo_exit(runtime):
+    async with phone(runtime_mode=runtime, release_silent_entry=False) as (h, wire, state, edge, advance, tap, silence):
+        assert state().silent_entry_completed and 6 in state().accepted_buttons_down
+        await tap(1)
+        await tap(5)
+        assert state().active_game_id == 'press_together'
+        assert state().game_engine_state.held == (6,)
+        await edge(6, False)
+        assert 6 not in state().accepted_buttons_down
+        assert state().game_engine_state.held == ()
+        assert (await edge(7, True))['reason'] == 'game_exit_pending'
+        await advance(1.6)
+        assert state().mode == 'game_menu' and state().game_engine_state is None
+        await edge(7, False)
         await silence()

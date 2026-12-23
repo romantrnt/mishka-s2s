@@ -69,7 +69,8 @@ def test_legacy_simultaneous_game_requires_fresh_overlap_without_wrong_held_key(
 def test_inherited_playable_hold_is_not_a_fresh_gameplay_down(game):
     state = start(game, sequence=0, now=0., selection_button=2,
                   held_buttons=(1, 2, 3, 5, 6, 7))
-    assert state.held == (1, 2, 3)
+    # Reserved keys do not score, but are still physical holds for solo Back.
+    assert state.held == (1, 2, 3, 5, 6, 7)
     assert state.down_times == ()
     result = advance(state, edge='ButtonPressed', button=1, sequence=1, now=100.)
     assert result.status == 'held'
