@@ -5592,7 +5592,17 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     snapshot = self.canonical_runtime.sessions[event.session_id].snapshot()
             elif kind in {"capture_open", "capture_close", "audio_stop"}:
                 if kind == "capture_open":
-                    lighting = self._set_name_confirmation_lighting(event.session_id, "listening", current=still_current)
+                    if decision["reason"] == "dialogue_wait_for_child":
+                        # This accepted hand-off deliberately has no next prompt
+                        # and thus no AudioCompleted callback to release the light.
+                        # Use the same physical capture/admission guard as a
+                        # normal turn; never show listening on VAD onset alone.
+                        lighting = await self._set_dialogue_lighting_phase(
+                            event.session_id, "listening", current=still_current)
+                        if not still_current():
+                            return stale_result()
+                    else:
+                        lighting = self._set_name_confirmation_lighting(event.session_id, "listening", current=still_current)
                     if lighting is not None:
                         effect["lighting_effect"] = lighting
                 if local_safety_batch and kind == "capture_close":

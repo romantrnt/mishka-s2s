@@ -251,7 +251,12 @@ def dialogue_hold_floor(text):
     addressed = re.search(r'\b(?:мишка|здоровяк)\b', spoken)
     return bool(addressed and re.fullmatch(
         rf'{_FINISH_THOUGHT}|(?:дай|можно) я (?:сначала )?(?:договорю|скажу|доскажу)'
-        r'|дай (?:мне )?(?:договорить|досказать)|не перебивай(?: меня)?', value))
+        r'|дай (?:мне )?(?:договорить|досказать)|не перебивай(?: меня)?'
+        # An explicitly addressed request for thinking time is not a new
+        # conversation topic. Full-turn matching preserves explanations,
+        # ordinary overlap, another addressee and reported speech.
+        r'|дай (?:мне )?(?:(?:немного|чуть[ ‑-]чуть) )?подумать'
+        r'|можно я (?:еще )?подумаю|я еще думаю|не торопи(?: меня)?', value))
 
 
 _POSTPOSED_WAIT_ADDRESS = re.compile(
