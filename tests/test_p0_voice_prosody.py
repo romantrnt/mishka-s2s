@@ -86,3 +86,113 @@ def test_p03_odd_one_out_beret_homograph_marks_hat_while_verb_stays_beryot():
     assert "бер+ет" in prepare_shtorm_text("Два: берет.")
     assert "бер+ет" in prepare_shtorm_text("На голове синий берет.")
     assert "берёт" in prepare_shtorm_text("Папа берет трубку.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "node_id,first,remainder,expected",
+    [
+        ("bear_dialogue", "Точно! ", "У кота мягкие лапки.", ("Точно! У кота мягкие лапки.",)),
+        ("bear_dialogue", "У кота мягкие лапки! ", "Он любит играть.", ("У кота мягкие лапки!", "Он любит играть.")),
+        ("bear_dialogue", "Точно? ", "У кота мягкие лапки.", ("Точно?", "У кота мягкие лапки.")),
+        ("support_intake", "Точно! ", "У кота мягкие лапки.", ("Точно!", "У кота мягкие лапки.")),
+    ],
+)
+async def test_live_native_dispatch_respects_atomic_bear_gate_and_nonatomic_support_prefix(
+    monkeypatch, node_id, first, remainder, expected
+):
+    """Gate the *model tokens*, then inspect real engine render dispatch, not GPU audio.
+
+    The ordinary bear path must inspect the full bounded reply before any
+    speech. Support's non-atomic JSON path is allowed to deliver its already
+    closed prefix; do not make that timely prefix wait on the opener merger.
+    """
+    import asyncio
+    from app.foundation.config import Settings
+    from app.foundation.s2s import (
+        AudioChunk, BoundedConversationEngine, ConversationContext,
+        MockPlaybackController, PCMPlaybackResult, RVCProvider, S2SConfig,
+    )
+    from app.foundation.validation import ValidationDecision
+
+    monkeypatch.setenv("MISHKA_STREAM_FIRST_JSON_CHUNK", "1")
+    first_yielded, release_tail, render_started = (asyncio.Event() for _ in range(3))
+    timeline = []
+
+    class GatedProvider:
+        supports_dialogue_json = True
+
+        async def stream(self, messages, request_id, cancelled, **kwargs):
+            timeline.append(("llm_prefix", first))
+            yield '{"type":"say","text":"' + first
+            # Give the consumer a chance to process the first prefix, before
+            # declaring that the model is stalled at this controlled gate.
+            for _ in range(10):
+                await asyncio.sleep(0)
+            first_yielded.set()
+            await release_tail.wait()
+            assert not cancelled()
+            timeline.append(("llm_terminal", remainder))
+            yield remainder + '"}'
+
+        def stream_dialogue(self, *args, **kwargs):
+            return self.stream(*args, **kwargs)
+
+    class InstrumentedNativeTTS:
+        provider_name = "vox555"
+
+        async def synthesize(self, text, token, cancelled):
+            raise AssertionError("Native streaming should be used")
+
+        async def synthesize_audio_stream(self, text, token, cancelled, *, first_chunk=False):
+            timeline.append(("render_invoked", text))
+            render_started.set()
+            # Fake 10 ms PCM only: invocation ordering is the assertion, not
+            # synthesis latency, acoustic quality or physical audibility.
+            yield AudioChunk((0.1,) * 240, 24000, token)
+
+    class InstrumentedPlayback(MockPlaybackController):
+        async def play_stream(self, chunk_aiter, *, on_chunk=None, owner_current=None):
+            count = 0
+            async for chunk in chunk_aiter:
+                timeline.append(("synthetic_pcm", len(chunk.samples)))
+                count += len(chunk.samples)
+            return PCMPlaybackResult(0, count, True, True)
+
+    engine = BoundedConversationEngine(
+        GatedProvider(), InstrumentedNativeTTS(), RVCProvider(),
+        InstrumentedPlayback(), config=S2SConfig(first_chunk_chars=120, max_chunk_chars=240),
+        profile="mock", settings=Settings(profile="mock", voice_conversion="off"),
+    )
+
+    async def allow_validation(text, **kwargs):
+        return ValidationDecision("allow", True, "ok", 1.0, "test")
+
+    monkeypatch.setattr(engine.response_validator, "validate", allow_validation)
+    context = ConversationContext("s1", "canonical_product", node_id, ("__all__",), (), 2, 120, 2)
+    turn = asyncio.create_task(engine.run_text_turn("Мне нравится котик", context))
+    try:
+        # Timeouts are deadlock guards only. The test compares event order,
+        # not wall-clock rendering/synthesis performance.
+        await asyncio.wait_for(first_yielded.wait(), timeout=5)
+        if node_id == "bear_dialogue":
+            assert not render_started.is_set(), timeline
+        else:
+            await asyncio.wait_for(render_started.wait(), timeout=5)
+            assert all(kind != "llm_terminal" for kind, _ in timeline), timeline
+        release_tail.set()
+        result = await asyncio.wait_for(turn, timeout=10)
+        assert result.fallback_reason is None
+        assert result.chunks == expected
+        renders = [value for kind, value in timeline if kind == "render_invoked"]
+        assert tuple(renders) == expected
+        kinds = [kind for kind, _ in timeline]
+        if node_id == "bear_dialogue":
+            assert kinds.index("llm_terminal") < kinds.index("render_invoked")
+        else:
+            assert kinds.index("render_invoked") < kinds.index("llm_terminal")
+    finally:
+        release_tail.set()
+        if not turn.done():
+            turn.cancel()
+            await asyncio.gather(turn, return_exceptions=True)
