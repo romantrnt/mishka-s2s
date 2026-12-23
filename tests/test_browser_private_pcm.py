@@ -178,15 +178,6 @@ async def test_game_menu_and_quiz_prompt_reach_browser_pcm_and_complete():
         result = await event(stand, "ButtonPressed", 2, {"button_id": 1})
         await event(stand, "ButtonReleased", 3, {"button_id": 1})
         await drain(stand)
-        invitation = next(x for x in reversed(stand.commands) if x["type"] == "audio_play"
-                          and x["payload"].get("response_id") == "PHRASE_019")
-        invitation_identity = {key: invitation["payload"][key] for key in (
-            "session_id", "response_id", "playback_id", "playback_lease", "generation", "token")}
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api),
-                base_url="http://stand", headers={"x-stand-token": "private-pcm-unit-test"}) as client:
-            response = await client.post("/stand/audio/completed", json=invitation_identity)
-            assert response.status_code == 200
-        await drain(stand)
         menu_frames = [x for x in writer.messages if x["type"] == "audio_pcm_output"]
         assert menu_frames, str({"outputs": result.get("outputs"), "texts": render.texts,
                                  "state": (state.mode, state.scene_menu_phase),
@@ -195,8 +186,14 @@ async def test_game_menu_and_quiz_prompt_reach_browser_pcm_and_complete():
         assert state.mode == "game_menu" and state.scene_menu_phase == "narrating"
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api),
                 base_url="http://stand", headers={"x-stand-token": "private-pcm-unit-test"}) as client:
-            response = await client.post("/stand/audio/completed", json=menu_frames[-1]["playback"])
-            assert response.status_code == 200
+            identity = menu_frames[-1]["playback"]
+            assert menu_frames[0]["first"] and menu_frames[-1]["final"]
+            assert all(x["playback"] == identity for x in menu_frames)
+            for status in ("playing", "finished"):
+                response = await client.post("/stand/audio/lifecycle", json={**identity, "status": status})
+                assert response.status_code == 200 and response.json().get("audio_status") == status
+            response = await client.post("/stand/audio/completed", json=identity)
+            assert response.status_code == 200 and response.json()["reason"] == "scene_menu_repeat_question"
             assert state.scene_menu_phase == "repeat_prompt"
             # A valid choice interrupts the repeat prompt and selects on this edge.
             await event(stand, "ButtonPressed", 4, {"button_id": 2})
