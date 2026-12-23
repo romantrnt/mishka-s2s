@@ -156,6 +156,9 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
             return True
         if current == 'exhibition_age_prompt' and target == 'exhibition_age_complete':
             return True
+        if (intent == 'verified_age_name_correction' and current == 'exhibition_age_prompt'
+                and target == 'exhibition_name_capture'):
+            return True
         if (current == 'exhibition_menu_repeat_prompt' and
                 (intent, target) in {('yes', 'exhibition_menu_replay_buttons'), ('no', 'menu_ready')}):
             return True

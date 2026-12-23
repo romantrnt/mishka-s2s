@@ -3203,6 +3203,23 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         self.last_canonical_event = {"type": event_type, "source": event.source, "sequence": event.sequence, "session_id": event.session_id, "timestamp": event.timestamp, "monotonic_timestamp": accepted_monotonic, "correlation_id": event.correlation_id, "payload": dict(payload)}
         voice_open = bool(self.canonical_runtime.sessions[event.session_id].audio_open)
         auth_intent = str(payload.get("intent") or "")
+        if (event_type == "VoiceIntentReady" and previous_state
+                and previous_state.mode == "exhibition_age_prompt"
+                and snapshot.get("mode") == "exhibition_name_capture"):
+            # Mint the narrow transition only from the verified original
+            # speech and the exact still-owned age question. A caller's
+            # VoiceIntentReady/intent field cannot take this private prompt.
+            age_lease = self._active_audio.get(event.session_id)
+            auth_intent = ("verified_age_name_correction"
+                if (event.event_type == "SpeechReceived" and personal_welcome_answer_verified
+                    and previous_state.profile_status == "anonymous"
+                    and previous_state.safety_severity == "none"
+                    and previous_state.active_audio_id == "PHRASE_108"
+                    and previous_state.playback_lease and age_lease
+                    and age_lease.get("content_id") == "PHRASE_108"
+                    and age_lease.get("playback_lease") == previous_state.playback_lease
+                    and decision["reason"] == "exhibition_name_confirmation_started")
+                else "")
         if event_type == 'DialogueFallback' and previous_state and previous_state.mode == 'exhibition_name_capture':
             # A client-provided intent cannot substitute for the wait owner.
             auth_intent = ('optional_name_skipped' if dialogue_fallback_authorized and _action_guard is not None

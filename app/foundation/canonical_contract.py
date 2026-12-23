@@ -2013,6 +2013,26 @@ class CanonicalRuntime(SceneMenuMixin):
                 effect["preserve_current"] = True
         return decision
 
+    def _correct_name_during_age(self, state, correction, *, native_confident, now, prompt_active=False):
+        corrected_name = normalize_exhibition_name(correction)
+        if corrected_name is None:
+            return None
+        # A correction revokes the previous guest name, but does not make
+        # weak acoustic evidence authoritative. Keep the candidate private.
+        self._clear_onboarding_name(state)
+        if exhibition_name_uncertain(correction) or not native_confident:
+            state.mode = "exhibition_name_capture"
+            # A completed age question need not be repeated. If it was
+            # interrupted for confirmation, ask it again under a fresh lease.
+            state.name_confirmation_return_to_age = not prompt_active
+            return self._confirm_exhibition_name(state, corrected_name, now)
+        self._store_exhibition_name(state, corrected_name, now)
+        state.state_version += 1
+        # The ongoing age question is independent of the name and still
+        # useful. Preserve its exact audio lease and natural completion.
+        effects = [] if prompt_active else [{"type": "capture_open"}]
+        return self._decision(state, effects, "exhibition_name_corrected")
+
     def _exhibition_name_hint(self, state: CanonicalState, reason: str,
                               text=NAME_SKIP_HINT) -> dict[str, Any]:
         state.mode = "exhibition_name_capture"
@@ -6556,13 +6576,24 @@ class CanonicalRuntime(SceneMenuMixin):
                 if contrast_reply is not None:
                     transient_text = contrast_reply
                     explicit_name_contrast = True
+            # A verified, bounded self-contrast can also correct the just
+            # collected guest name while selecting age. It is not a refusal
+            # of onboarding; retain the age step and never copy the rejected
+            # name forward into the visit.
+            age_name_contrast = (_explicit_self_contrast_name_reply(transient_text or "")
+                if (self.exhibition_mode and state.mode == "exhibition_age_selection"
+                    and personal_welcome_answer_verified and severity == state.safety_severity == "none"
+                    and state.profile_status == "anonymous" and state.audio_open and state.handset == "up"
+                    and state.age_years is None and not state.active_audio_id)
+                else None)
             if (self.exhibition_mode and state.mode in {"exhibition_name_capture", "exhibition_age_selection"}
                     and onboarding_declined(transient_text or "")
                     and not (state.mode == "exhibition_name_capture" and state.pending_name
                              and (re.fullmatch(r"(?:нет|неа)[ .!?…]*", (transient_text or "").strip(), re.I)
                                   or _pending_name_correction(transient_text or "") is not None))
                     and not (state.mode == "exhibition_age_selection"
-                             and (_current_age_answer(transient_text) is not None
+                             and (age_name_contrast is not None
+                                  or _current_age_answer(transient_text) is not None
                                   or exhibition_age_clarification_kind(transient_text or "", allow_extended=True) is not None))):
                 # No fabricated slot, no repeated interrogation, no new identity.
                 return self._personal_welcome_menu(state, "exhibition_onboarding_declined")
@@ -6571,6 +6602,19 @@ class CanonicalRuntime(SceneMenuMixin):
             if (self.exhibition_mode and state.mode == "exhibition_age_prompt"
                     and personal_welcome_answer_verified and severity == "none"):
                 # An exact answer can take this prompt's lease, never raw VAD.
+                # A verified explicit name correction is also relevant to
+                # onboarding. Do not lose it merely because age is being asked.
+                if (state.profile_status == "anonymous" and state.audio_open and state.handset == "up"
+                        and state.safety_severity == "none" and state.age_years is None
+                        and state.active_audio_id == "PHRASE_108" and state.playback_lease):
+                    correction = (_explicit_self_contrast_name_reply(transient_text or "")
+                                  or exhibition_name_correction(transient_text or ""))
+                    if correction:
+                        corrected = self._correct_name_during_age(state, correction, now=now,
+                            native_confident=event.source != "uart_audio" or event.payload.get("_name_confident") is True,
+                            prompt_active=True)
+                        if corrected is not None:
+                            return corrected
                 age = _current_age_answer(transient_text)
                 if age is not None:
                     return self._select_exhibition_age(state, age, source="exhibition_voice", now=now)
@@ -6864,20 +6908,12 @@ class CanonicalRuntime(SceneMenuMixin):
             if self.exhibition_mode and state.mode == "exhibition_age_selection":
                 if state.active_audio_id == "AGE_CLARIFY":
                     return self._session_action_noop(state, "exhibition_age_clarification_waiting")
-                correction = exhibition_name_correction(transient_text or "")
+                correction = age_name_contrast or exhibition_name_correction(transient_text or "")
                 if correction and state.age_years is None and not state.active_audio_id:
-                    corrected_name = normalize_exhibition_name(correction)
-                    if corrected_name:
-                        self._clear_onboarding_name(state)
-                        if (exhibition_name_uncertain(correction)
-                                or (event.source == "uart_audio" and event.payload.get("_name_confident") is not True
-                                    and (focused_name_reply(correction) or reversed_name_declaration(correction)))):
-                            state.mode = "exhibition_name_capture"
-                            state.name_confirmation_return_to_age = True
-                            return self._confirm_exhibition_name(state, corrected_name, now)
-                        self._store_exhibition_name(state, corrected_name, now)
-                        state.state_version += 1
-                        return self._decision(state, [{"type": "capture_open"}], "exhibition_name_corrected")
+                    corrected = self._correct_name_during_age(state, correction, now=now,
+                        native_confident=event.source != "uart_audio" or event.payload.get("_name_confident") is True)
+                    if corrected is not None:
+                        return corrected
                 age_years = _current_age_answer(transient_text)
                 clarify_kind = (exhibition_age_clarification_kind(transient_text or "", allow_extended=True)
                                 if age_years is None else None)
