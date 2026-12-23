@@ -104,6 +104,7 @@ class GameState:
     seven_exit_phase: str = 'idle'
     seven_exit_step: int = 0
     seven_gesture_generation: int = 0
+    seven_overlap_paint_at: float | None = None
     short_back_to_menu: bool = False
     waiting_quiet_first_frame: bool = False
     # Set once at entry. Raising the handset must not replace the current puzzle.
@@ -150,11 +151,13 @@ def _light_pair(state: GameState) -> tuple[int, int]:
     if not state.quiet_start:
         return state.target, BUTTONS[(BUTTONS.index(state.target) + 1) % len(BUTTONS)]
     if state.game_id == 'press_together':
-        # Reachable with two fingers. The first two chords share no key.
+        # Start with neighbouring pairs (two fingers, no speed limit), then
+        # introduce wider two-hand reaches. The youngest path stays adjacent.
         chords = ((1, 2), (3, 4), (2, 3))
+        if state.age_band != '1-3':
+            chords += ((1, 3), (2, 4), (1, 4))
         return chords[state.round % len(chords)]
-    # Two separated islands first. Then cover every pair once per set,
-    # including the outside pair which is never required as a chord.
+    # Two separated islands first. Then cover every pair once per set.
     pairs = [(1, 3), (2, 4), (1, 4), (2, 3), (3, 4), (1, 2)]
     cycle, index = divmod(state.round, len(pairs))
     if cycle:
@@ -329,7 +332,7 @@ def hold_exit_policy(state: GameState) -> bool:
 
 def cancel_exit_gesture(state: GameState) -> GameState:
     return replace(state, seven_exit_down_at=None, seven_answer_generation=None,
-        seven_exit_phase='idle', seven_exit_step=0,
+        seven_exit_phase='idle', seven_exit_step=0, seven_overlap_paint_at=None,
         seven_gesture_generation=state.seven_gesture_generation + 1,
         timer_generation=state.timer_generation + 1)
 
@@ -400,13 +403,22 @@ def advance(state: GameState, *, edge: str, button: int, sequence: int, now: flo
         return GameTransition(state, desired_buttons(state), 'ignored')
     paused = paused or (state.phase != 'playing' and state.game_id != 'free_lights')
     held, down = set(state.held), dict(state.down_times)
-    if state.seven_exit_phase != 'idle' and button != 7 and edge == 'ButtonPressed':
-        held.add(button)
-        state = cancel_exit_gesture(replace(state, held=tuple(sorted(held))))
-        return GameTransition(state, desired_buttons(state), 'exit_aborted')
+    if state.seven_exit_phase in {'pending', 'progress', 'ready'} and button != 7 and edge == 'ButtonPressed':
+        # Any overlap permanently invalidates this particular seven gesture.
+        # Keep seven physically held (cannot re-arm on duplicate presses), but
+        # let the new gameplay edge follow the same path as an ordinary press.
+        paint_at = state.seven_exit_down_at if state.game_id == 'free_lights' and state.seven_exit_phase == 'pending' else None
+        state = replace(cancel_exit_gesture(state), seven_overlap_paint_at=paint_at)
     if button == 7 and hold_exit_policy(state):
         if edge == 'ButtonPressed':
             if button in held:
+                return GameTransition(state, desired_buttons(state), 'held')
+            if held:
+                # Seven was never solo. Releasing another key early does not
+                # retroactively start an exit, nor may a held repeat re-arm it.
+                held.add(button)
+                state = replace(state, held=tuple(sorted(held)),
+                    seven_overlap_paint_at=now if state.game_id == 'free_lights' and not paused else None)
                 return GameTransition(state, desired_buttons(state), 'held')
             held.add(button)
             state = replace(state, held=tuple(sorted(held)), seven_exit_down_at=now,
@@ -419,15 +431,21 @@ def advance(state: GameState, *, edge: str, button: int, sequence: int, now: flo
             return GameTransition(state, desired_buttons(state), 'held')
         started, answer_generation, phase = state.seven_exit_down_at, state.seven_answer_generation, state.seven_exit_phase
         held.discard(button); down.pop(button, None)
-        state = replace(state, held=tuple(sorted(held)), down_times=tuple(sorted(down.items())))
+        paint_at = state.seven_overlap_paint_at
+        state = replace(state, held=tuple(sorted(held)), down_times=tuple(sorted(down.items())),
+                        seven_overlap_paint_at=None)
         if started is None:
+            # Free paint has no scoring ambiguity: overlapping short taps may
+            # still paint seven, but this timestamp can never authorize exit.
+            if paint_at is not None and not cancelled and not paused and now < paint_at + _exit_recognition_s(state):
+                return _apply_game_button(state, 7, now, held, down)
             return GameTransition(state, desired_buttons(state), 'released')
         state = cancel_exit_gesture(state)
         if phase == 'committed':
             return GameTransition(state, desired_buttons(state), 'released')
         if cancelled:
             return GameTransition(state, desired_buttons(state), 'exit_aborted')
-        if phase == 'ready' or now >= started + EXIT_READY_S:
+        if not held and (phase == 'ready' or now >= started + EXIT_READY_S):
             return GameTransition(state, desired_buttons(state), 'exit_requested')
         if state.short_back_to_menu and phase == 'pending' and now < started + EXIT_RECOGNITION_S:
             return GameTransition(state, (), 'back_requested')
@@ -468,6 +486,7 @@ def advance(state: GameState, *, edge: str, button: int, sequence: int, now: flo
 def pause(state: GameState) -> GameState:
     """Invalidate timing evidence while preserving actual down-edge guards."""
     return replace(state, down_times=(), hold_ready=False, response_deadline=None, hint_deadline=None, demonstration_deadline=None,
+                   seven_overlap_paint_at=None,
                    hop_at=None, previous_target=None, previous_until=0.,
                    timer_generation=state.timer_generation + 1)
 
@@ -518,6 +537,9 @@ def timer_step(state: GameState, now: float) -> GameTransition:
         return GameTransition(state, desired_buttons(state), 'timer_not_due')
     state = replace(state, last_time=max(state.last_time, now))
     if state.seven_exit_phase != 'idle':
+        if state.held != (7,):
+            state = cancel_exit_gesture(state)
+            return GameTransition(state, desired_buttons(state), 'exit_aborted')
         elapsed = now - state.seven_exit_down_at
         ready = now >= state.seven_exit_down_at + EXIT_READY_S
         rec = _exit_recognition_s(state)

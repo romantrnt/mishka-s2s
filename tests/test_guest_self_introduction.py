@@ -318,4 +318,44 @@ async def test_compound_pending_cleared(phase, ending):
 async def test_short_supported_inversion_keeps_old_authority(phase, confidence):
     async with name_capture(hint=phase == "hint") as (h, stand, decoded):
         await submit(h, stand, decoded, phase, "Андрюша меня зовут", confidence)
+        if confidence < .75:
+            check_state(h, "?Андрюша")
+            await h.complete()
+            await utter(h, stand, decoded, "Да")
         check_state(h, "Андрюша")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", PHASES)
+@pytest.mark.parametrize("ending", ["correction", "skip"])
+async def test_real_turbo_inversion_substitution_is_not_installed(phase, ending):
+    # Replayed actual turbo CPU recognition of synthetic «Рома меня зовут»:
+    # ASR returned «Роман меня зовут.» at 0.6552618. Do not silently rewrite
+    # a legitimate name, but equally do not install this unconfirmed identity.
+    async with name_capture(hint=phase == "hint") as (h, stand, decoded):
+        await submit(h, stand, decoded, phase, "Роман меня зовут.", .6552618322699669)
+        check_state(h, "?Роман")
+        if ending == "skip":
+            await h.button(7)
+            assert not h.state.pending_name and not h.state.display_name
+            assert not h.state.onboarding_name_collected
+            assert not h.state.dialogue_memory.bounded_turns
+            assert h.state.mode == "exhibition_age_prompt"
+        else:
+            await h.complete()
+            await utter(h, stand, decoded, "Нет, я не Саша, я Рома.", .8413105373738138)
+            check_state(h, "Рома")
+        await h.complete()
+        await utter(h, stand, decoded, "Мне пять лет")
+        assert h.state.age_years == 5
+        assert h.state.pending_name is None
+        names = [turn["value"] for turn in h.state.dialogue_memory.bounded_turns if turn["kind"] == "name"]
+        assert names == (["Рома"] if ending == "correction" else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", PHASES)
+async def test_verified_explicit_contrast_introduction_without_prior_identity(phase):
+    async with name_capture(hint=phase == "hint") as (h, stand, decoded):
+        await submit(h, stand, decoded, phase, "Нет, я не Саша, я Рома.", .8413105373738138)
+        check_state(h, "Рома")

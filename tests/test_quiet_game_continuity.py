@@ -123,7 +123,10 @@ async def test_together_shows_anchor_and_pulsing_partner_no_sequential_score(pro
         for i in range(6):
             await advance(.50)
             a, b = desired_buttons(state().game_engine_state)
-            assert abs(a-b) == 1
+            if i < 3:
+                assert abs(a-b) == 1
+            else:
+                assert abs(a-b) > 1
             seen.add((a,b))
             if i % 2:
                 a, b = b, a  # Each neighbour also gets to be the steady key.
@@ -147,7 +150,7 @@ async def test_together_shows_anchor_and_pulsing_partner_no_sequential_score(pro
             assert state().game_engine_state.round == i + 1
             assert not digits(wire)
             await silence()
-        assert len(seen) == 3
+        assert len(seen) == 6
 
 
 @pytest.mark.parametrize('runtime', ['clinical','exhibition'])
@@ -360,20 +363,45 @@ async def test_short_chord_has_a_wire_ack_both_on_rise_and_fall(protocol, runtim
 
 
 @pytest.mark.parametrize('protocol', ['legacy', 'fill_color'])
-async def test_chord_release_cannot_light_the_games_chooser_or_next_game(protocol):
-    async with phone(protocol) as (_, wire, state, edge, advance, tap, silence):
+@pytest.mark.parametrize('runtime', ['clinical', 'exhibition'])
+@pytest.mark.parametrize('seven_first', [False, True])
+@pytest.mark.parametrize('release_other_early', [False, True])
+async def test_overlap_never_exits_and_fresh_solo_seven_commits_before_release(protocol, runtime, seven_first, release_other_early):
+    async with phone(protocol, runtime_mode=runtime) as (h, wire, state, edge, advance, tap, silence):
         await choose(5, tap, advance)
-        await edge(2, True)
+        run = state().game_engine_state.run_id
+        if seven_first:
+            assert (await edge(7, True))['reason'] == 'game_exit_pending'
+            # Even a recognized (partly filled) gesture is invalidated by overlap.
+            await advance(.65)
+            assert state().game_engine_state.seven_exit_phase == 'progress'
+            assert (await edge(2, True))['reason'] == 'game_waiting_overlap'
+        else:
+            await edge(2, True)
+            await edge(7, True)
+        assert state().game_engine_state.seven_exit_phase == 'idle'
+        assert 2 in dict(state().game_engine_state.down_times)
         assert digits(wire) == {2}
-        await tap(7, 1.6)
-        assert state().mode == 'game_menu'
+        if release_other_early:
+            await edge(2, False)
+        await advance(2.)
+        assert state().mode == 'game_active' and state().game_engine_state.run_id == run
+        await edge(7, False)
+        if release_other_early:
+            await edge(2, True)
+        assert (await edge(1, True))['reason'] == 'game_progress'
+        await edge(1, False)
         await edge(2, False)
-        await advance(2)
+        await advance(.8)
+        assert state().game_engine_state.round == 1
+        await edge(7, True)
+        await advance(1.6)
+        assert state().mode == 'game_menu' and state().game_engine_state is None
+        await edge(7, False)
+        await advance(.4)
         assert state().mode == 'game_menu' and fills(wire) == set(range(1, 6))
-        await tap(2)
-        await advance(.9)
-        assert state().active_game_id == "catch_light" and not digits(wire)
-        assert fills(wire) == {1} and state().game_engine_state.round == 0
+        await tap(7)
+        assert state().mode in {'root_menu', 'menu_ready'}
         await silence()
 
 
@@ -407,4 +435,37 @@ async def test_chord_opens_without_slow_chooser_ghosts_and_keeps_its_normal_cloc
         last = {int(ch): (int(v), int(ms)) for ch, v, ms in (line.split(b',') for line in wire.lines)}
         assert all(last[ch][0] == 0 and last[ch][1] <= 80 for ch in (12, 13, 14, 15))
         assert all(last[ch][1] <= 140 for ch in (8, 9, 10, 11))
+        await silence()
+
+
+@pytest.mark.parametrize('seven_first', [False, True])
+async def test_free_paint_keeps_both_short_keys_even_when_their_down_intervals_overlap(seven_first):
+    async with phone('fill_color') as (_, wire, state, edge, advance, tap, silence):
+        await choose(1, tap, advance)
+        await advance(.8)
+        a, b = (7, 2) if seven_first else (2, 7)
+        await edge(a, True)
+        await advance(.07)
+        await edge(b, True)
+        await advance(.07)
+        await edge(a, False)
+        await edge(b, False)
+        await advance(2.)
+        assert state().game_engine_state.painted == (2, 7)
+        assert fills(wire) == {2, 7}
+        await silence()
+
+
+@pytest.mark.parametrize('seven_first', [False, True])
+async def test_overlap_without_timer_dispatch_cannot_exit_on_late_release(seven_first):
+    async with phone('fill_color') as (h, wire, state, edge, advance, tap, silence):
+        await choose(5, tap, advance)
+        a, b = (7, 2) if seven_first else (2, 7)
+        await edge(a, True)
+        await advance(.08)
+        await edge(b, True)
+        await edge(2, False)
+        h.clock.advance(2.)  # no scheduler flush at all before terminal edge
+        assert (await edge(7, False))['reason'] != 'game_exited_by_long_button'
+        assert state().mode == 'game_active' and state().game_engine_state.round == 0
         await silence()

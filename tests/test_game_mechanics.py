@@ -150,3 +150,32 @@ async def test_actual_application_frames_for_each_mechanic(game):
         assert state.support_alert_kind == 'help_requested' and state.game_engine_state is None
     finally:
         await app._cleanup_session_resources('mechanic')
+
+
+@pytest.mark.parametrize('band', ['1-3', '4-5', '6-7'])
+@pytest.mark.parametrize('reverse', [False, True])
+def test_quiet_chord_targets_are_accessible_and_score_exactly_once_per_real_overlap(band, reverse):
+    from app.foundation.game_engine import desired_buttons
+    state = start('press_together', sequence=0, now=0., selection_button=0,
+                  immersive=True, quiet_start=True, age_band=band)
+    seen = set()
+    def send(edge, button):
+        nonlocal state
+        result = advance(state, edge=edge, button=button, sequence=state.last_sequence + 1,
+                         now=state.last_time + .1)
+        state = result.state
+        return result
+    for i in range(6):
+        pair = desired_buttons(state)
+        assert len(pair) == 2 and 7 not in pair
+        seen.add(pair)
+        if band == '1-3' or i < 3:
+            assert abs(pair[0]-pair[1]) == 1
+        a, b = reversed(pair) if reverse else pair
+        assert send('ButtonPressed', a).status == 'waiting_overlap'
+        assert send('ButtonPressed', b).status == 'progress'
+        assert send('ButtonPressed', b).state.round == i + 1
+        assert send('ButtonHeld', a).state.round == i + 1
+        assert send('ButtonReleased', b).state.round == i + 1
+        assert send('ButtonReleased', a).state.round == i + 1
+    assert len(seen) == (3 if band == '1-3' else 6)

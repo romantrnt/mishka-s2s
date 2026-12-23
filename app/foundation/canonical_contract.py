@@ -3138,6 +3138,8 @@ class CanonicalRuntime(SceneMenuMixin):
         button_id = int(event.payload["button_id"])
         if (immersive and state.game_audio_stage == 'prompt_failed' and button_id == 5
                 and event.event_type == 'ButtonPressed' and engine.seven_exit_phase == 'idle'):
+            state.game_engine_state = advance_game(engine, edge=event.event_type, button=button_id,
+                sequence=engine.last_sequence + 1, now=now, paused=True).state
             state.game_prompt_retry_count = 0
             state.state_version += 1
             return self._decision(state, [self._game_prompt(state)], 'game_prompt_manual_retry', clear_audio=True)
@@ -3152,6 +3154,17 @@ class CanonicalRuntime(SceneMenuMixin):
                                    sequence=engine.last_sequence + 1, now=now, paused=staged or sweep,
                                    cancelled=event.payload.get('cancelled') is True)
         state.game_engine_state = outcome.state
+        overlap_aborted = (button_id != 7 and engine.seven_exit_phase in {'pending', 'progress', 'ready'}
+                           and outcome.state.seven_exit_phase == 'idle')
+        preview_aborted = overlap_aborted and engine.seven_exit_phase in {'progress', 'ready'}
+        if preview_aborted:
+            if (engine.phase == 'playing' and engine.game_id != 'word_game') or engine.game_id == 'free_lights':
+                state.game_audio_stage = 'playing'
+            else:
+                # Exit preview interrupted a prompt/demonstration rather than
+                # a playable answer. Restore that prompt, without inventing
+                # a new input while it was closed.
+                outcome = replace(outcome, status='exit_aborted')
         if outcome.status == "back_requested":
             return self._game_exit(state, "game_exited_by_button")
         if outcome.status == "exit_requested":
@@ -3194,7 +3207,7 @@ class CanonicalRuntime(SceneMenuMixin):
             if sweep and outcome.status == "paused":
                 return self._decision(state, [], "game_answer_sweep")
             # Level bookkeeping alone does not revoke the open answer turn.
-            if outcome.status in {"released", "released_cancelled", "held"}:
+            if outcome.status in {"released", "released_cancelled", "held"} and not preview_aborted:
                 return self._decision(state, [], "game_" + outcome.status)
         if immersive and engine.game_id == 'word_game':
             # Unrelated keys are not a new speech turn or scene owner. In
@@ -3247,7 +3260,7 @@ class CanonicalRuntime(SceneMenuMixin):
                         engine.game_id == "press_together"
                         and event.event_type == "ButtonPressed"
                         and outcome.status == "waiting_overlap"
-                        and not set(desired_buttons(outcome.state)).issuperset(outcome.state.held)
+                        and button_id not in desired_buttons(outcome.state)
                     )
                 )
             )
@@ -3326,6 +3339,8 @@ class CanonicalRuntime(SceneMenuMixin):
                            self._dialogue_prompt("GAME_HINT", retry_txt)]
             elif outcome.feedback_id and state.audio_open:
                 effects.append({"type":"speak", "phrase_id":outcome.feedback_id})
+            if preview_aborted and not any(e.get('type') in {'game_lighting', 'game_prompt'} for e in effects):
+                effects.insert(0, self._game_lighting(outcome.state))
             return self._decision(state, effects, "game_" + outcome.status)
         effects = [self._game_lighting(outcome.state)]
         if (engine.game_id == "repeat_pattern" and event.event_type == "ButtonPressed"
@@ -6503,6 +6518,20 @@ class CanonicalRuntime(SceneMenuMixin):
                     state.name_confirmation_ready = False
                     state.name_confirmation_attempts = 0
                     return self._start_exhibition_age(state, "exhibition_name_skipped_to_age")
+            # A complete, independently verified self-contrast is a name
+            # answer rather than a refusal. Do not retain the rejected name,
+            # and never let this narrow identity route bypass safety.
+            explicit_name_contrast = False
+            if (self.exhibition_mode and state.mode in {"exhibition_name_question", "exhibition_name_capture"}
+                    and personal_welcome_answer_verified and severity == state.safety_severity == "none"
+                    and state.profile_status == "anonymous" and state.audio_open and state.handset == "up"
+                    and re.fullmatch(r"(?:нет|неа|точнее|поправлю)[ ,;:—–-]+я\s+не\s+[^\s,;.!?…]+"
+                                     r"[ ,;—–-]+(?:а\s+)?я\s+[^\s,;.!?…]+[ .!?…]*",
+                                     (transient_text or "").strip(), re.I)):
+                contrast_reply = exhibition_name_correction(transient_text or "")
+                if contrast_reply is not None:
+                    transient_text = contrast_reply
+                    explicit_name_contrast = True
             if (self.exhibition_mode and state.mode in {"exhibition_name_capture", "exhibition_age_selection"}
                     and onboarding_declined(transient_text or "")
                     and not (state.mode == "exhibition_name_capture" and state.pending_name
@@ -6818,7 +6847,7 @@ class CanonicalRuntime(SceneMenuMixin):
                         self._clear_onboarding_name(state)
                         if (exhibition_name_uncertain(correction)
                                 or (event.source == "uart_audio" and event.payload.get("_name_confident") is not True
-                                    and focused_name_reply(correction))):
+                                    and (focused_name_reply(correction) or reversed_name_declaration(correction)))):
                             state.mode = "exhibition_name_capture"
                             state.name_confirmation_return_to_age = True
                             return self._confirm_exhibition_name(state, corrected_name, now)
@@ -6954,7 +6983,8 @@ class CanonicalRuntime(SceneMenuMixin):
                     return self._start_exhibition_age(state, "exhibition_name_skipped_to_age")
                 if (exhibition_name_uncertain(transient_text or "")
                         or (event.source == "uart_audio" and event.payload.get("_name_confident") is not True
-                            and focused_name_reply(transient_text or ""))):
+                            and (explicit_name_contrast or focused_name_reply(transient_text or "")
+                                 or reversed_name_declaration(_strip_explicit_name_reply_prefix(transient_text or ""))))):
                     if state.name_confirmation_attempts >= 1:
                         return self._start_exhibition_age(state, "exhibition_name_skipped_to_age")
                     return self._confirm_exhibition_name(state, name, now)
