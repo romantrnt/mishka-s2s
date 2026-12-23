@@ -141,3 +141,12 @@ body .instrument-surface .instrument-plate:has(.cad-mini){height:clamp(182px,27v
 body .instrument-surface .instrument-plate svg.cad-mini{width:min(100%,470px);height:100%;max-height:254px;padding:0}
 .manual-instrument .manual-model>svg.cad-diagram{width:min(100%,470px);height:auto;aspect-ratio:237/128;min-height:0;max-height:260px;padding:0}}
 @media(min-width:1450px){body .manual-desk{grid-template-columns:minmax(0,1.42fr) minmax(300px,1fr)}.manual-sheet .manual-grid{width:100%;max-width:none}.manual-grid button.manual-cell{max-height:none;aspect-ratio:1.02/1}}
+
+/* V12 production addendum: two real links, independent focus, no visual geometry changes. */
+.brand-vector .brand-site-link{color:inherit;text-decoration:none;cursor:pointer;outline:none}
+.brand-vector .brand-site-link .brand-hit{fill:transparent;stroke:none;pointer-events:all}
+.brand-vector .brand-site-link:focus-visible .brand-hit{stroke:var(--ink);stroke-width:1.75;vector-effect:non-scaling-stroke}
+.footer-mark{display:inline-flex;color:inherit;text-decoration:none;flex:none;outline-offset:3px}
+.footer-mark:focus-visible{outline:2px solid var(--ink)}
+.manual-receipt{display:flex;flex-wrap:wrap;gap:4px 16px;justify-content:space-between;font:450 12px/1.35 var(--ui);color:var(--muted);margin:8px 0 0}
+.manual-receipt span:empty{display:none}

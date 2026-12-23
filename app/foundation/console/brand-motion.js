@@ -11,7 +11,7 @@
  // Detect the currently drawn cell only on actual pointer movement. The letters
  // may move under a stationary mouse; that must not trigger another hover.
  const positions=groups.map((g,i)=>{const gi=g.getScreenCTM(),pi=new DOMPoint(e.clientX,e.clientY).matrixTransform(gi.inverse());const rect=metrics[i].hit.getBoundingClientRect();return {i,dist:Math.abs(e.clientX-rect.x-rect.width/2),inside:e.clientX>=rect.left-.1&&e.clientX<=rect.right+.1,pos:pi.x}});positions.sort((a,b)=>Number(b.inside)-Number(a.inside)||a.dist-b.dist);select(positions[0].i)}
- const leave=()=>{lastX=null;lastY=null;select(-1)},focus=svg.closest('a')||svg;function key(e){if(!['ArrowLeft','ArrowRight','Escape'].includes(e.key)||reduce.matches)return;e.preventDefault();select(e.key==='Escape'?-1:(target+(e.key==='ArrowRight'?1:-1)+groups.length)%groups.length)}
+ const leave=()=>{lastX=null;lastY=null;select(-1)},focus=svg.querySelector('.brand-arch-link')||svg.closest('a')||svg;function key(e){if(!['ArrowLeft','ArrowRight','Escape'].includes(e.key)||reduce.matches)return;e.preventDefault();select(e.key==='Escape'?-1:(target+(e.key==='ArrowRight'?1:-1)+groups.length)%groups.length)}
  function reset(){cancelAnimationFrame(raf);raf=0;target=-1;vals.fill(0);draw()}
  svg.addEventListener('pointermove',hover);svg.addEventListener('pointerleave',leave);focus.addEventListener('keydown',key);focus.addEventListener('blur',leave);reduce.addEventListener('change',reset);return()=>{cancelAnimationFrame(raf);svg.removeEventListener('pointermove',hover);svg.removeEventListener('pointerleave',leave);focus.removeEventListener('keydown',key);focus.removeEventListener('blur',leave);reduce.removeEventListener('change',reset);delete svg.dataset.motionReady}
 }
