@@ -4285,26 +4285,10 @@ class HardwareIntegrationStand:
                     self.application._session_epochs.get(event.session_id, 0),
                     self.application._profile_context_generations.get(event.session_id, 0))
                     if source == "physical_hid" and type(input_generation) is int else None)
-                # Lighting is owned by the canonical decision below. The only pre-dispatch
-                # tactile fill is an active, valid playing-phase answer press in a light
-                # game (never during pattern playback, spoken games, menus, or no-ops).
-                if event.event_type == 'ButtonPressed':
-                    cur_state = self.application.canonical_runtime.sessions.get(event.session_id)
-                    btn_id = event.payload.get('button_id') if isinstance(event.payload, dict) else None
-                    game_state = getattr(cur_state, 'game_engine_state', None)
-                    if (cur_state is not None and cur_state.mode == 'game_active'
-                            and cur_state.handset == 'up' and cur_state.safety_severity != 'urgent'
-                            and game_state is not None and game_state.phase == 'playing'
-                            and game_state.game_id not in {'quiz', 'odd_one_out', 'word_game'}
-                            and isinstance(btn_id, int) and 1 <= btn_id <= 7
-                            and (f'button_{btn_id}' in cur_state.expected_inputs or 'button' in cur_state.expected_inputs)):
-                        try:
-                            from .lighting import BUTTON_FILL_ELEMENTS
-                            fill_el = BUTTON_FILL_ELEMENTS.get(btn_id)
-                            if fill_el is not None:
-                                self.application.led.set_element(fill_el, 1, transition_ms=0)
-                        except Exception:
-                            pass
+                # Only the canonical decision may publish game feedback. A
+                # generic "button" affordance is not answer admission: a key
+                # may be wrong, stale, staged, held, or a pending exit gesture.
+                # Accepted plays already start their owned success/ripple frame.
                 with self.application.canonical_runtime.button_input_scope(
                         f'physical:{getattr(self, "_hid_generation", 0)}:{source}',
                         physical_menu_scope=physical_menu_scope):
