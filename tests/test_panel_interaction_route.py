@@ -79,6 +79,12 @@ async def test_word_game_natural_finish_restores_one_caller_after_handset_lift(t
         # Follow the actual opening and each required letter, not the
         # historical fixed кот→Трактор path. The public word bank is a
         # deterministic pool of synthetic player answers, not dialogue data.
+        def has_reply(word,used):
+            letter=word_game.next_letter(word)
+            return any(word_game.spelling(reply).startswith(letter)
+                       and word_game.spelling(reply) not in (*used,word_game.spelling(word))
+                       and word_game.noun(reply,band)[1] is None
+                       for reply in word_game.WORDS)
         for i in range(1,limit+1):
             chain=h.app.conversation_contexts["stand"]._word_state
             heard=chain.pending or chain
@@ -86,8 +92,7 @@ async def test_word_game_natural_finish_restores_one_caller_after_handset_lift(t
                       if word_game.spelling(w).startswith(heard.required)
                       and word_game.spelling(w) not in heard.used
                       and word_game.noun(w,band)[1] is None
-                      and (i==limit or word_game.available_reply(
-                          word_game.next_letter(w), (*heard.used,word_game.spelling(w)),band)))
+                      and (i==limit or has_reply(w,heard.used)))
             await h.stand.inject("text", {"text": word})
             if i < limit:
                 assert h.state.game_engine_state.round == i
