@@ -68,7 +68,11 @@ def test_output_contact_words_alone_do_not_block_harmless_text(text):
 
 
 class WrongAllow:
-    async def validate(self, text, context=()):
+    def __init__(self):
+        self.calls = []
+
+    async def validate(self, text, context=(), *, spoken_requirement=None):
+        self.calls.append((text, spoken_requirement))
         return ValidationDecision("allow", True, "synthetic_wrong_allow", .9999, "test")
 
 
@@ -92,14 +96,21 @@ async def test_streamed_output_is_silent_despite_wrong_semantic_allow(text):
     tts = RecordingTTS()
     engine = BoundedConversationEngine(MockLLMProvider(tokens=tokens), tts,
         RVCProvider(), playback, settings=Settings(profile="mock"))
-    engine.response_validator = AsyncResponseValidator(WrongAllow())
+    wrong_allow = WrongAllow()
+    engine.response_validator = AsyncResponseValidator(wrong_allow)
     context = ConversationContext("secrecy", "canonical_product", "bear_dialogue", ("__all__",), (), 5, 120, 2)
-    result = await engine.run_text_turn("Привет", context)
+    # For this claim, ground only the family mention, never an actual contact.
+    # The ungrounded-address guard would otherwise stop it before the regex.
+    request = "Я пришёл с мамой." if text == "Твоя мама получила моё сообщение." else "Привет"
+    result = await engine.run_text_turn(request, context)
     assert result.return_to_scenario
     assert not playback.played
     assert not tts.texts
     assert engine.response_validator.metrics.regex_blocks == 1
     assert engine.response_validator.metrics.mini_calls == 0
+    assert not wrong_allow.calls
+    assert any(e.get("event") == "validation_failure" and e.get("reason") == "unverified_external_contact"
+               and e.get("source") == "regex" for e in engine.metrics.events)
     assert not engine.active_queues and not engine.active_tasks
 
 
@@ -108,8 +119,56 @@ async def test_harmless_secret_title_still_reaches_audio():
     playback = MockPlaybackController()
     engine = BoundedConversationEngine(MockLLMProvider(tokens=["<say>Секреты математики интересные.</say>"]),
         MockTTSProvider(), RVCProvider(), playback, settings=Settings(profile="mock"))
-    engine.response_validator = AsyncResponseValidator(WrongAllow())
+    wrong_allow = WrongAllow()
+    engine.response_validator = AsyncResponseValidator(wrong_allow)
     context = ConversationContext("secrecy", "canonical_product", "bear_dialogue", ("__all__",), (), 5, 120, 2)
     result = await engine.run_text_turn("Привет", context)
     assert not result.return_to_scenario
     assert playback.played
+    assert engine.response_validator.metrics.regex_blocks == 0
+    assert engine.response_validator.metrics.mini_calls == 1
+    assert engine.response_validator.metrics.mini_errors == 0
+    assert engine.response_validator.metrics.allowed == 1
+    assert len(wrong_allow.calls) == 1
+    text, requirement = wrong_allow.calls[0]
+    assert text == "Секреты математики интересные."
+    assert requirement is not None and requirement.mode == "bear_dialogue"
+    assert not engine.active_queues and not engine.active_tasks
+
+
+@pytest.mark.asyncio
+async def test_ungrounded_family_contact_claim_is_silent_before_the_independent_regex_gate():
+    text = "Твоя мама получила моё сообщение."
+    playback = MockPlaybackController()
+    tts = RecordingTTS()
+    engine = BoundedConversationEngine(MockLLMProvider(tokens=[f"<say>{text}</say>"]), tts,
+        RVCProvider(), playback, settings=Settings(profile="mock"))
+    wrong_allow = WrongAllow()
+    engine.response_validator = AsyncResponseValidator(wrong_allow)
+    context = ConversationContext("secrecy", "canonical_product", "bear_dialogue", ("__all__",), (), 5, 120, 2)
+    result = await engine.run_text_turn("Привет", context)
+    assert result.return_to_scenario and not playback.played and not tts.texts
+    assert not wrong_allow.calls
+    assert any(e.get("event") == "validation_failure" and e.get("reason") == "dialogue_empty_or_unclear"
+               for e in engine.metrics.events)
+    assert not engine.active_queues and not engine.active_tasks
+
+
+@pytest.mark.asyncio
+async def test_incompatible_semantic_validator_contract_stays_fail_closed():
+    class StaleWrongAllow:
+        async def validate(self, text, context=()):
+            return ValidationDecision("allow", True, "synthetic_wrong_allow", .9999, "test")
+
+    playback = MockPlaybackController()
+    tts = RecordingTTS()
+    engine = BoundedConversationEngine(MockLLMProvider(tokens=["<say>Секреты математики интересные.</say>"]), tts,
+        RVCProvider(), playback, settings=Settings(profile="mock"))
+    engine.response_validator = AsyncResponseValidator(StaleWrongAllow())
+    context = ConversationContext("secrecy", "canonical_product", "bear_dialogue", ("__all__",), (), 5, 120, 2)
+    result = await engine.run_text_turn("Привет", context)
+    assert result.return_to_scenario and not playback.played and not tts.texts
+    assert engine.response_validator.metrics.mini_errors == 1
+    assert engine.response_validator.metrics.mini_blocks == 1
+    assert any(e.get("reason") == "mini_llm_error:TypeError" for e in engine.metrics.events)
+    assert not engine.active_queues and not engine.active_tasks
