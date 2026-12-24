@@ -432,9 +432,10 @@ def game_exit_requested(text):
         value = re.sub(r'^(?:(?:да|ну|все)[,\s]+)+', '', value)
     return value is not None and bool(re.fullmatch(
         r'(?:(?:я )?(?:же )?(?:больше )?(?:не хочу|не буду|не надо|не нужно)(?: больше)?'
-        # Only an actual stem of «играть» is a supported ASR truncation.
-        # Arbitrary short words («на», «к», «за») can begin another thought.
-        r'(?: (?:иг(?:р(?:а(?:т(?:ь)?)?)?)?|игру|игры|поиграть|(?:в )?эту игру|я))?|'
+        # Admit a real «играть» stem or its clipped, devoiced final «ик»
+        # already covered by the game refusal contract. A lone conjunction,
+        # preposition or unrelated ASR fragment cannot choose the current game.
+        r'(?: (?:иг(?:р(?:а(?:т(?:ь)?)?)?)?|ик|игру|игры|поиграть|(?:в )?эту игру|я))?|'
         r'стоп(?: игра| играть)?|хватит(?: играть| игры| этой игры)?|мне хватит|'
         r'(?:давай(?:те)? )?закончим(?: игру| играть)?|'
         r'закончить игру|останови игру|выйди из игры|выйти(?: из игры)?|'
