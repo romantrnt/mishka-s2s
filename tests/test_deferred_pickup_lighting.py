@@ -279,16 +279,34 @@ async def test_real_ring_pcm_finishes_natural_strike_without_dead_tail_or_second
 ):
     """End-to-end HID + real ringtone.wav RingOutput + SoundDevicePlaybackController + UART."""
     async with phone(tmp_path, stream=False) as (h, tap, edge, advance, events):
+        # Exercise the actual queued-to-playing transition deterministically;
+        # ring identity remains immutable while the producer begins PCM.
+        admit_pcm=asyncio.Event()
+        if stop_at==1:
+            play_asset=h.stand._play_asset_audio
+            async def delayed_asset(*args,**kwargs):
+                await admit_pcm.wait()
+                return await play_asset(*args,**kwargs)
+            monkeypatch.setattr(h.stand,"_play_asset_audio",delayed_asset)
+        else:
+            admit_pcm.set()
         speaker, tasks, wire = connect(h, monkeypatch, stop_at)
+        fields=("content_id","token","playback_id","playback_lease","generation","timeout_s")
+        def owner(value):
+            return tuple(value[key] for key in fields)
         try:
             await tap(6)
             ring = lease(h)
             assert ring["content_id"] == "RINGTONE"
+            assert ring["status"] in {"queued","playing"}
+            if stop_at==1:
+                assert ring["status"]=="queued"
+            admit_pcm.set()
             assert await asyncio.to_thread(speaker.reached.wait, 2)
             cursor = speaker.total
             await edge(0, False)
             assert h.state.handset == "up" and h.state.pickup_ring_pending
-            assert lease(h) == ring
+            assert owner(lease(h))==owner(ring) and lease(h)["status"]=="playing"
             assert wire.snapshot() == {14, 15}
             await advance(0.12)
             assert wire.snapshot() == {12, 13}
@@ -296,7 +314,11 @@ async def test_real_ring_pcm_finishes_natural_strike_without_dead_tail_or_second
             assert wire.snapshot() == set(range(18))
             fx = h.stand.panel_snapshot()["lighting_effects"]
             assert fx["effect"] == "wave_hold" and fx["phase"] != "handset_required"
+            assert owner(lease(h))==owner(ring) and lease(h)["status"]=="playing"
+            assert speaker.total==cursor and len(speaker.starts)==1
+            assert not speaker.aborted and not speaker.drained
         finally:
+            admit_pcm.set()
             speaker.release.set()
         await asyncio.wait_for(asyncio.gather(*tasks), 5)
         assert len(speaker.starts) == 1 and speaker.drained == 1 and not speaker.aborted
@@ -322,6 +344,10 @@ async def test_real_ring_pcm_finishes_natural_strike_without_dead_tail_or_second
         assert 0 < stats["fade_frames"] <= max_fade
         assert h.state.mode == "bear_dialogue" and not h.state.pickup_ring_pending
         assert h.state.active_audio_id == "DIALOGUE_INTRO"
+        successor=lease(h)
+        assert successor["content_id"]=="DIALOGUE_INTRO"
+        assert successor["playback_id"]!=ring["playback_id"]
+        assert successor["playback_lease"]!=ring["playback_lease"]
 
 
 @pytest.mark.parametrize("terminal", ["done", "fail"])
