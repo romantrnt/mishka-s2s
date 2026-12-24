@@ -728,10 +728,16 @@ def _local_reading(key, words, i, bounds, after, before=""):
             return "м+оем"
     if key == "берет":
         if not prev and not nxt:
-            # A standalone one-word option label (e.g. "Красный: берет." / "Два: берет.")
-            # is always the hat noun, never the transitive verb "берёт".
-            return "бер+ет"
-        if prev in {"берет", "берёт"} and i > start + 1:
+            # Only the actual one-word game-option construction identifies the
+            # noun. A bare «Берет.» can also be the verb «Берёт»; an absent
+            # neighbour is not evidence, and an arbitrary colon is not a label.
+            label_context = _strip_stress_marks(before).casefold().replace("ё", "е")
+            if (re.search(r"(?:^|[.!?;…\n])\s*(?:один|два|три|четыре|пять|шесть|семь|"
+                          r"красный|оранжевый|желтый|зеленый|голубой|синий|фиолетовый)\s*:\s*$",
+                          label_context)
+                    and re.match(r"^\s*(?:[.!?…]|$)", after)):
+                return "бер+ет"
+        if prev == "берёт" or (prev == "берет" and i > start + 1):
             return "бер+ет"
         if prev in {"красный", "синий", "белый", "мой", "этот", "надел", "надень", "надела",
                     "надевает", "надеваю", "шерстяной", "носит", "лежит", "вязаный", "носить", "висит"}:

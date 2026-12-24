@@ -113,3 +113,24 @@ def test_morphology_is_optional_and_cannot_disable_owned_voice(monkeypatch, brok
     assert rs._unambiguous_yo("самолетик") is None
     assert verify("В моем доме мы моем руки.") == "В моём доме мы м+оем руки."
     assert verify("Подергивание века.") == "Подёргивание в+ека."
+
+
+@pytest.mark.parametrize("label", [
+    "Один", "Два", "Три", "Четыре", "Пять", "Шесть", "Семь",
+    "Красный", "Оранжевый", "Жёлтый", "Зелёный", "Голубой", "Синий", "Фиолетовый",
+    "Кр+асный", "Варианты. Два",
+])
+def test_beret_only_pins_single_word_game_options(label, accent):
+    assert verify(f"{label}: берет.").endswith("бер+ет.")
+
+
+@pytest.mark.parametrize("text", ["Берет.", "А потом? Берет.", "Ответ: берет.",
+    "Смотри: берет.", "Сначала красный: берет.", "Два: берет, потом уходит."])
+def test_ambiguous_standalone_word_is_not_guessed_as_hat(text, accent):
+    assert "берет" in re.findall(r"[а-яё+]+", verify(text).casefold())
+
+
+@pytest.mark.parametrize("source, expected", [("Берёт.", "берёт"), ("Бер+ет.", "бер+ет"),
+    ("Берёт берет.", "бер+ет"), ("Она берет мою книгу.", "берёт")])
+def test_beret_keeps_explicit_spelling_and_local_verbal_agreement(source, expected, accent):
+    assert expected in re.findall(r"[а-яё+]+", verify(source).casefold())
