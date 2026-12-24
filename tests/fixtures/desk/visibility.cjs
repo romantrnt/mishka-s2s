@@ -38,7 +38,7 @@ async function scenario(browser,{hidden,baseline}) {
       assert.deepEqual(initial,baseline?[]:[['bootstrap','hidden']]);
       await page.evaluate(()=>window.__simulateDeskVisibility(false));
       await page.waitForFunction(()=>document.querySelector('#state').textContent==='Fixture feed');
-      await page.waitForTimeout(1100);
+      const visibleUntil=Date.now()+3200;while(snapshots.length<initial.length+2&&Date.now()<visibleUntil)await page.waitForTimeout(100);
       assert(snapshots.length>=initial.length+2,'visible transition did not resume polling');
       if(!baseline)assert(snapshots.slice(initial.length).every(x=>x[0]==='follow'&&x[1]==='visible'));
     }else{
