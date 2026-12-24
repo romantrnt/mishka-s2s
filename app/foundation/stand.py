@@ -1143,7 +1143,16 @@ class HardwareIntegrationStand:
                     require_initial_dark=bool(self._usb) and uses_dark_standby())
                 self._lighting_status = {"state": "available", "backend": "physical_serial_lighting"}
             except Exception as exc:
-                self.lighting_serial = None
+                # The port may already be open even when the light output
+                # factory fails. Retain the reference until its owner closes
+                # successfully so the hotplug/shutdown path can retry cleanup.
+                if self.lighting_serial is not None:
+                    try:
+                        self.lighting_serial.close()
+                    except Exception:
+                        pass
+                    else:
+                        self.lighting_serial = None
                 self._lighting_status = {"state": "unavailable", "backend": "physical_serial_lighting", "error_code": "lighting_unavailable", "exception_type": type(exc).__name__}
                 self._startup_diagnostics.append({"code": "lighting_unavailable", "component": "lighting"})
                 if not getattr(self.settings, "allow_degraded_hardware", False):
@@ -2279,6 +2288,7 @@ class HardwareIntegrationStand:
                 return False
         self.lighting_serial = None
         self._lighting_fault = None
+        new_output = None
         try:
             light = usb.require("lighting") if usb else None
             # A failed write or RX disconnect may leave a partial CSV line in
@@ -2298,6 +2308,9 @@ class HardwareIntegrationStand:
                 digit_mode=self.settings.lighting_digit_mode,
                 resume_incomplete_line=resume,
             )
+            # Own the candidate before opening; an exception must not leave an
+            # orphan descriptor or let another generation open behind it.
+            self.lighting_serial = serial_adapter
             if usb:
                 serial_adapter.verify_fd = lambda fd: usb.check_fd("lighting", light, fd)
             serial_adapter.open()
@@ -2310,7 +2323,6 @@ class HardwareIntegrationStand:
             new_output = PhysicalLightingOutput(
                 serial_adapter, auto_dark_recovery=True, on_fault=self._on_lighting_fault,
                 require_initial_dark=bool(usb) and uses_dark_standby())
-            self.lighting_serial = serial_adapter
             self.lighting_output = new_output
             if hasattr(self, "application") and hasattr(self.application, "led"):
                 self.application.led.output = new_output
@@ -2332,11 +2344,22 @@ class HardwareIntegrationStand:
             )
             return True
         except Exception as exc:
-            self.lighting_serial = None
             self._lighting_status = {
                 "state": "unavailable", "backend": "physical_serial_lighting",
                 "error_code": "lighting_unavailable", "exception_type": type(exc).__name__,
             }
+            if new_output is not None:
+                # A writer may have accepted work already. Let the usual
+                # owner-fault path cancel and drain it; keep both references
+                # for the next recovery tick, never close its live fd here.
+                self._on_lighting_fault(new_output, {})
+            elif self.lighting_serial is not None:
+                try:
+                    await asyncio.to_thread(self.lighting_serial.close)
+                except Exception:
+                    pass
+                else:
+                    self.lighting_serial = None
             return False
 
     def _clinical_audio_live(self):
@@ -5497,6 +5520,7 @@ class HardwareIntegrationStand:
             return bool(
                 self._hid_status.get("state") == "active"
                 and hid.get("physical_ready")
+                and self._lighting_status.get("state") == "available"
                 and self.lighting_serial is not None
                 and (light := self._lighting_diagnostics()).get("ready")
                 and light.get("output_ready", True) and not light.get("initial_dark_pending")

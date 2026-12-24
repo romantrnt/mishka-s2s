@@ -1486,7 +1486,19 @@ class SerialLightingAdapter:
             self._closed = False
             self._last_error = None
             self._last_open_at = time.time()
-            self._start_reader_locked()
+            try:
+                self._start_reader_locked()
+            except Exception:
+                # Native open completed but starting the RX owner failed. An
+                # unstarted thread cannot be joined, and a later generation
+                # must never reuse this descriptor or its ready bit.
+                with self._reader_state_lock:
+                    self._ready = False
+                    self._closed = True
+                    self._drain_stop.set()
+                    self._drain_thread = None
+                self.transport.close()
+                raise
 
     def _start_reader_locked(self) -> None:
         # A timed-out old reader owns its old stop token forever. Reopening
