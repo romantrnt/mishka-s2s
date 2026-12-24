@@ -29,9 +29,10 @@ def prepare(tmp_path,monkeypatch):
     user=tmp_path/"real-user";user.mkdir()
     virtual=tmp_path/"store-virtual";virtual.mkdir()
     windows=tmp_path/"windows";windows.mkdir();(windows/"pyw.exe").touch()
-    for k,v in {"USERPROFILE":str(user),"LOCALAPPDATA":str(virtual),"WINDIR":str(windows),"USERDOMAIN":"HOST","USERNAME":"Users"}.items():
+    for k,v in {"USERPROFILE":str(user),"LOCALAPPDATA":str(virtual),"WINDIR":str(windows),"USERDOMAIN":"WORKGROUP","USERNAME":"users"}.items():
         monkeypatch.setenv(k,v)
     monkeypatch.setattr(m.shutil,"which",lambda _:None)
+    monkeypatch.setattr(m,"native_identity",lambda :(r"HOST\Users","S-1-5-21-19"))
     monkeypatch.setattr(m,"native_digest",lambda p:hashlib.sha256(p.read_bytes()).hexdigest())
     calls=[]
     def run(command,**kwargs):
@@ -40,7 +41,9 @@ def prepare(tmp_path,monkeypatch):
         if "/Create" in command:
             spec=Path(command[command.index("/XML")+1])
             assert spec.parent==user/".mishka-server-desk" and spec.exists()
-            assert m.owned_task(spec.read_bytes(),{r"HOST\Users"},windows/"pyw.exe",spec.with_suffix(".py"),virtual/"MishkaServerDesk"/"desk_windows.py")
+            assert m.owned_task(spec.read_bytes(),{"S-1-5-21-19"},windows/"pyw.exe",spec.with_suffix(".py"),virtual/"MishkaServerDesk"/"desk_windows.py")
+            assert "WORKGROUP" not in spec.read_text(encoding="utf-16")
+            assert spec.read_text(encoding="utf-16").count("<UserId>S-1-5-21-19</UserId>")==2
         return SimpleNamespace(returncode=0,stdout=b"")
     monkeypatch.setattr(m.subprocess,"run",run)
     return user,virtual,windows,calls
@@ -99,3 +102,33 @@ def test_windows_sampler_uses_exact_repository_stdin_no_unc(monkeypatch):
     monkeypatch.setattr(host.subprocess,"Popen",popen)
     observer._run()
     assert sent==[expected] and observer.sample()[1][1]["cpu"]==5
+
+def test_old_failed_workgroup_xml_is_only_migrated_as_exact_own_file(tmp_path,monkeypatch):
+    user,virtual,windows,calls=prepare(tmp_path,monkeypatch)
+    folder=user/".mishka-server-desk";folder.mkdir()
+    dest=folder/"desk_windows.py"
+    spec=dest.with_suffix(".xml")
+    spec.write_text(m.task_xml(r"WORKGROUP\users",windows/"pyw.exe",m.watcher_args(windows/"pyw.exe",dest)),encoding="utf-16")
+    m.install()
+    assert spec.read_text(encoding="utf-16").count("<UserId>S-1-5-21-19</UserId>")==2
+    assert [a[1] for a in calls]==["/Query","/Create","/Run"]
+
+def test_no_token_sid_refuses_before_files_or_scheduler(tmp_path,monkeypatch):
+    user,_,_,calls=prepare(tmp_path,monkeypatch)
+    monkeypatch.setattr(m,"native_identity",lambda:(None,None))
+    with pytest.raises(SystemExit,match="token identity"):
+        m.install()
+    assert not calls and not (user/".mishka-server-desk").exists()
+
+def test_existing_task_with_other_sid_is_not_replaced(tmp_path,monkeypatch):
+    user,virtual,windows,calls=prepare(tmp_path,monkeypatch)
+    exe=windows/"pyw.exe";dest=user/".mishka-server-desk"/"desk_windows.py"
+    wrong=m.task_xml("S-1-5-21-999",exe,m.watcher_args(exe,dest)).encode("utf-16")
+    def run(command,**kwargs):
+        calls.append(command)
+        assert "/Query" in command
+        return SimpleNamespace(returncode=0,stdout=wrong)
+    monkeypatch.setattr(m.subprocess,"run",run)
+    with pytest.raises(SystemExit,match="Different existing task"):
+        m.install()
+    assert len(calls)==1 and not dest.parent.exists()

@@ -325,16 +325,22 @@ class BootObserver:
     def opened(self,stamp): self.stopped=False; self.prior=stamp
 
 
-def native_user_sid():
+def native_identity():
+    """Use the current Windows access token, never USERDOMAIN/WORKGROUP aliases."""
     try:
         r=subprocess.run([str(Path(os.environ["WINDIR"])/"System32/whoami.exe"),"/user","/fo","csv","/nh"],capture_output=True,timeout=4)
-        if r.returncode:return None
+        if r.returncode:return None,None
         for line in csv.reader(io.StringIO(r.stdout.decode("oem","replace"))):
-            if len(line)==2 and re.fullmatch(r"S-1-[0-9-]+",line[1],re.I):
-                return line[1]
-    except (OSError,subprocess.SubprocessError,ValueError):
+            if len(line)!=2:continue
+            account,sid=(v.strip() for v in line)
+            if account and account.isprintable() and re.fullmatch(r"S-1-[0-9]+(?:-[0-9]+)+",sid,re.I):
+                return account,sid.upper()
+    except (OSError,subprocess.SubprocessError,ValueError,LookupError):
         pass
-    return None
+    return None,None
+
+def native_user_sid():
+    return native_identity()[1]
 
 def watcher_args(exe,dest):
     return ('-3 ' if ntpath.basename(str(exe)).lower()=='pyw.exe' else '')+'"'+str(dest)+'" watch'
@@ -370,7 +376,13 @@ def owned_task(raw,users,exe,dest,legacy):
 def install():
     folder=companion_dir();dest=folder/"desk_windows.py"
     legacy=Path(os.environ['LOCALAPPDATA'])/'MishkaServerDesk'/'desk_windows.py'
-    user=os.environ['USERDOMAIN']+'\\'+os.environ['USERNAME']
+    account,sid=native_identity()
+    if not account or not sid or not re.fullmatch(r"S-1-[0-9]+(?:-[0-9]+)+",sid,re.I):
+        raise SystemExit("Cannot verify current Windows token identity; task unchanged.")
+    identities={account,sid}
+    # This environment-derived name may be an unresolvable WORKGROUP alias;
+    # use it ONLY to recognize an exact stale XML from the previous failed installer.
+    prior_alias=os.environ.get('USERDOMAIN','')+'\\'+os.environ.get('USERNAME','')
     exe=Path(os.environ['WINDIR'])/'pyw.exe'
     if not exe.exists():exe=Path(sys.executable).with_name('pythonw.exe')
     if not exe.exists():raise SystemExit('No installed windowless Python runtime')
@@ -379,9 +391,12 @@ def install():
     migration=False
     if existing.returncode==0:
         data=existing.stdout.decode('utf-16') if existing.stdout[:2] in (b'\xff\xfe',b'\xfe\xff') else existing.stdout
-        if not owned_task(data,{user,native_user_sid()},exe,dest,legacy):
+        if not owned_task(data,identities,exe,dest,legacy):
             raise SystemExit('Different existing task with the same name: unchanged.')
-        migration=ET.fromstring(data).findtext(".//{*}Exec/{*}Arguments")!=args
+        tree=ET.fromstring(data)
+        migration=(tree.findtext(".//{*}Exec/{*}Arguments")!=args
+                   or tree.findtext(".//{*}Principal/{*}UserId","").upper()!=sid
+                   or tree.findtext(".//{*}LogonTrigger/{*}UserId","").upper()!=sid)
     if reparse(folder) or reparse(dest):
         raise SystemExit("Observer directory is a link or reparse point: unchanged.")
     raw=Path(__file__).read_bytes()
@@ -393,9 +408,16 @@ def install():
     native_file(dest,raw)
     if existing.returncode!=0 or migration:
         spec=dest.with_suffix('.xml')
-        xml=task_xml(user,exe,args).encode('utf-16')
-        if spec.exists() and not owned_task(spec.read_bytes(),{user,native_user_sid()},exe,dest,legacy):
-            raise SystemExit('Unrecognized observer task XML: unchanged.')
+        xml=task_xml(sid,exe,args).encode('utf-16')
+        if reparse(spec):raise SystemExit("Observer XML is a link or reparse point: unchanged.")
+        if spec.exists():
+            old_xml=spec.read_bytes()
+            # A failed old /Create can leave our exact XML with the unresolvable
+            # env alias. It is not proof of ownership of an actual scheduled task.
+            stale_own_attempt=(existing.returncode!=0 and
+                old_xml==task_xml(prior_alias,exe,args).encode('utf-16'))
+            if not owned_task(old_xml,identities,exe,dest,legacy) and not stale_own_attempt:
+                raise SystemExit('Unrecognized observer task XML: unchanged.')
         native_file(spec,xml)
         command=[sch,'/Create','/TN',TASK,'/XML',str(spec)]
         if migration:command.append('/F')  # exact previous owner/trigger/action was verified
@@ -408,7 +430,7 @@ def install():
         # silently retain the old watcher in memory. Clinical Boot is never ended here.
         subprocess.run([sch,'/End','/TN',TASK],capture_output=True,timeout=6)
     subprocess.run([sch,'/Run','/TN',TASK],check=True,timeout=8)
-    print(json.dumps({"companion_installed":True,"native_files_verified":True,
+    print(json.dumps({"companion_installed":True,"native_files_verified":True,"token_sid_verified":True,
                       "terminal_profile_verified":wt_profile,"terminal_default_fallback":not wt_profile}))
 
 
