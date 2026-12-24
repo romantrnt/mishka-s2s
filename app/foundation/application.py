@@ -1172,7 +1172,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         manager = self.runtime_manager
         for provider in (self.s2s_audio, getattr(self.s2s_audio, "recognizer", None), getattr(manager, "stt", None),
                          getattr(manager, "tts", None), getattr(manager, "voice", None),
-                         self.safety_classifier, getattr(self.bounded_s2s, 'response_validator', None)):
+                         self.safety_classifier, getattr(self.bounded_s2s, 'response_validator', None),
+                         getattr(self.bounded_s2s, 'activity_request_gate', None)):
             snapshot = getattr(provider, "native_worker_snapshot", None)
             if callable(snapshot):
                 try:
@@ -1693,7 +1694,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                      "audio_runtime_diagnostics": list(self.audio_runtime_diagnostics)})
         for name, owner in (('asr_async_owners', self.s2s_audio),
                             ('input_safety_async_owners', self.safety_classifier),
-                            ('output_validation_async_owners', getattr(self.bounded_s2s, 'response_validator', None))):
+                            ('output_validation_async_owners', getattr(self.bounded_s2s, 'response_validator', None)),
+                            ('activity_request_async_owners', getattr(self.bounded_s2s, 'activity_request_gate', None))):
             snapshot = getattr(owner, 'native_worker_snapshot', None)
             if callable(snapshot):
                 base[name] = snapshot()

@@ -8,6 +8,7 @@ import math
 import re
 from dataclasses import dataclass, field
 
+from .provider_deadline import DeadlineCalls
 from .game_engine import IMMERSIVE_GAME_SPECS
 from .voice_controls import discussion_requested
 from .menu_content import (GAME_ALIASES, STORY_TITLES, catalogue_choice, has_alternative, mask_choice_aside,
@@ -553,6 +554,10 @@ class ActivityRequestGate:
     def __init__(self, classifier=None, *, timeout_s=2.):
         self.classifier = classifier
         self.timeout_s = min(4.0, max(.01, timeout_s))
+        self._deadline_calls = DeadlineCalls()
+
+    def native_worker_snapshot(self):
+        return self._deadline_calls.snapshot()
 
     async def authorize(self, text, action, context):
         target = activity_target(action, context)
@@ -563,8 +568,9 @@ class ActivityRequestGate:
         if target[0] == 'new_stories' and not consistent_activity_evidence(text, action.value, target[0]):
             return None
         try:
-            allowed = await asyncio.wait_for(
-                self.classifier.classify(normalized_request(text), action.value, target), self.timeout_s)
+            allowed = await self._deadline_calls.invoke(
+                self.classifier.classify, normalized_request(text), action.value, target,
+                deadline=asyncio.get_running_loop().time() + self.timeout_s)
         except Exception:
             return None
         if allowed is not True or activity_target(action, context) != target:
