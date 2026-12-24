@@ -1,0 +1,429 @@
+"""Full-screen read-only terminal overview. Only consumes the desk's bounded samples."""
+from __future__ import annotations
+
+import datetime as dt
+from itertools import groupby
+import math
+
+UNKNOWN = '—'
+COLORS = {'base':'38;5;252','quiet':'38;5;246','rule':'38;5;240','heading':'1;38;5;253',
+          'good':'38;5;114','lit':'1;38;5;114','alert':'1;38;5;203','warn':'38;5;222',
+          'strong':'1;38;5;255','dim':'38;5;244','asr':'38;5;116','llm':'38;5;114',
+          'tts':'38;5;150','pcm':'38;5;188','play':'38;5;252'}
+STAGES = (('asr','ASR','asr'), ('llm','LLM','llm'), ('tts','TTS','tts'),
+          ('pcm','PCM','pcm'), ('play','OUT','play'))
+ROLE_NAMES = ('hid','audio','lighting','rfid')
+CAP_NAMES = ('7D','7F','6D','6F','6B','6C','5F','5D','4D','4F','3F','3D',
+             '2D','2F','1F','1D','7C','7W')
+KEYS = {1:(14,15),2:(12,13),3:(10,11),4:(8,9),5:(6,7),6:(2,3,4,5),7:(0,1,16,17)}
+GRAD = '▁▂▃▄▅▆▇█'
+
+
+def finite(v):
+    return type(v) in (float,int) and math.isfinite(v) and v >= 0
+
+
+def safe(v):
+    if v is None:
+        return UNKNOWN
+    return ''.join(c for c in str(v) if c.isascii() and c.isprintable())[:100] or UNKNOWN
+
+
+def nice(v):
+    return safe(v).replace('_',' ')
+
+
+def q(v,unit='',digits=0):
+    return f'{v:.{digits}f}{unit}' if finite(v) else UNKNOWN
+
+
+def db(v):
+    return max(-72., 20*math.log10(max(1.e-12,v))) if finite(v) else None
+
+
+def meter(v,w):
+    if not finite(v):
+        return '·'*max(0,w)
+    n=round(min(1.,v)*max(0,w))
+    return '█'*n+'░'*(max(0,w)-n)
+
+
+def scope(g,x,y,w,h,values,maximum=1,cl='good'):
+    """One column for each sampled datum; no invented history."""
+    if w<1 or h<1:
+        return
+    seq=list(values)[-w:]
+    off=w-len(seq)
+    for row in range(h):
+        for col in range(w):
+            if col<off:
+                ch='·' if row==h-1 else ' '
+                color='rule'
+            else:
+                value=seq[col-off]
+                if not finite(value):
+                    ch='?' if row==h-1 else ' '
+                    color='dim'
+                else:
+                    v=max(0.,min(1.,value/maximum))*h-(h-1-row)
+                    ch=('·' if row==h-1 else ' ') if v<=0 else GRAD[min(7,max(0,int(v*8)-1))]
+                    color=cl
+            g.put(x+col,y+row,ch,color,1)
+
+
+def series(values,w,maximum=1):
+    if w<1:
+        return ''
+    seq=list(values)[-w:]
+    return ' '*max(0,w-len(seq))+''.join('·' if not finite(v) else
+             GRAD[min(7,int(7*min(1,v/maximum)))] for v in seq)
+
+
+class Styled(str):
+    """Plain text is still a str; paint() may optionally emit exact style runs."""
+    def __new__(cls, pairs):
+        obj=super().__new__(cls,''.join(c for c,_ in pairs))
+        obj.pairs=tuple(pairs)
+        return obj
+
+    def ansi(self):
+        return ''.join('\033['+COLORS[k]+'m'+''.join(c for c,_ in group)+'\033[0m'
+                       for k,group in groupby(self.pairs,key=lambda p:p[1]))
+
+
+class Grid:
+    def __init__(self,w,h):
+        self.w,self.h=w,h
+        self.cells=[[(' ','base') for _ in range(w)] for _ in range(h)]
+
+    def put(self,x,y,s,style='base',limit=None):
+        if not 0<=y<self.h:
+            return
+        maxw=self.w-x if limit is None else min(limit,self.w-x)
+        for i,c in enumerate(s[:max(0,maxw)]):
+            if 0<=x+i<self.w:
+                self.cells[y][x+i]=(c,style)
+
+    def marker(self,x,y,w,title,extra=''):
+        title=' '+title+' '
+        self.put(x,y,'─'*w,'rule',w)
+        self.put(x,y,title,'heading',w)
+        if extra and len(extra)<w-len(title)-1:
+            self.put(x+w-len(extra)-1,y,extra,'quiet',len(extra))
+
+    def row(self,x,y,w,label,val,style='base'):
+        # The value gets priority: never truncate the disconnected/unknown state.
+        val=str(val)
+        field=max(0,w-len(val)-1)
+        self.put(x,y,label,'quiet',field)
+        self.put(x+max(0,w-len(val)),y,val,style,w)
+
+    def lines(self):
+        return [('body',Styled(r)) for r in self.cells]
+
+
+def _compact_host(g,x,y,w,h,history,host,now):
+    g.marker(x,y,w,'HOST')
+    live=history.windows is not None and 0<=now-history.windows[0]<=12
+    if not live:
+        hint='Windows stale' if history.windows else 'Windows unavailable'
+        g.put(x+1,y+1,hint,'warn',w-2)
+        g.put(x+1,y+2,'Terminal host', 'heading', w-2)
+        # Terminal-host readout is not attributed to the stand through a tunnel.
+        chunks=safe(host).split('    ')
+        for i,s in enumerate(chunks[:max(1,h-3)],3):
+            g.put(x+1,y+i,s,'quiet',w-2)
+        return
+    stamp,d=history.windows
+    wide=w>=70 and h>=12
+    a=x+1; rw=w-2
+    entire=rw
+    g.row(a,y+1,rw,'Windows',q(now-stamp,'s',1), 'good')
+    if wide: rw=max(38,int(entire*.58))
+    cpu=d.get('cpu'); ram=d.get('used_mib'); cap=d.get('total_mib')
+    ramok=finite(ram) and finite(cap) and cap>0
+    gpu=[p for p in d.get('adapters',[]) if p.get('vendor')!=0x1414]
+    # NVIDIA and discrete adapters before integrated adapters; no sums across engines.
+    gpu.sort(key=lambda i:(i.get('vendor')!=0x10de,-(i.get('capacity_mib') or 0)))
+    nics=[n for n in d.get('interfaces',[]) if type(n.get('id')) is int]
+    links=[n for n in nics if n.get('up') is True]
+    def usage(y,label,val,total,formatted):
+        g.put(a,y,label,'quiet',10)
+        right=rw-11
+        if right>21:
+            n=max(1,right-len(formatted)-2)
+            v=val/total if finite(val) and finite(total) and total>0 else None
+            g.put(a+10,y,meter(v,n),'good' if v is not None else 'dim',n)
+        g.put(a+rw-len(formatted),y,formatted,'strong',rw)
+    usage(y+2,'CPU',cpu,100,q(cpu,'%'))
+    ram_text=(f'{ram/1024:.1f}/{cap/1024:.1f} GiB' if ramok else UNKNOWN)
+    usage(y+3,'RAM',ram,cap,ram_text)
+    current=gpu[0] if gpu else {}
+    if current:
+        model=safe(current.get('name') or 'GPU').replace('NVIDIA GeForce ','').replace(' NVIDIA','')
+        used,total=current.get('dedicated_mib'),current.get('capacity_mib')
+        mem=(f'{used/1024:.1f}/{total/1024:.1f} GiB' if finite(used) and finite(total) and total>0 else UNKNOWN)
+        g.row(a,y+4,rw,model,mem,'strong')
+        if h>=7:
+            g.put(a,y+5,'3D '+q(current.get('g3d'),'%')+'   CUDA '+q(current.get('compute'),'%')+'   COPY '+q(current.get('copy'),'%'),'base',rw)
+    else:
+        g.put(a,y+4,'GPU counters unavailable','dim',rw)
+    if h>=13 and gpu and not wide:
+        # Keep independent trajectories for each WDDM counter, not a fictional total.
+        line=min(28,max(6,rw-15))
+        for j,key in enumerate(('g3d','compute','copy','dedicated_mib')):
+            cap=current.get('capacity_mib') if key=='dedicated_mib' else 100
+            g.put(a,y+6+j,{'g3d':'3D','compute':'CUDA','copy':'COPY','dedicated_mib':'VRAM'}[key],'quiet',6)
+            g.put(a+6,y+6+j,series(history.graphs.get((safe(current.get('id')),key),()),line,cap if finite(cap) and cap>0 else 1),'good' if cap else 'dim',line)
+        secondary=gpu[1:]
+        if secondary and h>=15:
+            other=secondary[0]
+            g.put(a,y+10,safe(other.get('name') or 'GPU 2')+'  3D '+q(other.get('g3d'),'%')+'  CUDA '+q(other.get('compute'),'%'),'quiet',rw)
+    if links:
+        n=links[0]
+        def rate(k):
+            v=n.get(k)
+            return q(v/1024,'',1) if finite(v) else UNKNOWN
+        g.row(a,y+h-2,rw,'NET IF '+str(n['id']),f'↑{rate("tx_bps")} ↓{rate("rx_bps")} KiB/s','good')
+        if h>=10:
+            nh=[history.graphs.get((str(n['id']),k),()) for k in ('rx_bps','tx_bps')]
+            peak=max((v for a in nh for v in a if finite(v)),default=1) or 1
+            half=max(2,(rw-11)//2)
+            g.put(a,y+h-1,'RX '+series(nh[0],half,peak),'asr',half+3)
+            g.put(a+half+4,y+h-1,'TX '+series(nh[1],half,peak),'play',half+3)
+    else:
+        g.put(a,y+h-2,'NET '+('no link' if nics else 'unknown'),'warn' if nics else 'dim',rw)
+    if wide:
+        px=a+rw+2; pw=entire-rw-2
+        for yy in range(y+2,y+h-1): g.put(px-1,yy,'│','rule',1)
+        g.put(px,y+2,'CPU   0–100%', 'heading', pw)
+        scope(g,px,y+3,pw,2,history.graphs.get(('host','cpu'),()),100)
+        g.put(px,y+5,'RAM', 'heading', pw)
+        scope(g,px,y+6,pw,2,history.graphs.get(('host','ram'),()),cap if finite(cap) and cap>0 else 1)
+        if current:
+            aid=safe(current.get('id'))
+            g.put(px,y+8,'VRAM', 'heading', pw)
+            total=current.get('capacity_mib')
+            scope(g,px,y+9,pw,min(3,h-10),history.graphs.get((aid,'dedicated_mib'),()),total if finite(total) and total>0 else 1)
+        if h>=15 and len(gpu)>1:
+            extra=gpu[1]
+            g.put(a,y+7,nice(extra.get('name')),'heading',rw)
+            g.put(a,y+8,'3D '+q(extra.get('g3d'),'%')+'   CUDA '+q(extra.get('compute'),'%')+'   COPY '+q(extra.get('copy'),'%'),'quiet',rw)
+        if h>=12 and host:
+            g.put(a,y+h-4,'Local '+safe(host),'quiet',rw)
+        if current and h>=16:
+            for i,k in enumerate(('g3d','compute','copy')):
+                g.put(px,y+12+i,('3D','CUDA','COPY')[i],'quiet',6)
+                g.put(px+6,y+12+i,series(history.graphs.get((safe(current.get('id')),k),()),pw-6,100),'good',pw-6)
+
+
+def _device(g,x,y,w,h,d):
+    g.marker(x,y,w,'DEVICE',nice(d.get('boot')).upper())
+    roles=d.get('usb') or {}
+    hid=d.get('hid') or {}
+    recovery=d.get('usb_host_recovery') or {}
+    a=x+1; rw=w-2
+    # At wider scales the layout mirrors the physical dial while preserving
+    # independent command channels and their transport status.
+    paw = h>=16 and rw>=40
+    rolew=rw-21 if paw else rw
+    for i,r in enumerate(ROLE_NAMES):
+        rd=roles.get(r) or {}; detected=rd.get('observed'); bind=rd.get('bound')
+        if detected=='present' and bind is True: status,cl='● bound','good'
+        elif detected in ('missing_or_unapproved','missing'): status,cl='× unavailable','alert'
+        elif detected=='present' and bind is False: status,cl='△ unbound','warn'
+        elif detected is None: status,cl='? unknown','dim'
+        else: status,cl=nice(detected),'warn'
+        g.put(a,y+1+i,r.upper(),'quiet',9)
+        g.put(a+10,y+1+i,status,cl,max(0,rolew-10))
+    lev=hid.get('pressed')
+    pressed=' '.join(str(v) for v in lev if type(v) is int and 1<=v<=7) or 'none' if isinstance(lev,list) else UNKNOWN
+    hook={'up':'↑ UP','down':'↓ DOWN'}.get(d.get('handset'),UNKNOWN)
+    g.put(a,y+5,'HOOK '+hook+'   KEY '+pressed,'strong' if d.get('handset') else 'dim',rw)
+    if recovery.get('state') in ('retry','checking'):
+        g.put(a,y+6,f'USB {safe(recovery.get("state"))} {q(recovery.get("attempt"))}  {q(recovery.get("retry_in_s"),"s",1)}','warn',rw)
+    else:
+        g.put(a,y+6,'HID '+nice(hid.get('status'))+'   ERR '+q(hid.get('errors')),'quiet',rw)
+    writer=d.get('writer') or {}; led=d.get('led')
+    cells=[v if type(v) is int and v in (0,1) else None for v in led[:18]] if isinstance(led,list) else []
+    cells=(cells+[None]*18)[:18]
+    role=roles.get('lighting') or {}
+    bound=role.get('observed')=='present' and role.get('bound') is True and writer.get('ready') is True
+    known=sum(v in (0,1) for v in cells)
+    on=sum(v==1 for v in cells)
+    def led_cl(v):
+        return ('lit' if v==1 else 'quiet') if bound else 'warn' if v==1 else 'dim'
+    if paw:
+        ox=x+w-18
+        # The receiver and the paw are spatial mnemonics, not invented hardware reads.
+        g.put(ox,y+1,'╭────────────╮','quiet' if hook!=UNKNOWN else 'dim',18)
+        g.put(ox,y+2,'╰──╮      ╭──╯','quiet',18)
+        for key,dx,dy in ((3,7,3),(2,3,4),(4,11,4),(5,13,5),(1,0,6),(6,5,6),(7,9,6)):
+            values=[cells[j] for j in KEYS[key]]
+            flag=1 if 1 in values else 0 if all(v==0 for v in values) else None
+            glyph= ('['+str(key)+']') if flag is not None else '·'+str(key)+'·'
+            cl=led_cl(flag) if flag is not None else 'dim'
+            g.put(ox+dx,y+dy,glyph,cl,3)
+    g.marker(x,y+7,w,'LED COMMANDS' if bound else 'LED CMD UNVERIFIED',f'{on:02}/18' if known==18 else f'{known}/18 known')
+    if h>=16:
+        g.put(a,y+8,'UART bound' if bound else 'UART unverified', 'good' if bound else 'warn',rw)
+        start=y+9
+    else:
+        start=y+8
+    stride=6
+    cw=rw//stride
+    for i,v in enumerate(cells):
+        ch='?' if v is None else '█' if v==1 else '·'
+        g.put(a+(i%stride)*cw,start+i//stride,f'{ch} {i:02}'+(f' {CAP_NAMES[i]}' if cw>=8 else ''),led_cl(v),cw)
+    if h>=16:
+        if rw>=36:
+            g.put(a,y+12,'D digit  F fill  B bear  W weather  C comp.','quiet',rw)
+        g.put(a,y+13,meter(on/18 if known==18 else None,max(1,rw-13)), 'good' if bound else 'warn', rw-13)
+        g.put(a+max(0,rw-12),y+13,q(on)+' on cmd' if known==18 else 'Unknown','quiet',12)
+    if h>=20:
+        g.marker(x,y+15,w,'INPUT & OUTPUT')
+        g.put(a,y+16,'HID EVENTS '+q(hid.get('events'))+'  PRESS '+q(hid.get('raw_presses'))+'  RELEASE '+q(hid.get('raw_releases')),'base',rw)
+        g.put(a,y+17,'HID BATCH '+q(hid.get('read_batches'))+'  DUP '+q(hid.get('suppressed_duplicates'))+'  ERR '+q(hid.get('errors')),'quiet',rw)
+        g.put(a,y+18,'UART FRAME GENERATION '+q(writer.get('generation')),'quiet',rw)
+    if h>=12:
+        g.put(a,y+h-1,'TX '+q(writer.get('written_batches'))+'  PEND '+q(writer.get('pending_batches'))+'  DROP '+q(writer.get('dropped_batches'))+'  FAIL '+q(writer.get('failed_batches')),'quiet',rw)
+
+
+def _voice(g,x,y,w,h,d,history):
+    p=d.get('pipeline') or {}; cap=d.get('capture') or {}; t=p.get('times_ms') or {}; tasks=p.get('tasks') or {}
+    a=x+1; rw=w-2
+    outcome=nice(p.get('outcome'))
+    pair= q(p.get('observed_pairs'))+'/'+q(p.get('expected_pairs'))
+    g.marker(x,y,w,'VOICE',f'{outcome}  {pair}')
+    group=max(1,rw//4)
+    for i,(label,key,cl) in enumerate((('ASR','asr','asr'),('LLM','ttft','llm'),('TTS','ttfa','tts'),('PCM','host_play','pcm'))):
+        gx=a+i*group
+        g.put(gx,y+1,label+' '+q(t.get(key),' ms' if group>=12 else 'ms'),cl,group)
+        if h>=17:
+            v=t.get(key)
+            g.put(gx,y+2,meter(v/2000 if finite(v) else None,group-2),cl,group-2)
+    if h>=17:
+        eventrow=y+4
+        g.put(a,y+3,'−20s', 'quiet', rw)
+        g.put(a+rw//2-3,y+3,'−10s', 'quiet', rw//2)
+        g.put(a+rw-5,y+3,'NOW','quiet', 5)
+    else:
+        eventrow=y+2
+    activity=p.get('activity') or {}
+    # Fit the 40 authoritative 0.5-second bins. At narrow widths combine
+    # adjacent bins by exact integer sum; never fabricate correlations.
+    chartw=max(1,rw-12)
+    bars=chartw
+    for i,(key,label,cl) in enumerate(STAGES):
+        v=activity.get(key);valid=isinstance(v,list) and len(v)==40 and all(finite(n) for n in v)
+        if valid:
+            counts=([sum(v[j*40//bars:(j+1)*40//bars]) for j in range(bars)] if bars<=40 else [v[j*40//bars] for j in range(bars)])
+            chart=''.join('·' if n==0 else '░' if n==1 else '▒' if n<4 else '▓' if n<8 else '█' for n in counts)
+            count=q(sum(v))
+        else:
+            chart='·'*bars;count=UNKNOWN
+        g.put(a,eventrow+i,label,'quiet',5)
+        for j,ch in enumerate(chart):
+            g.put(a+5+j,eventrow+i,ch,cl if ch not in ('·','?') else 'rule' if ch=='·' else 'dim',1)
+        g.put(a+rw-len(count),eventrow+i,count,'strong' if valid else 'dim',rw)
+    metery=eventrow+5
+    g.marker(x,metery,w,'AUDIO', 'dBFS')
+    use=rw>=55 and h-(metery-y)>=6
+    mw=min(25,rw//2) if use else max(4,rw-15)
+    for i,(key,label) in enumerate((('rms','IN'),('clean_rms','AEC'),('ref_rms','REF'))):
+        v=db(cap.get(key));frac=(72+v)/72 if v is not None else None
+        row=metery+1+i
+        g.put(a,row,label,'quiet',4)
+        g.put(a+4,row,meter(frac,mw),'good' if v is not None else 'dim',mw)
+        g.put(a+5+mw,row, f'{v:6.1f}' if v is not None else '   —  ','strong' if v is not None else 'dim',7)
+    if use:
+        plotx=a+mw+15; plotw=x+w-1-plotx
+        if plotw>=8:
+            g.put(plotx,metery+1,'INPUT RMS     0 dBFS','quiet',plotw)
+            ph=min(6,y+h-2-(metery+2))
+            scope(g,plotx,metery+2,plotw,ph,history.samples if d else (),1,'good')
+            g.put(plotx,metery+2+ph,'−72 dBFS             NOW','quiet',plotw)
+    if metery+4<y+h:
+        g.put(a,metery+4,f'{q(p.get("gen_tok_s")," tok/s",1)}   TASK {q(tasks.get("active_tasks"))}   QUEUE {q(tasks.get("queued_chunks"))}','base',rw if not use else mw+12)
+    if metery+5<y+h:
+        g.put(a,metery+5,f'CAPTURE {q(cap.get("frames"))}  DROP {q(cap.get("drops"))}  BEAT {q(cap.get("heartbeat_s"),"s",1)}','quiet',rw if not use else mw+12)
+    if y+h-3>=metery+6:
+        extra=p.get('optional_ms') or {}
+        g.put(a,metery+6,'TRACE DETAIL', 'heading',mw+12)
+        g.put(a,metery+7,'Dispatch '+q(extra.get('dispatch'),' ms')+'   Token '+q(extra.get('token'),' ms'),'base',mw+12)
+        g.put(a,metery+8,'Terminal '+q(extra.get('terminal'),' ms')+'   Valid '+q(extra.get('validation'),' ms'),'base',mw+12)
+    if y+h-1>=metery+6:
+        g.put(a,y+h-1,'Stage meters 0–2s · PCM marker at host','quiet',rw)
+
+
+
+def _events(g,x,y,w,h,d,history,now):
+    p=d.get('pipeline') or {}
+    g.marker(x,y,w,'EVENTS',q(p.get('events_window'))+' in window')
+    events=[]
+    for item in p.get('tail') or ():
+        if isinstance(item,(tuple,list)) and len(item)==2 and finite(item[1]):
+            ev,s=item
+            events.append((s,nice(ev), 'good' if safe(ev) in {'playback_finished','turn_complete'} else 'base'))
+    for tick,msg in history.edges:
+        events.append((max(0,now-tick),safe(msg),'warn' if 'lost' in msg or 'missing' in msg else 'quiet'))
+    events.sort(key=lambda t:t[0])
+    for i,(s,ev,cl) in enumerate(events[:max(0,h-2)],1):
+        g.put(x+1,y+i,q(s,'s',1),'quiet',7)
+        g.put(x+9,y+i,ev,cl,w-10)
+    if not events: g.put(x+1,y+1,'No events received','dim',w-2)
+    if h>=5:
+        g.put(x+1,y+h-1,nice(p.get('edge'))+'  '+q(p.get('edge_age_s'),'s',1),'quiet',w-2)
+
+
+def overview(history,cols,rows,host,now,paused=False):
+    width=max(16,cols-2); height=max(4,rows)-1
+    g=Grid(width,height)
+    live=history.last is not None and history.last_ok is not None and now-history.last_ok<=4
+    stale=history.last is not None and not live
+    d=history.last if live else {}
+    state='PAUSED' if paused and live else 'ONLINE' if live else 'STALE' if stale else 'OFFLINE'
+    status='● '+state
+    statusstyle='warn' if paused or stale else 'good' if live else 'alert'
+    clock=dt.datetime.now().strftime('%H:%M:%S')
+    g.put(0,0,'MISHKA  SERVER','strong',width)
+    g.put(width-len(clock),0,clock,'quiet',len(clock))
+    if width>=38:
+        g.put(width-len(clock)-len(status)-3,0,status,statusstyle,len(status))
+    else:
+        g.put(0,1,status,statusstyle,width)
+    if width>=38 and height>1:
+        mode=nice(d.get('mode'))
+        left=(nice(d.get('runtime'))+'  ·  '+mode if live else nice(history.error or 'No fresh feed'))
+        # Generated status strings are ASCII/one-cell only; no terminal injection.
+        g.put(0,1,left,'base' if live else 'warn',width-18)
+        g.put(width-18,1,'Poll age '+q(now-history.last_ok,'s',1) if history.last_ok is not None else 'No snapshot','quiet',18)
+    if height>=21 and width>=64:
+        # Main four quadrants across the full window. At the smallest normal
+        # width each is still tall enough for all critical domains.
+        split=max(1,int(width*.56)); right=split+2; rw=width-right
+        top=max(12, min(height-11,int((height-4)*.60)))
+        bottom_y=2+top; bottom_h=height-1-bottom_y
+        for yy in range(2,height-1): g.put(split+1,yy,'│','rule',1)
+        _voice(g,0,2,split+1,top,d,history)
+        _device(g,right,2,rw,top,d)
+        _compact_host(g,0,bottom_y,split+1,bottom_h,history,host,now)
+        _events(g,right,bottom_y,rw,bottom_h,d,history,now)
+    else:
+        # Resizeable and honest in tiny shells, no hiding a disconnected status
+        # and no overflowing horizontally. Details are always keyboard accessible.
+        p=d.get('pipeline') or {}; c=d.get('capture') or {}
+        g.marker(0,2,width,'VOICE')
+        g.put(1,3,'ASR '+q((p.get('times_ms') or {}).get('asr'),'ms')+'  LLM '+q(p.get('gen_tok_s'),' tok/s',1),'base',width-2)
+        g.put(1,4,'IN '+(f'{db(c.get("rms")):.1f} dBFS' if db(c.get('rms')) is not None else UNKNOWN),'base',width-2)
+        g.marker(0,5,width,'DEVICE')
+        g.put(1,6,'HOOK '+safe(d.get('handset'))+'  LED '+q(sum(v==1 for v in d.get('led',[]) if type(v) is int) if d.get('led') else None),'base',width-2)
+        g.put(1,7,'USB '+(str(sum((d.get('usb') or {}).get(k,{}).get('bound') is True for k in ROLE_NAMES))+'/4' if live else UNKNOWN),'base' if live else 'dim',width-2)
+        g.marker(0,8,width,'HOST')
+        g.put(1,9,safe(host),'quiet',width-2)
+        g.put(1,10,'EVENT '+nice(p.get('edge')),'quiet',width-2)
+    if height>=2:
+        g.put(0,height-1,' '*width,'base',width)
+        footer='0 Overview   1 Voice   2 Device   3 Events   4 Host     Space pause   Q quit' if width>=78 else '0 Overview  1–4 details  Space pause  Q quit'
+        g.put(0,height-1,footer,'quiet',width)
+    return g.lines()

@@ -21,12 +21,14 @@ import urllib.error
 import urllib.request
 try:
     from .desk_host import WindowsHost, win_lines
+    from .desk_terminal import overview, Styled
 except ImportError:  # standalone scripts/stand_desk.py
     from desk_host import WindowsHost, win_lines
+    from desk_terminal import overview, Styled
 
 UNKNOWN = "—"
 ROLES = ("hid", "audio", "lighting", "rfid")
-PAGES = ("Signal", "Device", "Events", "Host")
+PAGES = ("Signal", "Device", "Events", "Host", "Overview")
 GRAD = "▁▂▃▄▅▆▇█"
 CHANNELS = ("7 digit", "7 fill", "6 digit", "6 fill", "6 bear", "6 comp", "5 fill", "5 digit",
             "4 digit", "4 fill", "3 fill", "3 digit", "2 digit", "2 fill", "1 fill", "1 digit", "7 comp", "7 sky")
@@ -208,6 +210,8 @@ def trace_lines(p):
 
 def view(h, page, cols, rows, host="", now=None, scroll=0, paused=False):
     now = time.monotonic() if now is None else now
+    if page==4:
+        return overview(h,cols,rows,host,now,paused)
     width=max(16, cols-2)
     height=max(4, rows)
     snapshot = h.last
@@ -222,7 +226,7 @@ def view(h, page, cols, rows, host="", now=None, scroll=0, paused=False):
     if len(brand) + 1 + len(status) > width:
         status = "PAUSED" if paused and live else status.removeprefix("FEED ")
     base = [("accent",brand + status.rjust(max(len(status) + 1, width - len(brand)))),
-            ("nav", "   ".join(f"{n+1} {x.upper()}" if n==page else f"{n+1} {x.lower()}" for n,x in enumerate(PAGES)))]
+            ("nav", "0 overview   "+"   ".join(f"{n+1} {x.upper()}" if n==page else f"{n+1} {x.lower()}" for n,x in enumerate(PAGES[:4])))]
     body=[]
     if page==3:
         body=win_lines(h.windows,now,h.graphs,width,spark,qty)
@@ -309,7 +313,7 @@ def view(h, page, cols, rows, host="", now=None, scroll=0, paused=False):
         else:
             body += [("rule","TERMINAL HOST   /   WSL if launched on the stand"),("dim","  "+host)]
     lim=max(1,height-len(base)-2); offset=min(max(0,scroll),max(0,len(body)-lim))
-    footer=("dim",f" q quit   1–4 view   j/k scroll   space pause       {offset+1}–{min(offset+lim,len(body))}/{len(body)}")
+    footer=("dim",f" q quit   0 overview   1–4 details   j/k scroll   space pause       {offset+1}–{min(offset+lim,len(body))}/{len(body)}")
     output=base+[("dim","─"*width)]+body[offset:offset+lim]+[footer]
     return [(kind,s[:width]) for kind,s in output[:height]]
 
@@ -318,7 +322,7 @@ PALETTE={"accent":"1;38;5;122","title":"1;97","rule":"38;5;109","body":"37","met
 
 
 def paint(lines,color):
-    return "\n".join((f"\033[{PALETTE[k]}m{s}\033[0m" if color else s) for k,s in lines)
+    return "\n".join((s.ansi() if isinstance(s,Styled) else f"\033[{PALETTE[k]}m{s}\033[0m") if color else s for k,s in lines)
 
 
 @contextlib.contextmanager
@@ -348,7 +352,7 @@ def main(argv=None):
     cmd.add_argument("--once",action="store_true",help="print one plain-text frame and exit")
     cmd.add_argument("--gpu",action="store_true",help="sample terminal-host nvidia-smi at most once per 5s (automatic on installed stand)")
     cmd.add_argument("--no-color",action="store_true")
-    cmd.add_argument("--view",choices=[s.lower() for s in PAGES],default="signal")
+    cmd.add_argument("--view",choices=[s.lower() for s in PAGES],default="overview",help="overview opens the combined display; other views show expanded individual diagnostics")
     args=cmd.parse_args(argv)
     if not 1<=args.port<=65535: cmd.error("invalid port")
     if args.installed and args.port != 18025: cmd.error("installed credentials require stand port 18025")
@@ -380,9 +384,9 @@ def main(argv=None):
     h, page, host=History(),PAGES.index(args.view.capitalize()),Host(args.gpu or args.installed)
     once=args.once or not(sys.stdin.isatty() and sys.stdout.isatty())
     windows=WindowsHost()
-    if not once or args.view=="host": windows.start()
+    if not once or args.view in ("host","overview"): windows.start()
     if once:
-        if args.view=="host" and os.path.exists("/proc/sys/fs/binfmt_misc/WSLInterop"):
+        if args.view in ("host","overview") and os.path.exists("/proc/sys/fs/binfmt_misc/WSLInterop"):
             deadline=time.monotonic()+12
             while windows.sample()[1] is None and time.monotonic()<deadline: time.sleep(.1)
             h.add_windows(*windows.sample())
@@ -404,7 +408,7 @@ def main(argv=None):
             backoff=min(5,backoff*1.6) if err else .5
             stop.wait(backoff)
     worker=threading.Thread(target=poll,daemon=True); worker.start()
-    paused=False; scroll=0; cached=None; local=""; color=not(args.no_color or "NO_COLOR" in os.environ)
+    paused=False; paused_at=None; scroll=0; cached=None; local=""; color=not(args.no_color or "NO_COLOR" in os.environ)
     sys.stdout.write("\033[?1049h\033[?25l")
     try:
         with keyboard() as read:
@@ -412,8 +416,10 @@ def main(argv=None):
                 k=read(.08)
                 if k in ("q","Q","\x03"): break
                 if k in ("1","2","3","4"): page=int(k)-1; scroll=0
+                if k in ("0","\x1b"): page=4; scroll=0
                 if k in ("j","k"): scroll=max(0,min(100,scroll+(1 if k=="j" else -1)))
-                if k==" ": paused=not paused
+                if k==" ":
+                    paused=not paused; paused_at=time.monotonic() if paused else None
                 if not paused:
                     h.add_windows(*windows.sample())
                     try:
@@ -421,7 +427,7 @@ def main(argv=None):
                         h.update(d,err,now)
                     except queue.Empty: pass
                 width,height=shutil.get_terminal_size()
-                view_now=h.last_ok if paused and h.last_ok is not None else time.monotonic()
+                view_now=paused_at if paused and paused_at is not None else time.monotonic()
                 frame=paint(view(h,page,width,height,local,view_now,scroll,paused),color)
                 if frame!=cached:
                     sys.stdout.write("\033[H"+"\033[K\r\n".join(frame.splitlines())+"\033[K\033[J");sys.stdout.flush()
