@@ -213,18 +213,23 @@ async def test_slot_two_then_one_moves_once_and_accepts_an_already_in_flight_cat
         await silence()
 
 
-async def test_slow_catch_does_not_score_an_old_target_after_grace_or_demand_a_fast_press():
+@pytest.mark.parametrize('seven', [False, True])
+async def test_slow_catch_does_not_score_an_old_target_after_grace_or_demand_a_fast_press(seven):
+    from dataclasses import replace
     async with phone() as (_, wire, state, edge, advance, tap, silence):
         await choose(2, tap, advance)
         await tap(1)
+        # Drive both a regular key and the dual-role arrow through the physical port.
+        state().game_engine_state = replace(state().game_engine_state, seed=5 if seven else 0)
         await advance(5.)
         moved, = fills(wire)
-        assert moved not in (1, 2)
+        assert moved not in (1, 2) and (moved == 7) == seven
         await advance(1.)
         assert (await tap(2))[0]['reason'] == 'game_retry'
         await advance(10.)
         assert fills(wire) == {moved}
-        assert (await tap(moved))[0]['reason'] == 'game_progress'
+        press, release = await tap(moved)
+        assert (release if seven else press)['reason'] == 'game_progress'
         assert state().game_engine_state.round == 2
         await silence()
 
