@@ -205,7 +205,7 @@ class RealJsonIntegration(unittest.IsolatedAsyncioTestCase):
 
     async def test_real_120_second_expiry_preserves_only_confirmed_public_story(self):
         await self.scan("demo-1")
-        self.app.audio.private_pcm_supported = False
+        self.app.audio.private_pcm_supported = False  # Recorded welcome only.
         clock = [time.monotonic()]
         self.app.monotonic_now = self.app.canonical_runtime.monotonic_now = lambda: clock[0]
         async def accepted(kind, payload=None):
@@ -216,19 +216,45 @@ class RealJsonIntegration(unittest.IsolatedAsyncioTestCase):
         await accepted("HandsetLifted")
         clock[0] = self.state().welcome_deadline_monotonic
         await self.app.flush_welcome_timers()
-        owner = self.app._active_audio[self.boundary.session_id]
-        await accepted("AudioCompleted", {**owner, "response_id": owner["content_id"]})
-        for button in (1, 2, 1, 1):
-            await accepted("ButtonPressed", {"button_id": button})
-            await accepted("ButtonReleased", {"button_id": button})
-        self.assertEqual(self.state().mode, "fixed_story_playing")
-        await accepted("ButtonPressed", {"button_id": 6})
-        await accepted("ButtonReleased", {"button_id": 6})
-        await accepted("StoryPositionUpdated", {"story_id": "fixed_aibolit_v1", "offset_ms": 23000})
-        owner = self.app._active_audio[self.boundary.session_id]
-        await accepted("AudioCompleted", {**owner, "response_id": owner["content_id"]})
-        self.assertEqual(self.state().mode, "story_paused")
         sid = self.boundary.session_id
+        owner = self.app._active_audio[sid]
+        self.assertEqual(owner["content_id"], "PHRASE_001")
+        welcome = await accepted("AudioCompleted", {**owner, "response_id": owner["content_id"]})
+        self.assertEqual(welcome["reason"], "authorized_profile_menu_started")
+        self.assertEqual(self.state().mode, "exhibition_menu_tutorial_prompt")
+        self.app.audio.private_pcm_supported = True  # Mock-owned pause announcement.
+        # The first Home choice is an actual section selection; 1 would enter
+        # games, not acknowledge Home or the subsequent story catalogue.
+        opened = await accepted("ButtonPressed", {"button_id": 2})
+        await accepted("ButtonReleased", {"button_id": 2})
+        self.assertEqual(opened["reason"], "fixed_story_menu_opened")
+        self.assertEqual(self.state().mode, "fixed_story_menu")
+        self.assertEqual(self.state().scene_menu_descriptor["items"][0]["id"], "fixed_aibolit_v1")
+        selected = await accepted("ButtonPressed", {"button_id": 1})
+        await accepted("ButtonReleased", {"button_id": 1})
+        self.assertEqual(selected["reason"], "fixed_story_started")
+        self.assertEqual(self.state().mode, "fixed_story_playing")
+        story_id = self.state().active_story_id
+        self.assertEqual(story_id, "fixed_aibolit_v1")
+        self.assertTrue(self.app.canonical_runtime.stories.get_verified(story_id))
+        self.assertEqual(self.app._active_audio[sid]["content_id"], story_id)
+        pause_calls = []
+        async def pause():  # Physical audio position is the only simulated part here.
+            pause_calls.append(story_id)
+            return {"story_id": story_id, "offset_ms": 23000}
+        self.app.audio.pause = pause
+        paused = await accepted("ButtonPressed", {"button_id": 6})
+        await accepted("ButtonReleased", {"button_id": 6})
+        self.assertEqual(paused["reason"], "story_pause_requested")
+        self.assertEqual(pause_calls, [story_id])
+        self.assertTrue(self.state().story_checkpoint_confirmed)
+        self.assertEqual(self.state().dialogue_memory.story_checkpoint,
+                         {"story_id": story_id, "offset_ms": 23000})
+        owner = self.app._active_audio[sid]
+        self.assertEqual(owner["content_id"], "PHRASE_062")
+        terminal = await accepted("AudioCompleted", {**owner, "response_id": owner["content_id"]})
+        self.assertEqual(terminal["reason"], "story_pause_announcement_completed")
+        self.assertEqual(self.state().mode, "story_paused")
         deadline = self.client._deadline
         idle_deadline = self.app._engagement_owners[sid]["deadline"]
         epoch = self.app._session_epochs.get(sid, 0)
@@ -243,8 +269,12 @@ class RealJsonIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.boundary.facts)
         self.assertFalse(self.app._canonical_profiles)
         self.assertIsNone(self.state().identity_request_id)
+        self.assertIsNone(self.state().profile_ref)
         self.assertEqual(self.app._session_epochs[sid], epoch + 1)
         self.assertEqual(self.state().mode, "story_paused")
+        self.assertEqual(self.state().active_story_id, story_id)
+        self.assertTrue(self.state().story_checkpoint_confirmed)
+        self.assertIn("button_6", self.state().expected_inputs)
         self.assertEqual(self.state().dialogue_memory.story_checkpoint,
                          {"story_id": "fixed_aibolit_v1", "offset_ms": 23000})
         self.assertEqual(self.app._engagement_owners[sid]["deadline"], idle_deadline)
@@ -350,6 +380,7 @@ class RealJsonIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.client.patient())
 
     async def test_ready_json_does_not_grant_schedule_or_query_a_schedule_provider(self):
+        from app.foundation.canonical_services import SCHEDULE_MISSING_TEXT
         calls = []
         class ForbiddenSchedule:
             async def schedule(self, *_args):
@@ -360,34 +391,58 @@ class RealJsonIntegration(unittest.IsolatedAsyncioTestCase):
         await self.send("HandsetLifted")
         deadline = self.state().welcome_deadline_monotonic
         self.app.monotonic_now = lambda: deadline + .01
-        async def accepted(kind, payload=None):
+        async def accepted(kind, payload=None, text=None):
             self.sequence += 1
             return await self.app.receive_async(Event(kind, self.boundary.session_id, self.sequence,
-                time.time(), "test_handset", payload or {}, f"handset-{self.sequence}", deadline + .01))
+                time.time(), "test_handset", payload or {}, f"handset-{self.sequence}", deadline + .01), text)
         await accepted("WelcomeTimerFired")
-        lease = self.app._active_audio[self.boundary.session_id]
-        await accepted("AudioCompleted", {"response_id": "PHRASE_001",
+        sid = self.boundary.session_id
+        lease = self.app._active_audio[sid]
+        self.assertEqual(lease["content_id"], "PHRASE_001")
+        welcome = await accepted("AudioCompleted", {"response_id": "PHRASE_001",
             **{key: lease[key] for key in ("token", "generation", "playback_lease", "playback_id")}})
-        await accepted("ButtonPressed", {"button_id": 1})
-        await accepted("ButtonReleased", {"button_id": 1})
-        self.assertEqual(self.state().mode, "menu_ready")
+        self.assertEqual(welcome["reason"], "authorized_profile_menu_started")
+        self.assertEqual(self.state().mode, "exhibition_menu_tutorial_prompt")
+        self.assertTrue(self.app._identity_scope_live(sid, "personalize"))
+        self.assertFalse(self.app._identity_scope_live(sid, "schedule"))
+        self.app.audio.private_pcm_supported = True  # Exercise actual mock-owned typed speech.
         self.app.schedule_weather = ForbiddenSchedule()
+        observed_texts = []
+        original_render = self.app._render_typed_audio
+        async def observe_render(session_id, text, *args, **kwargs):
+            observed_texts.append(text)  # Only the synthetic local no-data reply is expected.
+            return await original_render(session_id, text, *args, **kwargs)
+        self.app._render_typed_audio = observe_render
+        # Select Day directly; button 1 at Home is the game chooser.
         await accepted("ButtonPressed", {"button_id": 7})
         await accepted("ButtonReleased", {"button_id": 7})
         self.assertEqual(self.state().mode, "schedule_weather")
-        self.assertFalse(any(item["id"] in {"what_next", "where_now"}
-            for item in self.state().scene_menu_descriptor["items"]))
-        result = await accepted("ButtonPressed", {"button_id": 3})
-        await accepted("ButtonReleased", {"button_id": 3})
-        self.assertFalse(any(x.get("type") == "typed_info_request" for x in result["outputs"]))
-        self.sequence += 1
-        result = await self.app.receive_async(Event("SpeechReceived", self.boundary.session_id,
-            self.sequence, time.time(), "test_handset", {}, f"handset-{self.sequence}", deadline + .01),
-            "Куда мне сейчас идти?")
-        self.assertTrue(any(x.get("resolution") == "typed_information_blocked_by_identity" for x in result["outputs"]))
+        self.assertEqual([(i["slot"], i["id"]) for i in self.state().scene_menu_descriptor["items"]],
+                         [(1, "schedule"), (2, "date"), (3, "weather")])
+        self.assertEqual(observed_texts, [self.state().scene_menu_descriptor["spoken_text"]])
         self.assertFalse(calls)
-        self.assertFalse(self.app._identity_scope_live(self.boundary.session_id, "schedule"))
-        self.assertIsNone(self.app._canonical_schedule_refs[self.boundary.session_id])
+        observed_texts.clear()  # The menu itself is public; now isolate its selected result.
+        # Stable Schedule is selectable, but a reader/card that grants only
+        # personalization may receive only the truthful local no-data reply.
+        result = await accepted("ButtonPressed", {"button_id": 1})
+        await accepted("ButtonReleased", {"button_id": 1})
+        effects = [x for x in result["outputs"] if x.get("type") == "typed_info_request"]
+        self.assertEqual([(x.get("kind"), x.get("resolution")) for x in effects],
+                         [("schedule", "typed_information_audio_queued")])
+        self.assertEqual(observed_texts, [SCHEDULE_MISSING_TEXT])
+        self.assertEqual(self.app._active_audio[sid]["content_id"], "TYPED_SCHEDULE")
+        receipt = self.app._current_information(sid)["schedule"]
+        self.assertEqual(receipt["status"], "unavailable")
+        self.assertEqual(receipt["private_values"], "withheld")
+        self.assertNotIn("text", receipt)
+        self.assertFalse(calls)
+        result = await accepted("SpeechReceived", text="Куда мне сейчас идти?")
+        self.assertTrue(any(x.get("type") == "typed_info_request" and x.get("kind") == "where_now"
+            and x.get("resolution") == "typed_information_blocked_by_identity" for x in result["outputs"]))
+        self.assertEqual(observed_texts, [SCHEDULE_MISSING_TEXT])
+        self.assertFalse(calls)
+        self.assertFalse(self.app._identity_scope_live(sid, "schedule"))
+        self.assertIsNone(self.app._canonical_schedule_refs[sid])
 
     async def test_another_session_cannot_take_a_ready_profile(self):
         await self.scan("demo-1")
