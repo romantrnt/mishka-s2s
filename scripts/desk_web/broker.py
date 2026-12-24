@@ -5,9 +5,11 @@ import argparse, contextlib, hmac, http.cookies, http.server, json, math, os, se
 from pathlib import Path
 try:
     from .geometry import load_geometry
+    from .live_feed import LiveFeed, LiveSource
     from .window_open import MARKER as WINDOW_MARKER, norm as win_norm
 except ImportError:
     from geometry import load_geometry
+    from live_feed import LiveFeed, LiveSource
     from window_open import MARKER as WINDOW_MARKER, norm as win_norm
 
 HERE=Path(__file__).resolve().parent
@@ -24,11 +26,32 @@ class Feed:
         self.service_log=service_log
         self.lock=threading.Lock();self.stop=threading.Event();self.wake=threading.Event()
         self.snapshot={};self.seen=0;self.thread=None;self.last_read=time.monotonic();self.parked=False;self.windows_lock=threading.Lock()
+        self.aux_lock=threading.Lock();self.aux_sample=None;self.aux_thread=None
     def start(self):
-        self.windows.start();self.thread=threading.Thread(target=self.run,daemon=True);self.thread.start()
+        self.windows.start();self.aux_thread=threading.Thread(target=self.aux_run,daemon=True);self.aux_thread.start()
+        self.thread=threading.Thread(target=self.run,daemon=True);self.thread.start()
     def close(self):
         self.stop.set();self.wake.set()
         with self.windows_lock:self.windows.close()
+    def aux_run(self):
+        # Host command and service file I/O must not delay either backend lane.
+        import re
+        while not self.stop.is_set():
+            if time.monotonic()-self.last_read>45:
+                self.stop.wait(.5);continue
+            gpu=None
+            try:
+                self.host.read(time.monotonic())
+                m=re.search(r'GPU [0-9]+ busy ([0-9]+)%',self.host.gpu_line)
+                gpu=int(m.group(1)) if m else None
+            except (OSError,ValueError,TypeError):pass
+            log={'state':'not_installed','rows':[]}
+            if self.service_log is not None:
+                try:log=self.service_log.poll()
+                except Exception:log={'state':'unavailable','rows':[]}
+            with self.aux_lock:self.aux_sample=(time.monotonic(),gpu,log)
+            self.stop.wait(.5)
+
     def run(self):
         seq=0
         while not self.stop.is_set():
@@ -60,14 +83,13 @@ class Feed:
                         if isinstance(name,str) and all(ch.isascii() and ch.isprintable() for ch in name) and not any(ch in name for ch in '/\\:'):
                             display['name']=name[:60]
                 else:host=None
-                # nvidia-smi total busy is not substitutable for the WDDM Compute engine.
-                self.host.read(at);import re
-                m=re.search(r'GPU [0-9]+ busy ([0-9]+)%', self.host.gpu_line)
-                seq+=1;res={'seq':seq,'now':time.time(),'data':d,'error':err,'host':host,'host_stamp':hs[0] if host is not None else None,'gpu_busy':int(m.group(1)) if m else None}
-                if self.service_log is not None:
-                    try:res['service_log']=self.service_log.poll()
-                    except Exception:res['service_log']={'state':'unavailable','rows':[]}
-                else:res['service_log']={'state':'not_installed','rows':[]}
+                # nvidia-smi / safe log tail use separately timed cached observations.
+                with self.aux_lock:aux=self.aux_sample
+                fresh_aux=aux is not None and time.monotonic()-aux[0]<6
+                res_log=aux[2] if fresh_aux else {'state':'unavailable','rows':[]}
+                seq+=1;res={'seq':seq,'now':time.time(),'data':d,'error':err,'host':host,
+                            'host_stamp':hs[0] if host is not None else None,
+                            'gpu_busy':aux[1] if fresh_aux else None,'service_log':res_log}
                 with self.lock:self.snapshot=res;self.seen=time.monotonic()
             except Exception:
                 with self.lock:self.snapshot={};self.seen=0
@@ -93,7 +115,7 @@ class Receipt:
         self.lock=threading.Lock();self.started=time.monotonic()
         self.counts={k:0 for k in self.ROUTES.values()}
         self.last={};self.data_seen=False;self.log_seen=False;self.log_rows=0
-        self.bootstrap_gets=0;self.follow_gets=0
+        self.bootstrap_gets=0;self.follow_gets=0;self.live_frames=0;self.last_live=0.
         self.client_state_seen=False;self.client_hidden=False;self.client_bootstrap=False
 
     def delivered(self,path,snapshot=None,client_phase=None,client_visibility=None):
@@ -122,10 +144,13 @@ class Receipt:
                             0<=time.time()-stamp<=10 and isinstance(rows,list) and len(rows)<=120):
                         self.log_seen=True;self.log_rows=len(rows)
 
+    def live_delivered(self):
+        with self.lock:self.live_frames+=1;self.last_live=time.monotonic()
+
     def status(self):
         with self.lock:
             now=time.monotonic()
-            out={'available':True,'broker_age_s':round(now-self.started,3)}
+            out={'available':True,'broker_age_s':round(now-self.started,3),'live_frames':self.live_frames,'live_age_s':round(now-self.last_live,3) if self.last_live else -1}
             for kind,n in self.counts.items():
                 out[kind+'_gets']=n
                 out[kind+'_age_s']=round(now-self.last[kind],3) if kind in self.last else -1
@@ -137,8 +162,8 @@ class Receipt:
 
 
 _CRED=struct.Struct('3i')
-_ACK_COUNTS={'page_gets','geometry_gets','snapshot_gets','snapshot_service_log_rows','snapshot_bootstrap_gets','snapshot_follow_gets'}
-_ACK_AGES={'broker_age_s','page_age_s','geometry_age_s','snapshot_age_s'}
+_ACK_COUNTS={'live_frames','page_gets','geometry_gets','snapshot_gets','snapshot_service_log_rows','snapshot_bootstrap_gets','snapshot_follow_gets'}
+_ACK_AGES={'live_age_s','broker_age_s','page_age_s','geometry_age_s','snapshot_age_s'}
 _ACK_FLAGS={'available','snapshot_data_seen','snapshot_service_log_seen','snapshot_client_state_seen','snapshot_client_hidden','snapshot_client_bootstrap'}
 
 
@@ -260,7 +285,8 @@ def request_retirement(scope=ROOT_SCOPE,address=None,timeout=12):
 class Desk(http.server.ThreadingHTTPServer):
     daemon_threads=True
     allow_reuse_address=False
-    def __init__(self,feed,port=PORT):
+    def __init__(self,feed,port=PORT,live=None):
+        self.live=live
         self.geometry=load_geometry();self.feed=feed;self.key=secrets.token_urlsafe(32);self.ticket=None;self.until=0;self.lock=threading.Lock();self.receipt=Receipt()
         self.window_epoch=secrets.token_hex(16);self.window_lock=threading.Lock()
         super().__init__(('127.0.0.1',port),Handler)
@@ -285,9 +311,39 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'")
         for k,v in (extra or {}).items():self.send_header(k,v)
         self.end_headers();self.wfile.write(body)
+    def stream_live(self):
+        live=self.server.live
+        if live is None or not live.subscribe():self.out(503);return
+        self.connection.settimeout(2)
+        try:
+            self.send_response(200)
+            self.send_header('Content-Type','text/event-stream; charset=utf-8')
+            self.send_header('Cache-Control','no-store')
+            self.send_header('X-Content-Type-Options','nosniff')
+            self.send_header('Connection','close')
+            self.end_headers();self.wfile.flush()
+            seq=-1;had_sample=False
+            while True:
+                current,sample,running=live.wait(seq)
+                if not running:return
+                if sample is not None and current!=seq:
+                    packet=b'data: '+json.dumps(sample,separators=(',',':'),allow_nan=False).encode('ascii')+b'\n\n'
+                    self.wfile.write(packet);self.wfile.flush();had_sample=True
+                    self.server.receipt.live_delivered()
+                elif sample is None and (current!=seq or had_sample):
+                    self.wfile.write(b'data: {"live_error":"Realtime feed unavailable"}\n\n');self.wfile.flush();had_sample=False
+                else:
+                    self.wfile.write(b': keepalive\n\n');self.wfile.flush()
+                seq=current
+        except (OSError,ValueError,TypeError):pass
+        finally:live.unsubscribe();self.close_connection=True
+
     def do_GET(self):
         if not self.safe_host():self.out(403);return
         if not self.session():self.out(401,b'Open the local Mishka Server Desk launcher.');return
+        if self.path=='/live':
+            if self.headers.get('Sec-Fetch-Site') not in (None,'same-origin','none'):self.out(403);return
+            self.stream_live();return
         if self.path=='/device-geometry':
             if self.headers.get('Sec-Fetch-Site') not in (None,'same-origin','none'):self.out(403);return
             if self.server.geometry is None:self.server.geometry=load_geometry()
@@ -529,7 +585,8 @@ def main(argv=None):
         log=ServiceLog.installed()
     except (ImportError,OSError,RuntimeError,ValueError):
         log=None
-    feed=Feed(Source(18025,token,scope=ROOT_SCOPE),WindowsHost(),Host(True),log);srv=Desk(feed)
+    feed=Feed(Source(18025,token,scope=ROOT_SCOPE),WindowsHost(),Host(True),log)
+    live=LiveFeed(LiveSource(18025,token,ROOT_SCOPE));srv=Desk(feed,live=live)
     open_gate=threading.Lock();retiring=threading.Event()
     def listen():
         while not feed.stop.is_set():
@@ -551,16 +608,18 @@ def main(argv=None):
         if retiring.is_set() or not open_gate.acquire(blocking=False):return False
         retiring.set()
         return True
-    feed.start()
+    feed.start();live.start()
     try:
         schedule_open()
         threading.Thread(target=listen,daemon=True).start()
         srv.serve_forever()
     finally:
-        feed.close();srv.server_close()
+        live.close();feed.close();srv.server_close()
+        if live.thread is not None:live.thread.join(2)
         # Let our own read-only workers unwind before the shared observer
         # control address becomes available to another checkout.
         if feed.thread is not None:feed.thread.join(4)
+        if feed.aux_thread is not None:feed.aux_thread.join(2)
         t=feed.windows.thread
         if t is not None:t.join(5)
         control.close()

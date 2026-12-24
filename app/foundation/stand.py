@@ -4729,6 +4729,9 @@ class HardwareIntegrationStand:
         self._drain_device_commands()
 
     async def _publish_panel_state(self, **fields):
+        desk_signal = getattr(self, "_desk_signal", None)
+        if desk_signal is not None:
+            desk_signal.notify()
         # The physical event loop must not query PortAudio or build/redact diagnostics
         # for an empty room. A newly connected desktop gets its own fresh initial frame.
         clients = getattr(self.hub, "clients", None)
@@ -6424,7 +6427,7 @@ def resample(samples: tuple[float, ...], source_rate: int, target_rate: int) -> 
 
 def create_stand_app(settings: Settings | None = None, *, phone_client=None, simulator_scan=None):
     from fastapi import HTTPException, Request, WebSocket, WebSocketDisconnect
-    from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+    from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
     globals()["WebSocket"] = WebSocket
     globals()["Request"] = Request
     # Keep a blank explicitly constructed token compatible with the legacy
@@ -6532,7 +6535,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         if (request.url.path.startswith("/stand/")
                 and request.url.path not in {
                     "/stand/reset", "/stand/state", "/stand/graph",
-                    "/stand/health", "/stand/diagnostics", "/stand/trace", "/stand/operator", "/stand/telemetry",
+                    "/stand/health", "/stand/diagnostics", "/stand/trace", "/stand/operator", "/stand/telemetry", "/stand/telemetry/events",
                     "/stand/operator/session-journal", "/stand/operator/public-menu-audio", "/stand/operator/settings", "/stand/operator/venue-context",
                     "/stand/simulator/state", "/stand/simulator/journal",
                     "/stand/simulator/action", "/stand/simulator/fault",
@@ -6687,6 +6690,25 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
             telemetry_cache[:] = [now, {**projection(stand, now=now),
                                       "http_failures_since_boot": http_failures.snapshot()}]
         return JSONResponse(telemetry_cache[1], headers={"Cache-Control": "no-store"})
+
+    from .desk_realtime import DeskSignal
+    stand._desk_signal = DeskSignal()
+
+    @api.get("/stand/telemetry/events", include_in_schema=False)
+    async def engineering_events(request: Request):
+        # The engineering broker is local loopback; no operator viewer, query
+        # token, or control methods are authorized by adding this feed.
+        if mutation_policy != "token_required" or not access_token or not access_token.strip():
+            return JSONResponse({"error": {"code": "telemetry_auth_required"}}, status_code=503,
+                                headers={"Cache-Control": "no-store"})
+        if request.client is None or request.client.host not in {"127.0.0.1", "::1"}:
+            return JSONResponse({"error": {"code": "loopback_required"}}, status_code=403,
+                                headers={"Cache-Control": "no-store"})
+        if stand._desk_signal.active >= DeskSignal.MAX_CLIENTS:
+            return JSONResponse({"error": {"code": "observer_limit"}}, status_code=429,
+                                headers={"Cache-Control": "no-store"})
+        return StreamingResponse(stand._desk_signal.frames(stand), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
     @api.get("/stand/health")
     def operational_health(): return stand.health_snapshot()

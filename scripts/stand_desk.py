@@ -124,6 +124,7 @@ class Source:
 class History:
     def __init__(self):
         self.service_log = None
+        self.fast_state = None
         self.samples = deque(maxlen=80)
         self.edges = deque(maxlen=28)
         self.previous = None
@@ -443,6 +444,10 @@ def main(argv=None):
             backoff=min(5,backoff*1.6) if err else .5
             stop.wait(backoff)
     worker=threading.Thread(target=poll,daemon=True); worker.start()
+    live=None;live_serial=-1;live_present=False;slow=(None,"connecting",0.)
+    if args.installed and scope is not None:
+        from scripts.desk_web.live_feed import LiveFeed, LiveSource
+        live=LiveFeed(LiveSource(args.port,token,scope));live.subscribe();live.start()
     paused=False; paused_at=None; scroll=0; cached=None; local=""; color=not(args.no_color or "NO_COLOR" in os.environ)
     sys.stdout.write("\033[?1049h\033[?25l")
     try:
@@ -460,10 +465,24 @@ def main(argv=None):
                     h.add_windows(*windows.sample())
                     try: h.service_log=log_bus.get_nowait()
                     except queue.Empty: pass
+                    changed=False
                     try:
-                        d,err,now,local=bus.get_nowait()
-                        h.update(d,err,now)
+                        d,err,at,local=bus.get_nowait();slow=(d,err,at);changed=True
                     except queue.Empty: pass
+                    if live is not None:
+                        serial,fast,_=live.wait(live_serial,timeout=0)
+                        had=fast is not None
+                        if serial!=live_serial or had!=live_present:changed=True
+                        live_serial,live_present=serial,had
+                        h.fast_state="realtime" if fast is not None else "slow fallback"
+                        if changed:
+                            d,err,at=slow
+                            if fast is not None and (d is None or fast['sampled_unix']>=d.get('sampled_unix',0)):
+                                base=d or {};merged={**base,**fast,"pipeline":{**base.get("pipeline",{}),**fast.get("pipeline",{})}}
+                                h.update(merged,None,time.monotonic())
+                            else:h.update(d,err,at)
+                    elif changed:
+                        d,err,at=slow;h.update(d,err,at)
                 width,height=shutil.get_terminal_size()
                 view_now=paused_at if paused and paused_at is not None else time.monotonic()
                 frame=paint(view(h,page,width,height,local,view_now,scroll,paused),color)
@@ -474,6 +493,7 @@ def main(argv=None):
         pass
     finally:
         stop.set(); windows.close()
+        if live is not None:live.unsubscribe();live.close()
         sys.stdout.write("\033[0m\033[?25h\033[?1049l");sys.stdout.flush()
     return 0
 

@@ -4,7 +4,7 @@ import threading
 
 _EXACT = {
     "/ready": "readiness", "/health": "health", "/stand/health": "health",
-    "/stand/telemetry": "telemetry", "/stand/state": "state",
+    "/stand/telemetry": "telemetry", "/stand/telemetry/events": "telemetry", "/stand/state": "state",
 }
 _PREFIX = (("/stand/diagnostics", "diagnostics"), ("/stand/operator", "operator"),
            ("/console", "console"))

@@ -141,37 +141,20 @@ def usb_roles_snapshot(tracker, now):
 
 
 
-def projection(stand, *, now=None, wall=None):
-    """Call on the application loop. No model initialization, hardware I/O or session reports."""
-    now = time.monotonic() if now is None else now
-    wall = time.time() if wall is None else wall
+def ns_to_ms(v):
+    n = number(v)
+    return round(n / 1e6, 2) if n is not None else None
+
+
+def tokens_per_s(tokens, duration):
+    n, d = number(tokens), number(duration)
+    return round(n * 1e9 / d, 2) if n is not None and d else None
+
+
+def hardware_projection(stand, now):
+    """Existing in-memory hardware observations. No device I/O or new capture."""
     app = stand.application
     sid = stand.active_session_id
-    engine = getattr(app, "bounded_s2s", None)
-    metrics = getattr(engine, "metrics", None)
-    active = getattr(metrics, "active_voice_turns", {})
-    archive = getattr(metrics, "completed_voice_turns", ())
-    trace = active.get(sid)
-    last = archive[-1] if archive else {}
-    stamps = dict(getattr(trace, "timestamps", {})) if trace is not None else last.get("timestamps_monotonic", {})
-    created = getattr(trace, "created_unix", None) if trace is not None else last.get("created_unix")
-    edge = max(((number(stamps.get(k)), k) for k in BOUNDARIES if number(stamps.get(k)) is not None),
-               default=(None, None), key=lambda x: x[0])
-    provider = getattr(engine, "llm", None)
-    if type(provider).__name__ == "RetryingLLMProvider":
-        provider = provider.delegate
-    stats = getattr(provider, "last_stats", {}) or {}
-    n, ns = number(stats.get("eval_count")), number(stats.get("eval_duration"))
-    rate = round(n * 1e9 / ns, 2) if n is not None and ns else None
-    events = tuple(getattr(metrics, "events", ()))[-512:]
-    events = [(item["event"], age(item.get("at"), wall)) for item in events if
-              isinstance(item, dict) and enum(item.get("event"), EVENTS)]
-    # Bounded heatmap, 40 half-second buckets. These are actual events, not fake particles.
-    lanes = {g:[0]*40 for g in ("asr","llm","tts","pcm","play")} if metrics is not None else {}
-    for ev,delay in events:
-        if ev in LANES and delay is not None and 0 <= delay < 20:
-            lanes[LANES[ev]][39-int(delay*2)] += 1
-    resources = engine.resource_snapshot() if callable(getattr(engine, "resource_snapshot", None)) else {}
     state = getattr(app, "last_canonical_state", {}) or {}
     tracker = getattr(stand, "_usb", None)
     detected = getattr(tracker, "status", {})
@@ -184,11 +167,6 @@ def projection(stand, *, now=None, wall=None):
          (not detected or detected.get("hid") == "present"))))
     writer = getattr(stand.lighting_output, "diagnostics", None)
     lamp = writer() if callable(writer) else {}  # writer counters only, no serial probing
-    outcome = getattr(trace, "outcome", None) if trace is not None else last.get("outcome")
-    outcome = enum(outcome, {"pending","superseded","completed","cancelled","failed","stt_busy","stt_failure",
-                    "stt_low_confidence","audio_too_long","vad_failure","tts_queue_overflow",
-                    "unsupported_activity_offer","provider_or_validation_failure"})
-    timings = stages(stamps)
     desired = stand.lighting_output.snapshot()
     mic = getattr(stand, "audio_input", None)
     # No PortAudio queries: scalar heartbeat is published by the existing callback.
@@ -214,7 +192,6 @@ def projection(stand, *, now=None, wall=None):
                     "roles": {r: enum(role_states.get(r), {"waiting","attached","already_attached","missing",
                                                "ambiguous","not_shared","host_error"}) for r in ROLES}}
     return {
-        "schema": 1, "sampled_unix": wall, "checkout_scope": CHECKOUT_SCOPE,
         "uptime_s": age(getattr(stand, "_stand_started_monotonic", None), now),
         "playback_stream": native_stream(getattr(stand, "playback", None), now), "runtime": enum(stand.hardware_mode, {"physical","simulator","fake","mock","webpanel"}),
         "boot": enum(getattr(stand, "_startup_state", None), {"ready","degraded","starting","stopped","running","active"}),
@@ -234,13 +211,77 @@ def projection(stand, *, now=None, wall=None):
                     "clean_rms": number(ec.get("output_rms")) if fresh_ec else None,
                     "ref_rms": number(ec.get("reference_rms")) if fresh_ec else None,
                     "drops": number(getattr(stand, "_headless_audio_dropped", None))},
-        "pipeline": {"trace": "active" if trace is not None else ("last" if last else None),
-                     "trace_age_s": age(created, wall), "edge": edge[1], "edge_age_s": age(edge[0], now),
-                     "times_ms": timings, "optional_ms": stages(stamps, OPTIONAL_INTERVALS), "activity": lanes, "outcome": outcome,
-                     "observed_pairs": sum(v is not None for v in timings.values()), "expected_pairs": len(INTERVALS), "gen_tok_s": rate, "gen_tokens": n,
-                     "tasks": subset(resources, ("active_tasks","queued_chunks","queued_bytes","active_audio_bytes")),
-                     "events_window": len(events), "events_evicted": number(getattr(metrics, "event_evicted", None)),
-                     "routes": routes(archive, trace, now), "completed_window_ms": completed_window(archive, now), "recent": [[ev, delay] for ev, delay in events[-160:]
-                                                     if delay is not None and 0 <= delay <= 120],
-                     "counts": dict(Counter(k for k, _ in events)), "tail": events[-10:]},
     }
+
+
+def pipeline_head(stand, now, wall):
+    """Scalar snapshots only; the engine's full event/trace window is slow-lane."""
+    app = stand.application
+    sid = stand.active_session_id
+    engine = getattr(app, "bounded_s2s", None)
+    metrics = getattr(engine, "metrics", None)
+    active = getattr(metrics, "active_voice_turns", {})
+    archive = getattr(metrics, "completed_voice_turns", ())
+    trace = active.get(sid)
+    last = archive[-1] if archive else {}
+    stamps = dict(getattr(trace, "timestamps", {})) if trace is not None else last.get("timestamps_monotonic", {})
+    created = getattr(trace, "created_unix", None) if trace is not None else last.get("created_unix")
+    head_boundaries = tuple(dict.fromkeys((*BOUNDARIES, *(x for pair in OPTIONAL_INTERVALS.values() for x in pair))))
+    edge = max(((number(stamps.get(k)), k) for k in head_boundaries if number(stamps.get(k)) is not None),
+               default=(None, None), key=lambda x: x[0])
+    provider = getattr(engine, "llm", None)
+    if type(provider).__name__ == "RetryingLLMProvider":
+        provider = provider.delegate
+    stats = getattr(provider, "last_stats", {}) or {}
+    n, ns = number(stats.get("eval_count")), number(stats.get("eval_duration"))
+    rate = round(n * 1e9 / ns, 2) if n is not None and ns else None
+    resources = engine.resource_snapshot() if callable(getattr(engine, "resource_snapshot", None)) else {}
+    outcome = getattr(trace, "outcome", None) if trace is not None else last.get("outcome")
+    outcome = enum(outcome, {"pending","superseded","completed","cancelled","failed","stt_busy","stt_failure",
+                    "stt_low_confidence","audio_too_long","vad_failure","tts_queue_overflow",
+                    "unsupported_activity_offer","provider_or_validation_failure"})
+    timings = stages(stamps)
+    llm = {"prompt_tokens": number(stats.get("prompt_eval_count")),
+           "prompt_ms": ns_to_ms(stats.get("prompt_eval_duration")),
+           "prompt_tok_s": tokens_per_s(stats.get("prompt_eval_count"), stats.get("prompt_eval_duration")),
+           "generated_tokens": n, "decode_ms": ns_to_ms(stats.get("eval_duration")),
+           "decode_tok_s": rate, "load_ms": ns_to_ms(stats.get("load_duration")),
+           "total_ms": ns_to_ms(stats.get("total_duration"))}
+    head = {"trace": "active" if trace is not None else ("last" if last else None),
+            "trace_age_s": age(created, wall), "edge": edge[1], "edge_age_s": age(edge[0], now),
+            "times_ms": timings, "optional_ms": stages(stamps, OPTIONAL_INTERVALS), "outcome": outcome,
+            "observed_pairs": sum(v is not None for v in timings.values()), "expected_pairs": len(INTERVALS),
+            "gen_tok_s": rate, "gen_tokens": n, "llm": llm,
+            "tasks": subset(resources, ("active_tasks","retiring_tasks","queued_chunks","queued_bytes","active_audio_bytes","pcm_bytes","completed_chunks","cancelled_chunks","failed_chunks"))}
+    return head, trace, archive, metrics
+
+
+def realtime_projection(stand, *, now=None, wall=None):
+    now = time.monotonic() if now is None else now
+    wall = time.time() if wall is None else wall
+    head, _, _, _ = pipeline_head(stand, now, wall)
+    return {"schema": 1, "sampled_unix": wall, "checkout_scope": CHECKOUT_SCOPE,
+            **hardware_projection(stand, now), "pipeline": head}
+
+
+def projection(stand, *, now=None, wall=None):
+    """Bounded full engineering archive. No model initialization or hardware I/O."""
+    now = time.monotonic() if now is None else now
+    wall = time.time() if wall is None else wall
+    head, trace, archive, metrics = pipeline_head(stand, now, wall)
+    events = tuple(getattr(metrics, "events", ()))[-512:]
+    events = [(item["event"], age(item.get("at"), wall)) for item in events if
+              isinstance(item, dict) and enum(item.get("event"), EVENTS)]
+    # Bounded heatmap, 40 half-second buckets. These are actual events, not fake particles.
+    lanes = {g:[0]*40 for g in ("asr","llm","tts","pcm","play")} if metrics is not None else {}
+    for ev,delay in events:
+        if ev in LANES and delay is not None and 0 <= delay < 20:
+            lanes[LANES[ev]][39-int(delay*2)] += 1
+    return {"schema": 1, "sampled_unix": wall, "checkout_scope": CHECKOUT_SCOPE,
+            **hardware_projection(stand, now),
+            "pipeline": {**head, "activity": lanes, "events_window": len(events),
+                         "events_evicted": number(getattr(metrics, "event_evicted", None)),
+                         "routes": routes(archive, trace, now), "completed_window_ms": completed_window(archive, now),
+                         "recent": [[ev, delay] for ev, delay in events[-160:]
+                                    if delay is not None and 0 <= delay <= 120],
+                         "counts": dict(Counter(k for k, _ in events)), "tail": events[-10:]}}
