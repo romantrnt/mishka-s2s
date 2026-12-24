@@ -75,6 +75,25 @@ class _NativeTTSJob:
     future: concurrent.futures.Future[Any]
 
 
+async def _await_audio_deadline(awaitable, timeout: float):
+    """Reject results after their deadline, including late terminal receipts.
+
+    wait_for may return a late value if a provider swallowed CancelledError
+    or a busy event loop failed to service its timer. Preserve cancellation
+    and join semantics, but re-check the elapsed time before publication.
+    """
+    deadline = time.perf_counter() + timeout
+    try:
+        result = await asyncio.wait_for(awaitable, timeout)
+    except StopAsyncIteration:
+        if time.perf_counter() >= deadline:
+            raise TimeoutError("audio provider deadline exceeded") from None
+        raise
+    if time.perf_counter() >= deadline:
+        raise TimeoutError("audio provider deadline exceeded")
+    return result
+
+
 class _BoundedNativeWorker:
     """One bounded owner for non-interruptible native model work.
 
@@ -3794,7 +3813,7 @@ class AudioSynthesisQueue:
                     if remaining <= 0:
                         raise TimeoutError("native TTS generation deadline exceeded")
                     try:
-                        audio = await asyncio.wait_for(anext(iterator), remaining)
+                        audio = await _await_audio_deadline(anext(iterator), remaining)
                     except StopAsyncIteration:
                         break
                     finally:
@@ -3819,7 +3838,7 @@ class AudioSynthesisQueue:
                         # voice, including when an optional legacy wrapper is used.
                         voice = self.voice.primary if isinstance(self.voice, ResilientVoiceProvider) else self.voice
                         try:
-                            audio = await asyncio.wait_for(voice.convert(audio, cancelled), self.config.rvc_timeout_s)
+                            audio = await _await_audio_deadline(voice.convert(audio, cancelled), self.config.rvc_timeout_s)
                             if getattr(voice, "last_fallback_reason", None):
                                 raise RuntimeError("native voice conversion fallback refused")
                         except asyncio.CancelledError:
@@ -3911,7 +3930,7 @@ class AudioSynthesisQueue:
                     self.playback.active_token = token
                     started = time.perf_counter()
                     stream_options = self._native_stream_options(chunk_index, cancelled)
-                    result = await asyncio.wait_for(
+                    result = await _await_audio_deadline(
                         self.playback.play_stream(_native_chunks(), on_chunk=_on_chunk, **stream_options),
                         self.config.playback_timeout_s,
                     )
@@ -3961,7 +3980,7 @@ class AudioSynthesisQueue:
                             ownership.active_audio_bytes = audio.size_bytes
                         started = time.perf_counter()
                         self._notify_first_pcm(audio)
-                        result = await asyncio.wait_for(self.playback.play(audio), self.config.playback_timeout_s)
+                        result = await _await_audio_deadline(self.playback.play(audio), self.config.playback_timeout_s)
                         self._check_playback_result(result, cancelled)
                         self.metrics.observe("playback", started)
                         self.metrics.observe_voice_stage(session_id, "playback", started, generation_id=self.trace_generation_id)
@@ -4018,7 +4037,7 @@ class AudioSynthesisQueue:
                                 while True:
                                     if cancelled():
                                         raise asyncio.CancelledError
-                                    item_kind, item_val = await asyncio.wait_for(pre_q.get(), self.config.tts_timeout_s)
+                                    item_kind, item_val = await _await_audio_deadline(pre_q.get(), self.config.tts_timeout_s)
                                     if item_kind == "eof":
                                         if sub_idx == 0:
                                             raise RuntimeError("pre_stream_empty")
@@ -4052,7 +4071,7 @@ class AudioSynthesisQueue:
 
                             self.playback.active_token = token
                             pb_started = time.perf_counter()
-                            result = await asyncio.wait_for(
+                            result = await _await_audio_deadline(
                                 self.playback.play_stream(_pre_chunks(), on_chunk=_on_pre_chunk,
                                                           **self._native_stream_options(chunk_index, cancelled)),
                                 self.config.playback_timeout_s,
@@ -4071,7 +4090,7 @@ class AudioSynthesisQueue:
                                 if cancelled():
                                     self._transition(chunk_index, "cancelled")
                                     break
-                                item_kind, item_val = await asyncio.wait_for(pre_q.get(), self.config.tts_timeout_s)
+                                item_kind, item_val = await _await_audio_deadline(pre_q.get(), self.config.tts_timeout_s)
                                 if item_kind == "eof":
                                     if sub_idx == 0:
                                         raise RuntimeError("pre_stream_empty")
@@ -4101,7 +4120,7 @@ class AudioSynthesisQueue:
                                         self.metrics.mark_playback_start(session_id)
                                     playback_started = True
                                 self._notify_first_pcm(sub_audio)
-                                result = await asyncio.wait_for(self.playback.play(sub_audio), self.config.playback_timeout_s)
+                                result = await _await_audio_deadline(self.playback.play(sub_audio), self.config.playback_timeout_s)
                                 self._check_playback_result(result, cancelled)
                                 sub_idx += 1
                     finally:
@@ -4117,7 +4136,7 @@ class AudioSynthesisQueue:
                     stream_method = getattr(self.tts, "synthesize_stream_chunk", None)
                     synthesis = (stream_method(text, token, cancelled, first_chunk=(chunk_index == 0))
                                  if stream_method is not None else self.tts.synthesize(text, token, cancelled))
-                    audio=await asyncio.wait_for(synthesis,self.config.tts_timeout_s)
+                    audio=await _await_audio_deadline(synthesis,self.config.tts_timeout_s)
                 metadata = getattr(self.tts, "request_metadata", None)
                 if metadata is not None:
                     self.metrics.event("tts_route_evidence", **metadata())
@@ -4128,7 +4147,7 @@ class AudioSynthesisQueue:
                 else:
                     stage="rvc_v2"; started=time.perf_counter(); original_audio=audio
                     try:
-                        audio=await asyncio.wait_for(self.voice.convert(audio,cancelled), self.config.rvc_timeout_s)
+                        audio=await _await_audio_deadline(self.voice.convert(audio,cancelled), self.config.rvc_timeout_s)
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
@@ -4177,7 +4196,7 @@ class AudioSynthesisQueue:
                     playback = (self.playback.play_owned_pcm(audio, lambda: not cancelled())
                                 if hasattr(self, "_external_owner_guard") and isinstance(self.playback, SoundDevicePlaybackController)
                                 else self.playback.play(audio))
-                    result = await asyncio.wait_for(playback,self.config.playback_timeout_s)
+                    result = await _await_audio_deadline(playback,self.config.playback_timeout_s)
                     self._check_playback_result(result, cancelled)
                     self.metrics.observe(stage,started); self.metrics.observe_voice_stage(session_id, "playback", started, generation_id=self.trace_generation_id)
                     if cancelled():
@@ -5391,16 +5410,46 @@ class BoundedConversationEngine:
                 try:
                     native_fn = _native_audio_stream_method(raw_tts)
                     if native_fn is not None:
-                        async for ch in native_fn(first_text, token, cancelled_fn, first_chunk=True):
-                            await out_q.put(("chunk", ch))
+                        iterator = native_fn(first_text, token, cancelled_fn, first_chunk=True).__aiter__()
+                        elapsed = 0.0
+                        try:
+                            while True:
+                                if cancelled_fn():
+                                    raise asyncio.CancelledError
+                                remaining = self.config.tts_timeout_s - elapsed
+                                if remaining <= 0:
+                                    raise TimeoutError("audio provider deadline exceeded")
+                                started = time.perf_counter()
+                                try:
+                                    ch = await _await_audio_deadline(anext(iterator), remaining)
+                                except StopAsyncIteration:
+                                    break
+                                finally:
+                                    elapsed += time.perf_counter() - started
+                                if cancelled_fn():
+                                    raise asyncio.CancelledError
+                                await out_q.put(("chunk", ch))
+                        finally:
+                            close = getattr(iterator, "aclose", None)
+                            if close is not None:
+                                await close()
                     else:
                         stream_fn = getattr(raw_tts, "synthesize_stream_chunk", None)
-                        ch = await (stream_fn(first_text, token, cancelled_fn, first_chunk=True)
-                                    if stream_fn is not None
-                                    else raw_tts.synthesize(first_text, token, cancelled_fn))
+                        work = (stream_fn(first_text, token, cancelled_fn, first_chunk=True)
+                                if stream_fn is not None
+                                else raw_tts.synthesize(first_text, token, cancelled_fn))
+                        ch = await _await_audio_deadline(work, self.config.tts_timeout_s)
+                        if cancelled_fn():
+                            raise asyncio.CancelledError
                         await out_q.put(("chunk", ch))
                     await out_q.put(("eof", None))
-                except BaseException as exc:
+                except asyncio.CancelledError as exc:
+                    # Rejected validation never drains this private queue. A
+                    # cancellation sentinel into its full buffer strands join.
+                    if asyncio.current_task().cancelling():
+                        raise
+                    await out_q.put(("err", exc))
+                except Exception as exc:
                     await out_q.put(("err", exc))
 
             async def close_chunks(values):

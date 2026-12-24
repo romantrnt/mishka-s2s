@@ -201,3 +201,103 @@ async def test_stream_first_json_chunk_validation_block_prevents_playback(monkey
     result = await engine.run_text_turn("Привет", ctx)
     assert result.fallback_reason == "provider_or_validation_failure"
     assert played == []
+
+
+@pytest.mark.asyncio
+async def test_rejected_speculative_stream_never_waits_on_its_full_private_queue(monkeypatch):
+    from app.foundation.config import Settings
+    from app.foundation.s2s import (
+        AudioChunk, BoundedConversationEngine, ConversationContext,
+        MockPlaybackController, RVCProvider, S2SConfig,
+    )
+    from app.foundation.validation import ValidationDecision
+    import contextlib
+
+    monkeypatch.setenv("MISHKA_STREAM_FIRST_JSON_CHUNK", "1")
+    reached_limit = asyncio.Event()
+    entered_provider = set()
+
+    class FloodedNative:
+        provider_name = "vox555"
+        async def synthesize_audio_stream(self, text, token, cancelled, *, first_chunk=False):
+            entered_provider.add(asyncio.current_task())
+            for index in range(90):
+                if index == 64:
+                    reached_limit.set()
+                yield AudioChunk((.1,), 8000, token)
+
+    playback = MockPlaybackController()
+    engine = BoundedConversationEngine(
+        _FakeProvider(['{"type":"say","text":"Привет! ', 'Как у тебя дела?"}']),
+        FloodedNative(), RVCProvider(), playback,
+        config=S2SConfig(first_chunk_chars=16, max_chunk_chars=120),
+        profile="mock", settings=Settings(profile="mock", voice_conversion="off"),
+    )
+
+    async def block_validate(text, *, context=(), generation_id=0, spoken_requirement=None):
+        await reached_limit.wait()
+        return ValidationDecision("block", False, "unsafe_test", 1.0, "test")
+
+    monkeypatch.setattr(engine.response_validator, "validate", block_validate)
+    task = asyncio.create_task(engine.run_text_turn("Привет", ConversationContext(
+        "s1", "canonical_product", "bear_dialogue", ("__all__",), (), 2, 120, 2)))
+    try:
+        done, _ = await asyncio.wait({task}, timeout=.5)
+        assert task in done, "discarded speculative producer stranded behind its full private queue"
+        assert task.result().fallback_reason == "provider_or_validation_failure"
+        assert playback.played == []
+    finally:
+        if not task.done():
+            # Abort legacy producer after capturing the regression; never hang pytest.
+            for producer in entered_provider:
+                if not producer.done():
+                    producer.cancel()
+            for running in asyncio.all_tasks():
+                if "_private_pre_stream" in getattr(running.get_coro(), "__qualname__", ""):
+                    running.cancel()
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait_for(task, .5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["native", "buffered"])
+async def test_speculative_first_pcm_must_meet_its_own_deadline_before_validation(route, monkeypatch):
+    from app.foundation.config import Settings
+    from app.foundation.s2s import (
+        AudioChunk, BoundedConversationEngine, ConversationContext,
+        MockPlaybackController, RVCProvider, S2SConfig,
+    )
+    from app.foundation.validation import ValidationDecision
+    monkeypatch.setenv("MISHKA_STREAM_FIRST_JSON_CHUNK", "1")
+    started = asyncio.Event()
+
+    class SlowBuffered:
+        provider_name = "vox555"
+        async def synthesize(self, text, token, cancelled):
+            started.set()
+            await asyncio.sleep(.045)
+            return AudioChunk((.1,) * 8, 8000, token)
+
+    class SlowNative(SlowBuffered):
+        async def synthesize_audio_stream(self, text, token, cancelled, *, first_chunk=False):
+            yield await self.synthesize(text, token, cancelled)
+
+    playback = MockPlaybackController()
+    engine = BoundedConversationEngine(
+        _FakeProvider(['{"type":"say","text":"Привет! ', 'Как у тебя дела?"}']),
+        SlowNative() if route == "native" else SlowBuffered(), RVCProvider(), playback,
+        config=S2SConfig(tts_timeout_s=.02, first_chunk_chars=16, max_chunk_chars=120),
+        profile="mock", settings=Settings(profile="mock", voice_conversion="off"),
+    )
+
+    async def delayed_allow(text, *, context=(), generation_id=0, spoken_requirement=None):
+        await started.wait()
+        await asyncio.sleep(.08)
+        return ValidationDecision("allow", True, "ok", 1.0, "test")
+
+    monkeypatch.setattr(engine.response_validator, "validate", delayed_allow)
+    ctx = ConversationContext("s1", "canonical_product", "bear_dialogue", ("__all__",), (), 2, 120, 2)
+    result = await asyncio.wait_for(engine.run_text_turn("Привет", ctx), .75)
+    assert result.fallback_reason is not None
+    assert playback.played == []

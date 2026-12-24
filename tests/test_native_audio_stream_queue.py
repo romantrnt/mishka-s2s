@@ -360,3 +360,47 @@ async def test_only_native_route_splits_sentences_inside_a_completed_say_block(n
     assert result.chunks == (("На улице солнышко.", "Рад тебя слышать.") if native
                              else ("На улице солнышко. Рад тебя слышать.",))
     assert "one short complete sentence per <say>...</say> block" not in llm.messages[0]["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["native", "buffered", "native_rvc"])
+@pytest.mark.parametrize("fault", ["cancel_swallowed", "blocked_loop"])
+async def test_expired_provider_pcm_cannot_reach_playback(route, fault):
+    import time
+
+    async def late():
+        if fault == "blocked_loop":
+            time.sleep(.045)
+        else:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                await asyncio.sleep(.005)
+
+    class LateNative(NativeTTS):
+        async def synthesize_audio_stream(self, text, token, cancelled, *, first_chunk):
+            try:
+                await late()
+                yield AudioChunk((.1,) * 8, 8000, token)
+            finally:
+                self.closed += 1
+
+    class LateBuffered:
+        provider_name = "synthetic"
+        async def synthesize(self, text, token, cancelled):
+            await late()
+            return AudioChunk((.1,) * 8, 8000, token)
+
+    class LateConverter(Voice):
+        async def convert(self, audio, cancelled):
+            await late()
+            return audio
+
+    tts = LateNative() if route == "native" else LateBuffered() if route == "buffered" else NativeTTS(1)
+    voice = LateConverter() if route == "native_rvc" else Voice()
+    queue, _, _, _, playback = await start(tts, voice, tts_timeout_s=.02, rvc_timeout_s=.02)
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(queue.finish(), .6)
+    assert not playback.records and not queue.first_audio_ready.is_set()
+    assert queue.completed_chunks == 0 and queue.failed_chunks == 1
+    assert queue.resource_snapshot()["pcm_bytes"] == 0
