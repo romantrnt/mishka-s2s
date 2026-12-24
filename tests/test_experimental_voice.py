@@ -36,6 +36,8 @@ for line in sys.stdin.buffer:
     Path(__file__).with_suffix(".active").write_text(str(os.getpid())+":"+text)
     if cmd["op"] == "synthesize_stream":
         if text == "stream_slow": time.sleep(.2)
+        if text == "stream_hung":
+            while True: time.sleep(60)  # Only the parent deadline can terminate this fixture.
         identity = {"route":config["route"], "request_id":cmd["request_id"], **{k:config[k] for k in fields}}
         for index in range(12):
             if index == 4 and text in {"stream_early", "stream_close", "stream_cancel"}:

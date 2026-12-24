@@ -296,16 +296,19 @@ async def test_max_poll_network_fault_clears_authority_guest_survives_then_fresh
 @pytest.mark.asyncio
 async def test_hung_native_tts_has_deadline_reaps_worker_then_new_request_succeeds(configured):
     from app.foundation.experimental_voice import ExperimentalVoiceUnavailable
-    provider, _, worker = configured("vox555", inference_timeout_s=.08)
+    # Use a genuinely stuck child, not a 0.2 s sleep racing a machine-specific
+    # 80 ms limit for 144k *healthy* returned samples. Both requests use
+    # the same one-second deadline; the worker cannot exit by itself.
+    provider, _, worker = configured("vox555", inference_timeout_s=1)
     try:
         chunks = []
         with pytest.raises(ExperimentalVoiceUnavailable, match="timeout"):
-            async for chunk in provider.synthesize_audio_stream("stream_slow", 1, lambda: False, first_chunk=True):
+            async for chunk in provider.synthesize_audio_stream("stream_hung", 1, lambda: False, first_chunk=True):
                 chunks.append(chunk)
         assert not chunks
         await asyncio.wait_for(provider._recovery_task, 2)
         assert provider.worker_starts == 2 and provider.readiness()["ready"]
-        assert worker.with_suffix(".active").read_text().endswith(":stream_slow")
+        assert worker.with_suffix(".active").read_text().endswith(":stream_hung")
         # Recovery never retries the old text. Only an explicit new token submits.
         assert provider.jobs_submitted == 1
         audio = await asyncio.wait_for(synthesize_private_text(provider, "stream", 2, lambda: False), 2)
