@@ -17,6 +17,18 @@ class RuntimeState(str, Enum):
 Warmup = Callable[[], Awaitable[dict[str, Any]]]
 
 
+def _warmup_report(result: Any) -> dict[str, Any]:
+    """Never let an ill-typed provider report strand the lifecycle in WARMING_UP."""
+    if (not isinstance(result, dict) or type(result.get("ok")) is not bool
+            or ("e2e" in result and not isinstance(result["e2e"], dict))):
+        return {"ok": False, "reason": "invalid_warmup_result"}
+    return result
+
+
+def _end_to_end_ready(result: dict[str, Any]) -> bool:
+    return result["ok"] and result.get("e2e", {}).get("ok") is True and not result.get("mock")
+
+
 class RuntimeBusyError(RuntimeError):
     pass
 
@@ -83,12 +95,14 @@ class StartupLifecycle:
                 task.cancel()
 
     def snapshot(self) -> dict[str, Any]:
+        # All three compatibility names describe one observation, not three device probes.
+        admitted = self.admits_users()
         return {
             "state": self._state.value,
             "live": True,
-            "ready": self.admits_users(),
-            "readiness": self.admits_users(),
-            "user_available": self.admits_users(),
+            "ready": admitted,
+            "readiness": admitted,
+            "user_available": admitted,
 
             "reason": self._reason,
             "changed_monotonic": self._changed_at,
@@ -154,8 +168,10 @@ class StartupLifecycle:
     def _finish_recovery(self, generation: int, result: dict[str, Any]) -> bool:
         if self._stopping or generation != self._generation or generation != self._recovery_generation:
             return False
-        self._recovery_state = "ready" if result.get("ok") else "degraded"
-        if result.get("ok") and result.get("e2e", {}).get("ok") is True and not result.get("mock"):
+        result = _warmup_report(result)
+        ready = _end_to_end_ready(result)
+        self._recovery_state = "ready" if ready else "degraded"
+        if ready:
             self._state = RuntimeState.READY
             self._reason = "recovery_complete"
         else:
@@ -200,7 +216,7 @@ class StartupLifecycle:
 
     async def _run_warmup(self, warmup: Warmup, generation: int) -> dict[str, Any]:
         try:
-            result = await warmup()
+            result = _warmup_report(await warmup())
         except asyncio.CancelledError:
             # A superseded warmup no longer owns lifecycle state or diagnostics.
             if not self._stopping and generation == self._generation:
@@ -211,7 +227,7 @@ class StartupLifecycle:
             result = {"ok": False, "reason": f"warmup_exception:{type(exc).__name__}"}
         if self._stopping or generation != self._generation:
             return result
-        if result.get("ok") and result.get("e2e", {}).get("ok") is True and not result.get("mock"):
+        if _end_to_end_ready(result):
             self._state = RuntimeState.READY
             self._reason = "warmup_complete"
         else:
