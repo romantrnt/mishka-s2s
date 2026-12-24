@@ -585,6 +585,36 @@ class RealJsonIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertIn("profile_ready", [item["reason"] for item in results])
         self.assertIsNotNone(self.client.patient())
 
+    async def test_current_profile_gate_loss_retires_app_ram_and_requires_rearm(self):
+        admitted = True
+        self.boundary.admits_users = lambda: admitted
+        await self.scan("demo-1")
+        self.assertTrue(self.app._identity_scope_live(self.boundary.session_id))
+        clear = self.client.clear
+        calls = []
+        self.client.clear = lambda: (calls.append(True), clear())[1]
+        try:
+            admitted = False
+            self.assertFalse(self.app._identity_scope_live(self.boundary.session_id))
+            self.assertTrue(self.boundary._admission_rearm_pending)
+            await self.drain()
+            self.assertFalse(self.app._canonical_profiles)
+            self.assertFalse(self.app._identity_requests)
+            self.assertIsNone(self.boundary.facts)
+            self.assertFalse(calls)
+            self.assertIsNotNone(self.client.patient())
+            admitted = True
+            self.assertIsNone(await self.boundary.step())
+            self.assertFalse(self.boundary._admission_rearm_pending)
+            self.assertTrue(self.boundary._fresh_scan_required)
+            self.assertFalse(self.app._canonical_profiles)
+            result = await self.scan("demo-2")
+            self.assertIn("profile_ready", [item["reason"] for item in result])
+            self.assertTrue(self.app._identity_scope_live(self.boundary.session_id))
+            self.assertFalse(calls)
+        finally:
+            self.client.clear = clear
+
     async def test_stale_scan_and_ready_authority_cannot_clear_new_card_even_when_gate_denied(self):
         await self.scan("demo-1")
         old_generation = self.boundary.generation
