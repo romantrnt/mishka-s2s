@@ -77,11 +77,13 @@ async def test_pending_answer_supersedes_drained_invitation_on_panel(tmp_path, m
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("slot", [2, 4, 5, 1, 3])
-async def test_keyboard_game_shows_real_actions_instead_of_a_noop_or_a_stuck_selector(tmp_path, slot):
+@pytest.mark.parametrize("band", ["1-3","4-5","6-7"])
+async def test_keyboard_game_shows_real_actions_instead_of_a_noop_or_a_stuck_selector(tmp_path, slot, band):
     from app.foundation.game_engine import game_answer_buttons
     h = PanelStand(tmp_path)
     try:
         await h.control("start")
+        h.state.age_band=band
         await h.key(1)
         await h.edge(slot)
         await h.edge(slot, "release")
@@ -89,10 +91,13 @@ async def test_keyboard_game_shows_real_actions_instead_of_a_noop_or_a_stuck_sel
         engine = h.state.game_engine_state
         run_id = engine.run_id
         expected = sorted({*game_answer_buttons(engine), 7})
-        if slot in (2, 4, 5):
-            assert expected == [1, 2, 3, 4, 7]
-        elif slot == 1:
+        # For the youngest cohort the visual games retain four easy
+        # answers plus hold-to-exit. Older cohorts can really play 5–7.
+        assert engine.age_band==band
+        if slot==1 or band!="1-3":
             assert expected == list(range(1, 8))
+        else:
+            assert expected == [1, 2, 3, 4, 7]
         for lifted in (False, True):
             if lifted:
                 await h.simulator.action({"action": "handset", "state": "up"})
