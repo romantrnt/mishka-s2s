@@ -3,10 +3,12 @@
 // Hue identifies a physical quantity or measured stage; brightness/shape indicate evidence/freshness.
 (()=>{
 const c=document.querySelector('#topology'), g=c.getContext('2d',{alpha:false}), label=document.querySelector('#topoTip');
-const style=getComputedStyle(document.documentElement),token=(name,fallback)=>style.getPropertyValue('--'+name).trim()||fallback;
+const token=(name,fallback)=>getComputedStyle(document.documentElement).getPropertyValue('--'+name).trim()||fallback;
 const PALET={dot:token('dot','#1e1e1e'),bg:token('canvas','#080808'),line:'#686868',bus:'#3c3c3c',fine:'#292929',text:token('light','#efefef'),sub:token('sub','#aaaaaa'),dim:'#858585',live:'#f4f4f4',bad:token('bad','#eb887c'),warn:token('amber','#e3bb76'),ok:token('ok','#8bc49b')};
-const HUE={mic:token('audio','#88c9ac'),capture:token('audio','#88c9ac'),aec:token('audio','#88c9ac'),vad:token('vad','#d9c680'),asr:token('asr','#76c8c0'),llm:token('llm','#b9a2e3'),validate:token('validation','#dfb578'),tts:token('tts','#dc9bb8'),pcm:token('pcm','#85b5e3'),playback:token('pcm','#85b5e3'),speaker:token('audio','#88c9ac'),hid:token('hid','#d8b688'),input:token('hid','#d8b688'),fsm:'#bac6d0',writer:token('led','#a3c78c'),led:token('led','#a3c78c'),rfid:token('hid','#d8b688'),brain:token('llm','#b9a2e3'),echo:token('ref','#afbac7')};
-const LANE_HUE={asr:HUE.asr,llm:HUE.llm,tts:HUE.tts,pcm:HUE.pcm,play:HUE.playback};
+const themeHues=()=>({mic:token('audio','#88c9ac'),capture:token('audio','#88c9ac'),aec:token('audio','#88c9ac'),vad:token('vad','#d9c680'),asr:token('asr','#76c8c0'),llm:token('llm','#b9a2e3'),validate:token('validation','#dfb578'),tts:token('tts','#dc9bb8'),pcm:token('pcm','#85b5e3'),playback:token('pcm','#85b5e3'),speaker:token('audio','#88c9ac'),hid:token('hid','#d8b688'),input:token('hid','#d8b688'),fsm:token('session','#bac6d0'),writer:token('led','#a3c78c'),led:token('led','#a3c78c'),rfid:token('hid','#d8b688'),brain:token('llm','#b9a2e3'),echo:token('ref','#afbac7')});
+const HUE=themeHues();
+const laneHues=()=>({asr:HUE.asr,llm:HUE.llm,tts:HUE.tts,pcm:HUE.pcm,play:HUE.playback});
+const LANE_HUE=laneHues();
 const mix=(c,a)=>{const m=/^#([0-9a-f]{6})$/i.exec(c),bg=/^#([0-9a-f]{6})$/i.exec(PALET.bg);if(!m||!bg)return c;return '#'+[0,2,4].map(i=>Math.round(parseInt(m[1].slice(i,i+2),16)*a+parseInt(bg[1].slice(i,i+2),16)*(1-a)).toString(16).padStart(2,'0')).join('')};
 const MBOX=[1080,575];let fontStretch=1;
 const positions={
@@ -215,5 +217,7 @@ c.addEventListener('pointermove',ev=>{let b=c.getBoundingClientRect(),scale=Math
 c.addEventListener('pointerleave',()=>{hovered=null;draw()});c.onclick=()=>{pinned=pinned===hovered?null:hovered;draw()};
 c.onkeydown=e=>{if(e.key==='Escape'){pinned=null;hovered=null;draw();return}if(e.key==='ArrowRight'||e.key==='ArrowLeft'){let i=items.findIndex(v=>v.name===pinned);pinned=items[(i+(e.key==='ArrowRight'?1:-1)+items.length)%items.length]?.name;draw();e.preventDefault()}};
 new ResizeObserver(draw).observe(c);document.addEventListener('visibilitychange',()=>{if(!document.hidden){draw();kick()}});
-window.refreshTopology=()=>{observedCounters();draw();kick()};draw();kick();
+window.refreshTopology=()=>{observedCounters();draw();kick()};
+// A theme change cannot synthesize a hardware pulse or rebaseline counters.
+window.refreshTopologyTheme=()=>{Object.assign(HUE,themeHues());Object.assign(LANE_HUE,laneHues());PALET.ok=token('ok','#8bc49b');if(!document.hidden)draw()};draw();kick();
 })();

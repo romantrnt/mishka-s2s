@@ -1,9 +1,14 @@
 'use strict';
 const $=s=>document.querySelector(s), $$=s=>Array.from(document.querySelectorAll(s));
+const ENGINEERING_THEME_KEY='mishka.engineering.theme.v1';
+let engineeringTheme='semantic';
+try{if(localStorage.getItem(ENGINEERING_THEME_KEY)==='mono')engineeringTheme='mono'}catch{}
+document.documentElement.dataset.engineeringTheme=engineeringTheme;
 const tone=(key,fallback)=>getComputedStyle(document.documentElement).getPropertyValue('--'+key).trim()||fallback;
 const C={base:tone('canvas','#080808'),dot:tone('dot','#1e1e1e'),grid:'#282828',sub:'#a5a5a5',soft:'#616161',paper:'#f7f7f7',green:'#e2e2e2',cold:'#a4a4a4',warn:'#f0b765',red:'#f58676'};
 const ST=[['vad_decision','VAD','Speech end'],['stt_result','ASR','ASR result'],['llm_request','LLM','LLM request'],['llm_first_token','LLM','First token'],['spoken_validation_end','CHECK','Validation'],['tts_request','TTS','TTS request'],['first_audio_chunk','PCM','First buffer'],['playback_start','OUT','Host playback']];
-const ROLES=['audio','hid','lighting','rfid'], LANE=['asr','llm','tts','pcm','play'], COLORS=[tone('asr','#83b8cd'),tone('llm','#bca0db'),tone('tts','#e4bc82'),tone('pcm','#82c4aa'),tone('led','#e3c66e')];
+const ROLES=['audio','hid','lighting','rfid'], LANE=['asr','llm','tts','pcm','play'], traceColors=()=>[tone('asr','#83b8cd'),tone('llm','#bca0db'),tone('tts','#e4bc82'),tone('pcm','#82c4aa'),tone('led','#e3c66e')];
+let COLORS=traceColors();
 const DOC=['Digit 7','Fill 7','Digit 6','Fill 6','Bear','Comp. 6','Fill 5','Digit 5','Digit 4','Fill 4','Fill 3','Digit 3','Digit 2','Fill 2','Fill 1','Digit 1','Comp. 7','Weather'];
 const F='"Iosevka Term","Cascadia Mono",Consolas,"Liberation Mono",monospace';
 let now=Date.now()/1000,view='map',win=0,held=false,src=null,received=0,lastSeq=null,hover=null,selection=null,front=[],timeline=[],edgeLog=[],prior={},hf=null,hprev=null,deskStatus='Connecting',frame=0,lastRefresh=0;
@@ -25,6 +30,14 @@ function fastEdgeAge(name){const p=fastDisplay?.pipeline,v=name?p?.boundary_ages
 function ph(){return data().pipeline||{}}
 function toggleHold(){held=!held;$('#pause').textContent=held?'▶':'Ⅱ';$('#pause').setAttribute('aria-pressed',String(held));$('#pause').setAttribute('aria-label',held?'Resume display':'Hold display');$('#pause').title=held?'Resume display (Space) · feed continues':'Hold display (Space) · feed continues';if(!held){fastDisplay=fastLatest&&Date.now()-fastSeen<FAST_STALE?fastLatest:null;checkFreshness();if(latest)ingest(latest);else paintFast();poll(false,true)}if(window.refreshTopology)window.refreshTopology();stat()}
 $('#pause').onclick=toggleHold;$('#full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen().catch(()=>{});
+// Presentation only: do not call ingest, updatePanels, poll, startFast, or
+// refreshTopology (the latter records real counter deltas). CSS updates SVG
+// colors, and the two canvases repaint their existing bounded observations.
+const themeButton=$('#themeMode'),themeLabel=$('#themeModeLabel');
+function syncThemeButton(){if(!themeButton)return;const mono=engineeringTheme==='mono';themeButton.setAttribute('aria-pressed',String(mono));themeButton.title=mono?'Switch to semantic color metrics':'Switch to monochrome metrics (physical key colors and warnings retained)';if(themeLabel)themeLabel.textContent=mono?'Mono':'Color'}
+function changeEngineeringTheme(mode,persist=true){if(mode!=='mono'&&mode!=='semantic')return;engineeringTheme=mode;document.documentElement.dataset.engineeringTheme=mode;syncThemeButton();if(persist)try{localStorage.setItem(ENGINEERING_THEME_KEY,mode)}catch{}COLORS=traceColors();if(window.refreshTopologyTheme)window.refreshTopologyTheme();if(!document.hidden)redraw(true)}
+syncThemeButton();if(themeButton)themeButton.onclick=()=>changeEngineeringTheme(engineeringTheme==='mono'?'semantic':'mono');
+window.addEventListener('storage',e=>{if(e.key===ENGINEERING_THEME_KEY)changeEngineeringTheme(e.newValue==='mono'?'mono':'semantic',false)});
 $$('[data-sec]').forEach(b=>b.onclick=()=>{win=+b.dataset.sec;$$('[data-sec]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));selection=null;redraw(true)});
 document.addEventListener('keydown',e=>{if(/INPUT|TEXTAREA/.test(e.target.tagName)||e.ctrlKey||e.altKey||e.metaKey)return;
 if(e.key===' '&&e.target.tagName!=='BUTTON'){toggleHold();e.preventDefault()}if(e.key.toLowerCase()==='f')$('#full').click();if(e.key==='Escape'){selection=null;hover=null;redraw(true)}})
