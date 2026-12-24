@@ -10,6 +10,25 @@ import time
 
 SHELL="/mnt/c/Windows/py.exe"
 
+def collector_source():
+    """Only the fixed, authorized source from the current installed checkout.
+
+    Windows UNC access to the WSL filesystem is not guaranteed in a scheduled
+    logon/SSH context. Stream the identical ordinary Python sampler over stdin;
+    no source argument, externally supplied text, network, or search path is used.
+    """
+    src=Path(__file__).resolve().parents[1]/"deploy/clinical/desk_windows.py"
+    if src.is_symlink() or not src.is_file():raise ValueError("collector source unavailable")
+    with src.open("rb") as f:raw=f.read(131073)
+    if len(raw)>131072 or not raw.startswith(b'"""MISHKA engineering desk: Windows-native'):
+        raise ValueError("unexpected collector source")
+    compile(raw,"<MISHKA-collector>","exec")
+    return raw
+
+def collector_command():
+    return [SHELL,"-3","-I","-u","-","collect"]
+
+
 
 class WindowsHost:
     def __init__(self):
@@ -25,16 +44,21 @@ class WindowsHost:
 
     def _run(self):
         try:
-            src=Path(__file__).resolve().parents[1]/"deploy/clinical/desk_windows.py"
-            winpath=subprocess.check_output(["wslpath","-w",str(src)],timeout=2,text=True).strip()
-        except (OSError,ValueError,subprocess.SubprocessError): return
+            raw=collector_source()
+        except (OSError,ValueError,SyntaxError): return
         while not self.closed.is_set():
             try:
-                cmd=[SHELL,"-3","-u",winpath,"collect"]
-                with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL) as p:
+                with subprocess.Popen(collector_command(),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,stdin=subprocess.PIPE) as p:
                     with self.lock:
                         self.proc=p
                     if self.closed.is_set(): p.terminate(); return
+                    # Python executes stdin as a script only after EOF. Bytes are
+                    # identical to the validated source, not a quoted code argument.
+                    try:
+                        p.stdin.write(raw)
+                        p.stdin.flush()
+                    finally:
+                        p.stdin.close()
                     for line in p.stdout:
                         if self.closed.is_set(): break
                         if len(line)>32768: continue

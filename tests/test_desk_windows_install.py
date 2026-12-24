@@ -75,3 +75,27 @@ def test_store_runtime_never_claims_virtual_terminal_profile(tmp_path,monkeypatc
     monkeypatch.setattr(m,"native_digest",lambda _:None)
     assert m.install_profile("wsl.exe") is False
     assert not list(virtual.iterdir())
+
+def test_windows_sampler_uses_exact_repository_stdin_no_unc(monkeypatch):
+    from scripts import desk_host as host
+    import io
+    expected=(Path(host.__file__).resolve().parents[1]/"deploy"/"clinical"/"desk_windows.py").read_bytes()
+    assert host.collector_source()==expected
+    observer=host.WindowsHost()
+    sent=[]
+    class Sink(io.BytesIO):
+        def close(self):
+            if not self.closed:sent.append(self.getvalue())
+            super().close()
+    class Proc:
+        def __init__(self):self.stdin=Sink();self.stdout=io.BytesIO(b'{"v":1,"cpu":5}\n')
+        def __enter__(self):return self
+        def __exit__(self,*_):observer.closed.set()
+    def popen(cmd,**kwargs):
+        assert cmd==[host.SHELL,"-3","-I","-u","-","collect"]
+        assert kwargs["stdin"]==host.subprocess.PIPE
+        assert all("\\" not in x for x in cmd)
+        return Proc()
+    monkeypatch.setattr(host.subprocess,"Popen",popen)
+    observer._run()
+    assert sent==[expected] and observer.sample()[1][1]["cpu"]==5
