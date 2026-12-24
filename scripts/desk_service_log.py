@@ -288,13 +288,23 @@ class ServiceLog:
                     changed=os.pread(fd,len(self._anchor),self._offset-len(self._anchor))!=self._anchor
                 if changed:
                     self._reset(ident)
+                previous_offset=self._offset
+                previous_anchor,previous_prefix=self._anchor,self._prefix
                 if info.st_size-self._offset>MAX_READ:
                     target=info.st_size-MAX_READ
                     self._skipped_bytes+=target-self._offset+len(self._carry)
                     self._offset=target;self._carry=b""
                     self._discard=target>0 and os.pread(fd,1,target-1)!=b"\n"
                 chunk=os.pread(fd,MAX_READ,self._offset)
-                self._offset+=len(chunk)
+                end=self._offset+len(chunk)
+                if (os.fstat(fd).st_size<end
+                        or (chunk and os.pread(fd,min(len(chunk),ANCHOR),self._offset)!=chunk[:ANCHOR])
+                        or (len(chunk)>ANCHOR and os.pread(fd,ANCHOR,end-ANCHOR)!=chunk[-ANCHOR:])
+                        or (previous_prefix and os.pread(fd,len(previous_prefix),0)!=previous_prefix)
+                        or (previous_anchor and os.pread(fd,len(previous_anchor),previous_offset-len(previous_anchor))!=previous_anchor)):
+                    self._reset(ident)
+                    return self._result("catching_up",now)
+                self._offset=end
                 self._consume(chunk,now)
                 if self._offset:
                     self._prefix=os.pread(fd,min(self._offset,ANCHOR),0)

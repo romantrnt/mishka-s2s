@@ -106,3 +106,23 @@ def test_reject_runtime_directory_symlink(tmp_path):
     (tmp_path/"runtime").symlink_to(orig)
     out=ServiceLog(tmp_path).poll()
     assert out["state"]=="unavailable" and out["rows"]==[]
+
+
+def test_truncate_during_read_discards_mixed_snapshot(tmp_path,monkeypatch):
+    r,p=make(tmp_path,b"INFO: Application startup complete.\n")
+    first=r.poll();assert len(first["rows"])==1
+    with p.open("ab") as f:f.write(b"INFO: token_received token_index=3 chars=2\n")
+    original=os.pread;race=[True]
+    def replacing(fd,n,offset):
+        got=original(fd,n,offset)
+        if n==MAX_READ and race[0]:
+            race[0]=False
+            p.write_bytes(b"INFO: Shutting down\n")
+        return got
+    monkeypatch.setattr(os,"pread",replacing)
+    result=r.poll()
+    assert result["state"]=="catching_up" and result["rows"]==[]
+    assert result["rotations"]==1
+    next_=r.poll()
+    assert next_["state"]=="live"
+    assert [row["message"] for row in next_["rows"]]==["Shutting down"]
