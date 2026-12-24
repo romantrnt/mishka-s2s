@@ -2969,7 +2969,7 @@ class HardwareIntegrationStand:
             lease["status"] = "failed"
             app._active_audio.pop(handle.session_id, None)
         self._collect_events()
-        await self.hub.publish({"type": "stand_state", "state": self.panel_snapshot()})
+        await self._publish_panel_state()
         return True
 
     async def _play_browser_pcm_audio(self, handle, audio, binding, identity_binding, story_owner=None):
@@ -4350,7 +4350,7 @@ class HardwareIntegrationStand:
                 snap.get("handset") if isinstance(snap, dict) else None,
                 getattr(cur_s, "interaction_idle", None),
             )
-        await self.hub.publish({"type": "stand_state", "state": self.panel_snapshot()})
+        await self._publish_panel_state()
         return result
 
     async def _offload_uart(self, fn, *args):
@@ -4683,6 +4683,14 @@ class HardwareIntegrationStand:
                 await asyncio.sleep(.001)
         self._drain_device_commands()
 
+    async def _publish_panel_state(self, **fields):
+        # The physical event loop must not query PortAudio or build/redact diagnostics
+        # for an empty room. A newly connected desktop gets its own fresh initial frame.
+        clients = getattr(self.hub, "clients", None)
+        if clients is not None and not clients:
+            return []
+        return await self.hub.publish({"type": "stand_state", "state": self.panel_snapshot(), **fields})
+
     async def _publish_canonical_state_update(self, _session_id: str, _result: dict[str, Any]) -> None:
         # Canonical timers and browser audio callbacks enter the application
         # without going through inject().  Flush their UART effects here so a
@@ -4691,12 +4699,12 @@ class HardwareIntegrationStand:
             await self._flush_device_commands(timeout=1.0)
             self._drain_device_commands()
         self._collect_events()
-        await self.hub.publish({"type": "stand_state", "state": self.panel_snapshot()})
+        await self._publish_panel_state()
 
     async def _publish_audio_completion(self, session_id: str, payload: dict[str, Any]) -> None:
         public = self._public_result(payload)
         self.results.append({"at":time.time(),"input":"audio_completion","result":public})
-        failures = await self.hub.publish({"type":"stand_state","state":self.panel_snapshot(),"audio_completion":public})
+        failures = await self._publish_panel_state(audio_completion=public)
         if failures:
             recorder = getattr(self.application, "_record_audio_completion_diagnostic", None)
             if callable(recorder):
@@ -4721,7 +4729,7 @@ class HardwareIntegrationStand:
             result = {"error": {"code": "internal_error", "message": "screen session action failed"}}
         self._drain_device_commands()
         self._collect_events()
-        await self.hub.publish({"type": "stand_state", "state": self.panel_snapshot()})
+        await self._publish_panel_state()
         return result
 
     async def inject(self, message_type: str, payload: dict[str,Any], session_id: str | None = None, *, wait_for_audio: bool = True, _ingress_guard=None, _button_input=None):
@@ -4836,7 +4844,7 @@ class HardwareIntegrationStand:
             self.latencies.append({"at":time.time(),"operation":message_type,"ms":round((time.perf_counter()-started)*1000,2)})
             if result is not None: self.results.append({"at":time.time(),"input":message_type,"result":self._public_result(result)})
             if not is_transport_error:
-                await self.hub.publish({"type":"stand_state","state":self.panel_snapshot()})
+                await self._publish_panel_state()
         return result
 
     async def inject_raw(self, raw: bytes):
@@ -4901,7 +4909,7 @@ class HardwareIntegrationStand:
             self._drain_device_commands()
         self._collect_events()
         self.latencies.append({"at":time.time(),"operation":"raw_uart","ms":round((time.perf_counter()-started)*1000,2)})
-        await self.hub.publish({"type":"stand_state","state":self.panel_snapshot()})
+        await self._publish_panel_state()
         return result
 
     async def _dispatch(self, frame: HardwareFrame, session_id: str | None = None, *, wait_for_audio: bool = True, _ingress_guard=None):
@@ -5136,8 +5144,7 @@ class HardwareIntegrationStand:
         # Background lighting transitions are canonical state changes too.
         # Publish them immediately so the WebPanel cannot remain stuck on the
         # first red wave stage or on the initial breathing phase.
-        if self.hub.clients:
-            await self.hub.publish({"type": "stand_state", "state": self.panel_snapshot()})
+        await self._publish_panel_state()
 
     async def reset(self, session_id: str | None = None):
         boundary = self.application._max_client_boundary
@@ -5197,7 +5204,7 @@ class HardwareIntegrationStand:
         if metrics is not None and hasattr(metrics, "metrics"):
             metrics.metrics.clear()
         self.adapter.send({"type":"audio_stop","payload":{"token":0}})
-        self._drain_device_commands(); await self.hub.publish({"type":"stand_state","state":self.panel_snapshot()}); return result
+        self._drain_device_commands(); await self._publish_panel_state(); return result
 
     def _enabled_buttons(self, session):
         """Derive affordances from the canonical mode, never from obsolete JSON."""
@@ -5283,11 +5290,7 @@ class HardwareIntegrationStand:
 
     async def _publish_lighting_wave_stage(self, stage_index: int, commands) -> None:
         self._lighting_wave = {'active': True, 'stage': stage_index + 1, 'total_stages': len(READINESS_WAVE_GROUPS), 'elements': [command.element_id for command in commands]}
-        await self.hub.publish({
-            "type": "stand_state",
-            "state": self.panel_snapshot(),
-            "lighting_wave": dict(self._lighting_wave),
-        })
+        await self._publish_panel_state(lighting_wave=dict(self._lighting_wave))
 
     def _complete_lighting_wave(self) -> None:
         self._lighting_wave = {'active': False, 'stage': len(READINESS_WAVE_GROUPS), 'total_stages': len(READINESS_WAVE_GROUPS), 'elements': []}
@@ -6704,7 +6707,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         )
         if not projected:
             return {"response_id": response_id, "reason": "stale_audio_lifecycle"}
-        await stand.hub.publish({"type": "stand_state", "state": stand.panel_snapshot()})
+        await stand._publish_panel_state()
         return {"response_id": response_id, "audio_status": status}
     @api.post("/stand/audio/checkpoint")
     async def audio_checkpoint(payload: dict):
@@ -6721,7 +6724,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         if "target_generation" in payload:
             result = await app.accept_public_story_checkpoint(sid, payload)
             stand._collect_events()
-            await stand.hub.publish({"type": "stand_state", "state": stand.panel_snapshot()})
+            await stand._publish_panel_state()
             return result
         owner = app._paused_story_playback.get(sid)
         state = app.canonical_runtime.sessions.get(sid)
@@ -6788,7 +6791,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         if result.get("reason") == "story_checkpoint_updated" and app._paused_story_playback.get(sid) is owner:
             app._paused_story_playback.pop(sid, None)
         stand._collect_events()
-        await stand.hub.publish({"type": "stand_state", "state": stand.panel_snapshot()})
+        await stand._publish_panel_state()
         return result
     @api.post("/stand/audio/failed")
     async def audio_failed(payload: dict):
@@ -6829,7 +6832,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
                   str(payload.get("correlation_id") or f"browser-audio-failed:{playback_id}"))
         )
         stand._collect_events()
-        await stand.hub.publish({"type": "stand_state", "state": stand.panel_snapshot()})
+        await stand._publish_panel_state()
         return result
 
     @api.post("/stand/audio/completed")
@@ -6870,7 +6873,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
                   str(payload.get("correlation_id") or f"browser-audio-complete:{playback_id}"))
         )
         stand._collect_events()
-        await stand.hub.publish({"type": "stand_state", "state": stand.panel_snapshot()})
+        await stand._publish_panel_state()
         return result
     @api.post("/stand/handset")
     async def handset(payload:dict):
