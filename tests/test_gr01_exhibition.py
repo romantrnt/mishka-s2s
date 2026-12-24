@@ -8,7 +8,6 @@ import sys
 from pathlib import Path
 
 import pytest
-from types import SimpleNamespace
 
 from app.foundation.api import build_application
 from app.foundation.canonical_contract import CanonicalEvent, CanonicalRuntime, VoiceManifest
@@ -17,6 +16,7 @@ from app.foundation.domain import Event
 from app.foundation.events import parse_event
 from app.foundation.input_adapters import KeyboardHIDInputAdapter
 import app.foundation.stand as stand_module
+from test_clinical_usb import ports, rig
 
 
 def canonical_event(kind: str, sequence: int, version: int, monotonic: float, source: str = "test") -> CanonicalEvent:
@@ -106,79 +106,80 @@ def test_application_headless_path_schedules_one_welcome_and_new_lift_gets_new_d
     asyncio.run(scenario())
 
 
-def test_physical_launcher_starts_one_hid_reader_and_simulator_stays_headless(monkeypatch) -> None:
-    class FakeReader:
-        instances = 0
-        def __init__(self, device_path, callback):
-            type(self).instances += 1
-            self.device_path = device_path
-            self.callback = callback
-            self.opened = False
-        def open(self):
-            self.opened = True
-        def close(self):
-            self.opened = False
-        def is_ready(self):
-            return self.opened
+@pytest.mark.asyncio
+async def test_physical_launcher_starts_one_hid_reader_and_simulator_stays_headless(monkeypatch,rig,ports) -> None:
+    from dataclasses import replace
+    from test_clinical_light_start import eventually, physical
+    from test_clinical_usb import Port
 
-    monkeypatch.setattr(stand_module, "KeyboardHIDInputAdapter", FakeReader)
+    readers=[]
+    class FakeReader(Port):
+        def __init__(self,*args,**kwargs):
+            super().__init__(*args,**kwargs)
+            readers.append(self)
+        def diagnostics(self):
+            # This fake models an actual successful evdev level read, not only
+            # an open descriptor. Without verified levels, launch must not
+            # grant physical input or start the capture worker.
+            return dict(ready=self.opened,physical_ready=self.opened,
+                semantic_input_accepted=self.opened,reader_alive=self.opened,
+                initial_level_sync={'status':'synced','space_pressed':True,'pressed_buttons':[]})
 
-    async def scenario() -> None:
-        physical = stand_module.HardwareIntegrationStand.__new__(stand_module.HardwareIntegrationStand)
-        physical.hardware_mode = "physical"
-        physical.background_scheduler = True
-        physical._hotplug_task = None
-        physical._closed = False
-        physical.settings = SimpleNamespace(hid_device="/dev/input/event-test")
-        physical.input_adapter = None
-        physical._physical_loop = None
-        physical.lighting_serial = None
-        # This test isolates the HID reader; model an active capture worker so
-        # repeated start meets the real physical-readiness postconditions.
-        def start_capture():
-            physical._headless_audio_task = asyncio.create_task(asyncio.Event().wait())
-            physical._headless_audio_status = {"state": "active"}
-        physical._start_headless_audio_capture = start_capture
-        await physical.start_hardware()
-        monitor = physical._hotplug_task
-        reader = physical.input_adapter
-        worker = physical._headless_audio_task
-        assert monitor and not monitor.done()
-        await physical.start_hardware()
-        assert physical._hotplug_task is monitor and not monitor.done()
-        assert physical._headless_audio_task is worker and not worker.done()
-        assert FakeReader.instances == 1
-        assert physical.input_adapter.opened is True
-        await physical.stop_hardware()
-        assert physical.input_adapter is None
-        assert not reader.is_ready() and monitor.done() and worker.done()
-        assert physical._hotplug_task is physical._headless_audio_task is None
+    monkeypatch.setattr(stand_module,"KeyboardHIDInputAdapter",FakeReader)
 
-        missing = stand_module.HardwareIntegrationStand.__new__(stand_module.HardwareIntegrationStand)
-        missing.hardware_mode = "physical"
-        missing.settings = SimpleNamespace(hid_device="")
-        missing.input_adapter = None
-        missing._physical_loop = None
-        missing.lighting_serial = None
-        missing.errors = []
-        with pytest.raises(RuntimeError, match="MISHKA_HID_DEVICE"):
+    # Construct the real stand even for the missing-device guard. All native
+    # ports, the USB topology and audio endpoints are synthetic test fixtures.
+    missing=stand_module.HardwareIntegrationStand(
+        replace(rig.settings,hid_device='',allow_degraded_hardware=False),background_scheduler=False)
+    try:
+        assert missing.input_adapter is missing._headless_audio_task is None
+        with pytest.raises(RuntimeError,match='MISHKA_HID_DEVICE'):
             await missing.start_hardware()
-        assert missing._input_start_error["exception_type"] == "RuntimeError"
-        assert missing.errors[-1]["stage"] == "hid_start"
+        assert missing._input_start_error['exception_type']=='RuntimeError'
+        assert missing.errors[-1]['stage']=='hid_start'
+        assert missing._headless_audio_task is None and not readers
+    finally:
+        await missing.aclose()
 
-        simulator = stand_module.HardwareIntegrationStand.__new__(stand_module.HardwareIntegrationStand)
-        simulator.hardware_mode = "simulator"
-        simulator.background_scheduler = True
-        simulator._hotplug_task = None
-        simulator._closed = False
-        simulator.settings = SimpleNamespace(hid_device="")
-        simulator.input_adapter = None
-        simulator._physical_loop = None
+    # The normal ASGI startup constructs the actual physical stand and starts
+    # one real capture task, one monitor and one verified mock HID reader;
+    # only the serial endpoint is a private local PTY (not the installation).
+    async with physical(rig,monkeypatch,monitor=True) as (api,owner,_):
+        await eventually(api.state.lifecycle.admits_users)
+        monitor,reader,worker=owner._hotplug_task,owner.input_adapter,owner._headless_audio_task
+        generation=owner._hid_generation
+        assert monitor and not monitor.done()
+        assert worker and not worker.done()
+        assert reader is readers[0] and reader.is_ready()
+        assert owner._hid_status['physical_ready'] and owner._hid_status['semantic_input_accepted']
+        assert owner.physical_hardware_ready() and owner._headless_audio_status['state']=='active'
+        assert not owner.application._active_audio
+        capture_opens=len(ports.opens)
+        assert capture_opens==1
+        await asyncio.gather(owner.start_hardware(),owner.start_hardware())
+        assert owner._hotplug_task is monitor and not monitor.done()
+        assert owner._headless_audio_task is worker and not worker.done()
+        assert owner.input_adapter is reader and reader.is_ready()
+        assert len(readers)==1 and owner._hid_generation==generation
+        assert len(ports.opens)==capture_opens
+    # The ASGI lifespan owns stop_hardware + aclose(hardware_stopped=True).
+    # Check its real completed teardown instead of competing with that owner
+    # via an extra manual stop inside the active lifespan.
+    assert owner.input_adapter is None and not reader.is_ready()
+    assert monitor.done() and worker.done()
+    assert owner._hotplug_task is owner._headless_audio_task is None
+    assert not any(stream.active for stream in ports.opens)
+
+    simulator=stand_module.HardwareIntegrationStand(
+        Settings(profile='mock',hardware_mode='simulator'),background_scheduler=True)
+    try:
+        assert simulator.input_adapter is simulator._headless_audio_task is None
         await simulator.start_hardware()
-        assert simulator.input_adapter is None
-        assert simulator._hotplug_task is None and FakeReader.instances == 1
-
-    asyncio.run(scenario())
+        assert simulator.input_adapter is simulator._hotplug_task is simulator._headless_audio_task is None
+        assert not simulator.application._active_audio
+        assert len(readers)==1 and len(ports.opens)==capture_opens
+    finally:
+        await simulator.aclose()
 
 
 def test_initial_pressed_and_duplicate_edges_never_start_exhibition_audio() -> None:
