@@ -5905,7 +5905,8 @@ class HardwareIntegrationStand:
                 result["pipeline"] = safe_pipeline
         stages = {"llm", "stt", "queue", "silero_tts", "rvc_v2", "playback",
                   "warmup_silero_vad", "warmup_faster_whisper", "warmup_llm",
-                  "warmup_silero", "warmup_rvc_v2"}
+                  "warmup_silero", "warmup_shtorm_ru", "warmup_vox555", "warmup_voxcpm765",
+                  "warmup_tts", "warmup_rvc_v2"}
         for key in stages:
             item = value.get(key)
             if isinstance(item, dict):

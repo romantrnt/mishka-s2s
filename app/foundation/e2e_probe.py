@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .s2s import ConversationContext, LocalS2SPipeline
-from .config import compatibility_env_value
+from .config import compatibility_env_value, tts_evidence_key
 from .system_prompt import MISHKA_SYSTEM_PROMPT
 
 
@@ -117,7 +117,7 @@ class ProductionE2EWarmupProbe:
                 if not samples:
                     raise ValueError("warmup PCM is empty")
             except Exception as exc:
-                stages.append(self._stage("pcm_input", (time.perf_counter() - started) * 1000, False, f"{type(exc).__name__}: {str(exc)[:160]}"))
+                stages.append(self._stage("pcm_input", (time.perf_counter() - started) * 1000, False, type(exc).__name__))
                 return {"ok": False, "correlation_id": correlation_id, "stages": stages, "reason": "pcm_input_failed", "metrics_snapshot": self._metric_snapshot()}
             trace = self.manager.engine.metrics.begin_voice_turn(session_id, correlation_id)
             context = ConversationContext(session_id, "canonical", "warmup_speech", ("__all__",), (), 1, 120, 4,
@@ -145,7 +145,7 @@ class ProductionE2EWarmupProbe:
                 stages.append(self._stage("pipeline", (time.perf_counter() - vad_started) * 1000, False, "stage_timeout"))
                 return {"ok": False, "correlation_id": correlation_id, "stages": stages, "reason": "e2e_stage_timeout", "metrics_snapshot": self._metric_snapshot()}
             except Exception as exc:
-                stages.append(self._stage("pipeline", (time.perf_counter() - vad_started) * 1000, False, f"{type(exc).__name__}: {str(exc)[:160]}"))
+                stages.append(self._stage("pipeline", (time.perf_counter() - vad_started) * 1000, False, type(exc).__name__))
                 return {"ok": False, "correlation_id": correlation_id, "stages": stages, "reason": "e2e_pipeline_failure", "metrics_snapshot": self._metric_snapshot()}
 
             report = next((item for item in reversed(self.manager.engine.metrics.completed_voice_turns) if item.get("correlation_id") == correlation_id), trace.report())
@@ -154,16 +154,17 @@ class ProductionE2EWarmupProbe:
                                 if event.get("correlation_id") == correlation_id][-40:]
             report["cleanup"] = {"session_id": session_id, "cancel_requested": True}
             durations = report.get("stage_durations_ms", {})
+            tts_stage = tts_evidence_key(settings) + "_tts"
             specs = (
                 ("stt", result.stt is not None and not result.stt.unknown, "stt_failure"),
                 ("llm", result.turn is not None and result.turn.fallback_reason is None, "llm_or_response_failure"),
                 ("validation", result.turn is not None and result.turn.fallback_reason is None, "response_validation_failure"),
-                ("silero_tts", "tts" in durations, "tts_not_observed"),
+                (tts_stage, "tts" in durations, "tts_not_observed"),
                 ("bounded_tts_queue", "queue" in durations, "queue_not_observed"),
                 ("playback", "playback" in durations or "playback_start" in report.get("timestamps_monotonic", {}), "playback_not_observed"),
             )
             for name, success, failure_reason in specs:
-                stages.append(self._stage(name, durations.get({"silero_tts": "tts", "bounded_tts_queue": "queue"}.get(name, name)), success, None if success else failure_reason))
+                stages.append(self._stage(name, durations.get({tts_stage: "tts", "bounded_tts_queue": "queue"}.get(name, name)), success, None if success else failure_reason))
             failed = next((item for item in stages if not item["success"]), None)
             validation_failure = None
             if failed is not None and failed["stage"] in {"llm", "validation"}:
