@@ -1,0 +1,129 @@
+"""Loopback HTTP and same-user abstract socket only, no stand or browser."""
+import http.client
+import json
+import os
+import secrets
+import socket
+import struct
+import threading
+import time
+import urllib.parse
+from types import SimpleNamespace as N
+
+import pytest
+
+from scripts.desk_web import broker as b
+
+
+def eventually(fn):
+    for _ in range(40):
+        result=fn()
+        if result:return result
+        time.sleep(.025)
+    raise AssertionError("receipt not observed")
+
+
+def test_completed_authenticated_deliveries_only_and_no_content(monkeypatch):
+    snapshot={"data":{"schema":1,"private":"VISITOR_SENTINEL"},
+              "service_log":{"state":"live","observed_unix":time.time(),
+                             "rows":[{"message":"PROJECTION_SENTINEL"}]}}
+    monkeypatch.setattr(b,"load_geometry",lambda:None)
+    with b.Desk(N(read=lambda:snapshot),0) as s:
+        threading.Thread(target=s.serve_forever,daemon=True).start()
+        def req(method,path,headers=None,body=None):
+            h=http.client.HTTPConnection("127.0.0.1",s.server_port,timeout=2)
+            h.request(method,path,body,headers or {})
+            r=h.getresponse();r.read();out=(r.status,dict(r.getheaders()));h.close();return out
+        try:
+            for path in ("/","/device-geometry","/snapshot"):
+                assert req("GET",path)[0]==401
+            assert req("GET","/",{"Host":"not-loopback"})[0]==403
+            tick=s.grant();body=urllib.parse.urlencode({"ticket":tick})
+            hdr={"Content-Type":"application/x-www-form-urlencoded","Origin":"null"}
+            status,headers=req("POST","/unlock",hdr,body)
+            assert status==200
+            assert req("POST","/unlock",hdr,body)[0]==403
+            auth={"Cookie":headers["Set-Cookie"].split(";")[0]}
+            assert req("GET","/device-geometry",auth)[0]==503
+            assert req("GET","/snapshot",{**auth,"Sec-Fetch-Site":"cross-site"})[0]==403
+            assert req("GET","/device.js",auth)[0]==200
+            assert req("GET","/snapshot?bad=1",auth)[0]==404
+            assert s.receipt.status()["snapshot_gets"]==s.receipt.status()["geometry_gets"]==s.receipt.status()["page_gets"]==0
+            s.geometry={"schema":1,"fixture":True}
+            for path in ("/","/device-geometry","/snapshot","/snapshot"):
+                assert req("GET",path,auth)[0]==200
+            report=eventually(lambda:s.receipt.status() if s.receipt.status()["snapshot_gets"]==2 else None)
+            assert b._validate_receipt(report)
+            assert report["page_gets"]==report["geometry_gets"]==1
+            assert report["snapshot_data_seen"] and report["snapshot_service_log_seen"] and report["snapshot_service_log_rows"]==1
+            assert all(report[k]>=0 for k in ("page_age_s","geometry_age_s","snapshot_age_s","broker_age_s"))
+            out=json.dumps(report)
+            for forbidden in (tick,s.key,"VISITOR_SENTINEL","PROJECTION_SENTINEL","Cookie"):
+                assert forbidden not in out
+            snapshot["service_log"]["observed_unix"]-=60;snapshot["data"]=None
+            assert req("GET","/snapshot",auth)[0]==200
+            report=eventually(lambda:s.receipt.status() if s.receipt.status()["snapshot_gets"]==3 else None)
+            assert not report["snapshot_data_seen"] and not report["snapshot_service_log_seen"] and report["snapshot_service_log_rows"]==0
+        finally:s.shutdown()
+
+
+@pytest.mark.skipif(not hasattr(socket,"SO_PASSCRED"),reason="Linux/WSL kernel credentials")
+def test_actual_unix_roundtrip_same_os_user_status_is_not_open():
+    name="\0mishka-status-test-"+secrets.token_hex(16)
+    with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as control:
+        control.setsockopt(socket.SOL_SOCKET,socket.SO_PASSCRED,1)
+        control.bind(name);control.settimeout(3)
+        receipt=b.Receipt();opened=[]
+        t=threading.Thread(target=b.control_once,args=(control,receipt,lambda:opened.append(True)));t.start()
+        report=b.request_status(name)
+        t.join(3)
+        assert not t.is_alive() and not opened
+        assert report["available"] and report["page_gets"]==report["geometry_gets"]==report["snapshot_gets"]==0
+        assert report["snapshot_age_s"]==-1
+    assert b.request_status(name)=={"available":False}
+
+
+@pytest.mark.skipif(not hasattr(socket,"SO_PASSCRED"),reason="Linux/WSL kernel credentials")
+def test_wrong_kernel_uid_and_untrusted_reply_address_are_rejected_without_reply():
+    uid=os.getuid()
+    good=(socket.SOL_SOCKET,socket.SCM_CREDENTIALS,struct.pack("3i",123,uid,uid))
+    other=(socket.SOL_SOCKET,socket.SCM_CREDENTIALS,struct.pack("3i",123,uid+1,uid))
+    peer=("\0mishka-web-desk-status-"+str(uid)+"-"+'a'*32).encode()
+    calls=[]
+    class Fake:
+        def __init__(self,msg,anc,flags=0,p=peer):self.args=(msg,anc,flags,p)
+        def recvmsg(self,*args):return self.args
+        def sendto(self,*args):calls.append(args)
+    receipt=b.Receipt()
+    cases=[Fake(b"status",[other]),Fake(b"open",[other]),Fake(b"status",[good],socket.MSG_CTRUNC),
+           Fake(b"status",[good],p=b"/tmp/untrusted"),Fake(b"status",[]),Fake(b"status",[good,other])]
+    for case in cases:b.control_once(case,receipt,lambda:calls.append("opened"))
+    assert not calls
+    b.control_once(Fake(b"status",[good]),receipt,lambda:calls.append("opened"))
+    assert len(calls)==1 and b._validate_receipt(json.loads(calls[0][0]))
+
+
+def test_status_cli_cannot_start_a_broker(monkeypatch,capsys):
+    def forbidden(*args,**kwargs):raise AssertionError("not a read-only status call")
+    monkeypatch.setattr(b,"primary_or_signal",forbidden)
+    monkeypatch.setattr(b,"load_geometry",forbidden)
+    monkeypatch.setattr(b,"launch_windows",forbidden)
+    monkeypatch.setattr(b,"request_status",lambda:{"available":False})
+    assert b.main(["--status"])==2 and json.loads(capsys.readouterr().out)=={"available":False}
+
+
+def test_status_projection_rejects_nonfixed_fields_and_wrong_types():
+    report=b.Receipt().status()
+    assert b._validate_receipt(report)
+    for extra in ({"token":"private"},{"page_gets":True},{"snapshot_age_s":"private"},{"snapshot_service_log_rows":121}):
+        assert not b._validate_receipt({**report,**extra})
+
+
+@pytest.mark.skipif(not hasattr(socket,"SO_PASSCRED") or os.getuid()==0,reason="unprivileged Linux/WSL sender")
+def test_kernel_does_not_allow_unprivileged_sender_to_forge_uid():
+    address="\0mishka-status-cred-test-"+secrets.token_hex(16)
+    with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as receiver, socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as sender:
+        receiver.bind(address);receiver.settimeout(.2);receiver.setsockopt(socket.SOL_SOCKET,socket.SO_PASSCRED,1)
+        with pytest.raises(PermissionError):
+            sender.sendmsg([b"status"],[(socket.SOL_SOCKET,socket.SCM_CREDENTIALS,struct.pack("3i",os.getpid(),os.getuid()+1,os.getgid()))],0,address)
+        with pytest.raises(TimeoutError):receiver.recvmsg(16,socket.CMSG_SPACE(12))

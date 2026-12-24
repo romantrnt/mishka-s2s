@@ -1,7 +1,7 @@
 """Private same-user engineering window. Stdlib HTTP, loopback only; no control methods."""
 from __future__ import annotations
 
-import argparse, contextlib, hmac, http.cookies, http.server, json, os, secrets, socket, subprocess, sys, tempfile, threading, time, urllib.parse
+import argparse, contextlib, hmac, http.cookies, http.server, json, math, os, secrets, socket, struct, subprocess, sys, tempfile, threading, time, urllib.parse
 from pathlib import Path
 try:
     from .geometry import load_geometry
@@ -63,11 +63,116 @@ class Feed:
             if time.monotonic()-self.seen>6:return dict(now=time.time(),data=None,host=None,error='Feed offline',service_log={'state':'unavailable','rows':[]})
             return self.snapshot
 
+class Receipt:
+    """In-memory acknowledgement of successful authenticated response writes."""
+    ROUTES={'/':'page','/device-geometry':'geometry','/snapshot':'snapshot'}
+
+    def __init__(self):
+        self.lock=threading.Lock();self.started=time.monotonic()
+        self.counts={k:0 for k in self.ROUTES.values()}
+        self.last={};self.data_seen=False;self.log_seen=False;self.log_rows=0
+
+    def delivered(self,path,snapshot=None):
+        kind=self.ROUTES.get(path)
+        if kind is None:return
+        with self.lock:
+            self.counts[kind]+=1;self.last[kind]=time.monotonic()
+            if kind=='snapshot':
+                snapshot=snapshot if isinstance(snapshot,dict) else {}
+                data=snapshot.get('data')
+                self.data_seen=isinstance(data,dict) and type(data.get('schema')) is int and data['schema']==1
+                log=snapshot.get('service_log')
+                self.log_seen=False;self.log_rows=0
+                if isinstance(log,dict) and log.get('state') in ('live','catching_up'):
+                    stamp=log.get('observed_unix');rows=log.get('rows')
+                    if (type(stamp) in (float,int) and math.isfinite(stamp) and
+                            0<=time.time()-stamp<=10 and isinstance(rows,list) and len(rows)<=120):
+                        self.log_seen=True;self.log_rows=len(rows)
+
+    def status(self):
+        with self.lock:
+            now=time.monotonic()
+            out={'available':True,'broker_age_s':round(now-self.started,3)}
+            for kind,n in self.counts.items():
+                out[kind+'_gets']=n
+                out[kind+'_age_s']=round(now-self.last[kind],3) if kind in self.last else -1
+            out.update(snapshot_data_seen=self.data_seen,snapshot_service_log_seen=self.log_seen,
+                       snapshot_service_log_rows=self.log_rows)
+            return out
+
+
+_CRED=struct.Struct('3i')
+_ACK_COUNTS={'page_gets','geometry_gets','snapshot_gets','snapshot_service_log_rows'}
+_ACK_AGES={'broker_age_s','page_age_s','geometry_age_s','snapshot_age_s'}
+_ACK_FLAGS={'available','snapshot_data_seen','snapshot_service_log_seen'}
+
+
+def control_address(uid=None):
+    return '\0mishka-web-desk-'+str(os.getuid() if uid is None else uid)
+
+
+def _address_bytes(address):
+    return os.fsencode(address) if isinstance(address,str) else address
+
+
+def _reply_address_ok(peer,uid):
+    prefix=b'\0mishka-web-desk-status-'+str(uid).encode()+b'-'
+    peer=_address_bytes(peer)
+    return (isinstance(peer,bytes) and peer.startswith(prefix) and len(peer)==len(prefix)+32
+            and all(c in b'0123456789abcdef' for c in peer[len(prefix):]))
+
+
+def _same_uid(ancillary,flags,uid):
+    if flags & (socket.MSG_TRUNC|socket.MSG_CTRUNC):return False
+    creds=[_CRED.unpack(value) for level,typ,value in ancillary
+           if level==socket.SOL_SOCKET and typ==socket.SCM_CREDENTIALS and len(value)==_CRED.size]
+    return len(creds)==1 and creds[0][1]==uid
+
+
+def control_once(control,receipt,launch):
+    """Existing same-user datagram channel. STATUS can never call the launcher."""
+    msg,anc,flags,peer=control.recvmsg(16,socket.CMSG_SPACE(_CRED.size))
+    uid=os.getuid()
+    if not _same_uid(anc,flags,uid):return
+    if msg==b'open':
+        launch()
+    elif msg==b'status' and _reply_address_ok(peer,uid):
+        control.sendto(json.dumps(receipt.status(),allow_nan=False,separators=(',',':')).encode('ascii'),peer)
+
+
+def _validate_receipt(value):
+    # Even a same-user response is restricted to fixed numerical/boolean fields.
+    if not isinstance(value,dict) or set(value)!=_ACK_COUNTS|_ACK_AGES|_ACK_FLAGS:return False
+    return (all(type(value[k]) is bool for k in _ACK_FLAGS) and value['available']
+            and all(type(value[k]) is int and 0<=value[k]<2**53 for k in _ACK_COUNTS)
+            and all(type(value[k]) in (int,float) and math.isfinite(value[k]) and -1<=value[k]<2**53 for k in _ACK_AGES)
+            and value['snapshot_service_log_rows']<=120)
+
+
+def request_status(address=None,timeout=2):
+    """Read the existing observer. Never bind its service address or start it."""
+    unavailable={'available':False}
+    try:
+        uid=os.getuid();address=control_address(uid) if address is None else address
+        with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as response:
+            response.settimeout(timeout)
+            response.setsockopt(socket.SOL_SOCKET,socket.SO_PASSCRED,1)
+            response.bind('\0mishka-web-desk-status-'+str(uid)+'-'+secrets.token_hex(16))
+            response.sendto(b'status',address)
+            body,anc,flags,peer=response.recvmsg(4096,socket.CMSG_SPACE(_CRED.size))
+            if not _same_uid(anc,flags,uid) or _address_bytes(peer)!=_address_bytes(address):
+                return unavailable
+            result=json.loads(body)
+            return result if _validate_receipt(result) else unavailable
+    except (OSError,ValueError,TypeError,AttributeError,OverflowError):
+        return unavailable
+
+
 class Desk(http.server.ThreadingHTTPServer):
     daemon_threads=True
     allow_reuse_address=False
     def __init__(self,feed,port=PORT):
-        self.geometry=load_geometry();self.feed=feed;self.key=secrets.token_urlsafe(32);self.ticket=None;self.until=0;self.lock=threading.Lock()
+        self.geometry=load_geometry();self.feed=feed;self.key=secrets.token_urlsafe(32);self.ticket=None;self.until=0;self.lock=threading.Lock();self.receipt=Receipt()
         super().__init__(('127.0.0.1',port),Handler)
     def grant(self):
         with self.lock:self.ticket=secrets.token_urlsafe(32);self.until=time.monotonic()+70;return self.ticket
@@ -97,14 +202,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.headers.get('Sec-Fetch-Site') not in (None,'same-origin','none'):self.out(403);return
             if self.server.geometry is None:self.server.geometry=load_geometry()
             if self.server.geometry is None:self.out(503,b'Private display kit unavailable');return
-            self.out(200,json.dumps(self.server.geometry,ensure_ascii=True,allow_nan=False,separators=(',',':')).encode(),'application/json');return
+            self.out(200,json.dumps(self.server.geometry,ensure_ascii=True,allow_nan=False,separators=(',',':')).encode(),'application/json');self.server.receipt.delivered('/device-geometry');return
         if self.path=='/snapshot':
             if self.headers.get('Sec-Fetch-Site') not in (None,'same-origin','none'):self.out(403);return
-            self.out(200,json.dumps(self.server.feed.read(),ensure_ascii=True,allow_nan=False,separators=(',',':')).encode(),'application/json');return
+            snapshot=self.server.feed.read()
+            self.out(200,json.dumps(snapshot,ensure_ascii=True,allow_nan=False,separators=(',',':')).encode(),'application/json');self.server.receipt.delivered('/snapshot',snapshot);return
         files={'/':('index.html','text/html; charset=utf-8'),'/desk.css':('desk.css','text/css; charset=utf-8'),'/desk.js':('desk.js','application/javascript; charset=utf-8'),'/topology.js':('topology.js','application/javascript; charset=utf-8'),'/device.js':('device.js','application/javascript; charset=utf-8'),'/service-view.js':('service-view.js','application/javascript; charset=utf-8')}
         item=files.get(self.path)
         if not item:self.out(404);return
         self.out(200,(HERE/item[0]).read_bytes(),item[1])
+        if self.path=='/':self.server.receipt.delivered('/')
     def do_POST(self):
         # The private local launch page navigates a POST. Stand credentials never enter the browser.
         if self.path!='/unlock' or not self.safe_host() or self.headers.get('Origin') not in ('null',None):
@@ -145,7 +252,7 @@ def launch_windows(server):
 def primary_or_signal():
     # Per-user kernel namespace, independent of HTTP. Trigger relaunch without distributing a web credential.
     if not hasattr(socket,'AF_UNIX'):raise RuntimeError('Start from WSL')
-    s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM);addr='\0mishka-web-desk-'+str(os.getuid())
+    s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM);addr=control_address()
     s.setsockopt(socket.SOL_SOCKET,socket.SO_PASSCRED,1)
     try:s.bind(addr);s.settimeout(1);return s
     except OSError as e:
@@ -153,8 +260,16 @@ def primary_or_signal():
         if e.errno!=errno.EADDRINUSE:raise
         s.sendto(b'open',addr);s.close();return None
 
-def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--installed',action='store_true',required=True);args=parser.parse_args()
+def main(argv=None):
+    parser=argparse.ArgumentParser(description=__doc__)
+    mode=parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--installed',action='store_true')
+    mode.add_argument('--status',action='store_true',help='Read fixed same-user delivery counts from an already running observer')
+    args=parser.parse_args(argv)
+    if args.status:
+        result=request_status()
+        print(json.dumps(result,allow_nan=False))
+        return 0 if result['available'] else 2
     control=primary_or_signal()
     if control is None:return
     sys.path.insert(0,str(HERE.parents[1]));from scripts.stand_desk import Source, Host, WindowsHost
@@ -167,14 +282,10 @@ def main():
         log=None
     feed=Feed(Source(18025,token),WindowsHost(),Host(True),log);srv=Desk(feed)
     def listen():
-        import struct
         while not feed.stop.is_set():
-            try:
-                msg,anc,_,_=control.recvmsg(16,socket.CMSG_SPACE(12))
-                same_user=any(level==socket.SOL_SOCKET and typ==socket.SCM_CREDENTIALS and len(c)>=12 and struct.unpack('3i',c[:12])[1]==os.getuid() for level,typ,c in anc)
-                if same_user and msg==b'open':launch_windows(srv)
+            try:control_once(control,srv.receipt,lambda:launch_windows(srv))
             except (TimeoutError,OSError,RuntimeError,subprocess.SubprocessError):pass
     feed.start()
     try:launch_windows(srv);threading.Thread(target=listen,daemon=True).start();srv.serve_forever()
     finally:feed.close();srv.server_close();control.close()
-if __name__=='__main__':main()
+if __name__=='__main__':raise SystemExit(main())
