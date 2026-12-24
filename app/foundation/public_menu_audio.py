@@ -332,12 +332,15 @@ class PublicMenuAudioCache:
         values.frombytes(data)
         return AudioChunk(tuple(values), rate, token, session_id, menu_marks=marks)
 
-    def put(self, key, audio):
+    def put(self, key, audio, *, current=None):
         if key is None or key[0] != self._generation or not valid_pcm(audio):
             return False
         data = array('f', audio.samples).tobytes()
         size = len(data)
-        if size > self.max_bytes:
+        # Serialization can itself consume the final owner budget. Recheck
+        # immediately before mutating the cache, not before copying the PCM.
+        if (size > self.max_bytes or (current is not None and not current())
+                or key[0] != self._generation):
             return False
         previous = self._entries.pop(key, None)
         if previous:

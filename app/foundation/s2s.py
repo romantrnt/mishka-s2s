@@ -1338,13 +1338,24 @@ class _LLMGenerationBudget:
                 if remaining <= 0:
                     raise TimeoutError("LLM generation budget exceeded")
                 started = time.perf_counter()
+                terminal = False
                 try:
                     async with asyncio.timeout(remaining):
-                        token = await anext(iterator)
-                except StopAsyncIteration:
-                    return
+                        try:
+                            token = await anext(iterator)
+                        except StopAsyncIteration:
+                            terminal = True
                 finally:
                     self.elapsed_s += time.perf_counter() - started
+                # A cooperative timer is not an authority receipt: a blocked
+                # event loop or cancellation-resistant provider can return a
+                # token (or clean EOF) after the timer's actual deadline.
+                if self.elapsed_s >= self.timeout_s:
+                    raise TimeoutError("LLM generation budget exceeded")
+                if cancelled():
+                    raise asyncio.CancelledError
+                if terminal:
+                    return
                 yield token
         finally:
             close = getattr(iterator, "aclose", None)

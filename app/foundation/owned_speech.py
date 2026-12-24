@@ -232,15 +232,19 @@ class OwnedSpeechMixin:
         status = {'aborted': False, 'complete': False, 'cached': None}
         page = receipt = key = cache = None
         normalizer, validator = engine.normalizer, engine.response_validator
+        overall_deadline = None
 
         def live():
+            if overall_deadline is None or loop.time() >= overall_deadline:
+                return False
             return bool(not status['aborted'] and not producer.cancelling()
                 and not self._identity_shutdown and current()
                 and self.bounded_s2s is engine and engine.normalizer is normalizer
                 and engine.response_validator is validator
                 and all(a is b for a, b in zip(providers(self), (tts, voice)))
                 and (receipt is None or receipt.current())
-                and (cache is None or cache.key(self, page, text) == key))
+                and (cache is None or cache.key(self, page, text) == key)
+                and loop.time() < overall_deadline)
 
         def abort():
             status['aborted'] = True
@@ -249,18 +253,31 @@ class OwnedSpeechMixin:
                 producer.cancel()
 
         async def generate():
-            nonlocal page, receipt, key, cache, generation_budget
+            nonlocal page, receipt, key, cache, generation_budget, overall_deadline
             iterator = None
             # Provider generation excludes queue backpressure and real-time playback.
             async def bounded(awaitable):
                 nonlocal generation_budget
                 started = loop.time()
+                deadline = min(overall_deadline, started + max(0., generation_budget))
                 timer = loop.call_later(max(0., generation_budget), abort)
                 try:
-                    return await awaitable
+                    try:
+                        result = await awaitable
+                    except StopAsyncIteration:
+                        if loop.time() >= deadline:
+                            raise TimeoutError('menu_native_generation_deadline') from None
+                        raise
+                    # An event loop delayed by CPU work may not execute the
+                    # timer until after a provider returns. Never publish late
+                    # PCM or an apparently clean late terminal.
+                    if loop.time() >= deadline:
+                        raise TimeoutError('menu_native_generation_deadline')
+                    return result
                 finally:
                     timer.cancel()
                     generation_budget -= loop.time() - started
+            overall_deadline = loop.time() + lifetime
             overall = loop.call_later(lifetime, abort)
             try:
                 if not live():
@@ -334,6 +351,8 @@ class OwnedSpeechMixin:
                     if timed and (count == 1 or cue):
                         marks.append((len(samples), cue))
                     samples.extend(audio.samples)
+                    if not live():
+                        return
                     queue.put_nowait((audio, cue))
                     cue = ()
                     changed.set()
@@ -345,7 +364,10 @@ class OwnedSpeechMixin:
                 if not live():
                     return
                 if cache is not None:
-                    cache.put(key, AudioChunk(tuple(samples), rate, token, menu_marks=tuple(marks)))
+                    cache.put(key, AudioChunk(tuple(samples), rate, token, menu_marks=tuple(marks)),
+                              current=live)
+                if not live():
+                    return
                 status['complete'] = True
             except asyncio.CancelledError:
                 status['aborted'] = True
@@ -572,7 +594,14 @@ class OwnedSpeechMixin:
         convert = getattr(voice, 'convert_private', None)
         if not callable(convert):
             return None
-        cancelled = lambda: not current()
+        loop = asyncio.get_running_loop()
+        render_deadline = loop.time() + min(
+            getattr(self.audio, 'owned_render_timeout_s', 8.), engine.config.max_turn_seconds)
+        # Keep the actual producer admitted until it exits, but revoke its
+        # render/cache authority at the absolute deadline even if the waiting
+        # caller has not yet been rescheduled to deliver cancellation.
+        cancelled = lambda: (loop.time() >= render_deadline or not current()
+                             or loop.time() >= render_deadline)
         fact_guard = fact_receipt = None
         weather_stage = (lambda stage: self._weather_audio_stage(stage,
             warmup=effect.get('_fact_warmup') is True)) if effect.get('content_id') == 'TYPED_WEATHER' else None
@@ -795,7 +824,12 @@ class OwnedSpeechMixin:
                             or (cache.section_key(self, effect['content_id'], text) if section_current is not None
                                 else cache.key(self, page, text)) != key))):
                     return None
-                cache.put(key, audio)
+                cache.put(key, audio, current=lambda: not render_cancelled()
+                          and not asyncio.current_task().cancelling()
+                          and (section_current is None or section_current())
+                          and loop.time() < render_deadline)
+            if render_cancelled():
+                return None
             if weather_stage is not None:
                 weather_stage('pcm_ready')
             return audio
@@ -808,14 +842,16 @@ class OwnedSpeechMixin:
             if not done.cancelled():done.exception()
         task.add_done_callback(observe)
         try:
-            done,_ = await asyncio.wait({task},timeout=min(
-                getattr(self.audio, 'owned_render_timeout_s', 8.), engine.config.max_turn_seconds))
-            if not done:
-                task.cancel()
+            done,_ = await asyncio.wait({task},timeout=max(0., render_deadline - loop.time()))
+            if not done or loop.time() >= render_deadline:
+                if not task.done():
+                    task.cancel()
                 return None
             if not current() or task.cancelled() or (fact_guard is not None and not fact_guard()):
                 return None
             result = task.result()
+            if loop.time() >= render_deadline:
+                return None
             if result is not None and fact_receipt is not None:
                 effect['_fact_audio_key'] = fact_receipt
             return result
