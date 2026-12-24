@@ -183,3 +183,164 @@ body[data-phone] .phone-stage:has(#station-fixed) .key-7::after{content:none!imp
 html[data-clinic-theme=dark] .manual-error{color:#f29c8c}
 
 .manual-instrument header:has(.manual-ownership){display:block}.manual-instrument .manual-ownership{flex-direction:row;flex-wrap:wrap}
+
+/* Clinical finish: one restrained chrome, legible controls in both themes.
+   The device art and channel ownership remain independent of appearance. */
+:root{--control-radius:5px;--panel-radius:6px;--tile-radius:5px}
+body .toolbar .nav-tabs .nav-tab,
+body .clinic-rail .clinic-panes button,
+body .clinical-workspace .settings-options .setting-groups button{
+  min-height:38px;border:1px solid var(--rule);border-radius:var(--control-radius);
+  background:var(--panel);color:var(--ink);font-weight:500;box-shadow:none;
+  text-decoration:none;line-height:1.2;padding-inline:12px;
+}
+body .toolbar .nav-tabs .nav-tab[aria-current=page],
+body .clinic-rail .clinic-panes button[aria-current=page],
+body .clinical-workspace .settings-options .setting-groups button[aria-pressed=true]{
+  background:var(--ink);color:var(--panel);border-color:var(--ink);font-weight:620;box-shadow:none;
+}
+body .toolbar .nav-tabs .nav-tab:not([aria-current]):hover,
+body .clinic-rail .clinic-panes button:not([aria-current]):hover,
+body .clinical-workspace .settings-options .setting-groups button:not([aria-pressed=true]):hover{
+  border-color:var(--muted);background:var(--wash);color:var(--ink);
+}
+body .toolbar-actions :is(.tool-button,.icon-ctl,.logout-form button),
+body .pref-panel button,
+body .clinical-workspace :is(button,input,select,textarea):not(.phone-key):not([type=checkbox]):not([type=radio]),
+body #phone-tools :is(button,input,select,textarea){
+  border-radius:var(--control-radius);
+}
+body .toolbar-actions .icon-ctl,
+body .toolbar-actions .logout-form button,
+body .toolbar-actions .tool-button{height:38px;min-height:38px;box-shadow:none}
+body .toolbar .toolbar-actions .status-chip{
+  background:transparent!important;border:0;box-shadow:none;padding-block:0;
+  color:var(--ok);font-weight:500;min-height:38px;align-self:center;
+}
+body .toolbar .toolbar-actions .status-chip.offline{color:var(--bad);font-weight:600}
+body .toolbar .toolbar-actions .status-chip:before{border-radius:50%}
+body .clinic-rail .status-strip .status-pill{background:transparent!important;box-shadow:none}
+body .clinic-rail .status-strip .status-pill[data-state=active]{color:var(--ok)}
+body .clinic-rail .status-strip .status-pill[data-state=disconnected]{color:var(--warn)}
+body .clinic-rail .status-strip .status-pill[data-state=offline]{color:var(--bad)}
+body .pref-panel{
+  border:1px solid var(--rule);border-radius:var(--panel-radius);padding:14px;
+  min-width:0;width:max-content;max-width:calc(100vw - 24px);gap:10px 12px;
+}
+body .pref-panel>div{gap:4px}
+body .pref-panel button{height:38px;min-height:38px;min-width:38px;border:1px solid var(--rule);box-shadow:none}
+body .pref-panel button[aria-pressed=true],
+body .pref-panel button[aria-pressed=true][lang]{border-color:var(--ink);background:var(--ink);color:var(--panel);box-shadow:none}
+body .pref-panel .edition-choice{font:550 13px/1.2 var(--ui)}
+body .pref-panel button:not([aria-pressed=true]):hover{background:var(--wash);border-color:var(--muted)}
+body .clinical-workspace :is(.panel,.manual-sheet,.manual-instrument,.manual-speech,.dialog-surface,.instrument-surface,.operator-settings-panel,.operator-significant-panel,.operator-journal-panel,.operator-diagnostics-disclosure,.phone-diagnostics-disclosure,.phone-options){
+  border-radius:var(--panel-radius);
+}
+body .dialog-head,body .instrument-surface>header{border-radius:var(--panel-radius) var(--panel-radius) 0 0}
+body .dialog-dock,body .instrument-venue{border-radius:0 0 var(--panel-radius) var(--panel-radius)}
+body .clinical-workspace :is(.operator-setting,.operator-significant-item,.operator-journal-item,.source-quote,.manual-cell,.manual-ownership>span,.status-chip,.status-pill,.operator-error,.operator-settings-conflict,.operator-settings-error,.notice,.phone-error,.phone-availability li,pre,code){
+  border-radius:var(--control-radius);
+}
+body .phone-diagnostics-disclosure .phone-diagnostics-grid>.panel{min-width:0;margin:0;padding:16px;border:1px solid var(--rule);background:var(--panel);color:var(--ink)}
+body .phone-diagnostics-disclosure .phone-diagnostics-grid{gap:12px}
+body .phone-diagnostics-grid .panel-heading{min-height:0;align-items:flex-start;gap:8px;margin-bottom:12px}
+body .phone-diagnostics-grid .panel-heading>span{max-width:52%;text-align:right;color:var(--muted);font:500 12px/1.45 var(--ui);letter-spacing:0;text-transform:none;white-space:normal;overflow-wrap:anywhere}
+body .phone-diag-actions{align-items:center;gap:6px;padding-bottom:12px;background:transparent!important}
+body .phone-diag-actions .status-chip{min-height:38px;padding-inline:6px;background:transparent!important;color:var(--muted);font:500 13px/1.35 var(--ui)}
+body .phone-diag-actions .status-chip::before{display:none}
+body .phone-diag-actions button{min-height:38px;box-shadow:none}
+body .phone-diagnostics-grid .led-elements{gap:6px}
+body .phone-diagnostics-grid .led-element{
+  min-height:70px;display:grid;align-content:center;justify-items:center;gap:4px;
+  border:1px solid var(--rule);border-radius:var(--control-radius);background:var(--wash);color:var(--ink);
+  text-align:center;box-shadow:none;padding:6px 3px;
+}
+body .phone-diagnostics-grid .led-element.on{
+  background:color-mix(in srgb,var(--ok) 13%,var(--panel));color:var(--ink);
+  border-color:var(--ok);box-shadow:none;
+}
+body .phone-diagnostics-grid .led-element-id{color:var(--ink);font:620 15px/1.15 var(--ui);font-variant-numeric:tabular-nums}
+body .phone-diagnostics-grid :is(.led-element-kind,.led-element-state){color:var(--muted);font:460 11px/1.15 var(--ui);margin:0;overflow-wrap:anywhere}
+body .phone-diagnostics-grid .led-element.on .led-element-state{color:var(--ok);font-weight:650}
+body .phone-diagnostics-grid .runtime-status-list{gap:0}
+body .phone-diagnostics-grid .runtime-status-list div{padding:7px 0;border-bottom:1px dashed var(--rule);gap:10px;align-items:baseline}
+body .phone-diagnostics-grid .runtime-status-list div:last-child{border-bottom:0}
+body .phone-diagnostics-grid .runtime-status-list b{font:550 12px/1.35 var(--ui);text-transform:none;letter-spacing:0}
+body .phone-diagnostics-grid .runtime-status-list span{font:430 13px/1.4 var(--ui)}
+body .phone-diagnostics-grid .effects-summary{font:430 12px/1.4 var(--ui);margin-top:12px}
+body .phone-diagnostics-grid :is(.log,.dialogue-feed,.live-metrics>span,.diag-color,.status-panel){background:var(--panel);color:var(--ink);border-color:var(--rule)}
+body .phone-diagnostics-grid :is(.log-row,.dialogue-row,.live-metrics>span){border-radius:var(--control-radius)}
+body .phone-conversation #phone-instruction{max-width:28ch;font:620 clamp(25px,1.9vw,36px)/1.16 var(--ui);letter-spacing:-.032em}
+body .clinic-desk .phone-experience .phone-conversation{justify-content:start;padding-top:clamp(8px,2vh,28px)}
+body .phone-transcript summary{min-height:32px;gap:7px}
+body .phone-transcript summary::after{content:'';width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:0 2px 3px 4px;transition:transform .15s ease}
+body .phone-transcript[open] summary::after{transform:rotate(225deg);margin:3px 2px 0 4px}
+body:not([data-panel-mode=observer]) .speech-summary-observer,
+body[data-panel-mode=observer] .speech-summary-simulator{display:none}
+body .phone-conversation .phone-transcript:not([open]) summary{color:var(--muted);font-weight:500}
+.device-register dl{grid-template-columns:repeat(2,minmax(0,max-content))}
+body .clinic-credit .footer-signature{display:flex;align-items:center;flex-wrap:wrap;gap:15px 20px}
+body .clinic-credit :is(.studio-credit,.clinic-beneficiary){display:inline-flex;flex-direction:row;align-items:center;gap:9px}
+body .clinic-credit .clinic-beneficiary>span{font:430 12px/1.2 var(--ui);color:var(--muted)}
+body .clinic-credit .footer-mark{margin:0}
+body .clinic-credit .credit-website{margin-left:auto}
+svg.station-plate .key-art .key-art-cap[data-state=on]{mix-blend-mode:normal;opacity:.93}
+@media(min-width:1051px) and (max-width:1440px){body .phone-diagnostics-grid .led-elements{grid-template-columns:repeat(6,minmax(0,1fr))}}
+@media(max-width:1050px){body .phone-diagnostics-grid .led-elements{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(max-width:700px){body .phone-diagnostics-grid .led-elements{grid-template-columns:repeat(6,minmax(0,1fr))}}
+@media(max-width:420px){body .phone-diagnostics-grid .led-elements{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:670px){
+ body .toolbar .nav-tabs .nav-tab,body .clinic-rail .clinic-panes button{padding-inline:7px}
+ body .clinical-workspace .settings-options .setting-groups button{padding-inline:8px}
+ body .clinic-desk .phone-experience .phone-conversation{padding-top:0}
+ body .clinic-credit .footer-signature{gap:8px 12px}
+ body .clinic-credit :is(.studio-credit,.clinic-beneficiary){gap:6px}
+ body .phone-diagnostics-disclosure .phone-diagnostics-grid>.panel{padding:12px}
+}
+@media(max-width:385px){body .toolbar .nav-tabs .nav-tab{font-size:12px;padding-inline:5px}body .pref-panel{gap:8px;padding:10px}body .pref-panel button{min-width:34px}}
+@media(prefers-reduced-motion:reduce){body .phone-transcript summary::after{transition:none}}
+/* First tab must not be a special case, and the settings ledger uses the same controls. */
+body .clinical-workspace .clinic-rail .clinic-panes button:first-child:not([aria-current]){
+  border:1px solid var(--rule);border-radius:var(--control-radius);background:var(--panel);color:var(--ink);font-weight:500;
+}
+body .clinical-workspace .clinic-rail .clinic-panes button:first-child:not([aria-current]):hover{
+  border-color:var(--muted);background:var(--wash);color:var(--ink);
+}
+body .clinical-workspace .clinic-rail .clinic-panes button:first-child[aria-current=page]{
+  border:1px solid var(--ink);border-radius:var(--control-radius);background:var(--ink);color:var(--panel);font-weight:620;
+}
+body .pref-panel button.edition-choice,body .pref-panel button.edition-choice[aria-pressed=true],
+body .clinic-desk #operator-settings-fields .operator-setting-control :is(input:not([type=checkbox]),select),
+body .clinic-desk #operator-settings-fields[data-filter-active=true] .operator-setting-control :is(input:not([type=checkbox]),select){border-radius:var(--control-radius)}
+body .clinical-workspace .settings-options button.setting-details-toggle{
+  min-height:38px;border:1px solid var(--rule);border-radius:var(--control-radius);padding:7px 12px;
+  background:var(--panel);color:var(--ink);font-weight:500;text-decoration:none;box-shadow:none;
+}
+body .clinical-workspace .settings-options button.setting-details-toggle[aria-pressed=true]{background:var(--ink);color:var(--panel);border-color:var(--ink);font-weight:620}
+body .phone-diagnostics-grid .live-dialogue-summary>span{
+  background:var(--wash);border-color:var(--rule);border-radius:var(--control-radius);color:var(--ink);
+  font:500 12px/1.35 var(--ui);font-variant-numeric:tabular-nums;letter-spacing:0;
+}
+body .phone-diagnostics-grid .live-dialogue-summary>span:first-child{color:var(--ok)}
+body .phone-diagnostics-grid .live-metrics>span{border-color:var(--rule);border-radius:var(--control-radius);background:var(--wash)}
+body .phone-diagnostics-grid .live-metrics>span b{font:550 12px/1.4 var(--ui);font-variant-numeric:tabular-nums}
+body .phone-diagnostics-grid .dialogue-entry{background:var(--panel);color:var(--ink);border-bottom-color:var(--rule)}
+body .phone-diagnostics-grid .dialogue-entry.user{background:var(--child);border-left-color:var(--accent)}
+body .phone-diagnostics-grid .dialogue-entry.assistant{background:var(--wash);border-left-color:var(--ok)}
+body .phone-diagnostics-grid .dialogue-entry.fallback{background:var(--thread-warning-bg);border-left-color:var(--bad)}
+body .phone-diagnostics-grid :is(.dialogue-role,.dialogue-time,.dialogue-meta,.log-meta){font:450 12px/1.35 var(--ui);color:var(--muted);letter-spacing:0}
+body .phone-diagnostics-grid .notice{background:var(--thread-warning-bg);color:var(--thread-warning)}
+body .clinical-workspace .operator-feed li[data-significance=urgent],
+body .clinical-workspace .operator-significant-item[data-level=urgent]{background:var(--thread-warning-bg)!important;color:var(--ink);border-left-color:var(--bad)}
+body .clinical-workspace .operator-feed li[data-significance=notice],
+body .clinical-workspace .operator-significant-item[data-level=notice],
+body .clinical-workspace .operator-journal-error{background:var(--thread-note-bg)!important;color:var(--ink);border-left-color:var(--warn)}
+body .clinical-workspace .badge[data-tone=urgent]{background:var(--thread-warning-bg);color:var(--thread-warning);border-color:var(--thread-warning);border-radius:var(--control-radius)}
+body .clinical-workspace .badge[data-tone=notice]{background:var(--thread-note-bg);color:var(--thread-note);border-color:var(--thread-note);border-radius:var(--control-radius)}
+body .clinical-workspace .badge[data-tone=child]{background:var(--child);color:var(--accent);border-color:var(--accent);border-radius:var(--control-radius)}
+body .clinical-workspace .badge[data-tone=mishka]{background:var(--wash);color:var(--ok);border-color:var(--ok);border-radius:var(--control-radius)}
+body .clinical-workspace .badge[data-tone=game]{background:var(--wash);color:var(--ink);border-color:var(--muted);border-radius:var(--control-radius)}
+@media(max-width:670px){body .clinical-workspace .settings-options button.setting-details-toggle{padding-inline:8px}}
+body .clinical-workspace .clinic-rail .clinic-panes button:first-child{min-height:38px;line-height:1.2;padding:7px 12px}
+@media(max-width:670px){body .clinical-workspace .clinic-rail .clinic-panes button:first-child{padding-inline:7px}}
+body .phone-diagnostics-grid :is(#story-playback-badge,#wave-state,#degraded-reason,#session-mode-label){font:500 12px/1.45 var(--ui);letter-spacing:0;text-transform:none}

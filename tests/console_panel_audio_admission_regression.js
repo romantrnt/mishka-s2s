@@ -124,17 +124,18 @@ function fixedFrameProjection(){
  vm.runInContext(phone.slice(phone.indexOf('function renderMechanical('),phone.indexOf('function cleanup(')),c);
  for(const simulated of [false,true])for(let channel=0;channel<18;channel++){
   const lights=Object.fromEntries(Array.from({length:18},(_,i)=>[i,Number(i===channel)]));
-  c.state={session:{handset_up:true},physical_lighting:simulated?{17:1}:lights};
+  c.state={session:{handset_up:true},physical_lighting:simulated?{17:1}:lights,canonical_state:{silent_mode:channel%2===0}};
   c.simulator=simulated?{devices:{lighting:lights,handset:{state:'down'},buttons:[]}}:null;
   c.renderMechanical();
-  assert.deepStrictEqual(frames.at(-1),{lights,handset:simulated?'down':'up'});
+  assert.deepStrictEqual(frames.at(-1),{silentMode:channel%2===0,lights,handset:simulated?'down':'up'});
   for(const [id,key] of keys)for(const [offset,role] of ['fill','digit','symbol'].entries())
    assert.equal(key.dataset[role],String(map[id][offset]===channel),role+' follows only its logical channel');
  }
+ c.state={session:{handset_up:true},physical_lighting:{}};c.renderMechanical();assert.strictEqual(frames.at(-1).silentMode,null,'missing source flag cannot imply sound mode');
  for(const blocked of ['disconnect','admission','missing']){
   connected=blocked!=='disconnect';inputReady=blocked!=='admission';
   if(blocked==='missing')c.state=null;
-  c.renderMechanical();assert.deepStrictEqual(frames.at(-1),{lights:null,handset:'unknown'},blocked+' cannot project stale physical light');
+  c.renderMechanical();assert.deepStrictEqual(frames.at(-1),{silentMode:null,lights:null,handset:'unknown'},blocked+' cannot project stale physical light');
  }
  console.log('V12 fixed projection: every 18 target channels in simulator and physical observer, independent roles and stale snapshot fence passed');
 }

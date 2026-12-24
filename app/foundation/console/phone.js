@@ -174,7 +174,7 @@ function mountPhone() {
       ? bridge.currentLightPair?.(state) || [] : [];
     const gameExit=Boolean(guide && !guide.stale && scene?.mode==='game_active'
       && ['play','hold'].includes(scene.game_seven_action));
-    const fresh=typeof state!=='undefined'&&state&&connected()&&bridge.media().inputReady;stage._clinicFrame={lights:!fresh?null:(simulator?.devices?.lighting??state?.physical_lighting??state?.lighting??null),handset:!fresh?'unknown':(simulator?.devices?.handset?.state??(typeof state?.session?.handset_up==='boolean'?(state.session.handset_up?'up':'down'):'unknown'))};stage.dispatchEvent(new Event('clinic-device'));model?.update(simulator,pressed,typeof state!=='undefined'?state?.lighting_effects:null);
+    const fresh=typeof state!=='undefined'&&state&&connected()&&bridge.media().inputReady;stage._clinicFrame={silentMode:fresh&&typeof scene?.silent_mode==='boolean'?scene.silent_mode:null,lights:!fresh?null:(simulator?.devices?.lighting??state?.physical_lighting??state?.lighting??null),handset:!fresh?'unknown':(simulator?.devices?.handset?.state??(typeof state?.session?.handset_up==='boolean'?(state.session.handset_up?'up':'down'):'unknown'))};stage.dispatchEvent(new Event('clinic-device'));model?.update(simulator,pressed,typeof state!=='undefined'?state?.lighting_effects:null);
     for(const [id,key] of keys) {
       const canonical=simulator?.devices?.buttons?.find(item=>item.id===id);
       const down=pressed.has(id)||Boolean(canonical?.pressed);

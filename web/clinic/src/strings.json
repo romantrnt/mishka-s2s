@@ -1702,5 +1702,37 @@
   "Состояние передачи звука на сервере. Слышимость не измеряется.": [
     "Server audio delivery status. Audibility is not measured.",
     "服务器音频发送状态，不测量实际听感。"
+  ],
+  "RFID-считыватель": [
+    "RFID reader",
+    "RFID 读卡器"
+  ],
+  "Режим звука": [
+    "Sound mode",
+    "声音模式"
+  ],
+  "Статус речи": [
+    "Speech status",
+    "语音状态"
+  ],
+  "для": [
+    "for",
+    "为"
+  ],
+  "Вкл.": [
+    "On",
+    "开启"
+  ],
+  "Выкл.": [
+    "Off",
+    "关闭"
+  ],
+  "RFID использует синтетическое чтение карты.": [
+    "RFID uses a synthetic card read.",
+    "RFID 使用模拟读卡。"
+  ],
+  "Виртуальное устройство использует тот же сценарий Мишки. RFID использует синтетическое чтение карты.": [
+    "The virtual device uses Mishka’s same scenario. RFID uses a synthetic card read.",
+    "虚拟设备使用同一米什卡场景。RFID 使用模拟读卡。"
   ]
 }
