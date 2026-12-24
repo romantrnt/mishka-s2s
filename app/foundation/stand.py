@@ -6618,6 +6618,8 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
             return Response(body, media_type='audio/wav', headers=headers)
         return JSONResponse(body, headers=headers)
     telemetry_cache = [None, None]
+    from .http_outcomes import CountHTTPFailures, HTTPFailures
+    http_failures = HTTPFailures()
 
     @api.get("/stand/telemetry", include_in_schema=False)
     async def engineering_telemetry():
@@ -6628,7 +6630,8 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         from .desk_telemetry import projection
         now = time.monotonic()
         if telemetry_cache[0] is None or now - telemetry_cache[0] >= .20:
-            telemetry_cache[:] = [now, projection(stand, now=now)]
+            telemetry_cache[:] = [now, {**projection(stand, now=now),
+                                      "http_failures_since_boot": http_failures.snapshot()}]
         return JSONResponse(telemetry_cache[1], headers={"Cache-Control": "no-store"})
 
     @api.get("/stand/health")
@@ -7243,4 +7246,5 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
                 # handset-down event and must never reset the exhibition session.
                 # Per-connection audio ingress tasks are cancelled above; the
                 # canonical session/effects remain owned by the runtime.
+    api.add_middleware(CountHTTPFailures, counts=http_failures)
     return api
