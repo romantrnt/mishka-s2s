@@ -45,7 +45,7 @@ python3 -m http.server 4173 --bind 127.0.0.1
 Open the [local model](http://127.0.0.1:4173/docs/phone/).
 
 ## Current workstation
-Development runs on `ag-mishka`. The separate `mishka-clinical` checkout is the rollback baseline. On the provisioned Windows stand, **MISHKA-Clinical-Boot** owns the server; the panel does not. [Verify the running version](docs/OPERATIONS.md#ag-workstation).
+Development runs on `ag-mishka`. The separate `mishka-clinical` checkout is the rollback baseline. On the provisioned Windows stand, **MISHKA-Clinical-Boot** owns the server; the panel does not. [Verify the running version](docs/OPERATIONS.md#ag-workstation). [Server Desk: voice, USB and GPU](docs/server-desk.md).
 
 ## Earlier mishka-clinical build
 

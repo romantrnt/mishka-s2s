@@ -44,7 +44,7 @@ python3 -m http.server 4173 --bind 127.0.0.1
 Откройте [локальную модель](http://127.0.0.1:4173/docs/phone/).
 
 ## Рабочий стенд
-Здесь развивается `ag-mishka`. `mishka-clinical` хранится отдельно для возврата к стабильной версии. На настроенном Windows-стенде сервером владеет задача **MISHKA-Clinical-Boot**, а не окно панели. [Как сверить запущенную версию](docs/OPERATIONS.md#ag-workstation).
+Здесь развивается `ag-mishka`. `mishka-clinical` хранится отдельно для возврата к стабильной версии. На настроенном Windows-стенде сервером владеет задача **MISHKA-Clinical-Boot**, а не окно панели. [Как сверить запущенную версию](docs/OPERATIONS.md#ag-workstation). [Терминал сервера: голос, USB и GPU](docs/server-desk.md).
 
 ## Предыдущая сборка mishka-clinical
 

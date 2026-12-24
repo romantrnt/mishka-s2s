@@ -36,7 +36,7 @@ python3 -m http.server 4173 --bind 127.0.0.1
 然后打开[本地模型](http://127.0.0.1:4173/docs/phone/)。
 
 ## 当前工作站
-当前开发分支为 `ag-mishka`，独立的 `mishka-clinical` 用于回退。在已配置的 Windows 工作站上，服务器由计划任务 **MISHKA-Clinical-Boot** 启动，与操作面板分开运行。[核对运行版本](docs/OPERATIONS.md#ag-workstation)。
+当前开发分支为 `ag-mishka`，独立的 `mishka-clinical` 用于回退。在已配置的 Windows 工作站上，服务器由计划任务 **MISHKA-Clinical-Boot** 启动，与操作面板分开运行。[核对运行版本](docs/OPERATIONS.md#ag-workstation)。[服务器终端：语音、USB 和 GPU](docs/server-desk.md)。
 
 ## 早期 mishka-clinical 版本
 

@@ -14,6 +14,8 @@ The expected action invokes `/home/server/ag-mishka/deploy/clinical/boot.py run`
 
 For release verification, record the **remote branch**, **installed worktree SHA**, **actual listener PID and start time**, **task target**, and **served web build** separately. A web-only update can change the Git SHA without restarting Python. `/ready` and `/stand/health` confirm service readiness; they do not prove that the loudspeaker is audible or that a specific LED is lit. Use a supervised hardware check for those claims. Never copy private session files, the site profile or CAD assets to a public report.
 
+The [server desk](server-desk.md) is a read-only terminal for voice stages, the microphone, USB and host metrics. The login companion is independent of the headless service: closing the window cannot stop the telephone. USB recovery has its own existing owner; see [Windows startup and reconnect](windows-autostart.md).
+
 The older instructions below describe an earlier installation or the separate rollback branch, not the current AG task.
 
 
