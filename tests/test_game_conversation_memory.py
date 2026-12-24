@@ -494,7 +494,6 @@ async def test_actual_old_word_tts_after_exit_and_reopen_cannot_publish_or_advan
 async def test_repeated_natural_word_games_keep_caller_and_private_journal_cache(tmp_path, monkeypatch, route):
     """Actual runtime/PCM queues; classifier labels and native I/O are fixtures."""
     from test_stage1_nested_game_integrity import NestedGame
-    from test_contextual_game_flow import WORD_GAME_WORDS
     from test_transition_priority_acceptance import user_input
     from test_activity_request_gate import classified
     from app.foundation.session_journal import SessionJournal
@@ -529,7 +528,16 @@ async def test_repeated_natural_word_games_keep_caller_and_private_journal_cache
         cache = CachedTTSProvider(h.render)
         h.app.bounded_s2s.tts = cache
         h.app.bounded_s2s.activity_request_gate, requests = classified('allow')
-        for cycle in range(2):
+        # NestedGame selects known seed=2. The second complete visit to Words
+        # must announce a new opening and exercise a different valid chain.
+        # These are independent authored child answers, not computed by play().
+        chains = (
+            ("кот", "Т", ("Трактор", "Сыр", "Сок", "Шар", "Кит", "Гриб")),
+            ("лиса", "А", ("Автобус", "Яблоко", "Хлеб", "Носок", "Апельсин", "Слон")),
+        )
+        openings = []
+        for cycle, (opener, letter, words) in enumerate(chains):
+            render_start = 0 if cycle == 0 else len(h.render.texts)
             if cycle:
                 started = await h.send('SpeechReceived', text='Поиграем в слова')
                 assert started['reason'] == 'game_started' and h.state.active_game_id == 'word_game'
@@ -541,11 +549,21 @@ async def test_repeated_natural_word_games_keep_caller_and_private_journal_cache
                 assert caller.history == history and caller.turns == turns
             await h.terminal()
             assert h.state.mode == 'game_active'
+            opening = h.state.game_engine_state.word_opener
+            assert opening == opener and opening not in openings
+            openings.append(opening)
+            cue = f"Моё слово — {opener}. Теперь твоё слово на букву {letter}."
+            assert any(cue in value for value in h.render.texts[render_start:])
+            chain = h.app._bounded_dialogue_context(h.sid, game_id='word_game')._word_state
+            assert chain.used == (opener,) and chain.required == letter.lower()
             offset = len(h.app._journal_snapshot(h.sid)["events"])
             cache_before = deepcopy(cache.cache)
             limit = h.app._canonical_audio_context(h.sid).max_turns
-            band = {'3-5': '4-5', '5-7': '6-7'}.get(h.state.age_band, h.state.age_band)
-            for word in WORD_GAME_WORDS[band][:limit]:
+            assert 0 < limit <= len(words)
+            words = words[:limit]
+            for word in words:
+                chain = h.app.conversation_contexts[h.sid]._word_state
+                assert word[0].lower() == chain.required
                 before_writes = len(writes)
                 h.seq = max(h.sequence, h.app.sessions.get(h.sid).last_sequence,
                             h.state.last_sequence_by_source.get('uart_audio', 0))
@@ -560,7 +578,7 @@ async def test_repeated_natural_word_games_keep_caller_and_private_journal_cache
             assert cache.cache == cache_before
             events = h.app._journal_snapshot(h.sid)["events"][offset:]
             game = [e for e in events if e["kind"] == "game"]
-            assert [e["answer"] for e in game if e["phase"] == "answer"] == list(WORD_GAME_WORDS[band][:limit])
+            assert [e["answer"] for e in game if e["phase"] == "answer"] == list(words)
             assert [e["result"] for e in game if e["phase"] == "result"] == ["accepted"] * limit
             assert [e["round"] for e in game if e["phase"] in ("completed", "cancelled")] == [limit]
             assert game[-1]["phase"] == "completed"
