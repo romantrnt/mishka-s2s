@@ -94,6 +94,7 @@ async def test_safety_check_reaches_monitor_while_new_story_prepare_remains_bloc
 @pytest.mark.parametrize("partial", [False, True], ids=["queued", "speaking"])
 async def test_after_decode_back_cannot_hide_safety_but_revocation_still_applies(monkeypatch, boundary, partial):
     import asyncio
+    import numpy as np
     from app.foundation.operator_monitor import OperatorMonitor
     from clinical_menu_guide_helpers import STTResult, completions, frames, sync_sequence
     from test_menu_safety_successor import wait_for
@@ -101,15 +102,17 @@ async def test_after_decode_back_cannot_hide_safety_but_revocation_still_applies
     async with scene("ready") as (h, stand):
         sync_sequence(h, stand)
         receipt, release, go = asyncio.Event(), asyncio.Event(), asyncio.Event()
-        calls = []
+        first_entered = asyncio.Event()
+        calls, reasons = [], []
         monitor = OperatorMonitor()
         h.app.technical_state_observer = monitor.observe
         real_safety = h.app.safety_classifier.classify
 
         class ASR:
             async def transcribe(self, audio, cancelled):
-                calls.append(len(audio.samples))
+                calls.append(np.array(audio.samples, copy=True))
                 if len(calls) == 1:
+                    first_entered.set()
                     await go.wait()
                     return STTResult("Сказки", .99, 0., False)
                 return STTResult("Мне трудно дышать", .99, 0., False)
@@ -123,23 +126,64 @@ async def test_after_decode_back_cannot_hide_safety_but_revocation_still_applies
                     await release.wait()
             return await real_safety(text, **kwargs)
 
+        async def updated(_, result):
+            reasons.append(result["reason"])
+
         monkeypatch.setattr(h.app.safety_classifier, "classify", delayed)
+        h.app.audio_update_hook = updated
         h.app.s2s_audio.recognizer = ASR()
         cleanup = None
         try:
             await frames(stand, .19, 12)
             await frames(stand, 0., 18)
+            # The first fake recognizer is held until the second physical
+            # utterance has really been admitted. Identify its canonical owner
+            # before adding any successor frames, regardless of CPU scheduling.
+            await asyncio.wait_for(first_entered.wait(), 5.)
+            first_owner, = h.app._audio_completions[h.sid]
+            assert not first_owner.done() and len(calls) == 1
+            owner = h.app.s2s_audio
+            before = owner.generations.get(h.sid, 0)
             await frames(stand, .26, 6 if partial else 12)
-            if not partial:
-                await frames(stand, 0., 18)
-            go.set()
             if partial:
-                await wait_for(lambda: h.state.mode == "fixed_story_menu" and
-                               h.app.physical_safety_prefix(h.sid) is not None)
+                pipeline = owner.ingress[h.sid]
+                origin = pipeline._canonical_private_owner
+                assert pipeline.active and origin() and origin.capture_current()
+            else:
+                await frames(stand, 0., 18)
+                queued = owner._background_queued[h.sid]
+                assert queued._safety_review_owner[3] == "native_voice"
+                assert queued._safety_review_owner[2]()
+            assert len(calls) == 1 and not receipt.is_set()
+            go.set()
+            # This is a bounded fixture join, not a 2s product latency
+            # assertion. ASR, canonical transition, cleanup and menu render
+            # run before the physical prefix becomes current. Observe the
+            # exact completion without cancelling it if the watchdog expires.
+            done, _ = await asyncio.wait({first_owner}, timeout=5.)
+            assert first_owner in done, "first canonical action did not settle"
+            await first_owner
+            assert reasons == ["voice_open_activity"]
+            assert h.state.mode == "fixed_story_menu"
+            assert owner.generations.get(h.sid, 0) == before + 1
+            if partial:
+                prefix = h.app.physical_safety_prefix(h.sid)
+                assert owner.ingress[h.sid] is pipeline and pipeline.active
+                assert prefix is pipeline._canonical_private_owner and prefix is not origin
+                assert not prefix() and prefix.capture_lifetime() and prefix.lifecycle_current()
                 await frames(stand, .21, 6)
                 await frames(stand, 0., 18)
+            else:
+                assert queued._safety_review_generation == before + 1
             await asyncio.wait_for(receipt.wait(), 2.)
             assert len(calls) == 2 and h.state.mode == "fixed_story_menu"
+            # Verify actual admitted PCM, not a new suffix later re-labelled
+            # as the disclosure. Include the earlier prefix in both variants.
+            voiced = calls[1][np.abs(calls[1]) > .01]
+            expected = ([.26] * (6 * 512) + [.21] * (6 * 512) if partial else
+                        [.26] * (12 * 512))
+            np.testing.assert_allclose(voiced, expected, rtol=0., atol=.0001)
+            assert not release.is_set() and not monitor.snapshot()["alert"]
             if boundary == "back":
                 generation = h.app.s2s_audio.generations.get(h.sid, 0)
                 await key(h, stand, 7)
@@ -160,7 +204,15 @@ async def test_after_decode_back_cannot_hide_safety_but_revocation_still_applies
             await asyncio.wait_for(completions(h), 5.)
         operator = monitor.snapshot()
         assert bool(operator["alert"]) == (boundary == "back")
+        opened = [i for i in operator["items"] if i["kind"] == "alert_opened"]
         if boundary == "back":
             assert h.state.mode == "safety_stop"
             assert operator["alert"]["kind"] == "urgent_safety"
-            assert len([i for i in operator["items"] if i["kind"] == "alert_opened"]) == 1
+            assert len(opened) == 1
+        else:
+            survivor = h.app.canonical_runtime.sessions.get(h.sid)
+            assert not opened
+            if boundary == "hangup":
+                assert survivor is None or (survivor.handset == "down" and survivor.mode != "safety_stop")
+            else:
+                assert survivor is not None and survivor.mode == "fixed_story_menu"
