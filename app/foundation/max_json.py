@@ -206,14 +206,26 @@ class MaxJsonBoundary:
             if self._reader_ready:
                 self._healthy = True
 
+    def _users_admitted(self):
+        try:
+            return self.admits_users is None or bool(self.admits_users())
+        except Exception:
+            return False
+
     def _ready_current(self, generation, ready_event, *, retry_pending=True):
         if self._reader_endpoint and (self._reader_owner is None or self._reader_endpoint() != self._reader_owner):
             return False
         if self._closed or generation != self.generation:
             return False
-        if self.admits_users is not None and not self.admits_users():
-            self.generation += 1
-            self.facts = None
+        admitted = self._users_admitted()
+        if self._closed or generation != self.generation:
+            return False
+        if not admitted:
+            # The exact current source generation has been proved above.
+            # Denied admission revokes the source's retained card and any
+            # in-flight resolution at this synchronous gate; a stale callback
+            # returns above and cannot clear a newer user's source authority.
+            self.clear_client()
             return False
         # Same serialized poll owner; the supplied Max bridge has an 8-event
         # nonblocking queue. A producer can refill it, so retain a bounded retry.
@@ -341,26 +353,30 @@ class MaxJsonBoundary:
                 elif reason not in {"scan_started", "session_expired"}:
                     self._healthy = False
                 self.generation += 1
+                scan_generation = self.generation
                 current = self.app.canonical_runtime.sessions.get(self.session_id)
                 if reason == "scan_started":
                     # Retire the previous card immediately, even if the lookup
                     # stalls. Keep the existing guest and public-activity rules.
                     cleared = await self._clear_context(reason_code=reason)
+                    if self._closed or scan_generation != self.generation:
+                        return {"reason": "stale_client_generation"}
                     current = self.app.canonical_runtime.sessions.get(self.session_id)
                     if (current is None or (current.mode == "idle" and current.handset == "down" and not current.silent_hold_active)):
-                        await self.app._receive_canonical_event(
-                            self.app._identity_event(self.session_id, "ClientRfidScanStarted", {"scan_generation": self.generation}),
+                        return await self.app._receive_canonical_event(
+                            self.app._identity_event(self.session_id, "ClientRfidScanStarted", {"scan_generation": scan_generation}),
                             identity_event_authorized=True,
                         )
-                        return {"reason": "rfid_scan_started"}
                     return cleared
                 self._last_accepted_fingerprint = None
                 clear_res = await self._clear_context(reason_code=reason)
+                if self._closed or scan_generation != self.generation:
+                    return {"reason": "stale_client_generation"}
                 if reason in {"no_personalization", "invalid_response", "api_error", "bridge_error", "rejected"}:
                     current = self.app.canonical_runtime.sessions.get(self.session_id)
                     if (current is None or (current.mode == "idle" and current.handset == "down" and not current.silent_hold_active)):
                         await self.app._receive_canonical_event(
-                            self.app._identity_event(self.session_id, "ClientRfidScanRejected", {"reason_code": reason, "scan_generation": self.generation}),
+                            self.app._identity_event(self.session_id, "ClientRfidScanRejected", {"reason_code": reason, "scan_generation": scan_generation}),
                             identity_event_authorized=True,
                         )
                 return clear_res
@@ -368,9 +384,16 @@ class MaxJsonBoundary:
                 if event.get("kind") == "reader_state" and event.get("state") in {"connected", "ready"}:
                     self._healthy = True
                 return {"reason": "client_metadata"}
-            if self.admits_users is not None and not self.admits_users():
-                self.generation += 1
-                self.facts = None
+            ready_generation = self.generation
+            admitted = self._users_admitted()
+            if self._closed or ready_generation != self.generation:
+                return {"reason": "stale_client_generation"}
+            if not admitted:
+                # poll() has already installed this source card. Deny/clear
+                # synchronously before any await or future source admission.
+                # This is an intentional admission-stop transaction, not a
+                # stale per-card cleanup after a newer scan.
+                self.clear_client()
                 await self._clear_context()
                 return {"reason": "runtime_unavailable"}
             # A fresh validated card proves capture and API completed, but never
@@ -394,11 +417,14 @@ class MaxJsonBoundary:
             except (KeyError, TypeError, ValueError, OverflowError):
                 self._healthy = False
                 self._last_accepted_fingerprint = None
-                await self._retire_ready(generation, payload, prior_request)
+                retired = await self._retire_ready(generation, payload, prior_request)
+                # The retirement advances exactly once. Never manufacture a
+                # fresh rejection using a generation changed during cleanup.
                 current = self.app.canonical_runtime.sessions.get(self.session_id)
-                if (current is None or (current.mode == "idle" and current.handset == "down" and not current.silent_hold_active)):
+                if (retired and not self._closed and self.generation == generation + 1
+                        and (current is None or (current.mode == "idle" and current.handset == "down" and not current.silent_hold_active))):
                     await self.app._receive_canonical_event(
-                        self.app._identity_event(self.session_id, "ClientRfidScanRejected", {"reason_code": "invalid_client_profile", "scan_generation": generation}),
+                        self.app._identity_event(self.session_id, "ClientRfidScanRejected", {"reason_code": "invalid_client_profile", "scan_generation": generation + 1}),
                         identity_event_authorized=True,
                     )
                 return {"reason": "invalid_client_profile"}

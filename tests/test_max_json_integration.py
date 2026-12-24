@@ -472,6 +472,80 @@ class RealJsonIntegration(unittest.IsolatedAsyncioTestCase):
                 await draining
             self.app._cancel_audio_completions = original
 
+    async def test_denied_source_ready_is_cleared_and_next_admitted_scan_is_fresh(self):
+        admitted = False
+        self.boundary.admits_users = lambda: admitted
+        results = await self.scan("demo-1")
+        self.assertIn("runtime_unavailable", [item["reason"] for item in results])
+        self.assertIsNone(self.client.patient())
+        self.assertIsNone(self.boundary.facts)
+        self.assertNotIn(self.boundary.session_id, self.app.canonical_runtime.sessions)
+        admitted = True
+        results = await self.scan("demo-2")
+        self.assertIn("profile_ready", [item["reason"] for item in results])
+        self.assertTrue(self.app._identity_scope_live(self.boundary.session_id))
+        self.assertIsNotNone(self.client.patient())
+
+    async def test_admission_loss_between_ready_and_awaited_cleanup_clears_source(self):
+        admitted = True
+        self.boundary.admits_users = lambda: admitted
+        original = self.app._cleanup_session_resources
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def gated(*args, **kwargs):
+            result = await original(*args, **kwargs)
+            entered.set()
+            await release.wait()
+            return result
+        self.app._cleanup_session_resources = gated
+        pending = None
+        try:
+            await self.capture.scan("demo-1")
+            pending = asyncio.create_task(self.drain())
+            await asyncio.wait_for(entered.wait(), 2)
+            self.assertIsNotNone(self.client.patient())
+            admitted = False
+            release.set()
+            await asyncio.wait_for(pending, 2)
+            self.assertIsNone(self.client.patient())
+            self.assertIsNone(self.boundary.facts)
+            self.assertFalse(self.app._canonical_profiles)
+        finally:
+            release.set()
+            if pending is not None:
+                await pending
+            self.app._cleanup_session_resources = original
+        admitted = True
+        results = await self.scan("demo-2")
+        self.assertIn("profile_ready", [item["reason"] for item in results])
+        self.assertIsNotNone(self.client.patient())
+
+    async def test_stale_scan_and_ready_authority_cannot_clear_new_card_even_when_gate_denied(self):
+        await self.scan("demo-1")
+        old_generation = self.boundary.generation
+        await self.app.reset_session(self.boundary.session_id)
+        await self.scan("demo-2")
+        fresh = self.state()
+        self.assertIsNotNone(fresh.profile_ref)
+        self.assertTrue(self.app._identity_scope_live(self.boundary.session_id))
+        generation = self.boundary.generation
+        facts = self.boundary.facts
+        self.boundary.admits_users = lambda: False
+        # A stale source callback may run after a reset/new owner. It must not
+        # call client.clear, poll, revoke facts, or emit a scan indication.
+        self.assertFalse(self.boundary._ready_current(old_generation, {"kind": "patient_ready"}))
+        for kind in ("ClientRfidScanStarted", "ClientRfidScanRejected"):
+            result = await self.app._receive_canonical_event(self.app._identity_event(
+                self.boundary.session_id, kind, {"scan_generation": old_generation,
+                                                  "reason_code": "no_personalization"}),
+                identity_event_authorized=True)
+            self.assertEqual(result["reason"], "stale_client_generation")
+        self.assertIs(self.state(), fresh)
+        self.assertIs(self.boundary.facts, facts)
+        self.assertIsNotNone(self.client.patient())
+        self.assertEqual(self.boundary.generation, generation)
+        self.boundary.admits_users = lambda: True
+        self.assertTrue(self.app._identity_scope_live(self.boundary.session_id))
+
     async def test_actual_urgent_reset_clears_card_and_finishes_local_stop(self):
         await self.scan("demo-1")
         await self.send("HandsetLifted")

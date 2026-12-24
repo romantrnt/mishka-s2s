@@ -2472,9 +2472,29 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         admitted_profile_generation = self._profile_context_generations.get(event.session_id, 0)
         verified_voice_activity = False
         current = self.canonical_runtime.sessions.get(event.session_id)
+        if event.event_type in {"ClientRfidScanStarted", "ClientRfidScanRejected", "ClientProfileReady"}:
+            if not self.max_json or not identity_event_authorized:
+                return self._identity_result(event.session_id, "client_profile_untrusted")
+            # Ingress may have awaited an actual reset. Fence stale source
+            # metadata BEFORE the generic scope check: that check can poll
+            # or revoke the current card and must not run for an older event.
+            boundary = self._max_client_boundary
+            generation = event.payload.get("client_generation" if event.event_type == "ClientProfileReady" else "scan_generation")
+            def source_current():
+                return (boundary is not None and self._max_client_boundary is boundary
+                        and boundary.session_id == event.session_id and not boundary._closed
+                        and type(generation) is int and generation == boundary.generation)
+            if not source_current():
+                return self._identity_result(event.session_id, "stale_client_generation")
+            if event.event_type != "ClientProfileReady":
+                admitted = boundary._users_admitted()
+                if not source_current():
+                    return self._identity_result(event.session_id, "stale_client_generation")
+                if not admitted:
+                    return self._identity_result(event.session_id, "runtime_unavailable")
         if (current is not None and current.identity_request_id
                 and event.event_type not in {'ClientProfileReady','ClientProfileCleared',
-                    'IdentityReadyExpired','IdentityAuthorizationExpired','HandsetLifted','HandsetPlaced',
+                    'ClientRfidScanStarted','ClientRfidScanRejected','IdentityReadyExpired','IdentityAuthorizationExpired','HandsetLifted','HandsetPlaced',
                     'SessionCancel','SessionReset','AnonymousStart','HardwareDisconnected','HardwareReconnected',
                     'ButtonReleased','SpeechReceived'} and not self._identity_scope_live(event.session_id)):
             urgent = (event.event_type == 'VoiceIntentReady' and
@@ -2550,8 +2570,6 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     and event.payload['request_id'] != getattr(current, 'identity_request_id', None)):
                 return self._identity_result(event.session_id, "stale_profile_context")
             if event.event_type == "ClientProfileReady":
-                if self._max_client_boundary is None or event.payload.get("client_generation") != self._max_client_boundary.generation:
-                    return self._identity_result(event.session_id, "stale_client_generation")
                 if current is not None and (current.mode == 'safety_stop' or current.safety_severity == 'urgent' or getattr(current, 'silent_hold_active', False)
                         or (current.mode in {'soft_end', 'session_closed'}
                             and self._identity_replacements.get(event.session_id, (None,))[0] is not current
