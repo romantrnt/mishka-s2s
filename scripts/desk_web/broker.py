@@ -3,14 +3,19 @@ from __future__ import annotations
 
 import argparse, contextlib, hmac, http.cookies, http.server, json, os, secrets, socket, subprocess, sys, tempfile, threading, time, urllib.parse
 from pathlib import Path
+try:
+    from .geometry import load_geometry
+except ImportError:
+    from geometry import load_geometry
 
 HERE=Path(__file__).resolve().parent
 PORT=18136
 
 class Feed:
     """Single worker, shared between painting clients; no URI contains stand credentials."""
-    def __init__(self, source, windows, host):
+    def __init__(self, source, windows, host, service_log=None):
         self.source,self.windows,self.host=source,windows,host
+        self.service_log=service_log
         self.lock=threading.Lock();self.stop=threading.Event()
         self.snapshot={};self.seen=0;self.thread=None;self.last_read=time.monotonic();self.parked=False
     def start(self):
@@ -44,6 +49,10 @@ class Feed:
                 self.host.read(at);import re
                 m=re.search(r'GPU [0-9]+ busy ([0-9]+)%', self.host.gpu_line)
                 seq+=1;res={'seq':seq,'now':time.time(),'data':d,'error':err,'host':host,'host_stamp':hid,'gpu_busy':int(m.group(1)) if m else None}
+                if self.service_log is not None:
+                    try:res['service_log']=self.service_log.poll()
+                    except Exception:res['service_log']={'state':'unavailable','rows':[]}
+                else:res['service_log']={'state':'not_installed','rows':[]}
                 with self.lock:self.snapshot=res;self.seen=time.monotonic()
             except Exception:
                 with self.lock:self.snapshot={};self.seen=0
@@ -51,14 +60,14 @@ class Feed:
     def read(self):
         self.last_read=time.monotonic()
         with self.lock:
-            if time.monotonic()-self.seen>6:return dict(now=time.time(),data=None,host=None,error='Feed offline')
+            if time.monotonic()-self.seen>6:return dict(now=time.time(),data=None,host=None,error='Feed offline',service_log={'state':'unavailable','rows':[]})
             return self.snapshot
 
 class Desk(http.server.ThreadingHTTPServer):
     daemon_threads=True
     allow_reuse_address=False
     def __init__(self,feed,port=PORT):
-        self.feed=feed;self.key=secrets.token_urlsafe(32);self.ticket=None;self.until=0;self.lock=threading.Lock()
+        self.geometry=load_geometry();self.feed=feed;self.key=secrets.token_urlsafe(32);self.ticket=None;self.until=0;self.lock=threading.Lock()
         super().__init__(('127.0.0.1',port),Handler)
     def grant(self):
         with self.lock:self.ticket=secrets.token_urlsafe(32);self.until=time.monotonic()+70;return self.ticket
@@ -84,10 +93,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.safe_host():self.out(403);return
         if not self.session():self.out(401,b'Open the local Mishka Server Desk launcher.');return
+        if self.path=='/device-geometry':
+            if self.headers.get('Sec-Fetch-Site') not in (None,'same-origin','none'):self.out(403);return
+            if self.server.geometry is None:self.server.geometry=load_geometry()
+            if self.server.geometry is None:self.out(503,b'Private display kit unavailable');return
+            self.out(200,json.dumps(self.server.geometry,ensure_ascii=True,allow_nan=False,separators=(',',':')).encode(),'application/json');return
         if self.path=='/snapshot':
             if self.headers.get('Sec-Fetch-Site') not in (None,'same-origin','none'):self.out(403);return
             self.out(200,json.dumps(self.server.feed.read(),ensure_ascii=True,allow_nan=False,separators=(',',':')).encode(),'application/json');return
-        files={'/':('index.html','text/html; charset=utf-8'),'/desk.css':('desk.css','text/css; charset=utf-8'),'/desk.js':('desk.js','application/javascript; charset=utf-8'),'/topology.js':('topology.js','application/javascript; charset=utf-8')}
+        files={'/':('index.html','text/html; charset=utf-8'),'/desk.css':('desk.css','text/css; charset=utf-8'),'/desk.js':('desk.js','application/javascript; charset=utf-8'),'/topology.js':('topology.js','application/javascript; charset=utf-8'),'/device.js':('device.js','application/javascript; charset=utf-8'),'/service-view.js':('service-view.js','application/javascript; charset=utf-8')}
         item=files.get(self.path)
         if not item:self.out(404);return
         self.out(200,(HERE/item[0]).read_bytes(),item[1])
@@ -145,7 +159,13 @@ def main():
     if control is None:return
     sys.path.insert(0,str(HERE.parents[1]));from scripts.stand_desk import Source, Host, WindowsHost
     from deploy.clinical.boot import profile
-    token=profile()['STAND_ACCESS_TOKEN'];feed=Feed(Source(18025,token),WindowsHost(),Host(True));srv=Desk(feed)
+    token=profile()['STAND_ACCESS_TOKEN']
+    try:
+        from scripts.desk_service_log import ServiceLog
+        log=ServiceLog.installed()
+    except (ImportError,OSError,RuntimeError,ValueError):
+        log=None
+    feed=Feed(Source(18025,token),WindowsHost(),Host(True),log);srv=Desk(feed)
     def listen():
         import struct
         while not feed.stop.is_set():

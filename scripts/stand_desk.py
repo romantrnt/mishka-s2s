@@ -21,14 +21,16 @@ import urllib.error
 import urllib.request
 try:
     from .desk_host import WindowsHost, win_lines
-    from .desk_terminal import overview, Styled
+    from .desk_terminal import overview, log_detail, Styled
+    from .desk_service_log import ServiceLog
 except ImportError:  # standalone scripts/stand_desk.py
     from desk_host import WindowsHost, win_lines
-    from desk_terminal import overview, Styled
+    from desk_terminal import overview, log_detail, Styled
+    from desk_service_log import ServiceLog
 
 UNKNOWN = "—"
 ROLES = ("hid", "audio", "lighting", "rfid")
-PAGES = ("Signal", "Device", "Events", "Host", "Overview")
+PAGES = ("Signal", "Device", "Events", "Host", "Overview", "Log")
 GRAD = "▁▂▃▄▅▆▇█"
 CHANNELS = ("7 digit", "7 fill", "6 digit", "6 fill", "6 bear", "6 comp", "5 fill", "5 digit",
             "4 digit", "4 fill", "3 fill", "3 digit", "2 digit", "2 fill", "1 fill", "1 digit", "7 comp", "7 sky")
@@ -108,6 +110,7 @@ class Source:
 
 class History:
     def __init__(self):
+        self.service_log = None
         self.samples = deque(maxlen=80)
         self.edges = deque(maxlen=28)
         self.previous = None
@@ -212,6 +215,8 @@ def view(h, page, cols, rows, host="", now=None, scroll=0, paused=False):
     now = time.monotonic() if now is None else now
     if page==4:
         return overview(h,cols,rows,host,now,paused)
+    if page==5:
+        return log_detail(h,cols,rows,paused,scroll)
     width=max(16, cols-2)
     height=max(4, rows)
     snapshot = h.last
@@ -226,11 +231,11 @@ def view(h, page, cols, rows, host="", now=None, scroll=0, paused=False):
     if len(brand) + 1 + len(status) > width:
         status = "PAUSED" if paused and live else status.removeprefix("FEED ")
     base = [("accent",brand + status.rjust(max(len(status) + 1, width - len(brand)))),
-            ("nav", "0 overview   "+"   ".join(f"{n+1} {x.upper()}" if n==page else f"{n+1} {x.lower()}" for n,x in enumerate(PAGES[:4])))]
+            ("nav", "0 overview   "+"   ".join(f"{n+1} {x.upper()}" if n==page else f"{n+1} {x.lower()}" for n,x in enumerate(PAGES[:4]))+"   5 log")]
     body=[]
     if page==3:
         body=win_lines(h.windows,now,h.graphs,width,spark,qty)
-        body += [("rule","TERMINAL HOST   /   WSL if launched on the stand"),("dim","  "+host)]
+        body += [("rule","TERMINAL HOST   WSL when launched on the stand"),("dim","  "+host)]
     elif not live:
         body=[("warn", "  "+text(h.error or "no fresh sample")),
               ("body","  No live handset, LED or inference values."),("dim","  Automatic reconnect · no commands sent")]
@@ -246,7 +251,7 @@ def view(h, page, cols, rows, host="", now=None, scroll=0, paused=False):
                        (", opened "+when(p.get("trace_age_s"))+" ago" if finite(p.get("trace_age_s")) else ""))]
             path=trace_lines(p)
             lanes=p.get("activity") or {}
-            matrix=[("rule","EVENTS / 20 seconds, oldest to newest")]
+            matrix=[("rule","EVENTS   20 seconds, oldest to newest")]
             for k,lab in (("asr","ASR done"),("llm","LLM chunk"),("tts","TTS start"),("pcm","PCM ready"),("play","Playback")):
                 lane=lanes.get(k)
                 matrix.append(("meter",f"{lab:<11}{raster(lane)}  {sum(lane) if isinstance(lane,list) else UNKNOWN}"))
@@ -259,7 +264,7 @@ def view(h, page, cols, rows, host="", now=None, scroll=0, paused=False):
                 body+=path+matrix
             body+= [("dim",f"  {text(p.get('edge'))}   {when(p.get('edge_age_s'))} ago    Last LLM {qty(p.get('gen_tok_s'),' tok/s',1)}"
                           +f"    Queue {qty(tasks.get('queued_chunks'),' chunks / ')+qty(tasks.get('queued_bytes'),' B')}"),
-                    ("rule","AUDIO   dBFS   /   "+text(c.get("source")))]
+                    ("rule","AUDIO   dBFS   "+text(c.get("source")))]
             for label,key in (("IN","rms"),("AEC","clean_rms"),("REF","ref_rms")):
                 body.append(("meter",f"  {label:<6}{meter(c.get(key),max(6,min(38,width-25)))}"))
             body += [("dim",f"  Input history     "+spark(h.samples,min(50,max(6,width-22)))),
@@ -281,7 +286,7 @@ def view(h, page, cols, rows, host="", now=None, scroll=0, paused=False):
             body += [("rule","HANDSET & KEYPAD"),line("Hook",text(d.get("handset"))),line("HID",text(inp.get("status"))),
                      line("Pressed"," ".join(str(i) for i in lev) or "none" if isinstance(lev,list) else UNKNOWN),
                      ("dim",f"  Press {qty(inp.get('raw_presses'))}   Release {qty(inp.get('raw_releases'))}   Errors {qty(inp.get('errors'))}"),
-                     ("rule","LIGHTING   /   desired channel values, not measured light")]
+                     ("rule","LIGHTING   desired channel values, not measured light")]
             cells=d.get("led") or []
             for row in range(0,18,6 if width>=100 else 4):
                 step=6 if width>=100 else 4
@@ -291,34 +296,34 @@ def view(h, page, cols, rows, host="", now=None, scroll=0, paused=False):
             body += [("dim",f"  UART   pending {qty(w.get('pending_batches'))}   written {qty(w.get('written_batches'))}   failed {qty(w.get('failed_batches'))}"),
                      ("dim",f"  Generation {qty(w.get('generation'))}   dropped {qty(w.get('dropped_batches'))}")]
         else:
-            body += [("title"," Event desk"),("rule","INFERENCE   /   measured intervals; some overlap")]
+            body += [("title"," Event desk"),("rule","INFERENCE   measured intervals; some overlap")]
             finer=p.get("optional_ms") or {}
             for key,lab in (("dispatch","LLM request → dispatch"),("token","Dispatch → first token"),
                             ("terminal","First token → clean terminal"),("validation","First spoken validation")):
                 body.append(("body", f"  {lab:<34}{qty(finer.get(key),' ms')}"))
-            body += [("rule","PIPELINE   /   recent technical events, newest first")]
+            body += [("rule","PIPELINE   recent technical events, newest first")]
             tail=p.get("tail") or []
             body += [line(when(age_s)+" ago",text(ev)) for ev,age_s in reversed(tail)]
             if not tail: body.append(("dim","  No matching pipeline events in the bounded window."))
-            body += [("rule","COUNTS   /   bounded window; not lifetime totals")]
+            body += [("rule","COUNTS   bounded window; not lifetime totals")]
             counts=p.get("counts") or {}
             for k in sorted(counts, key=lambda x:-counts[x])[:8]:
                 body.append(("body",f"  {text(k):24}{qty(counts[k]):>6}"))
-            body += [("rule","USB & LINK CHANGES   /   observed while this desk was open")]
+            body += [("rule","USB & LINK CHANGES   observed while this desk was open")]
             body += [line(when(now-ts)+" ago",msg) for ts,msg in list(h.edges)[:12]]
         if h.windows and now-h.windows[0] <= 12:
             wc=h.windows[1]; adapters=wc.get("adapters") or []
             three=[a.get("g3d") for a in adapters if a.get("vendor")==0x10de and finite(a.get("g3d"))]
-            body += [("rule","HOST   /   Windows"),("dim",f"  CPU {qty(wc.get('cpu'),'%')}   RAM {qty(wc.get('used_mib'),' MiB')}   NVIDIA 3D {qty(max(three) if three else None,'%')}    [4] full counters")]
+            body += [("rule","HOST   Windows"),("dim",f"  CPU {qty(wc.get('cpu'),'%')}   RAM {qty(wc.get('used_mib'),' MiB')}   NVIDIA 3D {qty(max(three) if three else None,'%')}    [4] full counters")]
         else:
-            body += [("rule","TERMINAL HOST   /   WSL if launched on the stand"),("dim","  "+host)]
+            body += [("rule","TERMINAL HOST   WSL when launched on the stand"),("dim","  "+host)]
     lim=max(1,height-len(base)-2); offset=min(max(0,scroll),max(0,len(body)-lim))
-    footer=("dim",f" q quit   0 overview   1–4 details   j/k scroll   space pause       {offset+1}–{min(offset+lim,len(body))}/{len(body)}")
+    footer=("dim",f" q quit   0 overview   1–4 details   5 log   j/k scroll   space pause       {offset+1}–{min(offset+lim,len(body))}/{len(body)}")
     output=base+[("dim","─"*width)]+body[offset:offset+lim]+[footer]
     return [(kind,s[:width]) for kind,s in output[:height]]
 
 
-PALETTE={"accent":"1;38;5;122","title":"1;97","rule":"38;5;109","body":"37","metric":"97","meter":"38;5;151","warn":"38;5;215","nav":"1;37","dim":"38;5;246"}
+PALETTE={"accent":"1;38;5;255","title":"1;97","rule":"38;5;250","body":"37","metric":"97","meter":"38;5;250","warn":"38;5;215","nav":"1;37","dim":"38;5;246"}
 
 
 def paint(lines,color):
@@ -382,6 +387,7 @@ def main(argv=None):
     if not token: cmd.exit(2,"Missing credential.\n")
     source=Source(args.port,token)
     h, page, host=History(),PAGES.index(args.view.capitalize()),Host(args.gpu or args.installed)
+    service=ServiceLog.installed() if args.installed else ServiceLog()
     once=args.once or not(sys.stdin.isatty() and sys.stdout.isatty())
     windows=WindowsHost()
     if not once or args.view in ("host","overview"): windows.start()
@@ -392,9 +398,22 @@ def main(argv=None):
             h.add_windows(*windows.sample())
         windows.close()
         d,err=source.read(); now=time.monotonic(); h.update(d,err,now)
+        h.service_log=service.poll()
         print(paint(view(h,page,shutil.get_terminal_size((120,40)).columns,56,host.read(now)),False))
         return 2 if err else 0
-    bus=queue.Queue(maxsize=1); stop=threading.Event()
+    bus=queue.Queue(maxsize=1); log_bus=queue.Queue(maxsize=1); stop=threading.Event()
+    def follow_service():
+        while not stop.is_set():
+            sample=service.poll()
+            try: log_bus.put_nowait(sample)
+            except queue.Full:
+                try: log_bus.get_nowait()
+                except queue.Empty: pass
+                try: log_bus.put_nowait(sample)
+                except queue.Full: pass
+            stop.wait(.5)
+    # Independent of HTTP retries and only in the observer process.
+    threading.Thread(target=follow_service,daemon=True).start()
     def poll():
         backoff=.5
         while not stop.is_set():
@@ -417,11 +436,14 @@ def main(argv=None):
                 if k in ("q","Q","\x03"): break
                 if k in ("1","2","3","4"): page=int(k)-1; scroll=0
                 if k in ("0","\x1b"): page=4; scroll=0
-                if k in ("j","k"): scroll=max(0,min(100,scroll+(1 if k=="j" else -1)))
+                if k=="5": page=5; scroll=0
+                if k in ("j","k"): scroll=max(0,min(4096 if page==5 else 100,scroll+(1 if k=="j" else -1)))
                 if k==" ":
                     paused=not paused; paused_at=time.monotonic() if paused else None
                 if not paused:
                     h.add_windows(*windows.sample())
+                    try: h.service_log=log_bus.get_nowait()
+                    except queue.Empty: pass
                     try:
                         d,err,now,local=bus.get_nowait()
                         h.update(d,err,now)

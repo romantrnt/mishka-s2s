@@ -62,5 +62,13 @@ except RuntimeError as exc:
 os.set_inheritable(fd, True)
 (root / "physical.pid").write_text(str(os.getpid()) + "\n")
 python = str(root / ".venv/bin/python")
+# Only after the process lock, bind probe, USB configuration and PID publication.
+# A local operator may open the observer automatically; no viewer can block headless boot.
+if os.isatty(1) and os.environ.get("WSL_INTEROP"):
+    try:
+        from scripts.desk_interactive import open_for_local_start
+        open_for_local_start(root)
+    except (ImportError, OSError):
+        pass
 os.execve(python, [python, "-u", str(root / "scripts/run_stand.py")], os.environ)
 PY

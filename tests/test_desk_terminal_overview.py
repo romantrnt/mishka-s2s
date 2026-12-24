@@ -81,3 +81,36 @@ def test_fields_cannot_inject_terminal_escapes():
     h.update(d,None,10)
     out=paint(view(h,4,120,34,now=10),False)
     assert '\x1b' not in out
+
+
+def test_service_tail_visible_without_switching_and_follow_after_source_gap():
+    import time
+    h=fixture()
+    h.service_log={"state":"live","observed_unix":time.time(),"generation":1,
+                   "filtered":13,"skipped_bytes":7,"rotations":0,"rows":[
+         {"seq":1,"source_unix":None,"observed_unix":time.time(),"severity":"INFO","message":"Application startup complete."},
+         {"seq":2,"source_unix":None,"observed_unix":time.time(),"severity":"WARNING","message":"dialogue_listening_light_failed"},
+         {"seq":3,"source_unix":None,"observed_unix":time.time(),"severity":"ERROR","message":"HTTP GET 503"}]}
+    for w,num_rows in ((80,24),(120,34),(160,44)):
+        rendered=view(h,4,w,num_rows,now=9.1);out=paint(rendered,False)
+        assert "SERVICE LOG" in out and "Filtered 13" in out
+        assert "HTTP GET 503" in out and "EVENTS" in out and "HOST" in out
+        assert "VOICE" in out and "DEVICE" in out
+        line=next(s for _,s in rendered if "HTTP GET 503" in s)
+        assert line.pairs[line.index("HTTP GET 503")][1]=="alert"
+        assert "~" in line
+    detail=paint(view(h,5,120,34,now=9.1),False)
+    assert "Application startup complete." in detail and "dialogue_listening_light_failed" in detail
+    h.service_log["observed_unix"]-=20
+    assert "Source stale" in paint(view(h,4,160,44,now=9.1),False)
+    assert "HTTP GET 503" not in paint(view(h,4,160,44,now=9.1),False)
+    assert "HTTP GET 503" in paint(view(h,4,160,44,now=9.1,paused=True),False)
+
+
+def test_overview_has_no_decorative_green_data_ink():
+    frame=view(fixture(),4,160,44,now=9.1)
+    for _,line in frame:
+        # White/grey quantitative traces and audio bars; only actual bound
+        # and connected statuses may use green. Alert colors remain meaningful.
+        if any(label in line for label in ("ASR ","LLM ","IN  ","RAM ","CPU ","VRAM")) and "bound" not in line:
+            assert not any(c!=" " and style=="good" for c,style in line.pairs), str(line)

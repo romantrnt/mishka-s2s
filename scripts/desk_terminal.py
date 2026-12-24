@@ -4,12 +4,14 @@ from __future__ import annotations
 import datetime as dt
 from itertools import groupby
 import math
+import textwrap
+import time
 
 UNKNOWN = '—'
 COLORS = {'base':'38;5;252','quiet':'38;5;246','rule':'38;5;240','heading':'1;38;5;253',
-          'good':'38;5;114','lit':'1;38;5;114','alert':'1;38;5;203','warn':'38;5;222',
-          'strong':'1;38;5;255','dim':'38;5;244','asr':'38;5;116','llm':'38;5;114',
-          'tts':'38;5;150','pcm':'38;5;188','play':'38;5;252'}
+          'good':'38;5;114','lit':'1;38;5;255','graph':'38;5;250','alert':'1;38;5;203','warn':'38;5;222',
+          'strong':'1;38;5;255','dim':'38;5;244','asr':'38;5;250','llm':'38;5;255',
+          'tts':'38;5;248','pcm':'38;5;245','play':'38;5;252'}
 STAGES = (('asr','ASR','asr'), ('llm','LLM','llm'), ('tts','TTS','tts'),
           ('pcm','PCM','pcm'), ('play','OUT','play'))
 ROLE_NAMES = ('hid','audio','lighting','rfid')
@@ -48,7 +50,7 @@ def meter(v,w):
     return '█'*n+'░'*(max(0,w)-n)
 
 
-def scope(g,x,y,w,h,values,maximum=1,cl='good'):
+def scope(g,x,y,w,h,values,maximum=1,cl='graph'):
     """One column for each sampled datum; no invented history."""
     if w<1 or h<1:
         return
@@ -104,6 +106,16 @@ class Grid:
             if 0<=x+i<self.w:
                 self.cells[y][x+i]=(c,style)
 
+    def bar(self,x,y,w,value,active='graph'):
+        if w<1:
+            return
+        if not finite(value):
+            self.put(x,y,'·'*w,'dim',w)
+            return
+        n=round(min(1.,value)*w)
+        self.put(x,y,'█'*n,active,n)
+        self.put(x+n,y,'░'*(w-n),'rule',w-n)
+
     def marker(self,x,y,w,title,extra=''):
         title=' '+title+' '
         self.put(x,y,'─'*w,'rule',w)
@@ -153,7 +165,7 @@ def _compact_host(g,x,y,w,h,history,host,now):
         if right>21:
             n=max(1,right-len(formatted)-2)
             v=val/total if finite(val) and finite(total) and total>0 else None
-            g.put(a+10,y,meter(v,n),'good' if v is not None else 'dim',n)
+            g.bar(a+10,y,n,v)
         g.put(a+rw-len(formatted),y,formatted,'strong',rw)
     usage(y+2,'CPU',cpu,100,q(cpu,'%'))
     ram_text=(f'{ram/1024:.1f}/{cap/1024:.1f} GiB' if ramok else UNKNOWN)
@@ -174,7 +186,7 @@ def _compact_host(g,x,y,w,h,history,host,now):
         for j,key in enumerate(('g3d','compute','copy','dedicated_mib')):
             cap=current.get('capacity_mib') if key=='dedicated_mib' else 100
             g.put(a,y+6+j,{'g3d':'3D','compute':'CUDA','copy':'COPY','dedicated_mib':'VRAM'}[key],'quiet',6)
-            g.put(a+6,y+6+j,series(history.graphs.get((safe(current.get('id')),key),()),line,cap if finite(cap) and cap>0 else 1),'good' if cap else 'dim',line)
+            g.put(a+6,y+6+j,series(history.graphs.get((safe(current.get('id')),key),()),line,cap if finite(cap) and cap>0 else 1),'graph' if cap else 'dim',line)
         secondary=gpu[1:]
         if secondary and h>=15:
             other=secondary[0]
@@ -184,7 +196,7 @@ def _compact_host(g,x,y,w,h,history,host,now):
         def rate(k):
             v=n.get(k)
             return q(v/1024,'',1) if finite(v) else UNKNOWN
-        g.row(a,y+h-2,rw,'NET IF '+str(n['id']),f'↑{rate("tx_bps")} ↓{rate("rx_bps")} KiB/s','good')
+        g.row(a,y+h-2,rw,'NET IF '+str(n['id']),f'↑{rate("tx_bps")} ↓{rate("rx_bps")} KiB/s','graph')
         if h>=10:
             nh=[history.graphs.get((str(n['id']),k),()) for k in ('rx_bps','tx_bps')]
             peak=max((v for a in nh for v in a if finite(v)),default=1) or 1
@@ -204,17 +216,17 @@ def _compact_host(g,x,y,w,h,history,host,now):
             aid=safe(current.get('id'))
             g.put(px,y+8,'VRAM', 'heading', pw)
             total=current.get('capacity_mib')
-            scope(g,px,y+9,pw,min(3,h-10),history.graphs.get((aid,'dedicated_mib'),()),total if finite(total) and total>0 else 1)
-        if h>=15 and len(gpu)>1:
+            scope(g,px,y+9,pw,min(2,h-10),history.graphs.get((aid,'dedicated_mib'),()),total if finite(total) and total>0 else 1)
+        if h>=13 and len(gpu)>1:
             extra=gpu[1]
             g.put(a,y+7,nice(extra.get('name')),'heading',rw)
             g.put(a,y+8,'3D '+q(extra.get('g3d'),'%')+'   CUDA '+q(extra.get('compute'),'%')+'   COPY '+q(extra.get('copy'),'%'),'quiet',rw)
         if h>=12 and host:
             g.put(a,y+h-4,'Local '+safe(host),'quiet',rw)
-        if current and h>=16:
+        if current and h>=14:
             for i,k in enumerate(('g3d','compute','copy')):
-                g.put(px,y+12+i,('3D','CUDA','COPY')[i],'quiet',6)
-                g.put(px+6,y+12+i,series(history.graphs.get((safe(current.get('id')),k),()),pw-6,100),'good',pw-6)
+                g.put(px,y+11+i,('3D','CUDA','COPY')[i],'quiet',6)
+                g.put(px+6,y+11+i,series(history.graphs.get((safe(current.get('id')),k),()),pw-6,100),'graph',pw-6)
 
 
 def _device(g,x,y,w,h,d):
@@ -225,7 +237,7 @@ def _device(g,x,y,w,h,d):
     a=x+1; rw=w-2
     # At wider scales the layout mirrors the physical dial while preserving
     # independent command channels and their transport status.
-    paw = h>=16 and rw>=40
+    paw = h>=13 and rw>=42
     rolew=rw-21 if paw else rw
     for i,r in enumerate(ROLE_NAMES):
         rd=roles.get(r) or {}; detected=rd.get('observed'); bind=rd.get('bound')
@@ -278,13 +290,16 @@ def _device(g,x,y,w,h,d):
     if h>=16:
         if rw>=36:
             g.put(a,y+12,'D digit  F fill  B bear  W weather  C comp.','quiet',rw)
-        g.put(a,y+13,meter(on/18 if known==18 else None,max(1,rw-13)), 'good' if bound else 'warn', rw-13)
+        g.bar(a,y+13,max(1,rw-13),on/18 if known==18 else None,'graph' if bound else 'warn')
         g.put(a+max(0,rw-12),y+13,q(on)+' on cmd' if known==18 else 'Unknown','quiet',12)
     if h>=20:
         g.marker(x,y+15,w,'INPUT & OUTPUT')
         g.put(a,y+16,'HID EVENTS '+q(hid.get('events'))+'  PRESS '+q(hid.get('raw_presses'))+'  RELEASE '+q(hid.get('raw_releases')),'base',rw)
         g.put(a,y+17,'HID BATCH '+q(hid.get('read_batches'))+'  DUP '+q(hid.get('suppressed_duplicates'))+'  ERR '+q(hid.get('errors')),'quiet',rw)
         g.put(a,y+18,'UART FRAME GENERATION '+q(writer.get('generation')),'quiet',rw)
+    if 17<=h<20:
+        g.put(a,y+h-3,'HID  '+q(hid.get('events'))+' events   PRESS '+q(hid.get('raw_presses'))+'   RELEASE '+q(hid.get('raw_releases')),'base',rw)
+        g.put(a,y+h-2,'UART generation '+q(writer.get('generation')),'quiet',rw)
     if h>=12:
         g.put(a,y+h-1,'TX '+q(writer.get('written_batches'))+'  PEND '+q(writer.get('pending_batches'))+'  DROP '+q(writer.get('dropped_batches'))+'  FAIL '+q(writer.get('failed_batches')),'quiet',rw)
 
@@ -301,7 +316,7 @@ def _voice(g,x,y,w,h,d,history):
         g.put(gx,y+1,label+' '+q(t.get(key),' ms' if group>=12 else 'ms'),cl,group)
         if h>=17:
             v=t.get(key)
-            g.put(gx,y+2,meter(v/2000 if finite(v) else None,group-2),cl,group-2)
+            g.bar(gx,y+2,group-2,v/2000 if finite(v) else None,cl)
     if h>=17:
         eventrow=y+4
         g.put(a,y+3,'−20s', 'quiet', rw)
@@ -334,14 +349,14 @@ def _voice(g,x,y,w,h,d,history):
         v=db(cap.get(key));frac=(72+v)/72 if v is not None else None
         row=metery+1+i
         g.put(a,row,label,'quiet',4)
-        g.put(a+4,row,meter(frac,mw),'good' if v is not None else 'dim',mw)
+        g.bar(a+4,row,mw,frac)
         g.put(a+5+mw,row, f'{v:6.1f}' if v is not None else '   —  ','strong' if v is not None else 'dim',7)
     if use:
         plotx=a+mw+15; plotw=x+w-1-plotx
         if plotw>=8:
             g.put(plotx,metery+1,'INPUT RMS     0 dBFS','quiet',plotw)
             ph=min(6,y+h-2-(metery+2))
-            scope(g,plotx,metery+2,plotw,ph,history.samples if d else (),1,'good')
+            scope(g,plotx,metery+2,plotw,ph,history.samples if d else (),1,'graph')
             g.put(plotx,metery+2+ph,'−72 dBFS             NOW','quiet',plotw)
     if metery+4<y+h:
         g.put(a,metery+4,f'{q(p.get("gen_tok_s")," tok/s",1)}   TASK {q(tasks.get("active_tasks"))}   QUEUE {q(tasks.get("queued_chunks"))}','base',rw if not use else mw+12)
@@ -353,7 +368,12 @@ def _voice(g,x,y,w,h,d,history):
         g.put(a,metery+7,'Dispatch '+q(extra.get('dispatch'),' ms')+'   Token '+q(extra.get('token'),' ms'),'base',mw+12)
         g.put(a,metery+8,'Terminal '+q(extra.get('terminal'),' ms')+'   Valid '+q(extra.get('validation'),' ms'),'base',mw+12)
     if y+h-1>=metery+6:
-        g.put(a,y+h-1,'Stage meters 0–2s · PCM marker at host','quiet',rw)
+        if use and y+h-3>=metery+6:
+            # Keep both optional timing rows. The audio plot occupies the
+            # right side only, so the host boundary fits there.
+            g.put(a+mw+15,y+h-1,'PCM marker at host','quiet',max(0,rw-mw-15))
+        else:
+            g.put(a,y+h-1,'Stage meters 0–2s   PCM marker at host','quiet',rw)
 
 
 
@@ -364,16 +384,100 @@ def _events(g,x,y,w,h,d,history,now):
     for item in p.get('tail') or ():
         if isinstance(item,(tuple,list)) and len(item)==2 and finite(item[1]):
             ev,s=item
-            events.append((s,nice(ev), 'good' if safe(ev) in {'playback_finished','turn_complete'} else 'base'))
+            events.append((s,nice(ev), 'strong' if safe(ev) in {'playback_finished','turn_complete'} else 'base'))
     for tick,msg in history.edges:
         events.append((max(0,now-tick),safe(msg),'warn' if 'lost' in msg or 'missing' in msg else 'quiet'))
     events.sort(key=lambda t:t[0])
-    for i,(s,ev,cl) in enumerate(events[:max(0,h-2)],1):
+    for i,(s,ev,cl) in enumerate(events[:max(0,h-1-(1 if h>=5 else 0))],1):
         g.put(x+1,y+i,q(s,'s',1),'quiet',7)
         g.put(x+9,y+i,ev,cl,w-10)
     if not events: g.put(x+1,y+1,'No events received','dim',w-2)
     if h>=5:
         g.put(x+1,y+h-1,nice(p.get('edge'))+'  '+q(p.get('edge_age_s'),'s',1),'quiet',w-2)
+
+
+
+def service_state(history,paused=False):
+    sample=getattr(history,"service_log",None)
+    if not isinstance(sample,dict):
+        return "not installed",{}
+    state=sample.get("state")
+    age=time.time()-sample.get("observed_unix",0) if finite(sample.get("observed_unix")) else math.inf
+    if not paused and age>8:
+        return "stale",{}
+    if state not in ("live","catching_up"):
+        return nice(state),{}
+    return "paused" if paused else nice(state),sample
+
+
+def service_rows(sample,width,wrap=False):
+    result=[]
+    for row in sample.get("rows",[]):
+        if not isinstance(row,dict):
+            continue
+        stamp=row.get("source_unix")
+        source=finite(stamp)
+        if not source: stamp=row.get("observed_unix")
+        try:
+            t=dt.datetime.fromtimestamp(stamp).strftime("%H:%M:%S") if finite(stamp) else "--:--:--"
+        except (ValueError,OSError,OverflowError):
+            t="--:--:--"
+        sev=row.get("severity")
+        tag={"INFO":"I","DEBUG":"D","WARNING":"W","ERROR":"E","CRITICAL":"C"}.get(sev,"?")
+        style="alert" if sev in ("ERROR","CRITICAL") else "warn" if sev=="WARNING" else "base"
+        prefix=(" " if source else "~")+t+" "+tag+" "
+        # Already allowlisted projection; defensive strip controls in renderer.
+        message=safe(row.get("message"))
+        # safe() caps generic runtime values at 100; service rows are independently
+        # bounded at 480 by the observer, retain all of that in the full log view.
+        raw=row.get("message")
+        if isinstance(raw,str):
+            message=''.join(c for c in raw if c.isascii() and c.isprintable())[:480] or UNKNOWN
+        space=max(1,width-len(prefix))
+        chunks=(textwrap.wrap(message,width=space,break_long_words=True,break_on_hyphens=False) or ['']) if wrap else [message if len(message)<=space else message[:max(0,space-1)]+'…']
+        for i,chunk in enumerate(chunks):
+            result.append((prefix if i==0 else " "*len(prefix),chunk,style))
+    return result
+
+
+def _service(g,x,y,w,h,history,paused=False,scroll=0,wrap=False):
+    state,sample=service_state(history,paused)
+    extra=state.upper()
+    g.marker(x,y,w,'SERVICE LOG',extra)
+    a=x+1;rw=w-2
+    if h<2:
+        return
+    if not sample:
+        # File observation is independent of the HTTP feed. Never resurrect a
+        # stale log or invent startup lines when the file is absent/untrusted.
+        label={"not installed":"Installed AG only","unavailable":"Source unavailable","stale":"Source stale"}.get(state,"No service file")
+        g.put(a,y+1,label,"warn" if state!="not installed" else "dim",rw)
+        return
+    filtered=q(sample.get("filtered"));skipped=q(sample.get("skipped_bytes"));rotation=q(sample.get("rotations"))
+    if rw>=48:
+        g.put(a,y+1,f"Filtered {filtered}   Gap {skipped} B   Rotations {rotation}   {len(sample.get('rows',[]))} retained   ~ observed time","quiet",rw)
+    else:
+        g.put(a,y+1,f"Filtered {filtered}  ~ seen","quiet",rw)
+    lines=service_rows(sample,rw,wrap) if h>=3 else []
+    if not lines and h>=3:
+        g.put(a,y+2,"No allowlisted lines yet","dim",rw)
+    visible=max(0,h-2)
+    if not visible:
+        return
+    offset=min(max(0,scroll),max(0,len(lines)-visible))
+    tail=lines[max(0,len(lines)-offset-visible):len(lines)-offset]
+    for i,(prefix,word,style) in enumerate(tail):
+        g.put(a,y+2+i,prefix,"quiet",rw)
+        g.put(a+len(prefix),y+2+i,word,style,rw-len(prefix))
+
+
+def log_detail(history,cols,rows,paused=False,scroll=0):
+    width=max(16,cols-2);height=max(4,rows)-1
+    g=Grid(width,height)
+    g.put(0,0,"MISHKA   Service log","strong",width)
+    _service(g,0,1,width,max(2,height-2),history,paused,scroll,True)
+    g.put(0,height-1,"0 Overview   J older   K newer   Space pause   Q quit","quiet",width)
+    return g.lines()
 
 
 def overview(history,cols,rows,host,now,paused=False):
@@ -386,7 +490,7 @@ def overview(history,cols,rows,host,now,paused=False):
     status='● '+state
     statusstyle='warn' if paused or stale else 'good' if live else 'alert'
     clock=dt.datetime.now().strftime('%H:%M:%S')
-    g.put(0,0,'MISHKA  SERVER','strong',width)
+    g.put(0,0,'MISHKA  Server monitor','strong',width)
     g.put(width-len(clock),0,clock,'quiet',len(clock))
     if width>=38:
         g.put(width-len(clock)-len(status)-3,0,status,statusstyle,len(status))
@@ -394,7 +498,7 @@ def overview(history,cols,rows,host,now,paused=False):
         g.put(0,1,status,statusstyle,width)
     if width>=38 and height>1:
         mode=nice(d.get('mode'))
-        left=(nice(d.get('runtime'))+'  ·  '+mode if live else nice(history.error or 'No fresh feed'))
+        left=(nice(d.get('runtime'))+'    '+mode if live else nice(history.error or 'No fresh feed'))
         # Generated status strings are ASCII/one-cell only; no terminal injection.
         g.put(0,1,left,'base' if live else 'warn',width-18)
         g.put(width-18,1,'Poll age '+q(now-history.last_ok,'s',1) if history.last_ok is not None else 'No snapshot','quiet',18)
@@ -402,13 +506,23 @@ def overview(history,cols,rows,host,now,paused=False):
         # Main four quadrants across the full window. At the smallest normal
         # width each is still tall enough for all critical domains.
         split=max(1,int(width*.56)); right=split+2; rw=width-right
-        top=max(12, min(height-11,int((height-4)*.60)))
-        bottom_y=2+top; bottom_h=height-1-bottom_y
-        for yy in range(2,height-1): g.put(split+1,yy,'│','rule',1)
+        roomy=width>=96 and height>=30
+        log_h=max(5,min(9,height//5)) if roomy else 0
+        remaining=height-3-log_h
+        top=max(12,min(remaining-8,int(remaining*.58))) if roomy else max(12,min(height-11,int((height-4)*.60)))
+        bottom_y=2+top; bottom_h=height-1-bottom_y-log_h
+        log_y=bottom_y+bottom_h
+        for yy in range(2,log_y): g.put(split+1,yy,'│','rule',1)
         _voice(g,0,2,split+1,top,d,history)
         _device(g,right,2,rw,top,d)
         _compact_host(g,0,bottom_y,split+1,bottom_h,history,host,now)
-        _events(g,right,bottom_y,rw,bottom_h,d,history,now)
+        if roomy:
+            _events(g,right,bottom_y,rw,bottom_h,d,history,now)
+            _service(g,0,log_y,width,log_h,history,paused)
+        else:
+            eh=3 if bottom_h>=9 else 2
+            _events(g,right,bottom_y,rw,eh,d,history,now)
+            _service(g,right,bottom_y+eh,rw,max(2,bottom_h-eh),history,paused)
     else:
         # Resizeable and honest in tiny shells, no hiding a disconnected status
         # and no overflowing horizontally. Details are always keyboard accessible.
@@ -422,8 +536,9 @@ def overview(history,cols,rows,host,now,paused=False):
         g.marker(0,8,width,'HOST')
         g.put(1,9,safe(host),'quiet',width-2)
         g.put(1,10,'EVENT '+nice(p.get('edge')),'quiet',width-2)
+        if height>=14: _service(g,0,11,width,height-12,history,paused)
     if height>=2:
         g.put(0,height-1,' '*width,'base',width)
-        footer='0 Overview   1 Voice   2 Device   3 Events   4 Host     Space pause   Q quit' if width>=78 else '0 Overview  1–4 details  Space pause  Q quit'
+        footer='0 Overview  1 Voice  2 Device  3 Events  4 Host  5 Log   Space pause   Q quit' if width>=78 else '0 Overview  1–5 details  Space pause  Q quit'
         g.put(0,height-1,footer,'quiet',width)
     return g.lines()

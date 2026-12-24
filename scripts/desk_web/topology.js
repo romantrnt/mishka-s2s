@@ -3,7 +3,7 @@
 // All colors indicate evidence: current stage marks, known physical links, or missing state.
 (()=>{
 const c=document.querySelector('#topology'), g=c.getContext('2d',{alpha:false}), label=document.querySelector('#topoTip');
-const PALET={bg:'#090b0a',line:'#526152',bus:'#303e32',fine:'#252e26',text:'#dce7d7',sub:'#8d9f88',dim:'#72806e',live:'#c2f59e',bad:'#f08c76',warn:'#e9be78'};
+const PALET={bg:'#090a0b',line:'#5b5c5d',bus:'#38393a',fine:'#2a2b2c',text:'#ecedee',sub:'#979899',dim:'#7a7b7c',live:'#e8e9ea',bad:'#f08c76',warn:'#e9be78'};
 const MBOX=[1080,575];let fontStretch=1;
 const positions={
  mic:[128,232], capture:[220,104], aec:[405,67], vad:[603,67], asr:[809,114],
@@ -102,7 +102,7 @@ function draw(){
  const q=p.tasks||{},t=p.routes||[],last=t.at(-1),lastState=last?.active?'active':last?.outcome||'no trace';
  let latest=last?.points?.filter(v=>yn(v)&&v>=0).reduce((a,v)=>Math.min(a,v),Infinity);let current=yn(latest)&&latest<3;
  // Dotted measurement grid and actual stage bins around the routing arc, independent of flow lines.
- const bw=MBOX[0],bh=MBOX[1];for(let x=14;x<bw-8;x+=13)for(let y=14;y<bh-8;y+=13)box(x,y,1,1,'#202620',true);
+ const bw=MBOX[0],bh=MBOX[1];for(let x=14;x<bw-8;x+=13)for(let y=14;y<bh-8;y+=13)box(x,y,1,1,'#232425',true);
  for(let i=0;i<=2;i++){let y=551+i*5;line([28,y],[45,y],PALET.fine)}
  txt(25,27,'USB   '+(live?['audio','hid','lighting'].filter(r=>colorrole(d,r)==='bound').length+'/3 core links':'unavailable'),PALET.sub,10);
  txt(bw-26,27,'VOICE & CONTROL PLANE',PALET.sub,10,'right');
@@ -110,7 +110,7 @@ function draw(){
  for(const [a,b,role,event] of spine.concat(branches)){
    const main=spine.some(e=>e[0]===a&&e[1]===b),pts=pathPoints(a,b,main),roleState=role?colorrole(d,role):'logical',down=roleState==='down',unknown=roleState==='unknown'||!live,available=!down&&!unknown;
    const motion=available?edgePulse(a,b):null,pulse=available?recentAge(p,event,a,b,nowShift):null;
-   const col=down?PALET.bad:unknown?'#343e37':main?'#71816c':roleState==='bound'?'#66825e':'#586359';
+   const col=down?PALET.bad:unknown?'#3a3b3c':main?'#7a7b7c':roleState==='bound'?'#767778':'#5e5f60';
    if(main&&!down&&!unknown){
      // Trace bundles encode multiplicity per adjacent measured pair. No knots for unmeasured stages.
      const i=stageNode[a],j=stageNode[b],actual=t.map(r=>({v0:r.points?.[i],v1:r.points?.[j],outcome:r.outcome})).filter(r=>i!==undefined&&j!==undefined&&yn(r.v0)&&yn(r.v1)&&r.v0>=r.v1);
@@ -119,7 +119,7 @@ function draw(){
       actual.forEach((v,k)=>{
        const delta=(k-(actual.length-1)/2)*1.6,lat=Math.min(8,Math.log1p((v.v0-v.v1)*1000)*1.1),a0=delta+lat;
        pathStroke(pts.map(([x,y],j)=>{let envelope=Math.sin(Math.PI*j/(pts.length-1));return[x+a0*envelope*dy/len,y-a0*envelope*dx/len]}),
-        v.outcome==='completed'?'#6c9670':'#64614a',.6,v.outcome==='superseded'?[1.25,2]:[]);
+        v.outcome==='completed'?'#878889':'#5e5f60',.6,v.outcome==='superseded'?[1.25,2]:[]);
       })
      }
    }
@@ -130,7 +130,7 @@ function draw(){
      if(raw.length){let mid=sampleAlong(pts,.5),orient=[mid[0]-527,mid[1]-275],norm=Math.hypot(...orient)||1;
        let normal=orient.map(x=>x/norm),frac=.76/(raw.length+1),peak=raw.at(-1),glyphs=[];
        raw.forEach((v,i)=>{let pt=sampleAlong(pts,.12+(i+1)*frac),length=3+Math.log1p(Math.min(5000,v.ms))/Math.log1p(5000)*31,
-         end=[pt[0]+normal[0]*length,pt[1]+normal[1]*length],green=i===raw.length-1,stroke=green?'#b7df9d':v.outcome==='completed'?'#55745b':'#6d6d57';
+         end=[pt[0]+normal[0]*length,pt[1]+normal[1]*length],green=i===raw.length-1,stroke=green?'#d7d8d9':v.outcome==='completed'?'#696a6b':'#6a6b6c';
          line(pt,end,stroke,green?1.3:.85,v.outcome==='superseded'?[1.5,2]:[]);if(green)box(end[0]-1.6,end[1]-1.6,3.2,3.2,stroke,true);
        });
      }
@@ -157,14 +157,14 @@ function draw(){
  txt(fx+333,fy,'LED TRANSPORT',PALET.sub,10);txt(fx+333,fy+17,fmt(d.writer?.written_batches)+' batches',PALET.text,13);
  txt(fx+333,fy+30,'dropped '+fmt(d.writer?.dropped_batches)+'  failed '+fmt(d.writer?.failed_batches),PALET.sub,10);
  // A horizontal hardware-counter strip, not decorative telemetry.
- line([fx-7,fy+39],[fx+461,fy+39],'#2d382e',1);
- g.strokeStyle='#364b37';g.setLineDash([2,4]);g.strokeRect(284,197,458,198);g.setLineDash([]);box(297,191,116,14,PALET.bg,true);txt(301,202,'CONTROL PLANE',PALET.sub,10);
+ line([fx-7,fy+39],[fx+461,fy+39],'#333435',1);
+ g.strokeStyle='#434445';g.setLineDash([2,4]);g.strokeRect(284,197,458,198);g.setLineDash([]);box(297,191,116,14,PALET.bg,true);txt(301,202,'CONTROL PLANE',PALET.sub,10);
  // A pinned technical raster provides actual evidence even when no new turn is active.
  // Bins from 20 s rolling event counters, not a waveform or invented tensor.
  const lanes=['asr','llm','tts','pcm','play'],binx=360,biny=322,step=7.15;
  lanes.forEach((name,j)=>{
   txt(binx-8,biny+j*10+5,name.toUpperCase(),PALET.dim,8,'right');let row=p.activity?.[name];
-  for(let k=0;k<40;k++){let n=row?.[k],v=yn(n)&&n>0,opacity=v?Math.min(.95,.29+Math.log1p(n)*.21):1;g.globalAlpha=opacity;box(binx+k*step,biny+j*10,5.1,6.6,v?PALET.live:yn(n)?'#202b20':'#191f19',true)}
+  for(let k=0;k<40;k++){let n=row?.[k],v=yn(n)&&n>0,opacity=v?Math.min(.95,.29+Math.log1p(n)*.21):1;g.globalAlpha=opacity;box(binx+k*step,biny+j*10,5.1,6.6,v?PALET.live:yn(n)?'#262728':'#1c1d1e',true)}
   g.globalAlpha=1;
  });
  txt(binx,biny+56,'−20s',PALET.dim,8);txt(binx+40*step,biny+56,'now',PALET.dim,8,'right');
@@ -185,8 +185,8 @@ function draw(){
      if(!yn(val)||val===0)continue;let count=Math.min(6,Math.ceil(Math.log2(val+1)));
      for(let k=0;k<count;k++){let rr=rad+k*3,alpha=.27+(k===0?.34:.17);g.globalAlpha=alpha;box(x+rr*Math.cos(phi)-1.2,y+rr*Math.sin(phi)-1.2,2.4,2.4,PALET.live,true)}
    }g.globalAlpha=1}
-   const nodeColor=lost?PALET.bad:recent?PALET.live:unsure?'#576458':'#a2b39a',radius=name==='fsm'?10:7;
-   circ(x,y,radius+4,unsure?'#28322a':'#414f3e');circ(x,y,radius,PALET.bg,true);circ(x,y,radius,nodeColor);
+   const nodeColor=lost?PALET.bad:recent?PALET.live:unsure?'#5f6061':'#b5b6b7',radius=name==='fsm'?10:7;
+   circ(x,y,radius+4,unsure?'#2e2f30':'#494a4b');circ(x,y,radius,PALET.bg,true);circ(x,y,radius,nodeColor);
    if(recent||r==='bound'){box(x-2.3,y-2.3,4.6,4.6,nodeColor,true)}else if(lost){line([x-3,y-3],[x+3,y+3],nodeColor,1.3);line([x-3,y+3],[x+3,y-3],nodeColor,1.3)}else circ(x,y,2.2,nodeColor);
    const detail=signode(d,p,name),[dx,dy,align]=a,nx=x+dx,ny=y+dy;
    nodeText(nx,ny,def[name][0].toUpperCase(),detail,align,lost?PALET.bad:PALET.text,lost?PALET.bad:recent?PALET.live:PALET.sub);
