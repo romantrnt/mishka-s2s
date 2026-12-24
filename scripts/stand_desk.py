@@ -215,7 +215,13 @@ def view(h, page, cols, rows, host="", now=None, scroll=0, paused=False):
     live = snapshot is not None and not stale
     status = "PAUSED · held snapshot" if paused and live else ("FEED LIVE" if live else ("FEED STALE" if stale and snapshot else "FEED OFFLINE"))
     line=lambda label, val: ("body",f"  {label:<16}{val}")
-    base = [("accent",f" MISHKA   SERVER{' ' * max(2,width-27)}{status}"),
+    # Fit the evidence status first: a narrow terminal must still say OFFLINE.
+    brand = " MISHKA   SERVER"
+    if len(brand) + 1 + len(status) > width:
+        brand = " MISHKA"
+    if len(brand) + 1 + len(status) > width:
+        status = "PAUSED" if paused and live else status.removeprefix("FEED ")
+    base = [("accent",brand + status.rjust(max(len(status) + 1, width - len(brand)))),
             ("nav", "   ".join(f"{n+1} {x.upper()}" if n==page else f"{n+1} {x.lower()}" for n,x in enumerate(PAGES)))]
     body=[]
     if page==3:
