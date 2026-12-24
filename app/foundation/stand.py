@@ -2463,7 +2463,10 @@ class HardwareIntegrationStand:
         usb = self._usb
         # A Windows attachment is not proof of a usable Linux endpoint.
         missing = [role for role in usb.roles if usb.inspect(role) is None]
+        hid_diag = _hid_diagnostics(self.input_adapter)
         hid_ok = (self.input_adapter is not None and self.input_adapter.is_ready()
+                  and hid_diag.get("physical_ready") is True
+                  and hid_diag.get("semantic_input_accepted") is True
                   and self._hid_status.get("state") == "active"
                   and self._capture_hid_fault is None and usb.live("hid"))
         if self.lighting_serial is not None and not usb.live("lighting"):
@@ -2581,14 +2584,21 @@ class HardwareIntegrationStand:
         pending_stop = getattr(self, "_capture_stop_task", None)
         if pending_stop is not None and not pending_stop.done():
             raise RuntimeError("audio capture cleanup is still pending")
+        usb = getattr(self, "_usb", None)
+        hid_diag = _hid_diagnostics(self.input_adapter)
+        # A successfully opened evdev fd can still have no verified level
+        # baseline. An already-running audio capture cannot certify the HID
+        # reader or suppress its retry on the next hardware monitor pass.
         if (self.input_adapter is not None and self.input_adapter.is_ready()
+                and hid_diag.get("physical_ready") is True
+                and hid_diag.get("semantic_input_accepted") is True
+                and (usb is None or usb.live("hid"))
                 and getattr(self, "_capture_hid_fault", None) is None
                 and getattr(self, "_headless_audio_task", None) is not None
                 and not self._headless_audio_task.done()
                 and getattr(self, "_headless_audio_status", {}).get("state") == "active"):
-            hid_diag = _hid_diagnostics(self.input_adapter); self._hid_status = {"state": "active", "generation": getattr(self, "_hid_generation", 0), "initial_level_sync": hid_diag.get("initial_level_sync"), "semantic_input_accepted": bool(hid_diag.get("semantic_input_accepted")), "physical_ready": bool(hid_diag.get("physical_ready"))}
+            self._hid_status = {"state": "active", "generation": getattr(self, "_hid_generation", 0), "initial_level_sync": hid_diag.get("initial_level_sync"), "semantic_input_accepted": bool(hid_diag.get("semantic_input_accepted")), "physical_ready": bool(hid_diag.get("physical_ready"))}
             return
-        usb = getattr(self, "_usb", None)
         if not getattr(self.settings, "hid_device", ""):
             self._input_start_error = {"exception_type": "RuntimeError", "detail": "MISHKA_HID_DEVICE is required in physical hardware mode"}
             self._hid_status = {"state": "device_unavailable", "generation": getattr(self, "_hid_generation", 0), "error_code": "hid_unavailable", **self._input_start_error}
@@ -2645,6 +2655,9 @@ class HardwareIntegrationStand:
         level_sync = hid_diag.get("initial_level_sync") or {}
         hid_state = "active" if hid_diag.get("physical_ready") else ("initial_level_unavailable" if level_sync.get("status") == "unavailable" else "degraded")
         self._hid_status = {"state": hid_state, "generation": generation, "initial_level_sync": level_sync, "semantic_input_accepted": bool(hid_diag.get("semantic_input_accepted")), "physical_ready": bool(hid_diag.get("physical_ready"))}
+        if hid_state != "active" or not hid_diag.get("semantic_input_accepted"):
+            self._startup_state = "degraded"
+            return
         self._start_headless_audio_capture()
         self._startup_state = "ready" if (not usb or self._clinical_audio_live()) and getattr(self, "_lighting_status", {"state": "available"}).get("state") == "available" and hid_diag.get("physical_ready") and getattr(self, "_headless_audio_status", {}).get("state") == "active" else "degraded"
 
