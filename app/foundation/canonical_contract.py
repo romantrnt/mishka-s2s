@@ -3289,6 +3289,15 @@ class CanonicalRuntime(SceneMenuMixin):
                 decision['effects'].append({"type": "game_lighting", "animation": "ripple",
                                             "origin_button": outcome.wave_origin})
             return decision
+        # Key bookkeeping in an unchanged game is not a new presentation
+        # owner. This applies equally after joining a quiet game by handset;
+        # ignored presses and ordinary releases must not revoke the current
+        # feedback animation or its pending spoken praise/hint.
+        if (immersive and not preview_aborted
+                and outcome.status in {"ignored", "released", "released_cancelled", "held"}
+                and self._game_lighting(engine) == self._game_lighting(outcome.state)
+                and outcome.state.seven_exit_phase == engine.seven_exit_phase):
+            return self._session_action_noop(state, 'game_' + outcome.status)
         state.state_version += 1
         if immersive:
             state.game_progress[engine.game_id] = max(state.game_progress.get(engine.game_id, 0),
