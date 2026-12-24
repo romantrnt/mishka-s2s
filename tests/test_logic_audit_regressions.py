@@ -255,7 +255,11 @@ def test_game_completion_after_releases_closes_only_its_owned_audio(game, termin
             assert state.mode == "root_menu" and state.game_engine_state is None
             frame = app.led.output.snapshot()
             completed = app._active_audio[sid]
-            assert completed["content_id"] == "PHRASE_028"
+            # The legacy PHRASE_028 is only "Игра закончилась", not earned
+            # praise. Returning Home explicitly replaces that cue with the
+            # current owned section orientation, as in public game exits.
+            assert completed["content_id"] == "SECTION_ROOT"
+            had_listing = state.root_listing_pending
             for _ in range(extra_releases):
                 await send("ButtonReleased", target)
                 assert state.mode == "root_menu" and state.game_engine_state is None
@@ -264,14 +268,28 @@ def test_game_completion_after_releases_closes_only_its_owned_audio(game, termin
             payload = {"response_id": completed["content_id"], **{
                 key: completed[key] for key in ("token", "generation", "playback_id", "playback_lease")}}
             await send(terminal, payload={**payload, "playback_lease": "stale-audit-lease"})
-            assert app._active_audio[sid] is completed and state.active_audio_id == "PHRASE_028"
+            assert app._active_audio[sid] is completed and state.active_audio_id == "SECTION_ROOT"
+            assert app.led.output.snapshot() == frame
             result = await send(terminal, payload=payload)
-            assert result["reason"] == ("game_instruction_audio_finished" if terminal == "AudioCompleted"
-                                        else "game_instruction_audio_failed")
+            if had_listing:
+                assert result["reason"] == "root_menu_listing_started"
+                listing = app._active_audio[sid]
+                assert listing["content_id"] == "PHRASE_008" and listing["playback_lease"] != completed["playback_lease"]
+                await send(terminal, payload=payload)
+                assert app._active_audio[sid] is listing
+                listing_payload = {"response_id": listing["content_id"], **{
+                    key: listing[key] for key in ("token", "generation", "playback_id", "playback_lease")}}
+                result = await send(terminal, payload=listing_payload)
+            assert result["reason"] == ("root_menu_audio_finished" if terminal == "AudioCompleted"
+                                        else "root_menu_audio_failed")
             assert state.mode == "root_menu" and state.active_audio_id is None
             assert sid not in app._active_audio
-            assert "button" in state.expected_inputs
-            assert app.led.output.snapshot() == frame
+            assert state.game_engine_state is None and state.interaction_open
+            # A matching root terminal establishes the actual Home frame.
+            # Stale/duplicate edges above may not paint it early.
+            from app.foundation.canonical_services import LED_PRESETS
+            expected_root = {str(i): dict(LED_PRESETS["ROOT_MENU"]).get(i, 0) for i in range(18)}
+            assert app.led.output.snapshot() == expected_root
             await send("ButtonPressed", 6)
             replacement = app._active_audio[sid]
             await send(terminal, payload=payload)
