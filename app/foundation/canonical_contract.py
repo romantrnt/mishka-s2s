@@ -3575,7 +3575,13 @@ class CanonicalRuntime(SceneMenuMixin):
                                      if e.get('type') in {'capture_open', 'capture_close'}), None)
                 if last_capture != 'capture_close':
                     effects.append({'type': 'capture_close'})
-                effects.append(self._root_menu_prompt(state))
+                # An explicit farewell or inactivity is not a request for the
+                # seven-item tutorial. Do not mark the unheard listing as heard.
+                # Preserve the recorded recovery route if synthesis already failed.
+                quiet_return = (reason in {'dialogue_idle_menu', 'dialogue_goodbye_finished'}
+                                and state.active_audio_id != 'PHRASE_012'
+                                and getattr(self, 'menu_voice_capable', False))
+                effects.append(section_prompt('root_menu') if quiet_return else self._root_menu_prompt(state))
         if state.mode != "bear_dialogue" or not state.interaction_open or state.safety_severity != "none":
             state.activity_notice_target = None
             state.pending_initiative = None

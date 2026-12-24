@@ -272,8 +272,7 @@ async def finish(h,adv,*,first_home):
     await stale(h, callback)
     await h.done()
     if first_home:
-        assert h.state.active_audio_id == "PHRASE_008"
-        await h.done()
+        assert not h.state.root_menu_heard and not h.state.root_listing_pending
     assert not lease(h)
     await adv(9.1)
     await h.app.flush_dialogue_hints()

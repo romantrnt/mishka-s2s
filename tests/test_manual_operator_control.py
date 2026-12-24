@@ -473,8 +473,11 @@ async def test_manual_native_speech_owns_visit_not_its_led_frame(monkeypatch,int
         assert 'output' in phases and out.owner_generation()>0 and not latest['speech_active']
         if interrupt:
             assert receipt['status']=='interrupted' and not writes and not receipt['host_pcm_completed']
+            assert receipt['validation_ms'] >= 0 and receipt['request_to_host_pcm_ms'] is None
         else:
             assert receipt['status']=='completed' and receipt['pcm_samples']==24 and receipt['host_pcm_completed']
+            assert 0 <= receipt['validation_ms'] <= receipt['request_to_host_pcm_ms']
+            assert 0 <= receipt['validated_to_host_pcm_ms'] <= receipt['request_to_host_pcm_ms']
             assert 'listening' in phases and writes and any((w != 0).any() for w in writes)
     finally:
         owner.detach(False);out.close();adapter.close()

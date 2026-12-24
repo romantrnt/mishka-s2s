@@ -23,6 +23,18 @@ def test_voice_turn_trace_reports_monotonic_boundaries_and_derived_durations():
     assert all(value >= 0 for value in report["durations_ms"].values() if value is not None)
 
 
+def test_provider_and_semantic_time_are_independent_without_claiming_microphone_latency():
+    trace = VoiceTurnTrace("offline")
+    for name, when in (("llm_request", 1), ("llm_dispatch", 1.01),
+                       ("llm_first_token", 1.5), ("spoken_validation_start", 1.7),
+                       ("llm_clean_terminal", 1.9), ("spoken_validation_end", 2.0)):
+        trace.mark(name, when)
+    d = trace.report()["durations_ms"]
+    assert [d[key] for key in ("llm_request_to_dispatch_ms", "dispatch_to_first_token_ms",
+                               "first_token_to_clean_terminal_ms", "spoken_validation_ms")] == [10, 490, 400, 300]
+    assert d["first_audio_to_playback_ms"] is None
+
+
 def test_voice_turn_trace_keeps_first_timestamp_and_marks_unavailable_stages():
     trace = VoiceTurnTrace("turn-2")
     trace.mark("ingress", 5.0)

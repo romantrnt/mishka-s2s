@@ -5237,6 +5237,23 @@ class BoundedConversationEngine:
                                     **({"min_sentences": 1, "max_sentences": 1, "merge_short_opener": True} if native_streaming else {}))
             token_index=0
 
+            def voice_boundary(name):
+                self.metrics.mark_voice(context.session_id, name, generation_id=trace_generation_id)
+
+            def parser_boundary(name):
+                if name == "llm_clean_terminal":
+                    voice_boundary(name)
+                self.metrics.event(name)
+
+            async def validate_speech(*args, **kwargs):
+                # First actual semantic verdict for this turn, including rejection.
+                # Preserve the second independent verdict if wording is rewritten.
+                voice_boundary("spoken_validation_start")
+                try:
+                    return await self.response_validator.validate(*args, **kwargs)
+                finally:
+                    voice_boundary("spoken_validation_end")
+
             def token_received(value):
                 nonlocal token_index
                 token_index += 1
@@ -5282,7 +5299,7 @@ class BoundedConversationEngine:
                     if structured:
                         self.metrics.event("spoken_semantic_started", chunk_index=0)
                     val_task = asyncio.create_task(
-                        self.response_validator.validate(
+                        validate_speech(
                             full_candidate, context=context.history[-4:], generation_id=token, **options
                         )
                     )
@@ -5366,7 +5383,7 @@ class BoundedConversationEngine:
                         options = {"spoken_requirement":spoken_requirement} if structured or initiative_semantics else {}
                         if structured:
                             self.metrics.event("spoken_semantic_started", chunk_index=len(chunks))
-                        decision=await self.response_validator.validate(candidate, context=context.history[-4:], generation_id=token, **options)
+                        decision=await validate_speech(candidate, context=context.history[-4:], generation_id=token, **options)
                         if structured:
                             self.metrics.event("spoken_semantic_finished", chunk_index=len(chunks), allowed=not decision.blocked)
                         self.metrics.observe_voice_stage(context.session_id, "validation", validation_started, generation_id=trace_generation_id)
@@ -5449,7 +5466,7 @@ class BoundedConversationEngine:
                         if len(original.split()) > age_words:
                             raise ValueError("age_word_budget_exceeded")
                         options = {"spoken_requirement": spoken_requirement} if structured or initiative_semantics else {}
-                        decision = await self.response_validator.validate(original, context=context.history[-4:],
+                        decision = await validate_speech(original, context=context.history[-4:],
                             generation_id=token, **options)
                         if self.cancel.cancelled(context.session_id, token):
                             raise asyncio.CancelledError
@@ -5552,8 +5569,9 @@ class BoundedConversationEngine:
                 await handle(ParsedOutput('action', 'open_catalog', {'catalog': catalogue}))
             else:
                 consume_provider = (_DialogueJSONBridge(provider, response_contract, self.consumer.max_chars,
-                                    token_received, self.metrics.event,
+                                    token_received, parser_boundary,
                                     atomic=defer_legacy_speech or not activities_allowed) if structured else provider)
+                voice_boundary("llm_dispatch")
                 consume_task=asyncio.create_task(self.consumer.consume_parsed(consume_provider,messages,str(uuid.uuid4()),lambda:self.cancel.cancelled(context.session_id,token),self.parser,handle,None if structured else token_received,flush_closed_say), name=f"s2s-llm-{context.session_id}-{token}")
                 failure_task=asyncio.create_task(queue.failure_event.wait(), name=f"s2s-queue-failure-{{context.session_id}}-{{token}}") if queue.failure_event is not None else None
                 try:
@@ -5631,7 +5649,7 @@ class BoundedConversationEngine:
                 spoken_requirement = InitiativeRequirement(context.profile.age_band, context.node_id)
             if initiative_output is not None and initiative_output.params["phase"] == "offer":
                 options = {"spoken_requirement":spoken_requirement}
-                decision = await self.response_validator.validate(raw_spoken, context=context.history[-4:], generation_id=token, **options)
+                decision = await validate_speech(raw_spoken, context=context.history[-4:], generation_id=token, **options)
                 if self.cancel.cancelled(context.session_id, token):
                     raise asyncio.CancelledError
                 if decision.blocked:
@@ -5683,7 +5701,7 @@ class BoundedConversationEngine:
                                                        previous=history[-1][1] if history else "")
                         if corrected and corrected != candidate:
                             try:
-                                decision = await self.response_validator.validate(
+                                decision = await validate_speech(
                                     candidate, context=context.history[-4:], generation_id=token,
                                     spoken_requirement=spoken_requirement)
                             except Exception as exc:

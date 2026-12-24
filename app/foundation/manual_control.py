@@ -8,6 +8,7 @@ from collections import OrderedDict
 import json
 import os
 import secrets
+import time
 import unicodedata
 import uuid
 from dataclasses import replace
@@ -398,6 +399,7 @@ class ManualOwner:
         def current():
             n=self.context()
             return self._speech_owner(n[0])==key and self.voice_allowed(n) and guard()
+        requested_at=time.monotonic()
         try:
             # Use the same configured validator deadline as ordinary speech.
             # A second, shorter timer used to discard valid answers from a warm-up.
@@ -406,6 +408,7 @@ class ManualOwner:
                 raise Refusal(503,'validation_unavailable')
             if not decision.allowed or decision.blocked: raise Refusal(422,'speech_not_approved')
         except TimeoutError: raise Refusal(503,'validation_unavailable')
+        validated_at=time.monotonic()
         if not current() or engine._capture_cancel_scope(sid)!=initial_scope:raise Refusal(409,'state_changed')
         if self.worker and not self.worker.done():
             self.worker.cancel()
@@ -416,6 +419,8 @@ class ManualOwner:
                 raise Refusal(409,'state_changed')
             initial_scope=after
         receipt={'request_id':request_id,'status':'generating','reason':'',
+                 'validation_ms':round((validated_at-requested_at)*1000,2),
+                 'request_to_host_pcm_ms':None,'validated_to_host_pcm_ms':None,
                  'host_pcm_started':False,'host_pcm_completed':False,'pcm_samples':0}
         self.speech_receipt=receipt
         self.phase='Генерация'
@@ -434,6 +439,10 @@ class ManualOwner:
                     handle=a._journal_audio_plan(sid,'OPERATOR_SPEECH',event.get('text'),'operator',
                                                  private=a._journal_private_output(sid))
                 elif phase=='started' and event.get('operator_pcm_written'):
+                    written_at=time.monotonic()
+                    if not receipt['host_pcm_started']:
+                        receipt['request_to_host_pcm_ms']=round((written_at-requested_at)*1000,2)
+                        receipt['validated_to_host_pcm_ms']=round((written_at-validated_at)*1000,2)
                     receipt['host_pcm_started']=True;mark('playing')
                     if handle is not None:a._journal_audio_state(handle,'started')
                 elif phase=='completed':
