@@ -17,7 +17,7 @@ const def={
  hid:['Keys + hook','USB HID'],input:['Input router','Button / hook events'],fsm:['Session','Canonical state'],writer:['LED writer','Serial output'],led:['7 keys / 18 LEDs','Command state'],rfid:['RFID','USB reader'],brain:['Dialogue','Request owner'],
  echo:['AEC reference','Playback reference']
 };
-let observed={},previousCounters=null,previousSequence=null;let items=[],hovered=null,pinned=null,raf=0,painted=0;
+let observed={},previousCounters=null,previousSequence=null;let labelBoxes=[];let items=[],hovered=null,pinned=null,raf=0,painted=0;
 
 const coord=name=>positions[name];
 const spine=[['mic','capture','audio'],['capture','aec','audio'],['aec','vad','audio'],['vad','asr',null,'stt_result'],['asr','llm',null,'llm_request'],['llm','validate',null,'spoken_validation_end'],['validate','tts',null,'tts_request'],['tts','pcm',null,'first_audio_chunk'],['pcm','playback',null,'playback_start'],['playback','speaker','audio']];
@@ -30,6 +30,14 @@ const short=s=>typeof s==='string'?s.replaceAll('_',' ').slice(0,39):'—';
 function line(a,b,col,w=1,dash=[]){g.strokeStyle=col;g.lineWidth=w;g.setLineDash(dash);g.beginPath();g.moveTo(a[0],a[1]);g.lineTo(b[0],b[1]);g.stroke();g.setLineDash([])}
 function box(x,y,w,h,col,fill=false){if(fill){g.fillStyle=col;g.fillRect(x,y,w,h)}else{g.strokeStyle=col;g.lineWidth=1;g.strokeRect(x,y,w,h)}}
 function txt(x,y,s,color=PALET.sub,size=11,align='left',bold=false){g.save();g.translate(x,y);g.scale(1,fontStretch);g.font=(bold?'600 ':'')+size+'px '+F;g.fillStyle=color;g.textAlign=align;g.fillText(s,0,0);g.restore();g.textAlign='left'}
+function nodeText(x,y,title,detail,align,color,metric){
+ g.save();g.translate(x,y);g.scale(1,fontStretch);g.textAlign=align;
+ g.font='600 13px '+F;const a=g.measureText(title).width;g.font='11px '+F;const b=g.measureText(detail).width;
+ const width=Math.max(a,b),left=align==='right'?-width-2:align==='center'?-width/2-2:-2;
+ labelBoxes.push([x+left,y-11*fontStretch,width+4,27*fontStretch,title]);g.fillStyle=PALET.bg;g.fillRect(left,-11,width+4,27);
+ g.font='600 13px '+F;g.fillStyle=color;g.fillText(title,0,0);
+ g.font='11px '+F;g.fillStyle=metric;g.fillText(detail,0,13);g.restore();g.textAlign='left';
+}
 function circ(x,y,r,col,filled=false){g.beginPath();g.arc(x,y,r,0,Math.PI*2);if(filled){g.fillStyle=col;g.fill()}else{g.strokeStyle=col;g.lineWidth=1;g.stroke()}}
 function colorrole(d,r){if(!src?.data)return 'unknown';let t=d.usb?.[r];return t?.bound===true&&t?.observed==='present'?'bound':t?.observed?'down':'unknown'}
 function point(a,b,u){return [a[0]+(b[0]-a[0])*u,a[1]+(b[1]-a[1])*u]}
@@ -89,7 +97,7 @@ function draw(){
  if(c.width!==width*ratio||c.height!==height*ratio){c.width=Math.round(width*ratio);c.height=Math.round(height*ratio)}
  g.setTransform(ratio,0,0,ratio,0,0);box(0,0,width,height,PALET.bg,true);
  const sy=Math.min(width/MBOX[0],height/MBOX[1]),sx=Math.min(width/MBOX[0],sy*1.45),off=[(width-MBOX[0]*sx)/2,(height-MBOX[1]*sy)/2];fontStretch=Math.min(1.3,sx/sy);
- g.translate(...off);g.scale(sx,sy);items=[];
+ g.translate(...off);g.scale(sx,sy);items=[];labelBoxes=[];
  const d=data(),p=ph(),nowShift=held?0:Math.min(5,Math.max(0,performance.now()-received)/1000),live=!!src?.data;
  const q=p.tasks||{},t=p.routes||[],last=t.at(-1),lastState=last?.active?'active':last?.outcome||'no trace';
  let latest=last?.points?.filter(v=>yn(v)&&v>=0).reduce((a,v)=>Math.min(a,v),Infinity);let current=yn(latest)&&latest<3;
@@ -163,8 +171,8 @@ function draw(){
 }
  const anchors={
   mic:[-18,-18,'right'],capture:[0,31,'center'],aec:[0,32,'center'],vad:[0,32,'center'],asr:[0,31,'center'],
-  llm:[-23,-16,'right'],validate:[23,16,'left'],tts:[0,31,'center'],pcm:[0,29,'center'],playback:[0,29,'center'],speaker:[-20,13,'right'],
-  hid:[16,19,'left'],input:[0,-22,'center'],fsm:[0,31,'center'],writer:[0,-21,'center'],led:[8,-17,'center'],rfid:[-18,-20,'right'],brain:[-5,24,'center'],echo:[18,10,'left']
+  llm:[-23,-16,'right'],validate:[23,16,'left'],tts:[0,31,'center'],pcm:[0,-22,'center'],playback:[0,29,'center'],speaker:[-20,13,'right'],
+  hid:[16,19,'left'],input:[0,-22,'center'],fsm:[-17,-14,'right'],writer:[0,-21,'center'],led:[16,-16,'left'],rfid:[-18,-20,'right'],brain:[0,-23,'center'],echo:[18,10,'left']
  };
  const physical={mic:'audio',capture:'audio',speaker:'audio',hid:'hid',writer:'lighting',led:'lighting',rfid:'rfid'};
  for(const name of Object.keys(def)){
@@ -181,7 +189,7 @@ function draw(){
    circ(x,y,radius+4,unsure?'#28322a':'#414f3e');circ(x,y,radius,PALET.bg,true);circ(x,y,radius,nodeColor);
    if(recent||r==='bound'){box(x-2.3,y-2.3,4.6,4.6,nodeColor,true)}else if(lost){line([x-3,y-3],[x+3,y+3],nodeColor,1.3);line([x-3,y+3],[x+3,y-3],nodeColor,1.3)}else circ(x,y,2.2,nodeColor);
    const detail=signode(d,p,name),[dx,dy,align]=a,nx=x+dx,ny=y+dy;
-   txt(nx,ny,def[name][0].toUpperCase(),lost?PALET.bad:PALET.text,12,align,true);txt(nx,ny+15,detail,lost?PALET.bad:recent?PALET.live:PALET.sub,10.5,align);
+   nodeText(nx,ny,def[name][0].toUpperCase(),detail,align,lost?PALET.bad:PALET.text,lost?PALET.bad:recent?PALET.live:PALET.sub);
    items.push({name,x,y,note:def[name][1]+' · '+detail+(yn(age)?' · last observed '+fmt(age,'s',1)+' ago':'')})
  }
  // Last trace markers are not a current activity signal.
@@ -191,6 +199,9 @@ function draw(){
  txt(xx,yy,'LAST TURN',PALET.sub,10);txt(xx+87,yy,live?short(lastState):'unavailable',live?PALET.text:PALET.bad,11);
  txt(355,yy,'VOICE TRACE',PALET.sub,10);txt(445,yy,traceTail.length?traceTail.length+'/8 marks · '+ageText:'—',PALET.text,11);
  txt(bw-18,yy,live?'CAPTURE '+(cap.heartbeat_s!=null?fmt(cap.heartbeat_s*1000,' ms',0)+' HB':'—'):'NO LOCAL SAMPLE',live?PALET.sub:PALET.bad,10,'right');
+ // The browser test checks actual font-measured label boxes at each responsive size.
+ let collisions=0,pairs=[];for(let i=0;i<labelBoxes.length;i++)for(let j=i+1;j<labelBoxes.length;j++){let [x,y,w,h]=labelBoxes[i],[a,b,c0,d0]=labelBoxes[j];if(Math.min(x+w,a+c0)-Math.max(x,a)>1&&Math.min(y+h,b+d0)-Math.max(y,b)>1){collisions++;pairs.push(labelBoxes[i][4]+' / '+labelBoxes[j][4])}}
+ c.dataset.labelOverlaps=String(collisions);c.dataset.labelPairs=pairs.join('; ');
  const focus=hovered||pinned,node=items.find(a=>a.name===focus);
  if(node){circ(node.x,node.y,14,PALET.live);label.textContent=node.note;label.hidden=false}else label.hidden=true;
  $('#routeStatus').textContent=live?t.length+' measured turns retained':'no current data';$('#topoSummary').textContent=live?d.handset==='up'?'HANDSET UP':d.handset==='down'?'HANDSET DOWN':'HANDSET UNKNOWN':'—';
