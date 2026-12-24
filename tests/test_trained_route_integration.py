@@ -27,20 +27,80 @@ class UnavailableVoice:
 
 
 @pytest.mark.asyncio
-async def test_warmup_rejects_conversion_failure_before_full_probe():
+async def test_warmup_rejects_conversion_failure_before_full_probe(caplog):
+    from app.foundation.runtime import tts_evidence_key
+
+    private_body = "fixture_conversion_unavailable SYNTHETIC_PRIVATE_RVC_EXCEPTION"
+    probes = []
+    converted_inputs = []
+    synthesized = []
+    playback_checks = []
+
     class WarmComponent:
-        async def warmup(self): return {"ok": True}
-    settings = Settings(profile="local_cpu", rvc_fallback_mode="fail_closed")
-    tts = MockTTSProvider()
+        async def warmup(self):
+            return {"ok": True}
+
+    class FixtureTTS:
+        async def synthesize(self, text, token, cancelled):
+            assert not cancelled()
+            audio = AudioChunk((.02,) * 240, 24000, token)
+            synthesized.append(audio)
+            return audio
+
+    class FailingConverter:
+        async def convert(self, audio, cancelled):
+            assert not cancelled()
+            converted_inputs.append(audio)
+            raise RuntimeError(private_body)
+
+    class ForbiddenPlayback(MockPlaybackController):
+        def readiness(self):
+            playback_checks.append("readiness")
+            raise AssertionError("failed converter reached playback readiness")
+
+        async def play(self, audio):
+            playback_checks.append("play")
+            raise AssertionError("failed converter reached playback")
+
+    settings = Settings(profile="local_cpu", voice_conversion="rvc_v2",
+                        rvc_fallback_mode="fail_closed")
+    tts = FixtureTTS()
+    playback = ForbiddenPlayback()
     engine = SimpleNamespace(metrics=PipelineMetrics(settings=settings), tts=tts)
-    manager = S2SRuntimeManager(settings, WarmComponent(), tts, UnavailableVoice(), engine,
-                                vad=WarmComponent(), stt=WarmComponent(), playback=MockPlaybackController())
+    manager = S2SRuntimeManager(settings, WarmComponent(), tts, FailingConverter(), engine,
+                                vad=WarmComponent(), stt=WarmComponent(), playback=playback)
+
     async def forbidden_probe():
+        probes.append(True)
         raise AssertionError("failed converter reached the full readiness probe")
+
     manager.e2e_probe = forbidden_probe
-    result = await manager._warmup()
-    assert result["ok"] is False
-    assert result["reason"] == "fixture_conversion_unavailable"
+    with caplog.at_level("DEBUG", logger="mishka.runtime"):
+        result = await manager._warmup()
+    # The *actual* warmup must reach the requested converter, not just
+    # fail earlier in some unrelated stage. No unapproved passthrough,
+    # playback, probe or synthetic readiness may follow a failed converter.
+    assert len(synthesized) == 3 and converted_inputs == [synthesized[-1]]
+    assert converted_inputs[0] is synthesized[-1]
+    assert not probes and not playback_checks and not playback.played
+    assert result["ok"] is False and manager.last_warmup == result
+    assert result["reason"] == "RuntimeError"
+    stages = result["stages"]
+    tts_stage = tts_evidence_key(settings)
+    assert all(stages[name]["ok"] is True for name in ("silero_vad", "faster_whisper", "llm", tts_stage))
+    assert stages[tts_stage]["samples"] == len(synthesized[-1].samples)
+    assert stages[tts_stage]["sample_rate"] == synthesized[-1].sample_rate
+    assert not stages.get("rvc_v2", {}).get("ok")
+    assert not stages.get("rvc_v2", {}).get("fallback")
+    assert "passthrough" not in stages and "playback" not in stages and "e2e" not in result
+    metrics = engine.metrics.snapshot()
+    assert metrics["warmup_" + tts_stage]["count"] == 1
+    assert "warmup_rvc_v2" not in metrics or metrics["warmup_rvc_v2"]["failures"] > 0
+    # Third-party exception bodies may contain private paths, request text
+    # or credentials. Public results and logs expose only the failure class.
+    exported = json.dumps({"result": result, "last_warmup": manager.last_warmup, "metrics": metrics})
+    for sentinel in ("fixture_conversion_unavailable", "SYNTHETIC_PRIVATE_RVC_EXCEPTION"):
+        assert sentinel not in exported and sentinel not in caplog.text
 
 
 @pytest.mark.asyncio
