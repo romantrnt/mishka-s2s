@@ -136,3 +136,47 @@ def test_kernel_does_not_allow_unprivileged_sender_to_forge_uid():
         else:
             assert exc.value.errno == errno.EPERM
         with pytest.raises(TimeoutError):receiver.recvmsg(16,socket.CMSG_SPACE(12))
+
+
+def test_visibility_receipt_only_updates_on_completed_authenticated_snapshot():
+    # A successful bootstrap with unavailable feed is proof of JS startup, not proof of data.
+    snapshot={"data":None,"service_log":{"state":"unavailable","rows":[]}}
+    with b.Desk(N(read=lambda:snapshot),0) as s:
+        threading.Thread(target=s.serve_forever,daemon=True).start()
+        def req(headers=(),auth=True,path='/snapshot'):
+            h=http.client.HTTPConnection('127.0.0.1',s.server_port,timeout=2)
+            h.putrequest('GET',path)
+            if auth:h.putheader('Cookie','desk_session='+s.key)
+            for k,v in headers:h.putheader(k,v)
+            h.endheaders();response=h.getresponse();response.read();status=response.status;h.close();return status
+        def marker(phase,visibility):
+            return [('X-Desk-Client-Phase',phase),('X-Desk-Client-Visibility',visibility)]
+        def received(count):
+            return eventually(lambda:s.receipt.status() if s.receipt.status()['snapshot_gets']==count else None)
+        try:
+            assert req(marker('bootstrap','hidden'),auth=False)==401
+            assert req(marker('bootstrap','hidden')+[('Sec-Fetch-Site','cross-site')])==403
+            assert req(marker('bootstrap','hidden'),path='/snapshot?x=1')==404
+            assert received(0)['snapshot_bootstrap_gets']==0
+            assert req(marker('bootstrap','hidden'))==200
+            report=received(1)
+            assert b._validate_receipt(report) and report['snapshot_client_state_seen']
+            assert report['snapshot_client_hidden'] and report['snapshot_client_bootstrap']
+            assert report['snapshot_bootstrap_gets']==1 and report['snapshot_follow_gets']==0
+            assert not report['snapshot_data_seen'] and not report['snapshot_service_log_seen']
+            snapshot['data']={'schema':1};snapshot['service_log']={'state':'live','observed_unix':time.time(),'rows':[]}
+            assert req(marker('follow','visible'))==200
+            report=received(2)
+            assert report['snapshot_follow_gets']==1 and report['snapshot_bootstrap_gets']==1
+            assert report['snapshot_client_state_seen'] and not report['snapshot_client_hidden'] and not report['snapshot_client_bootstrap']
+            assert report['snapshot_data_seen'] and report['snapshot_service_log_seen']
+            for count,headers in enumerate([marker('not-a-marker-SENTINEL','hidden'),marker('bootstrap','unmapped'),[],marker('follow','visible')+[('X-Desk-Client-Phase','bootstrap')]],3):
+                assert req(headers)==200
+                report=received(count)
+                assert b._validate_receipt(report) and not report['snapshot_client_state_seen']
+                assert not report['snapshot_client_hidden'] and not report['snapshot_client_bootstrap']
+                assert (report['snapshot_bootstrap_gets'],report['snapshot_follow_gets'])==(1,1)
+                assert 'SENTINEL' not in json.dumps(report)
+            assert not b._validate_receipt({**report,'snapshot_follow_gets':100})
+            assert not b._validate_receipt({**report,'snapshot_client_hidden':True})
+        finally:s.shutdown()

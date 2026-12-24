@@ -65,7 +65,7 @@ if(net.id!==netId){history.rx.length=0;history.tx.length=0;netId=net.id??null}
 for(const [k,v] of Object.entries({cpu:hf.cpu,ram:n(hf.used_mib)?hf.used_mib/1024:null,gpu:g.g3d,compute:g.compute,copy:g.copy,vram:n(g.dedicated_mib)?g.dedicated_mib/1024:null,rx:net.rx_bps,tx:net.tx_bps,busy:s.gpu_busy}))push(k,v)}
 else if(!hf&&hprev){for(const k of ['cpu','ram','gpu','compute','vram','rx','tx','busy','copy'])push(k,null)}hprev=hf;
 if(render){updatePanels();redraw(true)}}
-let polling=false;async function poll(){if(held||polling||document.hidden)return;polling=true;try{const r=await fetch('/snapshot',{cache:'no-store',signal:AbortSignal.timeout(2400)});if(!r.ok)throw Error(r.status===401?'Sign-in expired':'Feed unavailable');const s=await r.json();if(!held)ingest(s)}catch(e){if(!held)ingest({now:Date.now()/1000,error:e.message==='Sign-in expired'?e.message:'Feed offline',data:null,host:null})}finally{polling=false}}
+let polling=false;async function poll(bootstrap=false){if(held||polling||(document.hidden&&!bootstrap))return;polling=true;try{const r=await fetch('/snapshot',{cache:'no-store',signal:AbortSignal.timeout(2400),headers:{'X-Desk-Client-Phase':bootstrap?'bootstrap':'follow','X-Desk-Client-Visibility':document.hidden?'hidden':'visible'}});if(!r.ok)throw Error(r.status===401?'Sign-in expired':'Feed unavailable');const s=await r.json();if(!held)ingest(s)}catch(e){if(!held)ingest({now:Date.now()/1000,error:e.message==='Sign-in expired'?e.message:'Feed offline',data:null,host:null})}finally{polling=false}}
 function text(x,y,s,color=C.sub,size=11,align='left',bold=false){cx.fillStyle=color;cx.font=(bold?'600 ':'')+size+'px '+F;cx.textAlign=align;cx.fillText(s,x,y);cx.textAlign='left'}
 function path(points,col,w=1,dash=[]){if(points.length<2)return;cx.beginPath();cx.moveTo(...points[0]);points.slice(1).forEach(p=>cx.lineTo(...p));cx.strokeStyle=col;cx.lineWidth=w;cx.setLineDash(dash);cx.stroke();cx.setLineDash([])}
 function rect(x,y,w,h,c){cx.fillStyle=c;cx.fillRect(x,y,w,h)}
@@ -154,4 +154,6 @@ function redraw(reset=false){if(!cv.isConnected)return;front=[];const b=cv.getBo
 if(cv.width!==Math.round(width*ratio)||cv.height!==Math.round(h*ratio)){cv.width=Math.round(width*ratio);cv.height=Math.round(h*ratio)}
 cx.setTransform(ratio,0,0,ratio,0,0);rect(0,0,width,h,C.base);grid(width,h);atlas(width,h);tip()}
 new ResizeObserver(()=>redraw()).observe(cv);new ResizeObserver(layoutEventRows).observe($('.events'));new ResizeObserver(layoutNetworkRows).observe($('.net'));document.addEventListener('visibilitychange',()=>{if(!document.hidden){poll();redraw()}});
-setInterval(()=>{if(!document.hidden&&!held){poll();if(!src)$('#clock').textContent=new Date().toLocaleTimeString('en-GB',{hour12:false})}},750);poll();
+setInterval(()=>{if(!document.hidden&&!held){poll();if(!src)$('#clock').textContent=new Date().toLocaleTimeString('en-GB',{hour12:false})}},750);
+// Prime exactly once even if the native app initially opens hidden; follow only while visible.
+poll(true);

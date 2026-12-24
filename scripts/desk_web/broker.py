@@ -71,13 +71,24 @@ class Receipt:
         self.lock=threading.Lock();self.started=time.monotonic()
         self.counts={k:0 for k in self.ROUTES.values()}
         self.last={};self.data_seen=False;self.log_seen=False;self.log_rows=0
+        self.bootstrap_gets=0;self.follow_gets=0
+        self.client_state_seen=False;self.client_hidden=False;self.client_bootstrap=False
 
-    def delivered(self,path,snapshot=None):
+    def delivered(self,path,snapshot=None,client_phase=None,client_visibility=None):
         kind=self.ROUTES.get(path)
         if kind is None:return
         with self.lock:
             self.counts[kind]+=1;self.last[kind]=time.monotonic()
             if kind=='snapshot':
+                # Self-reported document visibility, never physical Windows foreground.
+                # Only a complete known pair is meaningful; never keep arbitrary headers.
+                self.client_state_seen=(client_phase in ('bootstrap','follow') and
+                                        client_visibility in ('hidden','visible'))
+                self.client_hidden=self.client_state_seen and client_visibility=='hidden'
+                self.client_bootstrap=self.client_state_seen and client_phase=='bootstrap'
+                if self.client_state_seen:
+                    if self.client_bootstrap:self.bootstrap_gets+=1
+                    else:self.follow_gets+=1
                 snapshot=snapshot if isinstance(snapshot,dict) else {}
                 data=snapshot.get('data')
                 self.data_seen=isinstance(data,dict) and type(data.get('schema')) is int and data['schema']==1
@@ -97,14 +108,16 @@ class Receipt:
                 out[kind+'_gets']=n
                 out[kind+'_age_s']=round(now-self.last[kind],3) if kind in self.last else -1
             out.update(snapshot_data_seen=self.data_seen,snapshot_service_log_seen=self.log_seen,
-                       snapshot_service_log_rows=self.log_rows)
+                       snapshot_service_log_rows=self.log_rows,snapshot_bootstrap_gets=self.bootstrap_gets,
+                       snapshot_follow_gets=self.follow_gets,snapshot_client_state_seen=self.client_state_seen,
+                       snapshot_client_hidden=self.client_hidden,snapshot_client_bootstrap=self.client_bootstrap)
             return out
 
 
 _CRED=struct.Struct('3i')
-_ACK_COUNTS={'page_gets','geometry_gets','snapshot_gets','snapshot_service_log_rows'}
+_ACK_COUNTS={'page_gets','geometry_gets','snapshot_gets','snapshot_service_log_rows','snapshot_bootstrap_gets','snapshot_follow_gets'}
 _ACK_AGES={'broker_age_s','page_age_s','geometry_age_s','snapshot_age_s'}
-_ACK_FLAGS={'available','snapshot_data_seen','snapshot_service_log_seen'}
+_ACK_FLAGS={'available','snapshot_data_seen','snapshot_service_log_seen','snapshot_client_state_seen','snapshot_client_hidden','snapshot_client_bootstrap'}
 
 
 def control_address(uid=None):
@@ -146,7 +159,10 @@ def _validate_receipt(value):
     return (all(type(value[k]) is bool for k in _ACK_FLAGS) and value['available']
             and all(type(value[k]) is int and 0<=value[k]<2**53 for k in _ACK_COUNTS)
             and all(type(value[k]) in (int,float) and math.isfinite(value[k]) and -1<=value[k]<2**53 for k in _ACK_AGES)
-            and value['snapshot_service_log_rows']<=120)
+            and value['snapshot_service_log_rows']<=120
+            and value['snapshot_bootstrap_gets']+value['snapshot_follow_gets']<=value['snapshot_gets']
+            and (value['snapshot_client_state_seen'] or
+                 not (value['snapshot_client_hidden'] or value['snapshot_client_bootstrap'])))
 
 
 def request_status(address=None,timeout=2):
@@ -206,7 +222,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path=='/snapshot':
             if self.headers.get('Sec-Fetch-Site') not in (None,'same-origin','none'):self.out(403);return
             snapshot=self.server.feed.read()
-            self.out(200,json.dumps(snapshot,ensure_ascii=True,allow_nan=False,separators=(',',':')).encode(),'application/json');self.server.receipt.delivered('/snapshot',snapshot);return
+            self.out(200,json.dumps(snapshot,ensure_ascii=True,allow_nan=False,separators=(',',':')).encode(),'application/json')
+            phase=self.headers.get_all('X-Desk-Client-Phase',[])
+            visibility=self.headers.get_all('X-Desk-Client-Visibility',[])
+            self.server.receipt.delivered('/snapshot',snapshot,phase[0] if len(phase)==1 else None,
+                                          visibility[0] if len(visibility)==1 else None);return
         files={'/':('index.html','text/html; charset=utf-8'),'/desk.css':('desk.css','text/css; charset=utf-8'),'/desk.js':('desk.js','application/javascript; charset=utf-8'),'/topology.js':('topology.js','application/javascript; charset=utf-8'),'/device.js':('device.js','application/javascript; charset=utf-8'),'/service-view.js':('service-view.js','application/javascript; charset=utf-8')}
         item=files.get(self.path)
         if not item:self.out(404);return
