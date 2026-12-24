@@ -1036,6 +1036,34 @@ class ExhibitionLightingEngine:
         self._wave_final_commands = tuple(next_commands)
         return self.snapshot()
 
+    def start_age_confirmation(self, button_id: int, *, now: float | None = None) -> dict[str, object]:
+        """Acknowledge the answer once; cold rendering cannot latch the age key.
+
+        A normal wave's stage duration doubles as its hardware fade. Here the
+        press must be acknowledged promptly, yet remain legible for a beat.
+        Greeting playback and its closing wave own their original timing.
+        """
+        selected = BUTTON_FILL_ELEMENTS[button_id]
+        now = self.monotonic_now() if now is None else float(now)
+        generation = self._start_generation("wave", now)
+        self._wave_groups = ((selected,),)
+        self._wave_stage_ms = 480
+        self.wave_stage = 0
+        self.wave_phase = "age_confirmation"
+        self._wave_hold_on_complete = False
+        # The child has already answered: keep a steady speech frame rather
+        # than inviting another keypress or blinking all the digits.
+        self._wave_final_commands = tuple(
+            LightingCommand(ch, int(ch in EXHIBITION_FILL_ELEMENTS), 240, follow_fill=False)
+            for ch in LIGHTING_ELEMENT_IDS
+        )
+        ordered = (selected, *(ch for ch in LIGHTING_ELEMENT_IDS if ch != selected))
+        self._emit(tuple(LightingCommand(ch, int(ch == selected), 120) for ch in ordered), {
+            "effect": "age_confirmation", "at_monotonic": now, "active_elements": [selected],
+        })
+        self._schedule(generation)
+        return self.snapshot()
+
     def start_selection_ack(
         self,
         button_id: int,

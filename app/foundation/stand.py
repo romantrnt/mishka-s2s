@@ -625,6 +625,9 @@ class UARTLEDController:
     def start_menu_transition(self, next_commands, *, direction: str = "enter", follow_fill: bool = True, stage_duration_ms: int = 50, now: float | None = None):
         return self.exhibition_effects.start_menu_transition(next_commands, direction=direction, follow_fill=follow_fill, stage_duration_ms=stage_duration_ms, now=now)
 
+    def start_age_confirmation(self, button_id: int, *, now: float | None = None):
+        return self.exhibition_effects.start_age_confirmation(button_id, now=now)
+
     def start_selection_ack(self, button_id: int, *, next_commands=(), now: float | None = None):
         return self.exhibition_effects.start_selection_ack(button_id, next_commands=next_commands, now=now)
 

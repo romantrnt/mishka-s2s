@@ -4224,26 +4224,29 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     ))
                 effect["resolution"] = "story_pause_resume_cue"
             elif kind == "lighting_select_button":
-                cancel_effects = getattr(self.led, "cancel_effects", None)
-                if callable(cancel_effects):
-                    cancel_effects(clear=False)
                 button = int(effect.get("button", 0))
                 element_id = BUTTON_FILL_ELEMENTS.get(button)
                 if element_id is None:
                     effect["resolution"] = "invalid_button"
                 else:
                     target = int(effect.get("state", 1))
-                    if (effect.get("age_confirmation_frame") is True
-                            and state_owner.mode == "exhibition_age_complete"):
-                        # A queued dark frame would be revoked by the next
-                        # cancel_effects. Clear the old digits in the same
-                        # generation and keep the selected group's usual fill.
-                        channels = (element_id, *(el for el in LIGHTING_ELEMENT_IDS if el != element_id))
-                        self.led.set_elements(tuple(
-                            LightingCommand(el, target if el == element_id else 0, 0) for el in channels
-                        ))
+                    age_confirmation = (effect.get("age_confirmation_frame") is True
+                                        and state_owner.mode == "exhibition_age_complete")
+                    start_ack = getattr(self.led, "start_age_confirmation", None)
+                    if age_confirmation and target and callable(start_ack):
+                        start_ack(button, now=accepted_monotonic)
                     else:
-                        self.led.set_element(element_id, target)
+                        cancel_effects = getattr(self.led, "cancel_effects", None)
+                        if callable(cancel_effects):
+                            cancel_effects(clear=False)
+                        if age_confirmation:
+                            # Simple/mock adapters without a scheduler.
+                            channels = (element_id, *(el for el in LIGHTING_ELEMENT_IDS if el != element_id))
+                            self.led.set_elements(tuple(
+                                LightingCommand(el, target if el == element_id else 0, 120) for el in channels
+                            ))
+                        else:
+                            self.led.set_element(element_id, target)
                     effect["resolution"] = "selected_button_fill_lit"
                     effect["element_id"] = element_id
             elif kind == "play_asset":
