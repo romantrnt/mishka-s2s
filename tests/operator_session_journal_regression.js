@@ -174,6 +174,19 @@ async function main(){
   assert.equal(projected[1].state,'Начата передача звука на воспроизведение','Dispatch is not hearing or even playback start');
   journal.events.push(synthetic(4,{kind:'output',source:'recorded',response_id:'first',state:'planned',text:'An ambiguous legacy plan'}));
   await refresh();assert.deepEqual(readProjection().map(r=>r.seq),[1,2,3,4],'Reused IDs must not bind cross-plan');
+  // One minute of silence returns to the menu. A raw or rejected timer
+  // is never a session-end receipt; only the second committed timeout closes it.
+  journal={...journal,visit_id:'synthetic-two-stage-idle',events:[
+    synthetic(1,{kind:'decision',action:'InteractionIdleExpired',accepted:true,reason:'dialogue_idle_menu',label:'Возврат в главное меню после минуты тишины'}),
+    synthetic(2,{kind:'decision',action:'InteractionIdleExpired',accepted:false,reason:'interaction_idle_safety_preserved'}),
+    synthetic(3,{kind:'decision',action:'InteractionIdleExpired',accepted:true,reason:'interaction_idle'}),
+    synthetic(4,{kind:'lifecycle',state:'ended'}),
+  ]};await refresh();
+  assert.equal(readProjection().find(r=>r.seq===1).x,'Возврат в главное меню после минуты тишины');
+  assert.match(text(feed.children[0]),/Таймер бездействия/);assert.doesNotMatch(text(feed.children[0]),/заверш[её]н/i);
+  assert.doesNotMatch(text(feed.children[1]),/заверш[её]н/i);assert.match(text(feed.children[2]),/Сеанс завершён по бездействию/);
+  assert.deepEqual(readProjection().filter(r=>r.seq>=3).map(r=>r.seq),[4],'One session-end event in the dialogue, not two');
+
   journal={...journal,visit_id:'synthetic-empty',events:[]};await refresh();
   assert.deepEqual(readProjection(),[],'An empty or changed visit carries no old replies');
 

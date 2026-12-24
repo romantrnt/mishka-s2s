@@ -1818,5 +1818,17 @@
   "Пропущено": [
     "Skipped",
     "已跳过"
+  ],
+  "Таймер бездействия": [
+    "Inactivity timer",
+    "空闲计时器"
+  ],
+  "Возврат в главное меню после минуты тишины": [
+    "Returned to the main menu after one minute of silence",
+    "静默一分钟后已返回主菜单"
+  ],
+  "Сеанс завершён по бездействию": [
+    "Session ended after inactivity",
+    "因长时间无操作，会话已结束"
   ]
 }

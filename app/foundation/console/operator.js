@@ -4,7 +4,7 @@
   const events = {
     AnonymousStart:'Гостевой вход',SessionStarted:'Сеанс начат',SessionAudioEnabled:'Звук разрешён',
     InterviewSkipped:'Знакомство пропущено',SessionReset:'Сеанс сброшен',SessionCancel:'Сеанс завершён',
-    InteractionIdleExpired:'Завершение по бездействию',HandsetLifted:'Трубка поднята',HandsetPlaced:'Трубка положена',
+    InteractionIdleExpired:'Таймер бездействия',HandsetLifted:'Трубка поднята',HandsetPlaced:'Трубка положена',
     ButtonPressed:'Нажата кнопка',ButtonReleased:'Кнопка отпущена',ButtonHeld:'Удержание кнопки',ButtonLongHeld:'Долгое удержание',
     SpeechReceived:'Обнаружена речь',VoiceIntentReady:'Голосовая команда обработана',
     AudioStarted:'Воспроизведение началось',AudioCompleted:'Воспроизведение завершилось',AudioFailed:'Ошибка воспроизведения',
@@ -160,6 +160,12 @@
   }
 
   function journalRow(item, sig) {
+    // A timer reaching its deadline is not a session ending. Only a
+    // committed decision carries the outcome; the raw monitor event does not.
+    const committedIdle=item.kind==='decision'&&item.action==='InteractionIdleExpired'&&item.accepted===true;
+    const returnedToMenu=committedIdle&&item.reason==='dialogue_idle_menu';
+    const idleTitle=returnedToMenu?'Возврат в главное меню после минуты тишины':
+      committedIdle&&item.reason==='interaction_idle'?'Сеанс завершён по бездействию':null;
     const li=document.createElement('li'),time=document.createElement('time'),body=document.createElement('div');
     const stamp=new Date(item.at);time.textContent=localClock.format(stamp);time.dateTime=stamp.toISOString();
     const head=document.createElement('div');head.className='operator-row-head';
@@ -183,7 +189,7 @@
       }
     } else if(item.kind==='decision') {
       sourceBadge=makeBadge('Событие','event');
-      title.textContent=item.accepted===true?'Действие принято':item.accepted===false?'Действие не принято':'Решение системы';
+      title.textContent=idleTitle||(item.accepted===true?'Действие принято':item.accepted===false?'Действие не принято':'Решение системы');
       if(item.from_mode||item.to_mode) field('Переход',`${label(modes,item.from_mode,item.from_mode||'Неизвестно')} → ${label(modes,item.to_mode,item.to_mode||'Неизвестно')}`);
       field('Действие',label(events,item.action,item.action));field('Причина',item.reason);field('Код',item.code);
     } else if(item.kind==='output') {
@@ -241,7 +247,7 @@
       ||item.action==='ButtonPressed'&&item.reason==='game_free_play');
     const audio=item.kind==='output'||item.kind==='playback';
     const responseId=audio&&typeof item.response_id==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(item.response_id)?item.response_id:null;
-    if(!ordinary&&(item.kind!=='decision'||item.accepted!==true))li._clinic={seq:item.sequence,at:item.at,kind:item.kind,operator:item.source==='operator',actor,x,raw,keyId,state:part,detail,responseId,phase:audio?item.state:null,sessionStart:item.kind==='lifecycle'&&item.state==='started'};
+    if(!ordinary&&(item.kind!=='decision'||item.accepted!==true||returnedToMenu))li._clinic={seq:item.sequence,at:item.at,kind:item.kind,operator:item.source==='operator',actor,x,raw,keyId,state:part,detail,responseId,phase:audio?item.state:null,sessionStart:item.kind==='lifecycle'&&item.state==='started'};
     for(const element of [body.querySelector?.('.operator-row-quote'),...Array.from(fields.children||[]).filter(v=>v.tagName==='DD'&&['Вопрос','Ответ','Подсказка','Событие','Причина','Код'].includes(v.previousElementSibling?.textContent))])element?.setAttribute?.('translate','no');
     li.dataset.category=feedCategory(item,sig);
     updateRowSignificance(li,sig);

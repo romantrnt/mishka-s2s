@@ -4,7 +4,7 @@
   const events = {
     AnonymousStart:'Гостевой вход',SessionStarted:'Сеанс начат',SessionAudioEnabled:'Звук разрешён',
     InterviewSkipped:'Знакомство пропущено',SessionReset:'Сеанс сброшен',SessionCancel:'Сеанс завершён',
-    InteractionIdleExpired:'Завершение по бездействию',HandsetLifted:'Трубка поднята',HandsetPlaced:'Трубка положена',
+    InteractionIdleExpired:'Таймер бездействия',HandsetLifted:'Трубка поднята',HandsetPlaced:'Трубка положена',
     ButtonPressed:'Нажата кнопка',ButtonReleased:'Кнопка отпущена',ButtonHeld:'Удержание кнопки',ButtonLongHeld:'Долгое удержание',
     SpeechReceived:'Обнаружена речь',VoiceIntentReady:'Голосовая команда обработана',
     AudioStarted:'Воспроизведение началось',AudioCompleted:'Воспроизведение завершилось',AudioFailed:'Ошибка воспроизведения',
@@ -158,6 +158,12 @@
   }
 
   function journalRow(item, sig) {
+    // A timer reaching its deadline is not a session ending. Only a
+    // committed decision carries the outcome; the raw monitor event does not.
+    const committedIdle=item.kind==='decision'&&item.action==='InteractionIdleExpired'&&item.accepted===true;
+    const returnedToMenu=committedIdle&&item.reason==='dialogue_idle_menu';
+    const idleTitle=returnedToMenu?'Возврат в главное меню после минуты тишины':
+      committedIdle&&item.reason==='interaction_idle'?'Сеанс завершён по бездействию':null;
     const li=document.createElement('li'),time=document.createElement('time'),body=document.createElement('div');
     const stamp=new Date(item.at);time.textContent=localClock.format(stamp);time.dateTime=stamp.toISOString();
     const head=document.createElement('div');head.className='operator-row-head';
@@ -181,7 +187,7 @@
       }
     } else if(item.kind==='decision') {
       sourceBadge=makeBadge('Событие','event');
-      title.textContent=item.accepted===true?'Действие принято':item.accepted===false?'Действие не принято':'Решение системы';
+      title.textContent=idleTitle||(item.accepted===true?'Действие принято':item.accepted===false?'Действие не принято':'Решение системы');
       if(item.from_mode||item.to_mode) field('Переход',`${label(modes,item.from_mode,item.from_mode||'Неизвестно')} → ${label(modes,item.to_mode,item.to_mode||'Неизвестно')}`);
       field('Действие',label(events,item.action,item.action));field('Причина',item.reason);field('Код',item.code);
     } else if(item.kind==='output') {
