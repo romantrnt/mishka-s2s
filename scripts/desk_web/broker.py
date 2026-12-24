@@ -1,0 +1,152 @@
+"""Private same-user engineering window. Stdlib HTTP, loopback only; no control methods."""
+from __future__ import annotations
+
+import argparse, contextlib, hmac, http.cookies, http.server, json, os, secrets, socket, subprocess, sys, tempfile, threading, time, urllib.parse
+from pathlib import Path
+
+HERE=Path(__file__).resolve().parent
+PORT=18136
+
+class Feed:
+    """Single worker, shared between painting clients; no URI contains stand credentials."""
+    def __init__(self, source, windows, host):
+        self.source,self.windows,self.host=source,windows,host
+        self.lock=threading.Lock();self.stop=threading.Event()
+        self.snapshot={};self.seen=0;self.thread=None
+    def start(self):
+        self.windows.start();self.thread=threading.Thread(target=self.run,daemon=True);self.thread.start()
+    def close(self):
+        self.stop.set();self.windows.close()
+    def run(self):
+        seq=0
+        while not self.stop.is_set():
+            try:
+                d,err=self.source.read();at=time.monotonic();hid,hs=self.windows.sample()
+                # Win collectors already filter interfaces and per-engine counters. Expire each source independently.
+                raw=hs[1] if hs and at-hs[0]<12 else None
+                if isinstance(raw,dict):
+                    host={k:raw.get(k) for k in ('cpu','used_mib','total_mib','net_known')}
+                    host['adapters']=[{k:a.get(k) for k in ('vendor','g3d','compute','copy','dedicated_mib','capacity_mib')} for a in raw.get('adapters',[])[:12] if isinstance(a,dict)]
+                    host['interfaces']=[{k:a.get(k) for k in ('id','up','rx_bps','tx_bps')} for a in raw.get('interfaces',[])[:32] if isinstance(a,dict)]
+                    for display,adapter in zip(host['adapters'],raw.get('adapters',[])):
+                        name=adapter.get('name')
+                        if isinstance(name,str) and all(ch.isascii() and ch.isprintable() for ch in name) and not any(ch in name for ch in '/\\:'):
+                            display['name']=name[:60]
+                else:host=None
+                # nvidia-smi total busy is not substitutable for the WDDM Compute engine.
+                self.host.read(at);import re
+                m=re.search(r'GPU [0-9]+ busy ([0-9]+)%', self.host.gpu_line)
+                seq+=1;res={'seq':seq,'now':time.time(),'data':d,'error':err,'host':host,'host_stamp':hid,'gpu_busy':int(m.group(1)) if m else None}
+                with self.lock:self.snapshot=res;self.seen=time.monotonic()
+            except Exception:
+                with self.lock:self.snapshot={};self.seen=0
+            self.stop.wait(.55 if self.snapshot.get('data') else 2)
+    def read(self):
+        with self.lock:
+            if time.monotonic()-self.seen>6:return dict(now=time.time(),data=None,host=None,error='Feed offline')
+            return self.snapshot
+
+class Desk(http.server.ThreadingHTTPServer):
+    daemon_threads=True
+    allow_reuse_address=False
+    def __init__(self,feed,port=PORT):
+        self.feed=feed;self.key=secrets.token_urlsafe(32);self.ticket=None;self.until=0;self.lock=threading.Lock()
+        super().__init__(('127.0.0.1',port),Handler)
+    def grant(self):
+        with self.lock:self.ticket=secrets.token_urlsafe(32);self.until=time.monotonic()+70;return self.ticket
+    def take(self,v):
+        with self.lock:
+            if not self.ticket or time.monotonic()>=self.until or not hmac.compare_digest(self.ticket,v):return False
+            self.ticket=None;self.until=0;return True
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    server_version='MishkaDesk'
+    def log_message(self,*a):pass
+    def safe_host(self):return self.headers.get('Host','')=='127.0.0.1:'+str(self.server.server_port)
+    def session(self):
+        c=http.cookies.SimpleCookie()
+        try:c.load(self.headers.get('Cookie',''))
+        except http.cookies.CookieError:return False
+        return 'desk_session' in c and hmac.compare_digest(c['desk_session'].value,self.server.key)
+    def out(self,status,body=b'',typ='text/plain; charset=utf-8',extra=None):
+        self.send_response(status);self.send_header('Content-Type',typ);self.send_header('Content-Length',str(len(body)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Referrer-Policy','no-referrer');self.send_header('X-Frame-Options','DENY')
+        self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'")
+        for k,v in (extra or {}).items():self.send_header(k,v)
+        self.end_headers();self.wfile.write(body)
+    def do_GET(self):
+        if not self.safe_host():self.out(403);return
+        if not self.session():self.out(401,b'Open the local Mishka Server Desk launcher.');return
+        if self.path=='/snapshot':
+            if self.headers.get('Sec-Fetch-Site') not in (None,'same-origin','none'):self.out(403);return
+            self.out(200,json.dumps(self.server.feed.read(),ensure_ascii=True,allow_nan=False,separators=(',',':')).encode(),'application/json');return
+        files={'/':('index.html','text/html; charset=utf-8'),'/desk.css':('desk.css','text/css; charset=utf-8'),'/desk.js':('desk.js','application/javascript; charset=utf-8')}
+        item=files.get(self.path)
+        if not item:self.out(404);return
+        self.out(200,(HERE/item[0]).read_bytes(),item[1])
+    def do_POST(self):
+        # The private local launch page navigates a POST. Stand credentials never enter the browser.
+        if self.path!='/unlock' or not self.safe_host() or self.headers.get('Origin') not in ('null',None):
+            self.out(403);return
+        try:size=int(self.headers.get('Content-Length','0'))
+        except ValueError:size=-1
+        if not 16<=size<=128 or self.headers.get('Content-Type','').split(';')[0]!='application/x-www-form-urlencoded':self.out(400);return
+        try:v=urllib.parse.parse_qs(self.rfile.read(size).decode('ascii'),strict_parsing=True).get('ticket',[''])[0]
+        except (ValueError,UnicodeError):v=''
+        if not self.server.take(v):self.out(403);return
+        # A 303 from a local file keeps Chromium's cross-site redirect chain and suppresses
+        # a freshly issued Strict cookie. A local landing document starts a same-origin GET.
+        self.out(200,b'<!doctype html><meta charset=utf-8><meta http-equiv=refresh content="0;url=/"><a href="/">Open monitor</a>',
+                 'text/html; charset=utf-8',{'Set-Cookie':'desk_session='+self.server.key+'; Path=/; HttpOnly; SameSite=Strict'})
+
+def launch_windows(server):
+    # WSL process writes a temporary ticket page into the owner's LocalAppData; only the random file path goes in argv.
+    sys32=Path('/mnt/c/Windows/System32'); cmd=sys32/'cmd.exe'
+    p=subprocess.run([str(cmd),'/d','/c','echo %LOCALAPPDATA%'],cwd='/mnt/c',stdout=subprocess.PIPE,timeout=4,check=True)
+    loc=p.stdout.decode('utf-8','replace').strip()
+    if not loc or not loc.lower().startswith('c:\\users\\'):raise RuntimeError('No interactive Windows user profile')
+    dest=Path(subprocess.check_output(['wslpath','-u',loc],text=True,timeout=3).strip())/'MishkaServerDesk'/'launch'
+    dest.mkdir(parents=True,exist_ok=True)
+    profile=dest.parent/'Browser';profile.mkdir(exist_ok=True)
+    browsers=['/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe','/mnt/c/Program Files/Microsoft/Edge/Application/msedge.exe','/mnt/c/Program Files/Google/Chrome/Application/chrome.exe']
+    exe=next((x for x in browsers if Path(x).is_file()),None)
+    if not exe:raise RuntimeError('No Edge or Chrome app window available')
+    fd,name=tempfile.mkstemp(prefix='open-',suffix='.html',dir=dest)
+    with os.fdopen(fd,'w',encoding='utf-8') as f:f.write('<meta name="referrer" content="no-referrer"><form method="post" action="http://127.0.0.1:%d/unlock"><input type="hidden" name="ticket" value="%s"><button>Open monitor</button></form><script>document.forms[0].submit()</script>'%(server.server_port,server.grant()))
+    path=subprocess.check_output(['wslpath','-w',name],text=True,timeout=3).strip()
+    prof=subprocess.check_output(['wslpath','-w',str(profile)],text=True,timeout=3).strip()
+    from urllib.parse import quote
+    uri='file:///'+quote(path.replace('\\','/'),safe='/:' );subprocess.Popen([exe,'--user-data-dir='+prof,'--app='+uri,'--start-fullscreen','--no-first-run'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+    def clean():
+        with contextlib.suppress(OSError):Path(name).unlink()
+    t=threading.Timer(75,clean);t.daemon=True;t.start()
+
+def primary_or_signal():
+    # Per-user kernel namespace, independent of HTTP. Trigger relaunch without distributing a web credential.
+    if not hasattr(socket,'AF_UNIX'):raise RuntimeError('Start from WSL')
+    s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM);addr='\0mishka-web-desk-'+str(os.getuid())
+    s.setsockopt(socket.SOL_SOCKET,socket.SO_PASSCRED,1)
+    try:s.bind(addr);s.settimeout(1);return s
+    except OSError as e:
+        import errno
+        if e.errno!=errno.EADDRINUSE:raise
+        s.sendto(b'open',addr);s.close();return None
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--installed',action='store_true',required=True);args=parser.parse_args()
+    control=primary_or_signal()
+    if control is None:return
+    sys.path.insert(0,str(HERE.parents[1]));from scripts.stand_desk import Source, Host, WindowsHost
+    from deploy.clinical.boot import profile
+    token=profile()['STAND_ACCESS_TOKEN'];feed=Feed(Source(18025,token),WindowsHost(),Host(True));srv=Desk(feed)
+    def listen():
+        import struct
+        while not feed.stop.is_set():
+            try:
+                msg,anc,_,_=control.recvmsg(16,socket.CMSG_SPACE(12))
+                same_user=any(level==socket.SOL_SOCKET and typ==socket.SCM_CREDENTIALS and len(c)>=12 and struct.unpack('3i',c[:12])[1]==os.getuid() for level,typ,c in anc)
+                if same_user and msg==b'open':launch_windows(srv)
+            except (TimeoutError,OSError,RuntimeError,subprocess.SubprocessError):pass
+    feed.start()
+    try:launch_windows(srv);threading.Thread(target=listen,daemon=True).start();srv.serve_forever()
+    finally:feed.close();srv.server_close();control.close()
+if __name__=='__main__':main()

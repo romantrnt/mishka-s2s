@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import time
 from collections import Counter
+from .desk_routes import routes
 
 ROLES = ("hid", "audio", "lighting", "rfid")
 USB = {"present", "missing_or_unapproved", "ambiguous", "interface_mismatch", "card_missing",
@@ -143,5 +144,7 @@ def projection(stand, *, now=None, wall=None):
                      "observed_pairs": sum(v is not None for v in timings.values()), "expected_pairs": len(INTERVALS), "gen_tok_s": rate, "gen_tokens": n,
                      "tasks": subset(resources, ("active_tasks","queued_chunks","queued_bytes","active_audio_bytes")),
                      "events_window": len(events), "events_evicted": number(getattr(metrics, "event_evicted", None)),
+                     "routes": routes(archive, trace, now), "recent": [[ev, delay] for ev, delay in events[-160:]
+                                                     if delay is not None and 0 <= delay <= 120],
                      "counts": dict(Counter(k for k, _ in events)), "tail": events[-10:]},
     }

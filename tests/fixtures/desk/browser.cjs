@@ -1,0 +1,12 @@
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+const fs=require('fs'),os=require('os'),path=require('path'),cp=require('child_process');const files=path.resolve(__dirname,'../../../scripts/desk_web'),dest=process.env.MISHKA_ATLAS_QA_DIR||fs.mkdtempSync(path.join(os.tmpdir(),'mishka-atlas-')),data=JSON.parse(cp.execFileSync(process.env.PYTHON||'python3',[path.join(__dirname,'atlas_feed.py')],{maxBuffer:2e6}));(async()=>{
+const b=await chromium.launch({executablePath:process.env.CHROMIUM||undefined,args:['--no-sandbox','--disable-dev-shm-usage']});try{
+const pg=await b.newPage({viewport:{width:1540,height:930},deviceScaleFactor:1});const errors=[];pg.on('pageerror',e=>errors.push(e.message));let i=0;
+await pg.route('http://127.0.0.1:19376/**',async r=>{let p=new URL(r.request().url()).pathname.slice(1)||'index.html';if(p==='snapshot'){return r.fulfill({json:data[Math.min(64,i++)]})}await r.fulfill({body:fs.readFileSync(files+'/'+p),contentType:{'index.html':'text/html','desk.css':'text/css','desk.js':'application/javascript'}[p]})});await pg.goto('http://127.0.0.1:19376/');await pg.waitForFunction(()=>document.querySelector('#infer').textContent.includes('48.2'),{timeout:4000});
+await pg.evaluate(ds=>ds.slice(0,65).forEach(d=>ingest(d)),data);await pg.screenshot({path:dest+'/Atlas-stack.png',fullPage:true});
+await pg.getByRole('button',{name:'60 s',exact:true}).click();await pg.screenshot({path:dest+'/Atlas-rolling.png',fullPage:true});
+await pg.getByRole('button',{name:'Stack turns'}).click();await pg.setViewportSize({width:960,height:740});await pg.screenshot({path:dest+'/Atlas-compact.png',fullPage:true});
+for(let [width,height] of [[1920,1080],[1280,720],[960,740],[768,1024],[390,844]]){await pg.setViewportSize({width,height});await pg.waitForTimeout(80);if(await pg.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('overflow '+width)}
+await pg.setViewportSize({width:1540,height:930});await pg.evaluate(d=>ingest(d),data[65]);if((await pg.locator('#writer').textContent())!=='Link unavailable')throw Error('disconnect');await pg.evaluate(d=>ingest(d),data[66]);if(await pg.locator('#onlineDot').evaluate(e=>e.classList.contains('on')))throw Error('offline green');
+console.log('PASS browsers, edges, 5 sizes',errors);if(errors.length)process.exitCode=2;
+}finally{await b.close()}})().catch(e=>{console.error(e);process.exit(1)});

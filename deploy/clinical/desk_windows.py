@@ -227,12 +227,21 @@ def install_profile(wsl):
     nxt=path.with_suffix(".next");nxt.write_text(json.dumps(spec,indent=2),encoding="utf-8");os.replace(nxt,path)
 
 
-def show():
+def terminal():
     wsl=str(Path(os.environ['WINDIR'])/'System32/wsl.exe')
     args=[wsl,'-d','Ubuntu-24.04','-u','server','--exec','python3','/home/server/ag-mishka/scripts/stand_desk.py','--installed','--single']
     wt=shutil.which('wt.exe')
     if wt: args=[wt,'-w','new','new-tab']+(['-p',PROFILE] if profile_path().exists() else [])+['--title','MISHKA Server Desk','--suppressApplicationTitle']+args
     subprocess.Popen(args,creationflags=0 if wt else subprocess.CREATE_NEW_CONSOLE)
+
+
+def show():
+    """Open the isolated local window; terminal remains an explicit fallback."""
+    wsl=str(Path(os.environ["WINDIR"])/"System32/wsl.exe")
+    args=[wsl,"-d","Ubuntu-24.04","-u","server","--exec","python3",
+          "/home/server/ag-mishka/scripts/desk_web/broker.py","--installed"]
+    subprocess.Popen(args,creationflags=subprocess.CREATE_NO_WINDOW,
+                     stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL)
 
 
 class BootObserver:
@@ -283,10 +292,11 @@ def install():
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action',choices=['once','collect','watch','install','show','status','dry-run'])
+    parser.add_argument('action',choices=['once','collect','watch','install','show','terminal','status','dry-run'])
     args=parser.parse_args()
     if args.action=='install':install();return
     if args.action=='show':show();return
+    if args.action=='terminal':terminal();return
     if args.action in {'status','dry-run'}:
         print(json.dumps({**dict(zip(('running','started'),boot_state())),
                 'windows_terminal':bool(shutil.which("wt.exe")),
