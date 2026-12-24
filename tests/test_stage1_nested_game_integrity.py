@@ -71,6 +71,7 @@ class NestedGame:
 
     async def launch(self, game):
         await self.send("HandsetLifted")
+        self.state.word_deck_seed = 2  # WORD_GAME_WORDS is an authored Т-chain fixture.
         await self.key(6)
         assert self.state.mode == "bear_dialogue" and self.state.active_audio_id == "DIALOGUE_INTRO"
         await self.terminal()

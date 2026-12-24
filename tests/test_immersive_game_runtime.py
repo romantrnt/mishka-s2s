@@ -21,7 +21,8 @@ class GameRuntime:
         self.clock = [10.]
         self.app, *_ = build_application(settings=Settings(profile="mock", runtime_mode=runtime_mode),
             monotonic_now=lambda:self.clock[0], background_scheduler=False)
-        self.state = CanonicalState("game-runtime", mode="root_menu", handset="up", age_band=band)
+        # The PCM fixtures below say «трактор»; exercise a real reproducible Т opening.
+        self.state = CanonicalState("game-runtime", mode="root_menu", handset="up", age_band=band, word_deck_seed=2)
         self.state.age_years = {"1-3":2, "4-5":4, "6-7":6}[band]
         self.state.age_band_source = "exhibition_button"
         self.state.age_policy = policy_for_band(band, source="exhibition_button").as_dict()
