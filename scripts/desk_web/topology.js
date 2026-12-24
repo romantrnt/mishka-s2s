@@ -4,7 +4,7 @@
 (()=>{
 const c=document.querySelector('#topology'), g=c.getContext('2d',{alpha:false}), label=document.querySelector('#topoTip');
 const PALET={bg:'#090b0a',line:'#526152',bus:'#303e32',fine:'#252e26',text:'#dce7d7',sub:'#8d9f88',dim:'#72806e',live:'#c2f59e',bad:'#f08c76',warn:'#e9be78'};
-const MBOX=[1080,575];
+const MBOX=[1080,575];let fontStretch=1;
 const positions={
  mic:[128,232], capture:[220,104], aec:[405,67], vad:[603,67], asr:[809,114],
  llm:[932,226], validate:[923,352], tts:[784,452], pcm:[583,488], playback:[374,463], speaker:[168,432],
@@ -29,7 +29,7 @@ const fmt=(x,u='',p=0)=>yn(x)?x.toFixed(p)+u:'—';
 const short=s=>typeof s==='string'?s.replaceAll('_',' ').slice(0,39):'—';
 function line(a,b,col,w=1,dash=[]){g.strokeStyle=col;g.lineWidth=w;g.setLineDash(dash);g.beginPath();g.moveTo(a[0],a[1]);g.lineTo(b[0],b[1]);g.stroke();g.setLineDash([])}
 function box(x,y,w,h,col,fill=false){if(fill){g.fillStyle=col;g.fillRect(x,y,w,h)}else{g.strokeStyle=col;g.lineWidth=1;g.strokeRect(x,y,w,h)}}
-function txt(x,y,s,color=PALET.sub,size=11,align='left',bold=false){g.font=(bold?'600 ':'')+size+'px '+F;g.fillStyle=color;g.textAlign=align;g.fillText(s,x,y);g.textAlign='left'}
+function txt(x,y,s,color=PALET.sub,size=11,align='left',bold=false){g.save();g.translate(x,y);g.scale(1,fontStretch);g.font=(bold?'600 ':'')+size+'px '+F;g.fillStyle=color;g.textAlign=align;g.fillText(s,0,0);g.restore();g.textAlign='left'}
 function circ(x,y,r,col,filled=false){g.beginPath();g.arc(x,y,r,0,Math.PI*2);if(filled){g.fillStyle=col;g.fill()}else{g.strokeStyle=col;g.lineWidth=1;g.stroke()}}
 function colorrole(d,r){if(!src?.data)return 'unknown';let t=d.usb?.[r];return t?.bound===true&&t?.observed==='present'?'bound':t?.observed?'down':'unknown'}
 function point(a,b,u){return [a[0]+(b[0]-a[0])*u,a[1]+(b[1]-a[1])*u]}
@@ -88,8 +88,8 @@ function draw(){
  if(width<12||height<12)return;
  if(c.width!==width*ratio||c.height!==height*ratio){c.width=Math.round(width*ratio);c.height=Math.round(height*ratio)}
  g.setTransform(ratio,0,0,ratio,0,0);box(0,0,width,height,PALET.bg,true);
- const scale=Math.min(width/MBOX[0],height/MBOX[1]),off=[(width-MBOX[0]*scale)/2,(height-MBOX[1]*scale)/2];
- g.translate(...off);g.scale(scale,scale);items=[];
+ const sy=Math.min(width/MBOX[0],height/MBOX[1]),sx=Math.min(width/MBOX[0],sy*1.45),off=[(width-MBOX[0]*sx)/2,(height-MBOX[1]*sy)/2];fontStretch=Math.min(1.3,sx/sy);
+ g.translate(...off);g.scale(sx,sy);items=[];
  const d=data(),p=ph(),nowShift=held?0:Math.min(5,Math.max(0,performance.now()-received)/1000),live=!!src?.data;
  const q=p.tasks||{},t=p.routes||[],last=t.at(-1),lastState=last?.active?'active':last?.outcome||'no trace';
  let latest=last?.points?.filter(v=>yn(v)&&v>=0).reduce((a,v)=>Math.min(a,v),Infinity);let current=yn(latest)&&latest<3;
@@ -109,9 +109,9 @@ function draw(){
      if(actual.length>1){
       let dx=pts.at(-1)[0]-pts[0][0],dy=pts.at(-1)[1]-pts[0][1],len=Math.hypot(dx,dy)||1;
       actual.forEach((v,k)=>{
-       const delta=(k-(actual.length-1)/2)*.75,lat=Math.min(8,Math.log1p((v.v0-v.v1)*1000)*1.1),a0=delta+lat;
+       const delta=(k-(actual.length-1)/2)*1.6,lat=Math.min(8,Math.log1p((v.v0-v.v1)*1000)*1.1),a0=delta+lat;
        pathStroke(pts.map(([x,y],j)=>{let envelope=Math.sin(Math.PI*j/(pts.length-1));return[x+a0*envelope*dy/len,y-a0*envelope*dx/len]}),
-        v.outcome==='completed'?'#466849':'#64614a',.6,v.outcome==='superseded'?[1.25,2]:[]);
+        v.outcome==='completed'?'#6c9670':'#64614a',.6,v.outcome==='superseded'?[1.25,2]:[]);
       })
      }
    }
@@ -195,7 +195,7 @@ function draw(){
  if(node){circ(node.x,node.y,14,PALET.live);label.textContent=node.note;label.hidden=false}else label.hidden=true;
  $('#routeStatus').textContent=live?t.length+' measured turns retained':'no current data';$('#topoSummary').textContent=live?d.handset==='up'?'HANDSET UP':d.handset==='down'?'HANDSET DOWN':'HANDSET UNKNOWN':'—';
 }
-c.addEventListener('pointermove',ev=>{let b=c.getBoundingClientRect(),scale=Math.min(b.width/MBOX[0],b.height/MBOX[1]),x=(ev.clientX-b.left-(b.width-MBOX[0]*scale)/2)/scale,y=(ev.clientY-b.top-(b.height-MBOX[1]*scale)/2)/scale;
+c.addEventListener('pointermove',ev=>{let b=c.getBoundingClientRect(),scale=Math.min(b.width/MBOX[0],b.height/MBOX[1]),sx=Math.min(b.width/MBOX[0],scale*1.45),x=(ev.clientX-b.left-(b.width-MBOX[0]*sx)/2)/sx,y=(ev.clientY-b.top-(b.height-MBOX[1]*scale)/2)/scale;
  let best=items.reduce((a,v)=>Math.hypot(v.x-x,v.y-y)<Math.hypot((a?.x??-1e4)-x,(a?.y??-1e4)-y)?v:a,null);hovered=best&&Math.hypot(best.x-x,best.y-y)<42?best.name:null;draw()});
 c.addEventListener('pointerleave',()=>{hovered=null;draw()});c.onclick=()=>{pinned=pinned===hovered?null:hovered;draw()};
 c.onkeydown=e=>{if(e.key==='Escape'){pinned=null;hovered=null;draw();return}if(e.key==='ArrowRight'||e.key==='ArrowLeft'){let i=items.findIndex(v=>v.name===pinned);pinned=items[(i+(e.key==='ArrowRight'?1:-1)+items.length)%items.length]?.name;draw();e.preventDefault()}};
