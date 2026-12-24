@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+from time import monotonic as stream_observation_clock
 import uuid
 import wave
 from .activity_requests import (ActivityRequestGate, ActivityRequestReceipt,
@@ -2579,6 +2580,7 @@ class SoundDevicePlaybackController:
         self.position_samples = 0
         self.start_position_samples = 0
         self.last_playback_completed = True
+        self._last_stream_attempt_monotonic = None
         self.last_stream_stats = None
         self._stream_stats_sequence = 0
         self.native_echo = None
@@ -2980,6 +2982,7 @@ class SoundDevicePlaybackController:
                      "requested_latency_ms": 100.0 if requested_latency else 0.0, "actual_latency_ms": 0.0,
                      "io_dispatch_max_ms": 0.0, "io_operation_max_ms": 0.0, "io_resume_max_ms": 0.0,
                      "io_write_max_ms": 0.0}
+            self._last_stream_attempt_monotonic = stream_observation_clock()
             self.last_stream_stats = stats
             stream = None
             completed = False

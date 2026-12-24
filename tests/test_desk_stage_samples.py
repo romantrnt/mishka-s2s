@@ -25,3 +25,28 @@ def test_window_counts_only_completed_valid_stage_pairs_without_identifiers():
     assert out["intervals"]["host_play"]=={"n":0,"p50":None,"p90":None,"max":None}
     assert "private" not in repr(out) and "spoken" not in repr(out)
     assert completed_window([sample(.5)]*30,2000)["completed"]==23
+
+
+def test_boot_age_and_last_native_stream_have_distinct_ages_and_no_probes():
+    from types import SimpleNamespace
+    s = stand()
+    assert projection(s, now=200, wall=0)["playback_stream"] is None
+    assert projection(s, now=200, wall=0)["uptime_s"] is None
+    s._stand_started_monotonic = 80
+    s.playback = SimpleNamespace(_last_stream_attempt_monotonic=150, last_stream_stats={
+        "stream_index": 1, "stream_started": 1, "completed": 0, "chunks_written": 4,
+        "underflow_writes": 1, "pcm_written_samples": 2048, "device_written_samples": 2304,
+        "actual_latency_ms": 0., "sample_rate_hz": 24000, "requested_latency_ms": 100.,
+        "io_resume_max_ms": float("nan"), "text": "PRIVATE", "owner": "PRIVATE"})
+    def no_device_query():
+        raise AssertionError("telemetry must not open the DAC")
+    s.playback.readiness = no_device_query
+    feed = projection(s, now=200, wall=0)
+    out = feed["playback_stream"]
+    assert feed["uptime_s"] == 120 and out["age_s"] == 50 and out["chunks_written"] == 4
+    assert out["underflow_writes"] == 1 and out["completed"] == 0
+    assert out["io_resume_max_ms"] is out["actual_latency_ms"] is None
+    assert out["sample_rate_hz"] == 24000 and out["requested_latency_ms"] == 100
+    assert "PRIVATE" not in repr(out) and "text" not in out
+    s.playback._last_stream_attempt_monotonic = 201
+    assert projection(s, now=200, wall=0)["playback_stream"] is None

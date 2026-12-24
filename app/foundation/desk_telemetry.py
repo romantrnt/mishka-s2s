@@ -90,6 +90,25 @@ def completed_window(archive, now):
     return {"retained": seen, "completed": complete, "intervals": result}
 
 
+def native_stream(controller, now):
+    """Last native generated-stream attempt, not a sensor for sound in the handset."""
+    stats = getattr(controller, "last_stream_stats", None)
+    if not isinstance(stats, dict):
+        return None
+    age_s = age(getattr(controller, "_last_stream_attempt_monotonic", None), now)
+    if age_s is None:
+        return None
+    out = subset(stats, ("stream_index", "stream_started", "completed", "chunks_written",
+                         "pcm_written_samples", "device_written_samples", "underflow_writes",
+                         "producer_wait_max_ms", "stream_elapsed_ms", "io_dispatch_max_ms",
+                         "io_operation_max_ms", "io_resume_max_ms", "io_write_max_ms",
+                         "sample_rate_hz", "requested_latency_ms", "actual_latency_ms"))
+    for key in ("sample_rate_hz", "requested_latency_ms", "actual_latency_ms"):
+        if not out[key]:  # Zero is the controller's sentinel for "not observed/requested".
+            out[key] = None
+    return {"age_s": age_s, **out}
+
+
 def projection(stand, *, now=None, wall=None):
     """Call on the application loop. No model initialization, hardware I/O or session reports."""
     now = time.monotonic() if now is None else now
@@ -157,7 +176,9 @@ def projection(stand, *, now=None, wall=None):
                     "roles": {r: enum(role_states.get(r), {"waiting","attached","already_attached","missing",
                                                "ambiguous","not_shared","host_error"}) for r in ROLES}}
     return {
-        "schema": 1, "sampled_unix": wall, "runtime": enum(stand.hardware_mode, {"physical","simulator","fake","mock","webpanel"}),
+        "schema": 1, "sampled_unix": wall,
+        "uptime_s": age(getattr(stand, "_stand_started_monotonic", None), now),
+        "playback_stream": native_stream(getattr(stand, "playback", None), now), "runtime": enum(stand.hardware_mode, {"physical","simulator","fake","mock","webpanel"}),
         "boot": enum(getattr(stand, "_startup_state", None), {"ready","degraded","starting","stopped","running","active"}),
         "mode": enum(state.get("mode"), stand.graph.get("nodes", ())),
         "handset": enum(state.get("handset"), {"up","down"}) if hid_live else None,

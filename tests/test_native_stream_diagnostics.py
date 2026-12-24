@@ -148,6 +148,10 @@ async def test_underflow_bool_is_observed_without_changing_pcm_or_completion(nat
     result=await c.play_stream(one_frame())
     first=np.concatenate(native.streams[-1].writes)
     stats=dict(c.last_stream_stats)
+    from app.foundation.desk_telemetry import native_stream
+    projected = native_stream(c, s2s.time.monotonic())
+    assert projected['age_s'] >= 0 and projected['underflow_writes'] == 3
+    assert projected['actual_latency_ms'] == 80 and projected['chunks_written'] == 1
     assert result.completed and result.written_samples==512
     assert stats['underflow_writes']==3 and stats['device_written_samples']==480+512+400
     assert stats['pcm_written_samples']==512 and stats['sample_rate_hz']==8000

@@ -1010,6 +1010,7 @@ class HeadlessAudioOutput:
 class HardwareIntegrationStand:
     """One simulated installation connected to the real serial protocol boundary."""
     def __init__(self, settings: Settings | None = None, content_root: str | Path | None = None, monotonic_now=None, background_scheduler: bool = True):
+        self._stand_started_monotonic = time.monotonic()
         self._panel_snapshot_revision = 0
         self._panel_snapshot_lock = threading.Lock()
         self._panel_instance_id = secrets.token_hex(8)
