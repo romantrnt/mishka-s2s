@@ -5,6 +5,7 @@ import socket
 import pytest
 
 from app.foundation.canonical_contract import CanonicalEvent, CanonicalRuntime
+from app.foundation.game_engine import EXIT_READY_S, desired_buttons
 from test_panel_session_actions import PanelStand
 from test_contextual_game_flow import Harness as GameHarness
 
@@ -72,31 +73,75 @@ async def test_held_one_cannot_answer_or_lock_help(tmp_path, identity, up):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('identity', [False, True])
-@pytest.mark.parametrize('root,selection,pending,next_mode', [
-    (1, 2, 'quiz', 'fixed_story_menu'),
-    (2, 1, 'story', 'game_menu'),
-])
-async def test_awaiting_handset_held_choice_cannot_become_another_root_action(
-        tmp_path, identity, root, selection, pending, next_mode):
+async def test_quiet_game_held_choice_cannot_score_twice_or_become_another_root_action(tmp_path, identity):
     h = HeldStand(tmp_path, identity=identity)
     try:
         await h.enter(False)
-        await h.key(root)
-        await h.edge(selection)
-        assert h.state.mode == 'awaiting_handset'
-        assert h.state.accepted_buttons_down == [selection]
-        if pending == 'quiz':
-            assert h.state.pending_game_id == 'quiz'
-        else:
-            assert h.state.active_story_id and h.state.pending_mode == 'fixed_story_playing'
+        await h.key(1)
+        assert [item['id'] for item in h.state.scene_menu_descriptor['items']] == [
+            'free_lights', 'catch_light', 'repeat_pattern', 'find_pair', 'press_together']
+        assert (await h.edge(2))['reason'] == 'game_started'
+        assert h.state.mode == 'game_active' and h.state.active_game_id == 'catch_light'
+        assert h.state.pending_game_id is None and h.state.game_audio_stage == 'playing'
+        assert h.state.accepted_buttons_down == [2]
+        assert not h.state.audio_open and not h.app._active_audio
+        engine = h.state.game_engine_state
         before = h.action_state()
-        result = await h.edge(selection)
+        duplicate = await h.edge(2)
+        assert duplicate['reason'] == 'button_held' and duplicate['outputs'] == []
+        assert h.action_state() == before and h.state.game_engine_state == engine
+        assert (await h.edge(2, 'release'))['reason'] == 'game_released'
+        assert 2 not in h.state.accepted_buttons_down
+        targets = desired_buttons(h.state.game_engine_state)
+        assert len(targets) == 1
+        assert (await h.edge(targets[0]))['reason'] == 'game_progress'
+        await h.edge(targets[0], 'release')
+        assert h.state.game_engine_state.run_id == engine.run_id
+        assert h.state.game_engine_state.round == engine.round + 1
+        assert h.state.mode == 'game_active' and not h.app._active_audio
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('identity', [False, True])
+async def test_awaiting_handset_held_choice_cannot_become_another_root_action(tmp_path, identity):
+    h = HeldStand(tmp_path, identity=identity)
+    try:
+        await h.enter(False)
+        await h.key(2)
+        choices = h.state.scene_menu_descriptor['items']
+        assert (await h.edge(1))['reason'] == 'story_handset_required'
+        assert h.state.mode == 'awaiting_handset' and h.state.pending_mode == 'fixed_story_playing'
+        assert h.state.active_story_id == choices[0]['id']
+        assert h.state.accepted_buttons_down == [1]
+        ring = dict(h.app._active_audio['stand'])
+        assert ring['content_id'] == 'RINGTONE'
+        before = h.action_state()
+        duplicate = await h.edge(1)
+        assert duplicate['reason'] == 'button_held' and duplicate['outputs'] == []
         assert h.action_state() == before
-        assert result['outputs'] == [], 'a held edge must not narrate a new scene'
-        await h.edge(selection, 'release')
-        await h.edge(selection)
-        assert h.state.mode == next_mode, 'a genuinely new press remains an action'
-        await h.edge(selection, 'release')
+        assert (await h.edge(1, 'release'))['reason'] == 'handset_invitation_waiting'
+        assert 1 not in h.state.accepted_buttons_down
+        # A fresh non-cancel key is an input in the invitation, not Home.
+        fresh = await h.edge(1)
+        assert fresh['reason'] == 'handset_action_unavailable' and fresh['outputs'] == []
+        assert h.state.mode == 'awaiting_handset' and h.state.active_story_id == choices[0]['id']
+        assert h.app._active_audio['stand'] == ring
+        await h.edge(1, 'release')
+        # A genuinely fresh cancellation and catalogue choice are still usable.
+        cancelled = await h.key(7)
+        assert cancelled['reason'] == 'handset_wait_cancelled'
+        assert h.state.mode == 'fixed_story_menu' and h.state.pending_mode is None
+        assert h.state.active_story_id is None and not h.app._active_audio
+        assert (await h.edge(2))['reason'] == 'story_handset_required'
+        assert h.state.mode == 'awaiting_handset' and h.state.active_story_id == choices[1]['id']
+        replacement = dict(h.app._active_audio['stand'])
+        assert replacement['content_id'] == 'RINGTONE' and replacement != ring
+        await h.done(ring)
+        assert h.app._active_audio['stand'] == replacement
+        assert h.state.active_story_id == choices[1]['id'] and h.state.mode == 'awaiting_handset'
+        await h.edge(2, 'release')
     finally:
         await h.close()
 
@@ -150,27 +195,45 @@ def test_silent_hold_six_timer_and_release_are_not_filtered_as_duplicate_press()
 
 
 @pytest.mark.asyncio
-async def test_game_seven_timer_and_release_exit_survive_held_down_rejection():
+async def test_game_seven_final_fill_exit_and_late_release_survive_held_down_rejection():
+    from test_game_exit_hold import FILL_ORDER
     h = GameHarness(band='6-7')
     try:
         await h.launch('quiz')  # Real heard offer/consent/start/prompt callbacks.
         sid = h.state.session_id
+        initial = h.state.game_engine_state
         assert (await h.send('ButtonPressed', {'button_id': 7}))['reason'] == 'game_exit_pending'
         began = h.state.game_engine_state.seven_exit_down_at
         scope = h.app._game_timer_scopes[sid]
-        await h.send('ButtonPressed', {'button_id': 7})
+        duplicate = await h.send('ButtonPressed', {'button_id': 7})
+        assert duplicate['reason'] == 'button_held'
         assert h.state.game_engine_state.seven_exit_down_at == began
         assert h.app._game_timer_scopes[sid] == scope
+        scopes = []
         for step in range(1, 8):
-            h.clock = h.app._game_timer_scopes[sid][-1]
+            scope = h.app._game_timer_scopes[sid]
+            scopes.append(scope)
+            h.clock = scope[-1]
             result = (await h.app.flush_game_timers())[0]
-            assert result['reason'] == ('game_exit_ready' if step == 7 else 'game_exit_progress')
-        assert h.state.game_engine_state.seven_exit_phase == 'ready'
+            assert result['reason'] == ('game_exited_by_long_button' if step == 7 else 'game_exit_progress')
+            if step < 7:
+                assert h.state.game_engine_state.seven_exit_step == step
+                assert {int(k) for k,v in h.app.led.output.snapshot().items() if v} == set(FILL_ORDER[:step])
+        assert h.clock == began + EXIT_READY_S
+        assert h.state.mode == 'bear_dialogue' and h.state.game_engine_state is None
+        assert h.state.game_progress.get('quiz', 0) == initial.level
+        assert sid not in h.app._game_timer_scopes
+        returned = dict(h.app._active_audio[sid])
+        # The final fill committed the exit while held; neither a late native
+        # held packet, release nor old timer may own or repeat the return.
         await h.send('ButtonLongHeld', {'button_id': 7, 'duration_ms': 5000})
-        assert h.state.mode == 'game_active', 'ready does not exit before release'
-        assert (await h.send('ButtonReleased', {'button_id': 7}))['reason'] == 'game_exited_by_long_button'
+        await h.send('ButtonReleased', {'button_id': 7})
         assert h.state.mode == 'bear_dialogue' and h.state.game_engine_state is None
         assert 7 not in h.state.accepted_buttons_down
+        assert h.app._active_audio[sid] == returned
+        for stale in scopes:
+            assert await h.app._fire_game_timer(sid, stale) is None
+        assert h.app._active_audio[sid] == returned and sid not in h.app._game_timer_scopes
     finally:
         await h.close()
 
