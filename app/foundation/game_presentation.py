@@ -233,7 +233,15 @@ class GamePresentationMixin:
             voice = voice.primary
         convert = getattr(voice, "convert_private", None)
         baseline = {}
-        cancelled = lambda: not current()
+        loop = asyncio.get_running_loop()
+        render_deadline = loop.time() + min(
+            getattr(self.audio, "owned_render_timeout_s", 8.), engine.config.max_turn_seconds)
+
+        def render_current():
+            return (loop.time() < render_deadline and current()
+                    and loop.time() < render_deadline)
+
+        cancelled = lambda: not render_current()
 
         async def render():
             nonlocal stage, segment_index, failure_reason
@@ -242,7 +250,7 @@ class GamePresentationMixin:
                 return None
             normalized_segments = []
             for segment_index, (text, buttons, phrase_id) in enumerate(raw_segments):
-                if not current():
+                if not render_current():
                     return None
                 stage = "normalization"
                 norm = engine.normalizer.normalize(text)
@@ -254,7 +262,7 @@ class GamePresentationMixin:
             combined_text = "\n".join(text for text, _, _ in normalized_segments)
             if len(combined_text) <= getattr(self, '_authored_speech_max_chars', engine.config.max_response_chars):
                 validation = await engine.response_validator.validate_trusted(combined_text)
-                if not current():
+                if not render_current():
                     return None
                 if not validation.allowed:
                     failure_reason = "validation_blocked"
@@ -262,7 +270,7 @@ class GamePresentationMixin:
             else:
                 for segment_index, (text, _, _) in enumerate(normalized_segments):
                     validation = await engine.response_validator.validate_trusted(text)
-                    if not current():
+                    if not render_current():
                         return None
                     if not validation.allowed:
                         failure_reason = "validation_blocked"
@@ -279,6 +287,8 @@ class GamePresentationMixin:
                 nonlocal stage, failure_reason
                 if not pending_tts:
                     return True
+                if not render_current():
+                    return False
                 joined = " ".join(item[0] for item in pending_tts)
                 from .s2s import prepare_provider_tts_text
                 tts_text = prepare_provider_tts_text(getattr(tts, "provider_name", None), joined)
@@ -286,15 +296,17 @@ class GamePresentationMixin:
                 from .experimental_voice import ExperimentalVoiceUnavailable
                 busy_deadline = asyncio.get_running_loop().time() + 12.0
                 while True:
+                    if not render_current():
+                        return False
                     try:
                         audio = await tts.synthesize(tts_text, token, cancelled)
                         break
                     except ExperimentalVoiceUnavailable as exc:
-                        if str(exc) == "experimental_voice_busy" and current() and asyncio.get_running_loop().time() < busy_deadline:
+                        if str(exc) == "experimental_voice_busy" and render_current() and asyncio.get_running_loop().time() < busy_deadline:
                             await asyncio.sleep(0.08)
                             continue
                         raise
-                if not current():
+                if not render_current():
                     return False
                 if not valid_pcm(audio):
                     failure_reason = "invalid_tts_pcm"
@@ -304,7 +316,7 @@ class GamePresentationMixin:
                 return True
 
             for segment_index, (text, buttons, phrase_id) in enumerate(normalized_segments):
-                if not current():
+                if not render_current():
                     return None
                 stage = "asset_load"
                 try:
@@ -327,11 +339,13 @@ class GamePresentationMixin:
 
             stage, failure_reason = "baseline_assembly", "baseline_unavailable"
             base_assembled = await self._assemble_game_audio(
-                [(audio, buttons) for audio, buttons, _ in prepared], token, current)
-            if base_assembled is None:
+                [(audio, buttons) for audio, buttons, _ in prepared], token, render_current)
+            # Only a baseline actually assembled and still admitted before
+            # the total deadline may be used if optional conversion times out.
+            if base_assembled is None or not render_current():
                 return None
             baseline["audio"] = base_assembled
-            if not current() or not callable(convert):
+            if not render_current() or not callable(convert):
                 return baseline.get("audio")
             readiness = getattr(voice, "readiness", None)
             if callable(readiness) and not readiness().get("ready", False):
@@ -344,19 +358,23 @@ class GamePresentationMixin:
                     if recorded:
                         enhanced.append((audio, buttons))
                         continue
-                    remaining = enhancement_deadline - asyncio.get_running_loop().time()
-                    if remaining <= 0:
+                    remaining = enhancement_deadline - loop.time()
+                    if not render_current() or remaining <= 0:
                         return baseline.get("audio")
                     stage = "voice_conversion"
                     async with asyncio.timeout(remaining):
-                        converted = await convert(audio, cancelled)
+                        converted = await convert(audio, lambda: cancelled()
+                            or loop.time() >= enhancement_deadline)
                     if not current():
                         return None
-                    if not valid_pcm(converted):
+                    # A blocked loop / cancellation-resistant converter can
+                    # return after its timeout. Keep the timely baseline.
+                    if (not render_current() or loop.time() >= enhancement_deadline
+                            or not valid_pcm(converted) or loop.time() >= enhancement_deadline):
                         return baseline.get("audio")
                     enhanced.append((converted, buttons))
                 stage, failure_reason = "enhanced_assembly", "enhanced_assembly_unavailable"
-                enh_assembled = await self._assemble_game_audio(enhanced, token, current)
+                enh_assembled = await self._assemble_game_audio(enhanced, token, render_current)
                 if enh_assembled is None:
                     return None
                 return enh_assembled
@@ -375,15 +393,17 @@ class GamePresentationMixin:
                 done.exception()
         task.add_done_callback(observe)
         try:
-            done, _ = await asyncio.wait({task}, timeout=min(
-                getattr(self.audio, "owned_render_timeout_s", 8.), engine.config.max_turn_seconds))
-            if not done:
-                task.cancel()
+            done, _ = await asyncio.wait({task}, timeout=max(0., render_deadline - loop.time()))
+            if not done or loop.time() >= render_deadline:
+                if not task.done():
+                    task.cancel()
                 if not current():
                     return None
                 return baseline.get("audio") or failed("render_timeout")
             if not current():
                 return None
+            if loop.time() >= render_deadline:
+                return baseline.get("audio") or failed("render_timeout")
             if task.cancelled():
                 return failed("render_cancelled")
             return task.result() or failed(failure_reason)
