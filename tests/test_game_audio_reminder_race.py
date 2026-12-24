@@ -258,47 +258,126 @@ async def test_late_recognition_after_explicit_change_cannot_advance_old_game(ch
 @pytest.mark.parametrize('slow_first', [False, True])
 async def test_old_capture_completion_does_not_release_new_capture_wait(slow_first):
     h = Harness()
-    old, fresh = DelayedRecognizer('Тигр', resist_cancel=True), DelayedRecognizer('Трактор')
+
+    class TrackedRecognizer(DelayedRecognizer):
+        async def transcribe(self, audio, cancelled):
+            self.cancelled = cancelled
+            return await super().transcribe(audio, cancelled)
+
+    old = TrackedRecognizer('Тигр', resist_cancel=True)
+    fresh = TrackedRecognizer('Трактор')
     old_task = fresh_task = None
     generation = 0
+    safety_calls = []
     try:
         await h.launch('word_game')
         sid = h.state.session_id
+        audio = h.app.s2s_audio
+        initial_run = h.state.game_engine_state.run_id
+        model_calls = len(h.model.calls)
+        original_safety = h.app.safety_classifier.classify
+
+        async def safety(text, **kwargs):
+            safety_calls.append(text)
+            return await original_safety(text, **kwargs)
+
+        h.app.safety_classifier.classify = safety
         h.clock = h.app._game_timer_scopes[sid][4] - .2
-        h.app.s2s_audio.recognizer = old
+        audio.recognizer = old
         old_generation = generation
         h.seq += 1
         old_task = asyncio.create_task(h.app.receive_audio_async(sid, SPEECH + SILENCE, h.seq,
             _ingress_guard=lambda: generation == old_generation))
         await asyncio.wait_for(old.entered.wait(), 2)
+        old_job, = audio._recognizer_jobs
+        old_wait, = h.app._game_audio_waits.values()
+        old_pipeline = old_wait['pipeline']
+        assert old_wait is old_pipeline._canonical_game_audio_wait
+        assert not old.cancelled() and not old_job.done()
         generation += 1
-        h.app.s2s_audio.close_capture(sid)
-        h.app.s2s_audio.recognizer = fresh
+        audio.close_capture(sid)
+        assert old.cancelled() and not old_job.done()
+        assert old_pipeline._capture_closed
+        assert audio.native_worker_snapshot()['active_jobs'] == 1
+
+        audio.recognizer = fresh
         h.seq += 1
         fresh_task = asyncio.create_task(h.app.receive_audio_async(sid, SPEECH + SILENCE, h.seq))
-        # A replacement capture queues behind the admitted decode.
-        for _ in range(100):
-            await asyncio.sleep(0)
-            if sid in h.app.s2s_audio._background_queued:
-                break
-        assert sid in h.app.s2s_audio._background_queued
+
+        # Wait for the actual queued owner, not a notification or a fixed
+        # count of event-loop iterations. The old native job remains admitted
+        # until its real terminal; the new microphone owns a different wait.
+        async def queued():
+            while sid not in audio._background_queued:
+                await asyncio.sleep(.001)
+        await asyncio.wait_for(queued(), 2)
         fresh_wait, = h.app._game_audio_waits.values()
+        fresh_pipeline = fresh_wait['pipeline']
+        assert fresh_wait is not old_wait and fresh_pipeline is not old_pipeline
+        assert fresh_wait['token'] is not old_wait['token']
+        assert h.app._game_audio_waits[fresh_wait['token']] is fresh_wait
+        assert fresh_pipeline._canonical_game_audio_wait is fresh_wait
+        assert old_wait['token'] not in h.app._game_audio_waits
+        assert audio.native_worker_snapshot()['active_jobs'] == 1
+        assert old_job in audio._recognizer_jobs and not fresh.entered.is_set()
+
         queued_until = fresh_wait['deadline']
         if slow_first:
             h.clock = queued_until - .2
         old.release.set()
         await asyncio.wait_for(fresh.entered.wait(), 2)
-        assert (await old_task)['reason'] == 'stale_session_generation'
+
+        # The stronger decoder fence cancels the old application awaiter
+        # before even returning an old transcript to canonical safety/intent
+        # handling. It may never turn the old round or release the successor.
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(asyncio.shield(old_task), 2)
+        assert old_task.cancelled() and old_job.done() and old.cancelled()
+        assert old_job not in audio._recognizer_jobs
+        assert not fresh.cancelled() and audio.native_worker_snapshot()['active_jobs'] == 1
+        assert not safety_calls and len(h.model.calls) == model_calls
+        assert h.state.game_engine_state.run_id == initial_run and h.state.game_engine_state.round == 0
         assert list(h.app._game_audio_waits.values()) == [fresh_wait]
+        assert h.app._game_audio_waits[fresh_wait['token']] is fresh_wait
+        assert fresh_pipeline._canonical_game_audio_wait is fresh_wait
         scope = h.app._game_timer_scopes[sid]
         if slow_first:
-            assert fresh_wait['deadline'] == h.clock + h.app.s2s_audio.config.stt_timeout_s
+            assert fresh_wait['deadline'] == h.clock + audio.config.stt_timeout_s
         h.clock = queued_until + .1 if slow_first else scope[4] + .1
         assert h.clock < fresh_wait['deadline']
         assert await h.app.flush_game_timers() == []
+        assert h.state.game_engine_state.round == 0 and not fresh_task.done()
+
         fresh.release.set()
-        assert (await fresh_task)['reason'] == 'word_game_turn_finished'
-        assert h.state.game_engine_state.round == 1 and not h.app._game_audio_waits
+        result = await asyncio.wait_for(asyncio.shield(fresh_task), 2)
+        assert result['reason'] == 'word_game_turn_finished'
+        assert safety_calls == ['Трактор'] and len(h.model.calls) == model_calls
+        assert old.calls == fresh.calls == 1
+        assert h.state.game_engine_state.run_id == initial_run and h.state.game_engine_state.round == 1
+        assert not h.app._game_audio_waits and not h.app._game_speech_checks
+        assert fresh_pipeline._canonical_game_audio_wait is None
+        assert audio.native_worker_snapshot()['active_jobs'] == 0
+        assert sid not in audio._background_queued
+
+        # The next real word prompt, not the old wait, owns the next round's
+        # reminder. Complete its owned terminal and exercise the new timer.
+        for _ in range(8):
+            if sid not in h.app._active_audio:
+                break
+            await h.done()
+        assert sid not in h.app._active_audio
+        next_scope = h.app._game_timer_scopes[sid]
+        assert next_scope[1] == initial_run and next_scope[2] != scope[2]
+        assert next_scope[-1] > h.clock
+        assert await h.app._fire_game_timer(sid, scope) is None
+        assert h.app._game_timer_scopes[sid] == next_scope
+        assert await h.app.flush_game_timers() == []
+        hints = h.state.game_engine_state.hints_emitted
+        h.clock = next_scope[-1]
+        assert [r['reason'] for r in await h.app.flush_game_timers()] == ['game_wait_hint']
+        assert h.state.game_engine_state.round == 1
+        assert h.state.game_engine_state.hints_emitted == hints + 1
+        assert not h.app._game_audio_waits
     finally:
         old.release.set()
         fresh.release.set()
