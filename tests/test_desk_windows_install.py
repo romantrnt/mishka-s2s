@@ -132,3 +132,41 @@ def test_existing_task_with_other_sid_is_not_replaced(tmp_path,monkeypatch):
     with pytest.raises(SystemExit,match="Different existing task"):
         m.install()
     assert len(calls)==1 and not dest.parent.exists()
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_native_terminal_profile_migration_identity_not_execution_target(tmp_path, monkeypatch, legacy):
+    import json
+    from subprocess import list2cmdline
+    path = tmp_path / "terminal.json"
+    monkeypatch.setattr(m, "profile_path", lambda: path)
+    monkeypatch.setattr(m, "native_digest", lambda p: hashlib.sha256(p.read_bytes()).hexdigest())
+    monkeypatch.setattr(m, "store_runtime", lambda: False)
+    monkeypatch.setattr(m, "choose_font", lambda: "Consolas")
+    wsl = r"C:\Windows\System32\wsl.exe"
+    source = "ag-mishka" if legacy else "mishka-clinical"
+    cmd = list2cmdline([wsl,"-d","Ubuntu-24.04","-u","server","--exec","python3",
+                "/home/server/"+source+"/scripts/stand_desk.py","--installed","--single"])
+    row = {"guid":m.PROFILE,"name":"MISHKA Server Desk","commandline":cmd}
+    path.write_text(json.dumps({"profiles":[row]}))
+    assert m.usable_profile(wsl) is not legacy
+    assert m.install_profile(wsl)
+    assert m.usable_profile(wsl)
+    assert "ag-mishka" not in path.read_text()
+    row["commandline"] = "foreign.exe"
+    path.write_text(json.dumps({"profiles":[row]}))
+    original = path.read_bytes()
+    assert not m.install_profile(wsl)
+    assert path.read_bytes() == original
+
+
+def test_native_show_and_terminal_target_only_clinical(tmp_path,monkeypatch):
+    calls=[]
+    monkeypatch.setenv("WINDIR",str(tmp_path))
+    monkeypatch.setattr(m,"usable_profile",lambda:False)
+    monkeypatch.setattr(m.shutil,"which",lambda _:None)
+    monkeypatch.setattr(m.subprocess,"CREATE_NEW_CONSOLE",16,raising=False)
+    monkeypatch.setattr(m.subprocess,"CREATE_NO_WINDOW",32,raising=False)
+    monkeypatch.setattr(m.subprocess,"Popen",lambda args,**kw:calls.append(args))
+    m.show();m.terminal()
+    assert calls[0][-2:]==["/home/server/mishka-clinical/scripts/desk_web/broker.py","--installed"]
+    assert calls[1][-3:]==["/home/server/mishka-clinical/scripts/stand_desk.py","--installed","--single"]

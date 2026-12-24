@@ -20,7 +20,7 @@ def install_checkout(home, monkeypatch, folder="mishka-clinical"):
 
 
 @pytest.mark.parametrize("account", ["server", "other-operator"])
-@pytest.mark.parametrize("folder", ["mishka-clinical", "ag-mishka"])
+@pytest.mark.parametrize("folder", ["mishka-clinical"])
 def test_checkout_uses_effective_account_not_environment_home(tmp_path, monkeypatch, account, folder):
     root = install_checkout(tmp_path / account, monkeypatch, folder=folder)
     monkeypatch.setenv("HOME", str(tmp_path / "untrusted"))
@@ -36,8 +36,8 @@ def test_checkout_uses_effective_account_not_environment_home(tmp_path, monkeypa
 
 def test_exclusive_rejects_sibling_clinical_checkout(tmp_path, monkeypatch):
     home = tmp_path / "server"
-    ag_root = install_checkout(home, monkeypatch, folder="ag-mishka")
-    sibling = home / "mishka-clinical"
+    clinical_root = install_checkout(home, monkeypatch, folder="mishka-clinical")
+    sibling = home / "ag-mishka"
     sibling.mkdir(parents=True)
     fake_proc = tmp_path / "proc" / "4242"
     fake_proc.mkdir(parents=True)
@@ -47,13 +47,13 @@ def test_exclusive_rejects_sibling_clinical_checkout(tmp_path, monkeypatch):
     monkeypatch.setattr(boot, "Path", lambda p: tmp_path / "proc" if str(p) == "/proc" else real_path(p))
     with pytest.raises(RuntimeError, match="^existing_stand_or_guard$"):
         boot.exclusive()
-    assert ag_root.name == "ag-mishka"
+    assert clinical_root.name == "mishka-clinical"
 
 
-@pytest.mark.parametrize("fault", ["suffix", "other-home", "relative-home", "missing-passwd", "wrong-owner", "symlink-root", "symlink-entry"])
+@pytest.mark.parametrize("fault", ["suffix", "archived-ag", "other-home", "relative-home", "missing-passwd", "wrong-owner", "symlink-root", "symlink-entry"])
 def test_untrusted_checkout_rejected_before_env(tmp_path, monkeypatch, fault):
     home = tmp_path / "server"
-    root = install_checkout(home, monkeypatch, folder="mishka-copy" if fault=="suffix" else "mishka-clinical")
+    root = install_checkout(home, monkeypatch, folder="mishka-copy" if fault=="suffix" else "ag-mishka" if fault=="archived-ag" else "mishka-clinical")
     if fault in {"other-home", "relative-home"}:
         monkeypatch.setattr(boot.pwd, "getpwuid", lambda uid: SimpleNamespace(
             pw_dir=str(tmp_path / "other") if fault=="other-home" else "server"))
@@ -174,3 +174,104 @@ def test_verify_never_credits_expo_or_loses_local_token(checkout,monkeypatch,cap
     assert "test-only-synthetic" not in report
     assert not json.loads(report)["clinical_production_accepted"]
     assert requests==["/stand/health","/ready"]
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hardlink"])
+def test_profile_refuses_other_checkout_dotenv_alias(checkout, kind):
+    # Both files are synthetic; the other profile must not be used by this boot.
+    target = checkout.parent / "other-private-profile"
+    (checkout / ".env").rename(target)
+    alias = checkout / ".env"
+    if kind == "symlink":
+        alias.symlink_to(target)
+    else:
+        os.link(target, alias)
+    with pytest.raises(RuntimeError, match="clinical_profile_mismatch"):
+        boot.profile()
+
+
+@pytest.mark.parametrize("kind", ["hardlink", "symlink_directory", "insecure_mode", "already_owned"])
+def test_boot_never_truncates_unverified_or_already_owned_log(checkout, monkeypatch, kind):
+    import fcntl
+    runtime = checkout / "runtime"
+    target = checkout.parent / "synthetic-other-log"
+    target.write_bytes(b"synthetic sentinel")
+    target.chmod(0o600)
+    log = runtime / "clinical-boot.log"
+    lock = None
+    if kind == "symlink_directory":
+        actual = checkout.parent / "synthetic-other-runtime"
+        actual.mkdir(mode=0o700)
+        target.rename(actual / "clinical-boot.log")
+        target = actual / "clinical-boot.log"
+        runtime.symlink_to(actual, target_is_directory=True)
+    else:
+        runtime.mkdir(mode=0o700)
+        if kind == "hardlink":
+            os.link(target, log)
+        else:
+            target.rename(log)
+            target = log
+            if kind == "insecure_mode":
+                log.chmod(0o644)
+            else:
+                lock = os.open(log, os.O_RDONLY)
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    # Enter the real boot route but don't redirect our pytest streams or exec.
+    monkeypatch.setattr(boot, "exclusive", lambda: None)
+    monkeypatch.setattr(boot.os, "dup2", lambda *_: None)
+    monkeypatch.setattr(boot.os, "execve", lambda *_: pytest.fail("unverified boot reached exec"))
+    monkeypatch.setattr(sys, "argv", ["boot.py", "run"])
+    monkeypatch.chdir(checkout)
+    original_umask = os.umask(0o077)
+    try:
+        try:
+            with pytest.raises(RuntimeError, match="clinical_boot_log_"):
+                boot.main()
+        finally:
+            assert target.read_bytes() == b"synthetic sentinel"
+    finally:
+        os.umask(original_umask)
+        if lock is not None:
+            os.close(lock)
+
+
+def test_boot_log_lease_retained_on_real_dup_and_released_after_close(checkout):
+    import fcntl
+    runtime = checkout / "runtime"
+    runtime.mkdir(mode=0o700)
+    path = runtime / "clinical-boot.log"
+    path.write_bytes(b"old synthetic boot")
+    path.chmod(0o600)
+    owner = boot._open_boot_log()
+    inherited = os.dup(owner)
+    os.close(owner)
+    try:
+        os.write(inherited, b"current synthetic boot")
+        with pytest.raises(RuntimeError, match="clinical_boot_log_busy"):
+            boot._open_boot_log()
+        assert path.read_bytes() == b"current synthetic boot"
+        assert path.stat().st_mode & 0o777 == 0o600
+    finally:
+        os.close(inherited)
+    successor = boot._open_boot_log()
+    os.close(successor)
+    assert path.read_bytes() == b""
+
+@pytest.mark.parametrize("kind", ["symlink", "fifo", "writable_directory"])
+def test_boot_log_refuses_nonregular_or_untrusted_parent(checkout, kind):
+    runtime = checkout / "runtime"
+    runtime.mkdir(mode=0o700)
+    path = runtime / "clinical-boot.log"
+    target = checkout.parent / "other-synthetic"
+    target.write_bytes(b"untouched")
+    target.chmod(0o600)
+    if kind == "symlink":
+        path.symlink_to(target)
+    elif kind == "fifo":
+        os.mkfifo(path, 0o600)
+    else:
+        runtime.chmod(0o777)
+    with pytest.raises(RuntimeError, match="clinical_boot_log_untrusted"):
+        boot._open_boot_log()
+    assert target.read_bytes() == b"untouched"

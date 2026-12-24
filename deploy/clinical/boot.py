@@ -13,7 +13,7 @@ import urllib.request
 ENTRY = Path(os.path.abspath(__file__))
 ROOT = ENTRY.parents[2]
 PORT = 18025
-ALLOWED_CHECKOUT_NAMES = ("mishka-clinical", "ag-mishka")
+ALLOWED_CHECKOUT_NAMES = ("mishka-clinical",)
 
 
 def _check_checkout():
@@ -38,7 +38,7 @@ def profile():
     _check_checkout()
     sys.path.insert(0,str(ROOT))
     from app.foundation.runtime_env import _parse_env_file
-    values = _parse_env_file(ROOT/".env")
+    values = _parse_env_file(ROOT/".env", clinical_private=True)
     check = {
         "MISHKA_HARDWARE_MODE":"physical", "MISHKA_PORT":str(PORT),
         "MISHKA_ALLOW_NONCANONICAL_PORT":"1",
@@ -69,6 +69,7 @@ def owner(proc,root):
 
 
 def exclusive():
+    # Historical roots are exclusion guards, never startup/dependency paths.
     roots = {ROOT, ROOT.parent / "mishka-clinical", ROOT.parent / "ag-mishka",
              ROOT.parent / "mishka", ROOT.parent / "mishka-expo"}
     for proc in Path("/proc").glob("[0-9]*"):
@@ -280,6 +281,41 @@ def verify_story(values, *, previous_pid=None):
     return report(state)
 
 
+def _open_boot_log():
+    """Lease the private log before changing any bytes; survive the service exec."""
+    import fcntl
+    directory = ROOT / "runtime"
+    fd = directory_fd = None
+    try:
+        directory.mkdir(mode=0o700, exist_ok=True)
+        directory_fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+        info = os.fstat(directory_fd)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise RuntimeError("clinical_boot_log_untrusted")
+        fd = os.open("clinical-boot.log", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW
+                     | os.O_NONBLOCK, 0o600, dir_fd=directory_fd)
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
+            raise RuntimeError("clinical_boot_log_untrusted")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("clinical_boot_log_busy") from None
+        # With one owned open-file description, stdout/stderr inherit the lease.
+        # A duplicate boot cannot truncate while that owner is still writing.
+        os.ftruncate(fd, 0)
+        opened, fd = fd, None
+        return opened
+    except OSError:
+        raise RuntimeError("clinical_boot_log_untrusted") from None
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if directory_fd is not None:
+            os.close(directory_fd)
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("mode",choices=["plan","run","verify","verify-story"],nargs="?",default="plan")
@@ -305,10 +341,7 @@ def main():
     os.umask(0o077)
     # A non-interactive scheduled WSL action has no console. Keep only
     # the current attempt inside the private runtime directory.
-    runtime_dir = ROOT / "runtime"
-    runtime_dir.mkdir(mode=0o700, exist_ok=True)
-    log = runtime_dir / "clinical-boot.log"
-    fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    fd = _open_boot_log()
     for target in (1, 2):
         os.dup2(fd, target)
     if fd > 2:
@@ -322,6 +355,7 @@ if __name__=="__main__":
     except Exception as exc:
         # Never echo exception messages, HTTP bodies, paths or tokens.
         codes = {"clinical_checkout_mismatch", "clinical_profile_mismatch", "max_dependency_missing",
-                 "existing_stand_or_guard", "clinical_listener_not_proven", "owner_changed"}
+                 "existing_stand_or_guard", "clinical_listener_not_proven", "owner_changed",
+                 "clinical_boot_log_busy", "clinical_boot_log_untrusted"}
         print("Clinical check failed", str(exc) if str(exc) in codes else type(exc).__name__, file=sys.stderr)
         sys.exit(2)

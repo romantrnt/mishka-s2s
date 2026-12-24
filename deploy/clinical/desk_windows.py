@@ -269,29 +269,42 @@ def store_runtime():
     return any(part in value.lower() for value in (sys.executable,sys.base_prefix,sys.prefix)
                for part in ("windowsapps","pythonsoftwarefoundation.python"))
 
-def usable_profile():
-    """Only ask WT for our GUID if the real, native fragment is visible."""
-    path=profile_path()
+def _terminal_profile_owned(path,wsl,*,legacy=False):
+    """Recognize only this launcher; legacy target is a migration identity only."""
     try:
         if reparse(path):return False
         raw=path.read_bytes()
-        owned=[p.get("guid") for p in json.loads(raw.decode("utf-8-sig")).get("profiles",[])]==[PROFILE]
-        return owned and native_digest(path)==hashlib.sha256(raw).hexdigest()
-    except (OSError,ValueError,TypeError,AttributeError):
+        rows=json.loads(raw.decode("utf-8-sig")).get("profiles",[])
+        if len(rows)!=1:return False
+        expected={subprocess.list2cmdline([wsl,"-d","Ubuntu-24.04","-u","server","--exec","python3",
+                    "/home/server/mishka-clinical/scripts/stand_desk.py","--installed","--single"])}
+        if legacy:
+            expected.add(subprocess.list2cmdline([wsl,"-d","Ubuntu-24.04","-u","server","--exec","python3",
+                    "/home/server/ag-mishka/scripts/stand_desk.py","--installed","--single"]))
+        row=rows[0]
+        return (row.get("guid")==PROFILE and row.get("name")=="MISHKA Server Desk"
+                and row.get("commandline") in expected and native_digest(path)==hashlib.sha256(raw).hexdigest())
+    except (OSError,ValueError,TypeError,AttributeError,KeyError):
         return False
+
+
+def usable_profile(wsl=None):
+    """Use a natively visible fragment only if it already targets Clinical."""
+    wsl=wsl or str(Path(os.environ["WINDIR"])/"System32/wsl.exe")
+    return _terminal_profile_owned(profile_path(),wsl)
 
 def install_profile(wsl):
     # MS Store virtualizes the fragment path too. Do not write a misleading copy
     # or ask Windows Terminal to select a GUID the real app cannot see.
-    if store_runtime():return usable_profile()
+    if store_runtime():return usable_profile(wsl)
     path=profile_path()
     spec={"profiles":[{"guid":PROFILE,"name":"MISHKA Server Desk","commandline":
             subprocess.list2cmdline([wsl,"-d","Ubuntu-24.04","-u","server","--exec","python3",
-                "/home/server/ag-mishka/scripts/stand_desk.py","--installed","--single"]),
+                "/home/server/mishka-clinical/scripts/stand_desk.py","--installed","--single"]),
             "font":{"face":choose_font(),"size":11},"background":"#0C0D0E","foreground":"#DFE4E2",
             "cursorColor":"#DFE4E2","padding":"12,8,12,8","suppressApplicationTitle":True}]}
     try:
-        if path.exists() and not usable_profile():return False
+        if path.exists() and not _terminal_profile_owned(path,wsl,legacy=True):return False
         body=json.dumps(spec,indent=2).encode("utf-8")
         atomic_write(path,body)
         return native_digest(path)==hashlib.sha256(body).hexdigest()
@@ -301,7 +314,7 @@ def install_profile(wsl):
 
 def terminal():
     wsl=str(Path(os.environ['WINDIR'])/'System32/wsl.exe')
-    args=[wsl,'-d','Ubuntu-24.04','-u','server','--exec','python3','/home/server/ag-mishka/scripts/stand_desk.py','--installed','--single']
+    args=[wsl,'-d','Ubuntu-24.04','-u','server','--exec','python3','/home/server/mishka-clinical/scripts/stand_desk.py','--installed','--single']
     wt=shutil.which('wt.exe')
     if wt: args=[wt,'-w','new','new-tab']+(['-p',PROFILE] if usable_profile() else [])+['--title','MISHKA Server Desk','--suppressApplicationTitle']+args
     subprocess.Popen(args,creationflags=0 if wt else subprocess.CREATE_NEW_CONSOLE)
@@ -311,7 +324,7 @@ def show():
     """Open the isolated local window; terminal remains an explicit fallback."""
     wsl=str(Path(os.environ["WINDIR"])/"System32/wsl.exe")
     args=[wsl,"-d","Ubuntu-24.04","-u","server","--exec","python3",
-          "/home/server/ag-mishka/scripts/desk_web/broker.py","--installed"]
+          "/home/server/mishka-clinical/scripts/desk_web/broker.py","--installed"]
     subprocess.Popen(args,creationflags=subprocess.CREATE_NO_WINDOW,
                      stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL)
 

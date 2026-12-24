@@ -45,13 +45,13 @@ python3 -m http.server 4173 --bind 127.0.0.1
 Open the [local model](http://127.0.0.1:4173/docs/phone/).
 
 ## Current workstation
-Development runs on `ag-mishka`. The separate `mishka-clinical` checkout is the rollback baseline. On the provisioned Windows stand, **MISHKA-Clinical-Boot** owns the server; the panel does not. [Verify the running version](docs/OPERATIONS.md#ag-workstation). [Server Desk: voice, USB and GPU](docs/server-desk.md).
+The working branch and installed checkout are `mishka-clinical`. The verified AG snapshot was promoted; the earlier Clinical rollback remains in commit history and the preserved backup. Running Clinical does not require the archival AG checkout. On the provisioned Windows stand, **MISHKA-Clinical-Boot** owns the server; the panel does not. [Verify the running version](docs/OPERATIONS.md#clinical-workstation). [Server Desk: voice, USB and GPU](docs/server-desk.md).
 
 ## Earlier mishka-clinical build
 
-The [phase 2 candidate](docs/clinical-product-ru.md) on `mishka-clinical` builds on `c4587ba`. It updates guest introductions, conversation topics, help priority, silent story controls and console status. The [listening kit](docs/clinical-voice-quality.md) uses the existing VoxCPM RU / C21 voice. The [Clinical matrix and instructions](docs/clinical-baseline-ru.md) and [eleven test groups](tests/clinical-baseline.txt) cover guest and card entry, speech, controls, lighting, activities and help with simulated hardware and services.
+The historical [phase 2 candidate](docs/clinical-product-ru.md) built on `c4587ba`. It updates guest introductions, conversation topics, help priority, silent story controls and console status. The [listening kit](docs/clinical-voice-quality.md) uses the existing VoxCPM RU / C21 voice. The [Clinical matrix and instructions](docs/clinical-baseline-ru.md) and [eleven test groups](tests/clinical-baseline.txt) cover guest and card entry, speech, controls, lighting, activities and help with simulated hardware and services.
 
-The last verified installation was `742507a` on 19 December 2026 at 03:39 Moscow time. The current phone revision is unconfirmed. Acceptance requires checking the running process, exercising the device and observing the operator console. Custom topic 6 in the authored story menu remains gated.
+The earlier documented installation was `742507a` on 19 December 2026 at 03:39 Moscow time. Verify the current phone revision independently. Acceptance requires checking the running process, exercising the device and observing the operator console. Custom topic 6 in the authored story menu remains gated.
 
 ## Run
 

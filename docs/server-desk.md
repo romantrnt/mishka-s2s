@@ -5,20 +5,20 @@
 **WSL на стенде** — под пользователем `server`:
 
 ```sh
-cd ~/ag-mishka && python3 scripts/stand_desk.py --installed
+cd ~/mishka-clinical && python3 scripts/stand_desk.py --installed
 ```
 
 **Windows, без терминала WSL** (обычный PowerShell или cmd.exe):
 
 ```
-wsl.exe -d Ubuntu-24.04 -u server --exec python3 /home/server/ag-mishka/scripts/stand_desk.py --installed
+wsl.exe -d Ubuntu-24.04 -u server --exec python3 /home/server/mishka-clinical/scripts/stand_desk.py --installed
 ```
 
 **Автоматический запуск.** Выполняется после доставки проверенного кода на стенд, под Windows-пользователем с активным рабочим столом. Первая команда только читает текущую Boot-задачу; вторая регистрирует отдельную `MISHKA-Server-Desk` и сразу запускает наблюдатель:
 
 ```
-py -3 "\\wsl.localhost\Ubuntu-24.04\home\server\ag-mishka\deploy\clinical\desk_windows.py" dry-run
-py -3 "\\wsl.localhost\Ubuntu-24.04\home\server\ag-mishka\deploy\clinical\desk_windows.py" install
+py -3 "\\wsl.localhost\Ubuntu-24.04\home\server\mishka-clinical\deploy\clinical\desk_windows.py" dry-run
+py -3 "\\wsl.localhost\Ubuntu-24.04\home\server\mishka-clinical\deploy\clinical\desk_windows.py" install
 ```
 
 Назначение: обычный интерактивный токен текущего пользователя, без admin и пароля. Наблюдатель срабатывает при входе и в течение 5 с после нового запуска `MISHKA-Clinical-Boot`. Если рабочий стол ещё не открыт, headless-сервер стартует независимо; окно появится при входе. После ручного закрытия окно не вернётся, пока не запустят сервер снова. `show` вместо `install` открывает окно сейчас. Для окна создаётся отдельный fragment-профиль MISHKA Server Desk: Iosevka Term при наличии, затем Iosevka, Cascadia Mono или Consolas. Глобальные настройки и остальные профили не меняются. Если Windows Terminal отсутствует, используется обычная консоль. Не меняются журнал планировщика, политика PowerShell, штатные boot- и Chrome-задачи. Отключение *только* наблюдателя: в Планировщике завершить и отключить `MISHKA-Server-Desk`; закрыть уже открытое окно можно отдельно. Для отката сервера отключите наблюдатель, если новый feed не установлен. Для снятия снимка: `python3 scripts/stand_desk.py --installed --once --view device` (0 — feed прочитан, 2 — недоступен).

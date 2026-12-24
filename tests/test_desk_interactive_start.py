@@ -26,7 +26,7 @@ def test_foreground_start_opens_read_only_private_broker_without_secrets_or_cont
                          'HOME':'/home/server','USER':'server','PATH':'/usr/bin:/bin'}
 
 
-@pytest.mark.parametrize('kw',[{'console':False},{'root':Path('/home/server/mishka-clinical')},{'user':'root'},
+@pytest.mark.parametrize('kw',[{'console':False},{'root':Path('/home/server/ag-mishka')},{'user':'root'},
         {'extra':{'WSL_INTEROP':''}},{'extra':{'WSL_DISTRO_NAME':'other'}},
         {'extra':{'SSH_TTY':'/dev/pts/1'}},{'extra':{'SSH_CONNECTION':'fixture'}},
         {'extra':{'MISHKA_NO_ENGINEERING_WINDOW':'1'}}])

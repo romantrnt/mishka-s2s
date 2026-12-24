@@ -29,13 +29,27 @@ def _safe_config_source(env_file: Path) -> str:
         return "external-env-file"
 
 
-def _parse_env_file(env_file: Path) -> dict[str, str]:
+def _parse_env_file(env_file: Path, *, clinical_private: bool = False) -> dict[str, str]:
     try:
-        mode = stat.S_IMODE(env_file.stat().st_mode)
-        raw_lines = env_file.read_text(encoding="utf-8").splitlines()
+        if clinical_private:
+            # The installed Clinical launcher must not follow another checkout's
+            # profile or read an aliased/non-regular file even if mode is 0600.
+            fd = os.open(env_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "r", encoding="utf-8") as file:
+                info = os.fstat(file.fileno())
+                mode = stat.S_IMODE(info.st_mode)
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                        or info.st_nlink != 1 or mode & 0o077):
+                    raise RuntimeError("clinical_profile_mismatch")
+                raw_lines = file.read().splitlines()
+        else:
+            mode = stat.S_IMODE(env_file.stat().st_mode)
+            raw_lines = env_file.read_text(encoding="utf-8").splitlines()
     except FileNotFoundError as exc:
         raise RuntimeError("declared MISHKA_ENV_FILE does not exist") from exc
     except (OSError, UnicodeError) as exc:
+        if clinical_private:
+            raise RuntimeError("clinical_profile_mismatch") from None
         raise RuntimeError("declared MISHKA_ENV_FILE is unreadable") from exc
 
     values: dict[str, str] = {}

@@ -4,7 +4,7 @@ from pathlib import Path
 import pwd
 import subprocess
 
-ROOT = Path('/home/server/ag-mishka')
+ROOT = Path('/home/server/mishka-clinical')
 
 
 def open_for_local_start(root, *, environ=None, console=None, user=None, spawn=None):
