@@ -10,14 +10,18 @@ import ctypes as C
 from ctypes import wintypes as W
 from collections import defaultdict
 import io
+import hashlib
 import json
+import ntpath
 import math
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import stat
 import sys
+import tempfile
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -208,30 +212,98 @@ def choose_font():
     return "Cascadia Mono"  # Windows Terminal's packaged fallback.
 
 
+DESCRIPTION="MISHKA read-only server desk; independent of Clinical Boot"
+SIGNATURE=b'"""MISHKA engineering desk: Windows-native'
+
 def profile_path():
     return Path(os.environ["LOCALAPPDATA"])/"Microsoft/Windows Terminal/Fragments/MishkaServerDesk/desk.json"
 
+def companion_dir():
+    # Store Python redirects AppData writes into its package LocalCache. The real user
+    # profile directory is outside that redirection and already has the user's ACL.
+    base=Path(os.environ["USERPROFILE"])
+    if not base.is_absolute() or not base.is_dir():
+        raise SystemExit("A real interactive Windows user profile is required.")
+    return base/".mishka-server-desk"
+
+def reparse(path):
+    try:
+        info=path.lstat()
+        return stat.S_ISLNK(info.st_mode) or bool(getattr(info,"st_file_attributes",0)&getattr(stat,"FILE_ATTRIBUTE_REPARSE_POINT",0x400))
+    except FileNotFoundError:
+        return False
+
+def native_digest(path):
+    """Read using an unpackaged Windows executable, not Store Python's virtualized view."""
+    exe=str(Path(os.environ["WINDIR"])/"System32/certutil.exe")
+    try:
+        result=subprocess.run([exe,"-hashfile",str(path),"SHA256"],capture_output=True,timeout=8)
+    except (OSError,subprocess.SubprocessError):
+        return None
+    if result.returncode:return None
+    for line in result.stdout.splitlines():
+        digest=re.sub(rb"\s+",b"",line.lower())
+        if re.fullmatch(rb"[0-9a-f]{64}",digest):
+            return digest.decode("ascii")
+    return None
+
+def atomic_write(path,body):
+    if reparse(path) or reparse(path.parent):
+        raise SystemExit("Observer path is a link or reparse point: unchanged.")
+    path.parent.mkdir(parents=True,exist_ok=True)
+    fd,tmp=tempfile.mkstemp(prefix=".desk-",suffix=".next",dir=path.parent)
+    try:
+        with os.fdopen(fd,"wb") as file:
+            file.write(body);file.flush();os.fsync(file.fileno())
+        os.replace(tmp,path)
+    finally:
+        try:os.unlink(tmp)
+        except FileNotFoundError:pass
+
+def native_file(path,body):
+    atomic_write(path,body)
+    if native_digest(path)!=hashlib.sha256(body).hexdigest():
+        raise SystemExit("Observer file is not visible at the native Windows path; task unchanged.")
+
+def store_runtime():
+    return any(part in value.lower() for value in (sys.executable,sys.base_prefix,sys.prefix)
+               for part in ("windowsapps","pythonsoftwarefoundation.python"))
+
+def usable_profile():
+    """Only ask WT for our GUID if the real, native fragment is visible."""
+    path=profile_path()
+    try:
+        if reparse(path):return False
+        raw=path.read_bytes()
+        owned=[p.get("guid") for p in json.loads(raw.decode("utf-8-sig")).get("profiles",[])]==[PROFILE]
+        return owned and native_digest(path)==hashlib.sha256(raw).hexdigest()
+    except (OSError,ValueError,TypeError,AttributeError):
+        return False
 
 def install_profile(wsl):
+    # MS Store virtualizes the fragment path too. Do not write a misleading copy
+    # or ask Windows Terminal to select a GUID the real app cannot see.
+    if store_runtime():return usable_profile()
     path=profile_path()
     spec={"profiles":[{"guid":PROFILE,"name":"MISHKA Server Desk","commandline":
             subprocess.list2cmdline([wsl,"-d","Ubuntu-24.04","-u","server","--exec","python3",
                 "/home/server/ag-mishka/scripts/stand_desk.py","--installed","--single"]),
             "font":{"face":choose_font(),"size":11},"background":"#0C0D0E","foreground":"#DFE4E2",
-            "cursorColor":"#B4DFBB","padding":"12,8,12,8","suppressApplicationTitle":True}]}
-    if path.exists():
-        existing=json.loads(path.read_text(encoding="utf-8-sig"))
-        if [p.get("guid") for p in existing.get("profiles",[])]!=[PROFILE]:
-            raise SystemExit("Unrelated existing Terminal fragment: unchanged.")
-    path.parent.mkdir(parents=True,exist_ok=True)
-    nxt=path.with_suffix(".next");nxt.write_text(json.dumps(spec,indent=2),encoding="utf-8");os.replace(nxt,path)
+            "cursorColor":"#DFE4E2","padding":"12,8,12,8","suppressApplicationTitle":True}]}
+    try:
+        if path.exists() and not usable_profile():return False
+        body=json.dumps(spec,indent=2).encode("utf-8")
+        atomic_write(path,body)
+        return native_digest(path)==hashlib.sha256(body).hexdigest()
+    except (OSError,ValueError,SystemExit):
+        return False
 
 
 def terminal():
     wsl=str(Path(os.environ['WINDIR'])/'System32/wsl.exe')
     args=[wsl,'-d','Ubuntu-24.04','-u','server','--exec','python3','/home/server/ag-mishka/scripts/stand_desk.py','--installed','--single']
     wt=shutil.which('wt.exe')
-    if wt: args=[wt,'-w','new','new-tab']+(['-p',PROFILE] if profile_path().exists() else [])+['--title','MISHKA Server Desk','--suppressApplicationTitle']+args
+    if wt: args=[wt,'-w','new','new-tab']+(['-p',PROFILE] if usable_profile() else [])+['--title','MISHKA Server Desk','--suppressApplicationTitle']+args
     subprocess.Popen(args,creationflags=0 if wt else subprocess.CREATE_NEW_CONSOLE)
 
 
@@ -253,41 +325,91 @@ class BootObserver:
     def opened(self,stamp): self.stopped=False; self.prior=stamp
 
 
-def install():
+def native_user_sid():
+    try:
+        r=subprocess.run([str(Path(os.environ["WINDIR"])/"System32/whoami.exe"),"/user","/fo","csv","/nh"],capture_output=True,timeout=4)
+        if r.returncode:return None
+        for line in csv.reader(io.StringIO(r.stdout.decode("oem","replace"))):
+            if len(line)==2 and re.fullmatch(r"S-1-[0-9-]+",line[1],re.I):
+                return line[1]
+    except (OSError,subprocess.SubprocessError,ValueError):
+        pass
+    return None
+
+def watcher_args(exe,dest):
+    return ('-3 ' if ntpath.basename(str(exe)).lower()=='pyw.exe' else '')+'"'+str(dest)+'" watch'
+
+def task_xml(user,exe,args):
     from xml.sax.saxutils import escape
-    dest=Path(os.environ['LOCALAPPDATA'])/'MishkaServerDesk'/'desk_windows.py'
+    return ('<?xml version="1.0" encoding="UTF-16"?><Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">'
+        '<RegistrationInfo><Description>{desc}</Description></RegistrationInfo>'
+        '<Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{u}</UserId></LogonTrigger></Triggers>'
+        '<Principals><Principal id="Author"><UserId>{u}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>'
+        '<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit></Settings>'
+        '<Actions Context="Author"><Exec><Command>{e}</Command><Arguments>{a}</Arguments></Exec></Actions></Task>').format(
+            desc=escape(DESCRIPTION),u=escape(user),e=escape(str(exe)),a=escape(args))
+
+def owned_task(raw,users,exe,dest,legacy):
+    """Fail closed; only our exact logon companion, old or new, may be replaced."""
+    try:
+        root=ET.fromstring(raw);actions=root.find(".//{*}Actions");triggers=root.find(".//{*}Triggers");principals=root.find(".//{*}Principals")
+        if root.findtext(".//{*}Description")!=DESCRIPTION or any(x is None or len(x)!=1 for x in (actions,triggers,principals)):return False
+        action,trigger,principal=list(actions)[0],list(triggers)[0],list(principals)[0]
+        if action.tag.split('}')[-1]!="Exec" or trigger.tag.split('}')[-1]!="LogonTrigger" or principal.tag.split('}')[-1]!="Principal":return False
+        names={str(u).casefold() for u in users if u}
+        return (principal.findtext('{*}LogonType')=="InteractiveToken" and principal.findtext('{*}RunLevel')=="LeastPrivilege"
+                and principal.findtext('{*}UserId','').casefold() in names
+                and trigger.findtext('{*}UserId','').casefold() in names
+                and trigger.findtext('{*}Enabled','true').lower()=="true"
+                and actions.get("Context",principal.get("id"))==principal.get("id")
+                and ntpath.normcase(ntpath.normpath(action.findtext('{*}Command','')))==ntpath.normcase(ntpath.normpath(str(exe)))
+                and action.findtext('{*}Arguments') in {watcher_args(exe,dest),watcher_args(exe,legacy)})
+    except (ET.ParseError,TypeError,ValueError,AttributeError):
+        return False
+
+def install():
+    folder=companion_dir();dest=folder/"desk_windows.py"
+    legacy=Path(os.environ['LOCALAPPDATA'])/'MishkaServerDesk'/'desk_windows.py'
     user=os.environ['USERDOMAIN']+'\\'+os.environ['USERNAME']
     exe=Path(os.environ['WINDIR'])/'pyw.exe'
-    if not exe.exists(): exe=Path(sys.executable).with_name('pythonw.exe')
-    if not exe.exists(): raise SystemExit('No installed windowless Python runtime')
-    args=('-3 ' if exe.name.lower()=='pyw.exe' else '')+'"'+str(dest)+'" watch'
-    sch=str(Path(os.environ['WINDIR'])/'System32/schtasks.exe')
-    existing=subprocess.run([sch,'/Query','/TN',TASK,'/XML'],capture_output=True)
+    if not exe.exists():exe=Path(sys.executable).with_name('pythonw.exe')
+    if not exe.exists():raise SystemExit('No installed windowless Python runtime')
+    args=watcher_args(exe,dest);sch=str(Path(os.environ['WINDIR'])/'System32/schtasks.exe')
+    existing=subprocess.run([sch,'/Query','/TN',TASK,'/XML'],capture_output=True,timeout=6)
+    migration=False
     if existing.returncode==0:
         data=existing.stdout.decode('utf-16') if existing.stdout[:2] in (b'\xff\xfe',b'\xfe\xff') else existing.stdout
-        root=ET.fromstring(data)
-        acts=root.findall('.//{*}Exec')
-        if (len(acts)!=1 or root.findtext(".//{*}LogonType")!="InteractiveToken"
-                or len(root.findall(".//{*}LogonTrigger"))!=1
-                or acts[0].findtext('{*}Command','').lower()!=str(exe).lower() or acts[0].findtext('{*}Arguments')!=args):
+        if not owned_task(data,{user,native_user_sid()},exe,dest,legacy):
             raise SystemExit('Different existing task with the same name: unchanged.')
-    dest.parent.mkdir(parents=True,exist_ok=True)
-    if Path(__file__).resolve()!=dest.resolve():
-        if dest.exists() and not dest.read_bytes().startswith(bytes([34])*3+b"MISHKA engineering desk: Windows-native"):
-            raise SystemExit('Existing unrecognized file at companion location: unchanged.')
-        tmp=dest.with_suffix('.next');shutil.copyfile(__file__,tmp);os.replace(tmp,dest)
-    if existing.returncode!=0:
-        xml='''<?xml version="1.0" encoding="UTF-16"?><Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-<RegistrationInfo><Description>MISHKA read-only server desk; independent of Clinical Boot</Description></RegistrationInfo>
-<Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{u}</UserId></LogonTrigger></Triggers>
-<Principals><Principal id="Author"><UserId>{u}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
-<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit></Settings>
-<Actions Context="Author"><Exec><Command>{e}</Command><Arguments>{a}</Arguments></Exec></Actions></Task>'''.format(u=escape(user),e=escape(str(exe)),a=escape(args))
-        spec=dest.with_suffix('.xml');spec.write_text(xml,encoding='utf-16')
-        subprocess.run([sch,'/Create','/TN',TASK,'/XML',str(spec)],check=True)
+        migration=ET.fromstring(data).findtext(".//{*}Exec/{*}Arguments")!=args
+    if reparse(folder) or reparse(dest):
+        raise SystemExit("Observer directory is a link or reparse point: unchanged.")
+    raw=Path(__file__).read_bytes()
+    if not raw.startswith(SIGNATURE):raise SystemExit("Unrecognized observer source.")
+    if dest.exists() and not dest.read_bytes().startswith(SIGNATURE):
+        raise SystemExit('Existing unrecognized file at companion location: unchanged.')
+    changed=not dest.exists() or dest.read_bytes()!=raw
+    # Both files are confirmed readable by native Windows itself before task registration.
+    native_file(dest,raw)
+    if existing.returncode!=0 or migration:
+        spec=dest.with_suffix('.xml')
+        xml=task_xml(user,exe,args).encode('utf-16')
+        if spec.exists() and not owned_task(spec.read_bytes(),{user,native_user_sid()},exe,dest,legacy):
+            raise SystemExit('Unrecognized observer task XML: unchanged.')
+        native_file(spec,xml)
+        command=[sch,'/Create','/TN',TASK,'/XML',str(spec)]
+        if migration:command.append('/F')  # exact previous owner/trigger/action was verified
+        subprocess.run(command,check=True,timeout=10)
+    wt_profile=False
     if shutil.which("wt.exe"):
-        install_profile(str(Path(os.environ["WINDIR"])/"System32/wsl.exe"))
-    subprocess.run([sch,'/Run','/TN',TASK],check=True)
+        wt_profile=install_profile(str(Path(os.environ["WINDIR"])/"System32/wsl.exe"))
+    if existing.returncode==0 and (changed or migration):
+        # Restart only this previously verified interactive observer so IgnoreNew cannot
+        # silently retain the old watcher in memory. Clinical Boot is never ended here.
+        subprocess.run([sch,'/End','/TN',TASK],capture_output=True,timeout=6)
+    subprocess.run([sch,'/Run','/TN',TASK],check=True,timeout=8)
+    print(json.dumps({"companion_installed":True,"native_files_verified":True,
+                      "terminal_profile_verified":wt_profile,"terminal_default_fallback":not wt_profile}))
 
 
 def main():
@@ -300,7 +422,7 @@ def main():
     if args.action in {'status','dry-run'}:
         print(json.dumps({**dict(zip(('running','started'),boot_state())),
                 'windows_terminal':bool(shutil.which("wt.exe")),
-                'font':choose_font(),'python':sys.version.split()[0], 'companion':TASK, 'writes':False}))
+                'font':choose_font(),'python':sys.version.split()[0], 'companion':TASK, 'companion_location':'user_profile','store_runtime':store_runtime(),'terminal_profile_verified':usable_profile(),'writes':False}))
         return
     if args.action=='watch':
         observer=BootObserver()
