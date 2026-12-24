@@ -3779,6 +3779,7 @@ class CanonicalRuntime(SceneMenuMixin):
                public_story_checkpoint_authorized: bool = False,
                game_timer_authorized: bool = False,
                interaction_idle_authorized: bool = False,
+               dialogue_idle_to_menu: bool = False,
                private_welcome_ready: bool = False,
                clinical_intro_finished: bool = False,
                personal_welcome_answer_verified: bool = False,
@@ -4025,6 +4026,15 @@ class CanonicalRuntime(SceneMenuMixin):
         if event.event_type == "InteractionIdleExpired":
             if state.safety_severity == "urgent" or state.mode == "safety_stop":
                 return self._decision(state, [], "interaction_idle_safety_preserved")
+            if (dialogue_idle_to_menu and state.mode == 'bear_dialogue' and state.audio_open
+                    and state.handset == 'up' and state.safety_severity == 'none'):
+                state.mode, state.substate = 'root_menu', 'menu_announced'
+                state.pending_initiative = None
+                state.activity_return_mode = state.activity_notice_target = None
+                state.expected_inputs = [*(f'button_{i}' for i in range(1, 8)), 'speech', 'handset_down']
+                state.state_version += 1
+                return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_close'},
+                    {'type': 'lighting_preset', 'preset': 'ROOT_MENU'}], 'dialogue_idle_menu', clear_audio=True)
             # A quiet anonymous chooser is a complete visit in its own right.
             # Once the existing application-owned waiting deadline expires, the
             # dark phone must actually require a new hold-six/pickup, not retain
@@ -6749,6 +6759,26 @@ class CanonicalRuntime(SceneMenuMixin):
                     state.state_version += 1
                     return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_close'},
                         self._root_menu_prompt(state)], 'root_menu_announced', clear_audio=True)
+            # The child's verified farewell is independent of whether an optional
+            # game's question has finished playing. Never let a model action, an
+            # untrusted transcript or an offer's yes/no parse grant this exit.
+            from .voice_controls import dialogue_farewell
+            farewell = (state.mode == 'bear_dialogue' and state.audio_open and state.handset == 'up'
+                        and severity == 'none' and state.safety_severity == 'none'
+                        and personal_welcome_answer_verified and intent != 'help_request'
+                        and dialogue_farewell(transient_text))
+            if farewell:
+                if state.active_audio_id in {'DIALOGUE_GOODBYE', 'PHRASE_012'} and state.playback_lease:
+                    return self._session_action_noop(state, 'dialogue_goodbye_waiting')
+                state.pending_game_offer = state.game_offer_id = state.pending_initiative = None
+                state.game_offer_ready = False
+                state.activity_notice_target = state.dialogue_information_kind = None
+                state.dialogue_memory.touch(now)
+                state.state_version += 1
+                state.expected_inputs = ['speech', 'button_7', 'handset_down']
+                return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_close'},
+                    {'type': 'dialogue_prompt', 'content_id': 'DIALOGUE_GOODBYE'}],
+                    'dialogue_goodbye', clear_audio=True)
             if state.mode == "bear_dialogue" and state.pending_game_offer:
                 if not state.game_offer_ready or not game_confirmation_authorized:
                     return self._decision(state, [], "game_offer_prompt_waiting")
@@ -7152,7 +7182,6 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.voice_retry_count = 0
                 return self._request_personal_story(state, intent)
             if is_information_dialogue(state.mode, state.safety_severity):
-                from .voice_controls import dialogue_farewell
                 if (state.mode == 'bear_dialogue' and personal_welcome_answer_verified
                         and intent == 'dialogue_hold_floor'
                         and not state.pending_initiative and not state.pending_game_offer):
@@ -7160,10 +7189,6 @@ class CanonicalRuntime(SceneMenuMixin):
                     state.expected_inputs = ['speech', 'button_5', 'button_7', 'handset_down']
                     return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_open'}],
                                           'dialogue_wait_for_child', clear_audio=True)
-                farewell = (state.mode == 'bear_dialogue' and personal_welcome_answer_verified
-                            and intent in {'return_to_menu', 'free_speech'} and dialogue_farewell(transient_text))
-                if (farewell and state.active_audio_id in {'DIALOGUE_GOODBYE', 'PHRASE_012'} and state.playback_lease):
-                    return self._session_action_noop(state, 'dialogue_goodbye_waiting')
                 pending_information = state.dialogue_information_kind is not None
                 pending_initiative = state.pending_initiative is not None
                 state.pending_initiative = None
@@ -7175,13 +7200,6 @@ class CanonicalRuntime(SceneMenuMixin):
                     state.dialogue_memory.bounded_turns.append({"intent": intent})
                 state.dialogue_memory.touch(now)
                 state.state_version += 1
-                # The verified current turn, not generated text or history, owns
-                # this exit. A navigation command (Back/Stop) stays immediate.
-                if farewell:
-                    state.expected_inputs = ['speech', 'button_7', 'handset_down']
-                    return self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_close'},
-                        {'type': 'dialogue_prompt', 'content_id': 'DIALOGUE_GOODBYE'}],
-                        'dialogue_goodbye', clear_audio=True)
                 # A model action is not the authority for real-world facts.
                 # This runs only after the mandatory input safety/owner gates.
                 followup = None

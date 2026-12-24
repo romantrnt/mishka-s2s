@@ -8,7 +8,7 @@ from .age_policy import dialogue_age, profile_context, trusted_canonical_age
 from .canonical_contract import GAME_MEMORY_EXIT_REASONS, GAME_MEMORY_MAX_ROUNDS, GAME_MEMORY_RUN_ID
 from .game_engine import AVAILABLE_GAME_SPECS, IMMERSIVE_GAME_SPECS
 
-MISHKA_SYSTEM_PROMPT_VERSION = "avatar-v4-forest-guide"
+MISHKA_SYSTEM_PROMPT_VERSION = "avatar-v5-spoken-dialogue"
 
 def conversation_style(band, *, ceiling_only=False):
     """Only dialogue uses these age-specific instructions, never fixed scenarios."""
@@ -50,8 +50,9 @@ def conversation_style(band, *, ceiling_only=False):
             "В выдуманной истории играй воображением. На просьбу придумать что-нибудь начни с собственной идеи. "
             "Если просят изобразить звук, подбери короткое знакомое звукоподражание. "
             "Вместо вопроса с угадыванием пола собеседника говори нейтрально. "
-            "Начни с самой мысли, без возгласа для разгона. Если ответ закончен, можно остановиться. "
-            "Вместо общего приглашения рассказать что-нибудь выбери одну деталь из этой беседы. ")
+            "Начни сразу с мысли. Закончил — остановись. Если игра уже к месту, назови действие: "
+            "«Поймаем огонёк?» или «Поиграем со светом?», а не название категории после «поиграем в». "
+            "Ставь вопрос только там, где ждёшь ответа. ")
 
 
 def _reply_words(text):

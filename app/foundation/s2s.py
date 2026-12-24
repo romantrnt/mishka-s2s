@@ -3441,6 +3441,14 @@ class AudioSynthesisQueue:
         self._native_pcm_queued_bytes = 0
         self._native_producer: asyncio.Task[None] | None = None
 
+    def _native_stream_options(self, index, cancelled):
+        if not isinstance(self.playback, SoundDevicePlaybackController):
+            return {}
+        options = {'owner_current': lambda: not cancelled()}
+        if self._observer_texts is not None:
+            options['on_first_pcm_written'] = lambda: self._observe_output(index, 'started') if not cancelled() else None
+        return options
+
     def _observe_output(self, chunk_index: int, state: str, *, owned_pcm: bool = False) -> None:
         """Best-effort synchronous sink; dispatch is not proof of playback."""
         if self._observer_texts is None or chunk_index not in self._observer_texts:
@@ -3888,11 +3896,7 @@ class AudioSynthesisQueue:
 
                     self.playback.active_token = token
                     started = time.perf_counter()
-                    stream_options = {}
-                    if hasattr(self, "_external_owner_guard") and isinstance(self.playback, SoundDevicePlaybackController):
-                        stream_options["owner_current"] = lambda: not cancelled()
-                        if getattr(self,"_operator_pcm_receipts",False):
-                            stream_options["on_first_pcm_written"] = lambda: self._observe_output(chunk_index,"started")
+                    stream_options = self._native_stream_options(chunk_index, cancelled)
                     result = await asyncio.wait_for(
                         self.playback.play_stream(_native_chunks(), on_chunk=_on_chunk, **stream_options),
                         self.config.playback_timeout_s,
@@ -4035,7 +4039,8 @@ class AudioSynthesisQueue:
                             self.playback.active_token = token
                             pb_started = time.perf_counter()
                             result = await asyncio.wait_for(
-                                self.playback.play_stream(_pre_chunks(), on_chunk=_on_pre_chunk),
+                                self.playback.play_stream(_pre_chunks(), on_chunk=_on_pre_chunk,
+                                                          **self._native_stream_options(chunk_index, cancelled)),
                                 self.config.playback_timeout_s,
                             )
                             self._check_playback_result(result, cancelled)
@@ -5044,7 +5049,7 @@ class BoundedConversationEngine:
         topic_instruction = ("Open developer dialogue: accept any topic unless it violates the safety rules. "
                              if "__all__" in context.allowed_topics else
                              "Allowed topics: "+", ".join(context.allowed_topics)+". ")
-        from .spoken_wording import GENERATED_WORDING_INSTRUCTION, uses_disallowed_interjection, without_interjection
+        from .spoken_wording import GENERATED_WORDING_INSTRUCTION, dialogue_wording, uses_disallowed_interjection
         policy = ((context.system_prompt + ' ') if context.system_prompt else '') + topic_instruction + 'Forbidden: ' + ', '.join(context.forbidden_topics) + '.'
         policy += GENERATED_WORDING_INSTRUCTION
         if not structured:
@@ -5435,7 +5440,8 @@ class BoundedConversationEngine:
                     # inspect the same decoded form that will actually be spoken.
                     acoustic_text = self.normalizer.normalize(item.value)
                     original_blocks.append(acoustic_text)
-                    if word_turn is None and uses_disallowed_interjection(acoustic_text):
+                    natural_text = dialogue_wording(acoustic_text) if word_turn is None else acoustic_text
+                    if natural_text != acoustic_text:
                         original = " ".join(original_blocks)
                         self.output_safety.validate(original, self.config.max_response_chars)
                         if len(original.split()) > age_words:
@@ -5447,7 +5453,7 @@ class BoundedConversationEngine:
                             raise asyncio.CancelledError
                         if decision.blocked:
                             raise ResponseValidationError(decision.reason, decision.source, decision.latency_ms)
-                        item = replace(item, value=without_interjection(acoustic_text))
+                        item = replace(item, value=natural_text)
                     raw_spoken += item.value
                     # The structured bridge delivered a single, closed, schema-checked
                     # say object. Keep the original output check and validate any

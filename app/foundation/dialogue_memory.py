@@ -421,6 +421,13 @@ class DialogueMemoryMixin:
                 or state.dialogue_memory.status == "expired"):
             self._drop_dialogue_context(session_id)
             return
+        # The first chat deadline moved to Home *within* this visit. Do not
+        # start the clinical 300s RAM TTL or prune exhibition memory before
+        # the actual end; independent identity/authorization checks above win.
+        if (event_type == "InteractionIdleExpired" and state.mode == "root_menu"
+                and not state.interaction_idle and previous_state is not None
+                and previous_state.mode == "bear_dialogue"):
+            return
         soft_idle = event_type == "InteractionIdleExpired"
         if soft_idle and self.canonical_runtime.exhibition_mode:
             self._drop_dialogue_context(session_id)

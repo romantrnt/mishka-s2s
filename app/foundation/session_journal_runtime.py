@@ -302,7 +302,9 @@ class SessionJournalMixin:
         decision_event = {"kind": "decision", "accepted": bool(accepted),
             "action": kind, "reason": decision,
             "from_mode": getattr(previous, "mode", "idle"), "to_mode": getattr(current, "mode", "idle")}
-        if decision == "exhibition_age_selected":
+        if decision == "dialogue_idle_menu":
+            decision_event["label"] = "Возврат в главное меню после минуты тишины"
+        elif decision == "exhibition_age_selected":
             decision_event["label"] = "Возраст выбран"
         elif kind == "SpeechReceived" and decision in {
             "exhibition_age_unrecognized", "exhibition_age_button_hint",

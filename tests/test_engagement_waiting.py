@@ -19,6 +19,18 @@ async def test_owned_instruction_busy_then_full_wait_and_real_button_restart():
         assert await h.app.expire_engagement_sessions()==[]
         assert h.state.handset=='up' and not h.state.interaction_idle
         await terminal(h)
+        assert h.app._engagement_owners['memory']['deadline']==560
+        first_epoch=h.app._session_epochs.get('memory',0)
+        first_nonce=h.app._engagement_owners['memory']['nonce']
+        h.clock[0]=559.999;assert await h.app.expire_engagement_sessions()==[]
+        h.clock[0]=560
+        transition=(await h.app.expire_engagement_sessions())[0]
+        assert transition['reason']=='dialogue_idle_menu'
+        assert any(o.get('preset')=='ROOT_MENU' for o in transition['outputs'])
+        assert h.state.mode=='root_menu' and not h.state.interaction_idle
+        assert h.app._session_epochs.get('memory',0)==first_epoch
+        assert not h.app._engagement_due('memory',first_nonce)
+        while 'memory' in h.app._active_audio: await terminal(h)
         assert h.app._engagement_owners['memory']['deadline']==620
         h.clock[0]=619.999;assert await h.app.expire_engagement_sessions()==[]
         h.clock[0]=620
@@ -38,6 +50,9 @@ async def test_clinical_committed_ram_soft_idle_and_exact_expiry():
         assert h.app.conversation_contexts['memory'].history==[('первый вопрос','ответ')]
         # Mock bounded response has no outstanding recorded lease.
         if 'memory' in h.app._active_audio: await terminal(h)
+        h.clock[0]=160
+        assert (await h.app.expire_engagement_sessions())[0]['reason']=='dialogue_idle_menu'
+        while 'memory' in h.app._active_audio: await terminal(h)
         h.clock[0]=220
         await h.app.expire_engagement_sessions()
         assert h.state.interaction_idle

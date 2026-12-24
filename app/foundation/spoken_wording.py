@@ -17,6 +17,17 @@ _WORD = r"(?<![\w\u0301])о\u0301?г[+]?о\u0301?(?:[-‑]го\u0301?)*(?![\w\u0
 _INTERJECTION = re.compile(_WORD, re.IGNORECASE)
 _START = re.compile(r"^(\s*)" + _WORD + r"(?:\s*[,!.…:;?—–-]+\s*|\s+)(?=[А-Яа-яЁё])", re.I)
 
+_LIGHT_INVITATION = re.compile(
+    r"(?P<lead>^(?:[Дд]авай )?|(?<=[.!?])\s+(?:[Дд]авай )?)"
+    r"(?P<verb>[Пп]оиграем|[Сс]ыграем) в света(?=[.!?…]|$)"
+)
+
+def dialogue_wording(text: str) -> str:
+    # Correct only an unambiguous game invitation, never someone's name, a
+    # quoted title, a story, the child's ASR input or a genitive noun phrase.
+    return _LIGHT_INVITATION.sub(lambda m: m['lead'] + m['verb'] + ' со светом',
+                                without_interjection(text))
+
 def uses_disallowed_interjection(s: str) -> bool:
     return bool(_INTERJECTION.search(s))
 

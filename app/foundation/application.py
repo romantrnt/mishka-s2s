@@ -3170,6 +3170,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
            public_story_expiry=public_story,
            public_story_checkpoint_authorized=public_story_checkpoint_authorized,
            game_timer_authorized=game_timer_authorized, interaction_idle_authorized=interaction_idle_authorized,
+           dialogue_idle_to_menu=(event.event_type == 'InteractionIdleExpired' and interaction_idle_authorized
+               and self._engagement_owners.get(event.session_id, {}).get('stage') == 'chat'),
            **({"information_followup": information_followup} if information_followup is not None else {}))
         if clinical_intro_finished and decision["reason"] in {
                 "welcome_started", "personal_welcome_started", "exhibition_name_question_started"}:
@@ -3447,7 +3449,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if event.event_type == 'ClientProfileCleared' and decision['reason'] == 'profile_cleared':
                 self._identity_replacements[event.session_id] = (self.canonical_runtime.sessions[event.session_id], None)
             elif event.event_type in {'HandsetLifted', 'HandsetPlaced', 'SessionCancel', 'SessionReset', 'AnonymousStart',
-                                      'HardwareDisconnected', 'InteractionIdleExpired'}:
+                                      'HardwareDisconnected'} or interaction_stopped:
                 self._identity_replacements.pop(event.session_id, None)
         if (previous_state is not None and previous_state.mode == "safety_stop"
                 and snapshot.get("mode") == "safety_stop" and not effects and not exhibition_reset):
@@ -3521,7 +3523,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 and self._max_client_boundary is not None
                 and self._max_client_boundary.session_id == event.session_id):
             self._max_client_boundary.clear_client()
-        journal_ending = ((takes_ownership and event.event_type in {"SessionStarted", "HandsetPlaced", "SessionCancel", "SessionReset", "AnonymousStart", "HardwareDisconnected", "InteractionIdleExpired"}) or exhibition_reset or identity_cleanup)
+        journal_ending = ((takes_ownership and event.event_type in {"SessionStarted", "HandsetPlaced", "SessionCancel", "SessionReset", "AnonymousStart", "HardwareDisconnected"}) or interaction_stopped or exhibition_reset or identity_cleanup)
         self._journal_transition(event, previous_state, next_owner, decision["reason"], effects,
                                  journal_input_text, accepted=takes_ownership, ending=journal_ending)
         if journal_ending:

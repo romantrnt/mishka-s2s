@@ -1,6 +1,7 @@
 """App-owned waiting inactivity, distinct from identity leases and clinical RAM.
 
-The 120-second engineering idle window starts only after real engagement.
+The default 120-second window starts only after real engagement.
+Free chat returns to Home after 60s of silence, then ends the visit after 60s there.
 Provider/playback occupancy suspends waiting; completion is not user activity.
 """
 import asyncio
@@ -21,6 +22,7 @@ class EngagementIdleMixin:
         self._engagement_task = None
         self._engagement_ingress = {}
         self.engagement_wait_seconds = 120.0
+        self.dialogue_wait_seconds = 60.0
 
     def _engagement_work_busy(self, sid):
         state = self.canonical_runtime.sessions.get(sid)
@@ -111,12 +113,27 @@ class EngagementIdleMixin:
                            and e.get('text') in FREE_CHAT_INTROS
                            and e.get('playback_lease') == state.playback_lease
                            for e in decision.get('effects', ())))
-        if fresh or opening:
+        # Public home reached by inactivity is still an interactive visit.
+        # Rotate the nonce on either transition; a queued proposal for the
+        # first deadline cannot close the second stage.
+        home_grace = accepted and reason == 'dialogue_idle_menu'
+        free_chat = (state.mode == 'bear_dialogue' and state.safety_severity == 'none'
+                     and not state.support_conversation_choice
+                     and (opening or reason == 'bear_dialogue_started'
+                          or (owner and owner.get('stage') == 'chat')
+                          or (accepted and any(e.get('content_id') == 'DIALOGUE_RETURN'
+                                             for e in decision.get('effects', ())))))
+        stage = 'chat' if free_chat else 'home' if home_grace else None
+        reset_stage = bool(owner and owner.get('stage') == 'chat' and not free_chat)
+        if fresh or opening or home_grace or reset_stage:
             # A new reply gets a fresh deadline and nonce, never an old timer
             # or lease. Remember only that this same guest was offered a skip.
             offered = (owner and voice_activity and state.mode == 'exhibition_name_capture'
                        and owner.get('name_skip_offered') == self._profile_context_generations.get(sid, 0))
-            owner={'scope':scope,'nonce':uuid.uuid4().hex,'deadline':now+self.engagement_wait_seconds,'busy':False,'busy_resets_wait':True,'completed_work':False}
+            wait = self.dialogue_wait_seconds if stage else self.engagement_wait_seconds
+            owner={'scope':scope,'nonce':uuid.uuid4().hex,'deadline':now+wait,
+                   'stage':stage,'wait':wait,'busy':False,'busy_resets_wait':not home_grace,
+                   'completed_work':False}
             if offered:
                 owner['name_skip_offered'] = self._profile_context_generations.get(sid, 0)
             self._engagement_owners[sid]=owner
@@ -178,7 +195,7 @@ class EngagementIdleMixin:
         # End the meaningful-work clock at its own completion, even while
         # unrelated input occupancy is still draining.
         if not work_busy and owner.get('completed_work',False) and not owner.get('preserve_deadline',False):
-            owner['deadline']=now+self.engagement_wait_seconds
+            owner['deadline']=now+owner.get('wait',self.engagement_wait_seconds)
             owner['nonce']=uuid.uuid4().hex
         if not work_busy:
             owner['completed_work']=False
