@@ -153,6 +153,10 @@ async def test_after_self_introduction_short_ambiguity_still_requires_clarificat
     requests = wire(monkeypatch, lambda _: json.dumps({'type': 'say', 'text': next(replies)}))
     gate = semantic(e)
     result = await e.run_text_turn('Они друзья?', ctx)
-    assert len(requests) == 2 and len(gate) == 1
+    assert len(requests) == 2
+    # The first model answer cannot clarify the unknown referent. Validate
+    # its original wording before any rewrite; only the second can be spoken.
+    assert [json.loads(q['messages'][-1]['content'])['candidate'] for q in gate] == [
+        'Ого, расскажи о них!', 'Ты про нас с тобой?']
     assert result.chunks == ('Ты про нас с тобой?',)
     assert 'Ого' not in str(ctx.history)

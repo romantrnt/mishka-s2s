@@ -19,6 +19,18 @@ async def test_owned_instruction_busy_then_full_wait_and_real_button_restart():
         assert await h.app.expire_engagement_sessions()==[]
         assert h.state.handset=='up' and not h.state.interaction_idle
         await terminal(h)
+        assert h.app._engagement_owners['memory']['deadline']==560
+        first_epoch=h.app._session_epochs.get('memory',0)
+        first_nonce=h.app._engagement_owners['memory']['nonce']
+        h.clock[0]=559.999;assert await h.app.expire_engagement_sessions()==[]
+        h.clock[0]=560
+        transition=(await h.app.expire_engagement_sessions())[0]
+        assert transition['reason']=='dialogue_idle_menu'
+        assert any(o.get('preset')=='ROOT_MENU' for o in transition['outputs'])
+        assert h.state.mode=='root_menu' and not h.state.interaction_idle
+        assert h.app._session_epochs.get('memory',0)==first_epoch
+        assert not h.app._engagement_due('memory',first_nonce)
+        while 'memory' in h.app._active_audio: await terminal(h)
         assert h.app._engagement_owners['memory']['deadline']==620
         h.clock[0]=619.999;assert await h.app.expire_engagement_sessions()==[]
         h.clock[0]=620
@@ -38,6 +50,9 @@ async def test_clinical_committed_ram_soft_idle_and_exact_expiry():
         assert h.app.conversation_contexts['memory'].history==[('первый вопрос','ответ')]
         # Mock bounded response has no outstanding recorded lease.
         if 'memory' in h.app._active_audio: await terminal(h)
+        h.clock[0]=160
+        assert (await h.app.expire_engagement_sessions())[0]['reason']=='dialogue_idle_menu'
+        while 'memory' in h.app._active_audio: await terminal(h)
         h.clock[0]=220
         await h.app.expire_engagement_sessions()
         assert h.state.interaction_idle
@@ -223,8 +238,12 @@ async def test_cancellation_resistant_old_story_job_cannot_keep_new_game_awake(m
     from app.foundation import demo_story_audio
     stand,send,complete,_,_=await setup(monkeypatch)
     app,sid=stand.application,stand.active_session_id
-    await send('ButtonPressed',{'button_id':6});await send('ButtonReleased',{'button_id':6})
-    assert app.canonical_runtime.sessions[sid].scene_menu_descriptor['page']==1
+    # The current authored chooser has a single page. Six is an optional
+    # individual-story control, not catalogue pagination.
+    descriptor=app.canonical_runtime.sessions[sid].scene_menu_descriptor
+    assert descriptor['scene']=='personal_story_theme' and descriptor['page']==0 and descriptor['page_count']==1
+    story_id=next(item['id'] for item in descriptor['items'] if item['slot']==1)
+    assert story_id in {item['id'] for item in app.canonical_runtime.sessions[sid].personal_story_selection}
     clock=[app.monotonic_now()];app.monotonic_now=lambda:clock[0];app.now=lambda:clock[0]
     entered,release=asyncio.Event(),asyncio.Event()
     async def resistant(*args,**kwargs):
@@ -236,12 +255,28 @@ async def test_cancellation_resistant_old_story_job_cannot_keep_new_game_awake(m
     monkeypatch.setattr(demo_story_audio,'render',resistant)
     pending=asyncio.create_task(send('ButtonPressed',{'button_id':1}))
     try:
-        await asyncio.wait_for(entered.wait(),2);await send('HandsetPlaced')
-        assert app._personal_story_jobs and sid not in app._personal_stories
+        await asyncio.wait_for(entered.wait(),3)
+        story_owner=app._personal_stories[sid]
+        job=story_owner.task
+        assert app.canonical_runtime.sessions[sid].mode=='personal_story_generating'
+        await send('HandsetPlaced')
+        assert story_owner.closed and job in app._personal_story_jobs and not job.done()
+        assert sid not in app._personal_stories
         await send('ButtonReleased',{'button_id':1});await send('ButtonPressed',{'button_id':1})
         assert app.canonical_runtime.sessions[sid].mode=='game_menu'
-        clock[0]+=120
+        await send('ButtonReleased',{'button_id':1})
+        clock[0]+=.25
+        menu=app.canonical_runtime.sessions[sid].scene_menu_descriptor
+        assert any(item['slot']==1 and item['id']=='free_lights' for item in menu['items'])
+        assert (await send('ButtonPressed',{'button_id':1}))['reason']=='game_started'
+        await send('ButtonReleased',{'button_id':1})
+        state=app.canonical_runtime.sessions[sid]
+        assert state.mode=='game_active' and state.active_game_id=='free_lights' and state.handset=='down'
+        assert not job.done() and job in app._personal_story_jobs
+        assert app._engagement_owners[sid]['deadline']==clock[0]+app.engagement_wait_seconds
+        clock[0]+=app.engagement_wait_seconds
         assert (await app.expire_engagement_sessions())[0]['reason']=='interaction_idle'
+        assert state.interaction_idle and not job.done()
     finally:
         release.set();await asyncio.wait_for(pending,2);await stand.aclose()
 
@@ -317,11 +352,11 @@ async def test_forged_idle_does_not_touch_pending_speech_or_audio_owner():
     try:
         await h.send('HandsetLifted');await h.send('ButtonPressed',{'button_id':6});await h.send('ButtonReleased',{'button_id':6})
         original=h.app.safety_classifier.classify
-        async def slow(text):
-            entered.set();await release.wait();return await original(text)
+        async def slow(text, **context):
+            entered.set();await release.wait();return await original(text, **context)
         h.app.safety_classifier.classify=slow
         pending=asyncio.create_task(h.send('SpeechReceived',text='Привет'))
-        await entered.wait()
+        await asyncio.wait_for(entered.wait(),3)
         lease=copy.deepcopy(h.app._active_audio);owner=copy.deepcopy(h.app._engagement_owners)
         frame=h.app.led.output.snapshot();epoch=dict(h.app._session_epochs);ingress=dict(h.app._engagement_ingress)
         event=Event('InteractionIdleExpired','memory',999,999999,'internal_interaction_idle',{'nonce':'forged'},'forged',999999)
@@ -331,7 +366,7 @@ async def test_forged_idle_does_not_touch_pending_speech_or_audio_owner():
         assert h.app.led.output.snapshot()==frame and h.app._session_epochs==epoch
     finally:
         release.set()
-        if pending:await pending
+        if pending:await asyncio.wait_for(pending,3)
         await h.close()
 
 @pytest.mark.asyncio

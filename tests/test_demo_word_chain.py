@@ -22,7 +22,7 @@ async def test_mishka_opens_then_invalid_answer_keeps_the_same_expected_letter(b
     render = quick_public_audio(h)
     try:
         await h.launch('word_game')
-        assert any('Я начну: кот.' in text for text in render.texts)
+        assert any('Моё слово — кот. Теперь твоё слово на букву Т.' in text for text in render.texts)
         context = h.app._bounded_dialogue_context(h.state.session_id, game_id='word_game')
         opening = context._word_state
         assert opening.used == ('кот',) and opening.required == 'т' and context.turns == 0
@@ -57,7 +57,7 @@ async def test_aborted_exit_preserves_the_chain_then_reentry_starts_a_new_game()
         render.texts.clear()
         await h.key(7, duration=1.)
         assert h.state.mode == 'game_active' and h.state.active_audio_id == 'GAME_PROMPT'
-        assert all('Я начну' not in text for text in render.texts)
+        assert all('Моё слово — кот' not in text for text in render.texts)
         await h.done()
         assert h.app.conversation_contexts[h.state.session_id]._word_state == committed
         assert (await h.send('SpeechReceived', text='Сыр'))['reason'] == 'word_game_turn_finished'
@@ -67,8 +67,10 @@ async def test_aborted_exit_preserves_the_chain_then_reentry_starts_a_new_game()
         render.texts.clear()
         await h.launch('word_game')
         fresh = h.app._bounded_dialogue_context(h.state.session_id, game_id='word_game')
-        assert fresh is not context and fresh._word_state == rules.opening_state()
-        assert any('Я начну: кот.' in text for text in render.texts)
+        new_word = h.state.game_engine_state.word_opener
+        assert new_word != 'кот'
+        assert fresh is not context and fresh._word_state == rules.opening_state(new_word)
+        assert any(rules.opening_cue(new_word) in text for text in render.texts)
     finally:
         await h.close()
 
@@ -94,7 +96,12 @@ async def test_whole_asr_answer_uses_the_owned_letter_and_real_validated_reply(b
         context = h.app.conversation_contexts[h.state.session_id]
         assert result['reason'] == 'word_game_turn_finished'
         assert context._word_state.used[-1].startswith(letter)
-        assert len(render.texts) == 1 and render.texts[0].casefold().startswith(letter)
+        assert len(render.texts) == 1
+        # Feedback may include occasional praise. Check the actual
+        # committed bear word and next cue, independently of that prefix.
+        spoken = rules.spelling(render.texts[0])
+        assert context._word_state.used[-1] in spoken.replace(',', ' ').replace('!', ' ').replace('.', ' ').split()
+        assert f"на букву {context._word_state.required}." in spoken
         assert context.turns == h.state.game_engine_state.round == 1
     finally:
         await h.close()

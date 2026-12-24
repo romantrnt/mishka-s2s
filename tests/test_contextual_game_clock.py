@@ -22,7 +22,12 @@ async def test_long_active_game_preserves_remaining_caller_time_without_reset(mo
         await h.launch("free_lights")
         for button in (2, 3):
             h.clock += 75
-            await h.key(button)
+            before = h.state.state_version
+            press_time = h.clock
+            press, release = await h.key(button)
+            assert press["reason"] == "game_free_play" and release["reason"] == "game_released"
+            assert h.state.state_version == before
+            assert h.app._engagement_owners[h.state.session_id]["deadline"] == press_time + h.app.engagement_wait_seconds
         assert h.state.mode == "game_active"
         await h.key(7, duration=6)
         await h.done()
@@ -43,3 +48,54 @@ async def test_long_active_game_preserves_remaining_caller_time_without_reset(mo
         assert current.history[:-1] == history and not h.app._game_callers
     finally:
         await h.close()
+
+
+@pytest.mark.asyncio
+async def test_only_admitted_free_light_plays_refresh_engagement():
+    h = Harness(band="6-7")
+    try:
+        await h.launch("free_lights")
+        sid = h.state.session_id
+        h.clock += 15
+        version = h.state.state_version
+        result = await h.send("ButtonPressed", {"button_id": 2})
+        assert result["reason"] == "game_free_play" and h.state.state_version == version
+        deadline = h.app._engagement_owners[sid]["deadline"]
+        assert deadline == h.clock + h.app.engagement_wait_seconds
+        h.clock += 1
+        for edge in ("ButtonPressed", "ButtonHeld", "ButtonReleased"):
+            r = await h.send(edge, {"button_id": 2})
+            assert r["reason"] != "game_free_play"
+            assert h.app._engagement_owners[sid]["deadline"] == deadline
+        h.clock += 1
+        assert (await h.send("ButtonPressed", {"button_id": 7}))["reason"] == "game_exit_pending"
+        assert h.app._engagement_owners[sid]["deadline"] == deadline
+        h.clock += .08
+        assert (await h.send("ButtonReleased", {"button_id": 7}))["reason"] == "game_free_play"
+        assert h.app._engagement_owners[sid]["deadline"] == h.clock + h.app.engagement_wait_seconds
+        # Contextual seven may own a gesture revision; activity renewal
+        # itself does not add a separate semantic revision.
+        assert h.state.mode == "game_active"
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+async def test_quiet_free_lights_keep_waiting_window_while_child_plays():
+    from test_quiet_game_feedback_owner import phone
+    async with phone() as (h, _, state, edge, advance, tap, silence):
+        await tap(1)
+        await advance(.09)
+        assert (await tap(1))[0]["reason"] == "game_started"
+        app, sid = h.stand.application, state().session_id
+        for button in (2, 3):
+            await advance(75)
+            press_time = h.clock.now()
+            assert (await edge(button, True))["reason"] == "game_free_play"
+            assert app._engagement_owners[sid]["deadline"] == press_time + app.engagement_wait_seconds
+            await advance(.08)
+            assert (await edge(button, False))["reason"] != "game_free_play"
+            assert app._engagement_owners[sid]["deadline"] == press_time + app.engagement_wait_seconds
+            assert not state().interaction_idle
+            await silence()
+        assert state().mode == "game_active"

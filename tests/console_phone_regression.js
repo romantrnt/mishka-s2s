@@ -1,6 +1,11 @@
 'use strict';
 const assert=require('assert'),fs=require('fs'),vm=require('vm');
 const root=process.argv[2]||'app/foundation/console';
+// Model geometry and optional renderer API belong to the preserved original.
+// All other behavioral tests continue to exercise the requested live edition.
+const classicRoot=fs.existsSync(root+'/classic/phone-model.js')?root+'/classic':root;
+const classicPhone=fs.readFileSync(classicRoot+'/phone.js','utf8');
+const hasFixedEdition=classicRoot!==root;
 const phone=fs.readFileSync(root+'/phone.js','utf8'),source=fs.readFileSync(root+'/console.js','utf8');
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const micState=(epoch=3,id='owner')=>({session:{handset_up:true,state:'ACTIVE'},simulator:{epoch,session:{session_id:id},admission:{input_ready:true,connected:true},microphone:{eligible:true}}});
@@ -34,8 +39,9 @@ async function browserLifecycle(){
  assert.strictEqual(connects,blockedConnects);assert.strictEqual(refreshes,blockedRefreshes,'restore cannot bypass authBlocked');
  assert(cleanups>=4&&polls>=4,'hide boundaries retain media and refresh cleanup');
 }
-async function phoneLifecycle(){
- const {context,fields,snapshot}=snapshotFences(),handlers={},imports=[],timers=new Map(),sent=[];
+async function phoneLifecycle(fixed=false){
+ const phoneSource=fixed?phone:classicPhone;
+ const {context,fields,snapshot}=snapshotFences(phoneSource),handlers={},imports=[],timers=new Map(),sent=[];
  let timerId=0,created=0,destroyed=0,micStarts=0;
  const listen=(name,fn)=>(handlers[name]||=[]).push(fn);
  const emit=(name,event={})=>{for(const fn of handlers[name]||[])fn(event);};
@@ -50,24 +56,25 @@ async function phoneLifecycle(){
  context.authBlocked=false;context.wsReloadRequired=false;context.wsSnapshotReady=true;context.current=null;
  const state=snapshot(99,100,true);state.simulator.devices.buttons=[{id:1,enabled:true}];context.render(state);
  vm.runInContext(source.slice(source.indexOf('window.MishkaConsole =')),context);
- vm.runInContext(phone.slice(phone.indexOf('function mountPhone')).replace("import('./phone-model.js?v=3-fill-channel-fix')",'__importPhone()'),context);
+ vm.runInContext(phoneSource.slice(phoneSource.indexOf('function mountPhone')).replace("import('./phone-model.js?v=3-fill-channel-fix')",'__importPhone()'),context);
  const mediaTimers=()=>[...timers.values()].filter(timer=>timer.delay===350).length;
- assert.strictEqual(imports.length,1);assert.strictEqual(mediaTimers(),1);
- emit('pageshow',{persisted:false});assert.strictEqual(imports.length,1,'initial pageshow never duplicates the renderer');
+ assert.strictEqual(imports.length,fixed?0:1);assert.strictEqual(mediaTimers(),1);
+ if(fixed)assert.strictEqual(fields['phone-stage'].dataset.renderer,'fixed','V12 uses its fixed camera, not an absent optional import');
+ emit('pageshow',{persisted:false});assert.strictEqual(imports.length,fixed?0:1,'initial pageshow never duplicates the renderer');
  emit('keydown',{key:'1',code:'Digit1',preventDefault(){}});
  assert.strictEqual(sent.length,1);emit('pagehide',{persisted:true});await tick();
  assert.strictEqual(mediaTimers(),0);assert.strictEqual(sent.length,2);assert.strictEqual(sent[1].cancelled,true);
  assert.strictEqual(sent[1].epoch,99,'cancelled press retains its original epoch');
- emit('pageshow',{persisted:true});assert.strictEqual(imports.length,2);
- resolveImport();await tick();assert.strictEqual(created,0,'pre-hide pending import cannot install its renderer');
- resolveImport();await tick();assert.strictEqual(created,1);assert.strictEqual(mediaTimers(),1);
+ emit('pageshow',{persisted:true});assert.strictEqual(imports.length,fixed?0:2);
+ if(!fixed)resolveImport();await tick();assert.strictEqual(created,0,'pre-hide pending import cannot install its renderer');
+ if(!fixed)resolveImport();await tick();assert.strictEqual(created,fixed?0:1);assert.strictEqual(mediaTimers(),1);
  emit('keyup',{key:'1',code:'Digit1',preventDefault(){}});assert.strictEqual(sent.length,2,'late release cannot resurrect an old press');
- emit('pageshow',{persisted:true});await tick();assert.strictEqual(created,1);assert.strictEqual(imports.length,0);assert.strictEqual(mediaTimers(),1);
+ emit('pageshow',{persisted:true});await tick();assert.strictEqual(created,fixed?0:1);assert.strictEqual(imports.length,0);assert.strictEqual(mediaTimers(),1);
  context.document.hidden=true;emit('visibilitychange');emit('pagehide',{persisted:true});
- assert.strictEqual(destroyed,1);emit('pageshow',{persisted:true});resolveImport();await tick();
- assert.strictEqual(created,2);assert.strictEqual(mediaTimers(),0,'hidden return keeps the media timer paused');
+ assert.strictEqual(destroyed,fixed?0:1);emit('pageshow',{persisted:true});if(!fixed)resolveImport();await tick();
+ assert.strictEqual(created,fixed?0:2);assert.strictEqual(mediaTimers(),0,'hidden return keeps the media timer paused');
  context.document.hidden=false;emit('visibilitychange');assert.strictEqual(mediaTimers(),1);
- emit('pagehide',{persisted:true});context.authBlocked=true;emit('pageshow',{persisted:true});resolveImport();await tick();
+ emit('pagehide',{persisted:true});context.authBlocked=true;emit('pageshow',{persisted:true});if(!fixed)resolveImport();await tick();
  assert.strictEqual(fields['phone-microphone'].disabled,true);assert.strictEqual(key.disabled,true);
  assert.strictEqual(micStarts,0,'return never grants or restarts microphone capture');
  assert.strictEqual(context.suppressPhoneAudio,true,'return cannot reopen the cleared audio owner');
@@ -116,7 +123,7 @@ async function readinessAdmissionRefresh(){
  assert.strictEqual(context.window.MishkaConsole.media().inputReady,false);
 }
 function modelKeyTravel(){
- const text=fs.readFileSync(root+'/phone-model.js','utf8');
+ const text=fs.readFileSync(classicRoot+'/phone-model.js','utf8');
  const extrusion=kind=>text.match(new RegExp('const '+kind+'=new THREE.Mesh\\(extruded\\(shape,([^,]+),([^\\)]+)\\)')).slice(1).map(Number);
  const [baseDepth,baseBevel]=extrusion('base'),[capDepth,capBevel]=extrusion('mesh');
  const baseFront=baseDepth+baseBevel,capFront=capDepth+capBevel;
@@ -146,8 +153,9 @@ function modelKeyTravel(){
  }
 }
 function lightingProjection(){
- const modelSource=fs.readFileSync(root+'/phone-model.js','utf8');
- const css=fs.readFileSync(root+'/phone.css','utf8'),off='#53626a',on='#ffffff';
+ const phone=classicPhone;
+ const modelSource=fs.readFileSync(classicRoot+'/phone-model.js','utf8');
+ const css=fs.readFileSync(classicRoot+'/phone.css','utf8'),off='#53626a',on='#ffffff';
  const declarations=selector=>{
   const escaped=selector.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
   const rule=css.match(new RegExp(escaped+'\\s*\\{([^}]+)\\}'));
@@ -428,10 +436,10 @@ async function microphoneWireFlow(){
  context.current.simulator.session.interaction_active=false;context.syncMicAdmission();assert.strictEqual(context.mic,null,'logical End closes capture without inventing a physical edge');
  context.current=micState();await context.startMic();context.ws={readyState:1,send:()=>{throw new Error('stale capture sent to replacement socket');}};context.stopMic();assert.strictEqual(context.mic,null);
 }
-function snapshotFences(){
+function snapshotFences(phoneSource=phone){
  const fields={},updates=[],speeches=[];
- const field=id=>(fields[id]||={value:'stand',textContent:'',dataset:{},classList:{add:()=>{},remove:()=>{},toggle:()=>{},contains:()=>true},setAttribute:()=>{},addEventListener:()=>{},replaceChildren:()=>{},style:{removeProperty:()=>{}},focus:()=>{}});
- const context=vm.createContext({current:null,finishInvitation:()=>{},suppressPhoneAudio:false,audioReconnectPending:false,authBlocked:false,wsSnapshotReady:true,wsReloadRequired:false,mic:null,micStarting:false,audioRetry:null,failedPCMOwner:null,pcmPlaybackError:null,pcmTextAttempt:0,clearPCMPlaybackError:()=>{},firstSnapshotRendered:false,lastSpokenCommand:0,audioReady:true,
+ const field=id=>(fields[id]||={value:'stand',textContent:'',dataset:{},classList:{add:()=>{},remove:()=>{},toggle:()=>{},contains:()=>true},setAttribute:()=>{},addEventListener:()=>{},replaceChildren:()=>{},style:{removeProperty:()=>{}},focus:()=>{},dispatchEvent:e=>{assert.equal(e.type,'clinic-device');return true;}});
+ const context=vm.createContext({Event,current:null,finishInvitation:()=>{},suppressPhoneAudio:false,audioReconnectPending:false,authBlocked:false,wsSnapshotReady:true,wsReloadRequired:false,mic:null,micStarting:false,audioRetry:null,failedPCMOwner:null,pcmPlaybackError:null,pcmTextAttempt:0,clearPCMPlaybackError:()=>{},firstSnapshotRendered:false,lastSpokenCommand:0,audioReady:true,
   normalizeState:value=>value,showError:error=>{throw error;},$:field,document:{getElementById:field,querySelector:()=>null},
   window:{mishkaPhoneUpdate:value=>updates.push(value)},validateButtonContract:()=>({valid:true}),
   renderButtonLegend:()=>{},clearMic:()=>{},interruptAudioForInput:()=>{},syncMicAdmission:()=>{},buttonLegendSummary:()=>'',microphoneAccepting:()=>false,cardStatusProjection:()=>({label:'',tone:''}),setRuntimeValue:()=>{},
@@ -492,7 +500,7 @@ function snapshotFences(){
  // Mount the actual phone on the actual console bridge. Its disconnect callback
  // used to call cleanup() and accidentally erase the console's reconnect intent.
  vm.runInContext(source.slice(source.indexOf('window.MishkaConsole =')),context);
- vm.runInContext(phone,context);
+ vm.runInContext(phoneSource,context);
  assert.strictEqual(typeof context.window.mishkaPhoneConnection,'function');
  context.buttonRefs=new Map();
  vm.runInContext(source.slice(source.indexOf('function clearDiagnosticKeyNames('),source.indexOf('function renderButtons(')),context);
@@ -965,4 +973,4 @@ async function legacyObserverFallback(){
  requests[1].resolve();assert.strictEqual((await second).order,2);
  assert.deepStrictEqual(results,[1,2],'both legacy HTTP results complete in order without a WebSocket');
 }
-(async()=>{modelKeyTravel();lightingProjection();serverInstanceRecovery();await browserLifecycle();await phoneLifecycle();await readinessAdmissionRefresh();await gestures();await workbenchCancelledRelease();await latePermission();await microphoneWireFlow();await handsetGeneration();await panelSessionControls();menuCopy();gameGuidance();await onboardingGuidance();await simulatorQueue();await queuedAdmissionBoundaries();await legacyObserverFallback();console.log('remote phone key travel, lighting, BFCache/hidden lifecycle restore, readiness admission refresh, gestures, onboarding/dialogue/story guidance, scoped speech retry, menu copy, verified reconnect/reload admission, simulator queue cancellation, legacy HTTP fallback, handset cancellation, owned microphone pause/resume/flush and stale snapshot fences passed');})().catch(error=>{console.error(error);process.exitCode=1;});
+(async()=>{modelKeyTravel();lightingProjection();serverInstanceRecovery();await browserLifecycle();await phoneLifecycle();if(hasFixedEdition)await phoneLifecycle(true);await readinessAdmissionRefresh();await gestures();await workbenchCancelledRelease();await latePermission();await microphoneWireFlow();await handsetGeneration();await panelSessionControls();menuCopy();gameGuidance();await onboardingGuidance();await simulatorQueue();await queuedAdmissionBoundaries();await legacyObserverFallback();console.log('remote phone key travel, lighting, BFCache/hidden lifecycle restore, readiness admission refresh, gestures, onboarding/dialogue/story guidance, scoped speech retry, menu copy, verified reconnect/reload admission, simulator queue cancellation, legacy HTTP fallback, handset cancellation, owned microphone pause/resume/flush and stale snapshot fences passed');})().catch(error=>{console.error(error);process.exitCode=1;});

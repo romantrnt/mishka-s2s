@@ -35,7 +35,10 @@ python3 -m http.server 4173 --bind 127.0.0.1
 
 然后打开[本地模型](http://127.0.0.1:4173/docs/phone/)。
 
-## Clinical 状态
+## 当前工作站
+当前开发分支为 `ag-mishka`，独立的 `mishka-clinical` 用于回退。在已配置的 Windows 工作站上，服务器由计划任务 **MISHKA-Clinical-Boot** 启动，与操作面板分开运行。[核对运行版本](docs/OPERATIONS.md#ag-workstation)。[服务器终端：语音、USB 和 GPU](docs/server-desk.md)。
+
+## 早期 mishka-clinical 版本
 
 `mishka-clinical` 分支的[第二阶段候选版本](docs/clinical-product-ru.md)基于 `c4587ba`，更新了访客自我介绍、话题、求助优先级、静音故事菜单及两个面板的状态显示。[语音对比工具](docs/clinical-voice-quality.md)沿用 VoxCPM RU / C21。[Clinical 验证矩阵与操作说明](docs/clinical-baseline-ru.md)及[十一组测试](tests/clinical-baseline.txt)使用模拟硬件和服务，覆盖访客与刷卡进入、语音、按键、灯光、游戏、故事及求助流程。
 

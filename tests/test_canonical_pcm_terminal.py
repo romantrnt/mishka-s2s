@@ -32,7 +32,9 @@ async def test_accepted_file_speech_revokes_old_dialogue_entry_before_its_failur
     full_pcm=[]
     class EntryNative(Native):
         async def synthesize_audio_stream(self,text,token,cancelled,*,first_chunk):
-            if text!='Давай поговорим. Чтобы вернуться в меню, нажми семь.':
+            # The entrance now chooses a reviewed invitation, not one fixed
+            # text. Hold the first actually owned introduction and no response.
+            if h.state.active_audio_id!='DIALOGUE_INTRO' or self.entered.is_set():
                 yield AudioChunk((.1,.2),16000,token)
                 return
             async for audio in super().synthesize_audio_stream(text,token,cancelled,first_chunk=first_chunk):
@@ -81,6 +83,12 @@ async def test_accepted_file_speech_revokes_old_dialogue_entry_before_its_failur
         h.app.bounded_s2s.activity_request_gate=ActivityRequestGate(Approval())
         h.app.bounded_s2s.llm=Reply('<say>Продолжим разговор.</say>')
         await h.key(7 if entry=='bear_return' else 4 if entry=='support_intro' else 6)
+        if entry=='support_intro':
+            assert h.state.mode=='support_menu'
+            # The neutral Tell conversation is the second real chooser entry,
+            # not the retired direct support-intake shortcut.
+            await h.key(2)
+            assert h.state.mode=='bear_dialogue' and h.state.support_conversation_choice=='tell'
         assert h.state.active_audio_id==('DIALOGUE_RETURN' if entry=='bear_return' else 'DIALOGUE_INTRO'), (
             h.state.mode,h.state.active_audio_id,h.app.last_canonical_effects)
         if entry!='bear_return':await asyncio.wait_for(started.wait(),2)
@@ -102,8 +110,9 @@ async def test_accepted_file_speech_revokes_old_dialogue_entry_before_its_failur
         result=await asyncio.wait_for(h.stand.inject_pcm(speech+SILENCE,16000,'stand'),5)
         assert result['reason']!='stale_session_generation' and result['audio_status']=='speech_end'
         assert recognizer.calls==1 and not result['barge_in']
-        assert h.state.mode==('game_menu' if text=='Хочу поиграть' else
-            'support_intake' if entry=='support_intro' else 'bear_dialogue')
+        assert h.state.mode==('game_menu' if text=='Хочу поиграть' else 'bear_dialogue')
+        if entry=='support_intro':
+            assert h.state.support_conversation_choice=='tell'
         before=(h.state.mode,h.state.state_version,h.app._session_revisions['stand'])
         await h.app.receive_async(Event('AudioFailed','stand',5000,1.,'late_old_pcm',
             {**old,'response_id':old['content_id'],'error_code':'synthetic_old_failure'},'old-pcm-failure'))
@@ -201,6 +210,7 @@ async def test_finished_file_replaces_only_proven_revoked_active_capture(tmp_pat
         async def transcribe(self,audio,cancelled):
             self.samples=audio.samples
             return await super().transcribe(audio,cancelled)
+    # An unscoped office question must clarify, not guess a doctor's location.
     recognizer=RecordingRecognizer('Где находится кабинет врача?')
     recognizer.release.set()
     try:
@@ -237,7 +247,7 @@ async def test_finished_file_replaces_only_proven_revoked_active_capture(tmp_pat
             assert ingress.active and ingress.buffer.chunk(0).samples==prior
             assert not recognizer.calls
         else:
-            assert result['reason']=='typed_info_requested' and result['audio_status']=='speech_end'
+            assert result['reason']=='information_clarified' and result['audio_status']=='speech_end'
             assert recognizer.calls==1 and recognizer.samples[:4097]==(.25,)*4097
             assert not ingress.active and not h.stand._audio_collection_leases
     finally:await h.close()
@@ -250,6 +260,7 @@ async def test_finished_upload_owns_endpoint_but_releases_capture_before_recogni
         async def transcribe(self,audio,cancelled):
             self.samples=audio.samples
             return await super().transcribe(audio,cancelled)
+    # An unscoped office question must clarify, not guess a doctor's location.
     recognizer=RecordingRecognizer('Где находится кабинет врача?')
     file_task=None;inserted=False;microphone_results=[];during_upload_owner=None
     class AnyVoicedSample:
@@ -304,8 +315,9 @@ async def test_finished_upload_owns_endpoint_but_releases_capture_before_recogni
         assert fresh['reason']=='collecting' and recognizer.calls==1
         recognizer.release.set()
         result=await asyncio.wait_for(file_task,5)
-        assert result['reason']=='typed_info_requested' and result['audio_status']=='speech_end'
-        assert any(effect.get('type')=='typed_info_request' for effect in result['outputs'])
+        assert result['reason']=='information_clarified' and result['audio_status']=='speech_end'
+        assert any(effect.get('content_id')=='DAY_CLARIFY' for effect in result['outputs'])
+        assert not any(effect.get('type')=='typed_info_request' for effect in result['outputs'])
         assert recognizer.calls==1 and h.state.mode=='bear_dialogue'
         collecting=asyncio.Event()
         async def hold_collection(kind,payload,*args,**kwargs):

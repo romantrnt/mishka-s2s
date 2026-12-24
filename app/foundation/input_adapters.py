@@ -157,18 +157,40 @@ class KeyboardHIDInputAdapter:
             except OSError as exc:
                 self._report_error("device_unavailable", exc)
                 raise
-            self._stop.clear()
-            self._closed = False
-            self._pressed.clear()
-            self._known_levels.clear()
-            self._last_edge.clear()
-            self._unknown_level_blocked = False
-            self._sync_initial_levels()
-            self._desynchronized = False
-            self._ready = True
-            self._status = "active"
-            self._thread = threading.Thread(target=self._run, name="mishka-hid-reader", daemon=True)
-            self._thread.start()
+            try:
+                self._stop.clear()
+                self._closed = False
+                self._pressed.clear()
+                self._known_levels.clear()
+                self._last_edge.clear()
+                self._unknown_level_blocked = False
+                self._sync_initial_levels()
+                self._desynchronized = False
+                self._ready = True
+                self._status = "active"
+                self._thread = threading.Thread(target=self._run, name="mishka-hid-reader", daemon=True)
+                self._thread.start()
+            except Exception as exc:
+                # Acquiring the fd is not equivalent to an initialized input
+                # owner. On thread setup failure, close the fd here rather
+                # than joining a thread that never started on the next tick.
+                self._ready = False
+                self._closed = True
+                self._stop.set()
+                self._unknown_level_blocked = True
+                self._pressed.clear()
+                self._known_levels.clear()
+                self._last_edge.clear()
+                self._initial_level_sync = {"status": "unavailable", "error_code": "hid_setup_failed", "first_event_policy": "reject_unverified_first_event"}
+                fd, self._fd = self._fd, None
+                self._thread = None
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                self._report_error("device_unavailable", exc)
+                raise
 
     def close(self) -> None:
         with self._lock:

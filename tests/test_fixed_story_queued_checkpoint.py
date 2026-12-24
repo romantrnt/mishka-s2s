@@ -11,7 +11,9 @@ from app.foundation.s2s import SoundDevicePlaybackController
 from app.foundation.stand import HardwareIntegrationStand, HeadlessAudioOutput
 
 @pytest.mark.asyncio
-async def test_fixed_story_queued_pause_uses_request_offset_not_previous_owner(monkeypatch, tmp_path):
+@pytest.mark.parametrize("phase", ["reading", "decoding", "waiting_native"])
+@pytest.mark.parametrize("revoke", [False, True])
+async def test_fixed_story_queued_pause_uses_request_offset_not_previous_owner(monkeypatch, tmp_path, phase, revoke):
     stand = HardwareIntegrationStand(Settings(profile="mock", runtime_mode="clinical"), background_scheduler=False)
     app, sid = stand.application, stand.active_session_id
     seq = 0
@@ -60,7 +62,24 @@ async def test_fixed_story_queued_pause_uses_request_offset_not_previous_owner(m
     with wave.open(wav, "wb") as output:
         output.setnchannels(1); output.setsampwidth(2); output.setframerate(16000)
         output.writeframes(b"\x01\x00" * 16000)
-    async def read(*_): return wav.getvalue()
+    entered, finish = asyncio.Event(), asyncio.Event()
+    real_decode = stand._decode_recorded_pcm
+    real_play = playback.play_recorded_pcm
+    async def phase_gate(name):
+        if name == phase:
+            entered.set()
+            await finish.wait()
+    async def read(*_):
+        await phase_gate("reading")
+        return wav.getvalue()
+    async def decode(raw):
+        await phase_gate("decoding")
+        return await real_decode(raw)
+    async def play(*args, **kwargs):
+        await phase_gate("waiting_native")
+        return await real_play(*args, **kwargs)
+    stand._decode_recorded_pcm = decode
+    playback.play_recorded_pcm = play
     stand._offload_audio = read
     output = HeadlessAudioOutput()
     dispatched = []
@@ -80,7 +99,7 @@ async def test_fixed_story_queued_pause_uses_request_offset_not_previous_owner(m
     try:
         app._play_owned_audio(sid, story, "synthetic.wav", 1,
             {"playback_lease": state.playback_lease}, offset_ms=50)
-        await asyncio.sleep(0)
+        await asyncio.wait_for(entered.wait(), 2)
         assert writes == []
         pause = asyncio.create_task(send("ButtonPressed", {"button_id": 6}))
         for _ in range(100):
@@ -90,16 +109,23 @@ async def test_fixed_story_queued_pause_uses_request_offset_not_previous_owner(m
         # Canonical has already replaced the old story lease, but this must
         # revoke only output, not the one retained pause checkpoint.
         assert state.active_audio_id == "PHRASE_062"
+        if revoke:
+            stand._hid_generation = getattr(stand, "_hid_generation", 0) + 1
+        finish.set()
         playback._play_lock.release()
         release.set()
         result = await asyncio.wait_for(pause, 2)
         assert result["reason"] == "story_pause_requested"
         assert announcements == ["PHRASE_062"]
+        assert writes == [] and not streams
+        if revoke:
+            assert not state.story_checkpoint_confirmed
+            assert state.dialogue_memory.story_checkpoint.get("offset_ms", 0) == 0
+            return
         assert state.story_checkpoint_confirmed
-        assert writes == []
         assert state.dialogue_memory.story_checkpoint == {"story_id": story, "offset_ms": 50}
     finally:
-        release.set()
+        finish.set(); release.set()
         if playback._play_lock.locked(): playback._play_lock.release()
         stand.hardware_mode = "simulator"
         await stand.aclose()

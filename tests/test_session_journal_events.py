@@ -374,11 +374,41 @@ async def test_actual_silent_game_entry_records_its_current_light_task_and_updat
             assert rejected["reason"] == "voice_handset_required"
             assert [e for e in h.app._journal_snapshot(h.state.session_id)["events"]
                     if e["kind"] == "game" and e["phase"] in {"answer", "result"}] == answers
-            scope = h.app._game_timer_scopes[h.state.session_id]
+            # After the first catch, an owned movement precedes the age-policy
+            # reminder. That movement is a new task, never an answer or hint.
+            sid = h.state.session_id
+            events = h.app._journal_snapshot(sid)["events"]
+            before_hop = len(events)
+            scope = h.app._game_timer_scopes[sid]
+            assert scope[-1] == current.hop_at < current.hint_deadline
             h.clock = scope[-1] + .1
-            await h.app.flush_game_timers()
-            assert any(e["kind"] == "game" and e["phase"] == "hint" and str(current.target) in e.get("hint", "")
-                       for e in h.app._journal_snapshot(h.state.session_id)["events"])
+            result = await h.app.flush_game_timers()
+            assert len(result) == 1 and result[0]["reason"] == "game_light_hop"
+            moved = h.state.game_engine_state
+            assert moved.round == current.round and moved.run_id == current.run_id
+            assert moved.target != current.target and moved.hints_emitted == current.hints_emitted
+            movement = [e for e in h.app._journal_snapshot(sid)["events"][before_hop:] if e["kind"] == "game"]
+            assert [(e["phase"], e.get("question"), e["round"]) for e in movement] == [
+                ("question", f"Нажми кнопку {moved.target}.", moved.round + 1)]
+            assert await h.app._fire_game_timer(sid, scope) is None
+
+            # The next real timer owns the actual reminder for the *current*
+            # target. The pre-hop button is no longer the suggested answer.
+            before_hint = len(h.app._journal_snapshot(sid)["events"])
+            hint_scope = h.app._game_timer_scopes[sid]
+            assert hint_scope != scope and hint_scope[-1] == moved.hint_deadline
+            h.clock = hint_scope[-1] + .1
+            result = await h.app.flush_game_timers()
+            assert len(result) == 1 and result[0]["reason"] == "game_wait_hint"
+            after_hint = h.state.game_engine_state
+            assert after_hint.target == moved.target and after_hint.round == moved.round
+            assert after_hint.hints_emitted == moved.hints_emitted + 1
+            hints = [e for e in h.app._journal_snapshot(sid)["events"][before_hint:] if e["kind"] == "game"]
+            assert [(e["phase"], e.get("hint"), e["round"]) for e in hints] == [
+                ("hint", f"Нажми кнопку {moved.target}.", moved.round + 1)]
+            assert await h.app._fire_game_timer(sid, hint_scope) is None
+            assert [e for e in h.app._journal_snapshot(sid)["events"]
+                    if e["kind"] == "game" and e["phase"] in {"answer", "result"}] == answers
         elif game == "repeat_pattern":
             assert all(str(button) in tasks[-1]["question"] for button in engine.pattern)
     finally:

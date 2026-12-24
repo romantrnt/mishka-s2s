@@ -47,7 +47,7 @@ async def settle(h):
     raise AssertionError('owned fixture audio did not settle')
 
 
-async def activity_guest(h, activity):
+async def activity_guest(h, activity, *, word_deck_seed=None):
     game_voice(h)
     h.app.audio.private_pcm_supported = True
     h.app.audio.play_pcm_owned = lambda *args: None
@@ -62,6 +62,8 @@ async def activity_guest(h, activity):
     if activity.startswith('game_'):
         await key(h, 1)
         await settle(h)
+        if word_deck_seed is not None:
+            h.state.word_deck_seed = word_deck_seed
         await key(h, int(activity[-1]))
         await settle(h)
         assert h.state.mode == 'game_active' and h.state.game_audio_stage == 'playing'
@@ -382,7 +384,9 @@ async def test_late_guest_model_output_cannot_speak_or_commit_after_authoritativ
 @pytest.mark.asyncio
 async def test_word_party_keeps_its_rules_when_card_corrects_age_and_next_party_uses_card(visit):
     h = visit
-    await activity_guest(h, 'game_5')
+    # This independent ASR fixture is the known Т-chain; a random opener
+    # would test the wrong child answer instead of age continuity.
+    await activity_guest(h, 'game_5', word_deck_seed=2)
     assert (await h.send('SpeechReceived', text='Трактор'))['reason'] == 'word_game_turn_finished'
     assert h.state.game_engine_state.round == 1
     context = h.app.conversation_contexts['software']

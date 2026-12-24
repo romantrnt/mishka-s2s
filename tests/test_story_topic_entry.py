@@ -30,7 +30,28 @@ async def topic_entry(monkeypatch):
     bounded.response_validator = fixture.response_validator
     captured, catalogue_calls = [], []
     entered, release = asyncio.Event(), asyncio.Event()
+    cue_entered, cue_release, cue_queued = (asyncio.Event() for _ in range(3))
     original = fixture.llm.stream_story
+    original_render = h.app._render_typed_audio
+    original_play = h.app.audio.play_pcm_owned
+    cue_texts = []
+
+    async def gated_cue(sid, text, effect, *args):
+        if effect.get('content_id') == 'PERSONAL_STORY_STARTING':
+            cue_texts.append(text)
+            if len(cue_texts) == 1:
+                cue_entered.set()
+                await cue_release.wait()
+        return await original_render(sid, text, effect, *args)
+
+    def observe_play(handle, audio):
+        original_play(handle, audio)
+        if handle.response_id == 'PERSONAL_STORY_STARTING':
+            assert audio.samples and audio.sample_rate > 0
+            cue_queued.set()
+
+    monkeypatch.setattr(h.app, '_render_typed_audio', gated_cue)
+    monkeypatch.setattr(h.app.audio, 'play_pcm_owned', observe_play)
 
     async def gated(messages, token, cancelled):
         captured.append(deepcopy(messages))
@@ -64,8 +85,11 @@ async def topic_entry(monkeypatch):
         assert h.state.active_audio_id == 'PERSONAL_STORY_TOPIC'
         assert (await h.complete())['reason'] == 'personal_story_topic_ready'
         yield SimpleNamespace(h=h, captured=captured, catalogue_calls=catalogue_calls,
-                              entered=entered, release=release, pending=pending)
+                              entered=entered, release=release, pending=pending,
+                              cue_entered=cue_entered, cue_release=cue_release,
+                              cue_queued=cue_queued, cue_texts=cue_texts)
     finally:
+        cue_release.set()
         release.set()
         if h.sid in h.app.canonical_runtime.sessions:
             await h.send('HandsetPlaced')
@@ -75,21 +99,35 @@ async def topic_entry(monkeypatch):
         await h.close()
 
 
-async def request_topic(entry):
-    task = asyncio.create_task(speech(entry.h, 'recognized_pcm', TOPIC))
-    entry.pending.append(task)
-    waiting = asyncio.create_task(entry.entered.wait())
+async def wait_while_generation_pending(event, task, message):
+    waiting = asyncio.create_task(event.wait())
     try:
         await asyncio.wait({task, waiting}, timeout=3, return_when=asyncio.FIRST_COMPLETED)
-        assert entry.entered.is_set(), 'The accepted explicit topic never reached generation'
+        assert event.is_set(), message
         assert not task.done(), 'Generation must still be held at the synthetic provider gate'
     finally:
         waiting.cancel()
         await asyncio.gather(waiting, return_exceptions=True)
+
+
+async def request_topic(entry):
+    task = asyncio.create_task(speech(entry.h, 'recognized_pcm', TOPIC))
+    entry.pending.append(task)
+    await wait_while_generation_pending(entry.cue_entered, task, 'Topic confirmation was not attempted')
+    await wait_while_generation_pending(entry.entered, task, 'Planning must begin even while confirmation is preparing')
     h = entry.h
     assert h.state.mode == 'personal_story_generating'
-    cue = dict(h.app._active_audio[h.sid])
-    assert cue['content_id'] == h.state.active_audio_id == 'PERSONAL_STORY_STARTING'
+    assert h.state.profile_status == 'anonymous' and not h.state.profile_ref and not h.state.identity_request_id
+    owner = h.app._personal_stories[h.sid]
+    assert owner.identity == (h.state.profile_ref, h.state.identity_request_id)
+    assert h.app._personal_story_scope(h.sid, owner) and owner.audio is None
+    assert h.state.active_audio_id == 'PERSONAL_STORY_STARTING'
+    cue_lease = h.state.playback_lease
+    assert cue_lease and h.sid not in h.app._active_audio
+    assert not entry.cue_queued.is_set()
+    assert len(entry.cue_texts) == 1 and all(word in entry.cue_texts[0]
+                                           for word in ('динозавров', 'инопланетян'))
+    assert not any(handle.response_id in {'PERSONAL_STORY_STARTING', STORY_ID} for handle in h.played)
     wave = h.app.led.exhibition_effects.snapshot()
     assert wave['active'] and wave['effect'] == 'wave' and wave['wave_loop']
     assert wave['wave_stage_ms'] == 900
@@ -108,6 +146,20 @@ async def request_topic(entry):
     assert brief['profile_hints'] == {'age_years': 6, 'grammatical_gender': 'neutral'}
     assert 'listener explicitly requested a story about themselves' in prompt
     assert 'NEVER listener_name' not in prompt
+    assert not any(handle.response_id == STORY_ID for handle in h.played)
+    # Model admission and actual PCM queueing have different async boundaries.
+    # Release the real renderer and wait on the synthetic output port, not the LLM.
+    entry.cue_release.set()
+    await wait_while_generation_pending(entry.cue_queued, task, 'Confirmation never reached the audio port')
+    assert h.app._personal_stories[h.sid] is owner and owner.audio is None
+    cue = dict(h.app._active_audio[h.sid])
+    assert cue['content_id'] == h.state.active_audio_id == 'PERSONAL_STORY_STARTING'
+    assert cue['playback_lease'] == h.state.playback_lease == cue_lease
+    handles = [handle for handle in h.played if handle.response_id == 'PERSONAL_STORY_STARTING']
+    assert len(handles) == 1
+    assert (handles[0].session_id, handles[0].generation, handles[0].token,
+            handles[0].playback_id, handles[0].playback_lease) == (
+        h.sid, cue['generation'], cue['token'], cue['playback_id'], cue_lease)
     assert not any(handle.response_id == STORY_ID for handle in h.played)
     return task, cue
 

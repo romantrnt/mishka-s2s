@@ -78,12 +78,19 @@ async def test_catch_stops_marching_in_circles_but_waits_for_a_slow_child(runtim
                 await advance(7.)
                 assert fills(wire) == {moved}
                 expected = moved
-            assert (await tap(expected))[0]['reason'] == 'game_progress'
+            pressed, released = await tap(expected)
+            if expected == 7:
+                assert pressed['reason'] == 'game_exit_pending'
+                assert released['reason'] == 'game_progress'
+            else:
+                assert pressed['reason'] == 'game_progress'
             assert state().game_engine_state.round == step + 1
             assert state().game_engine_state.run_id == run
             await silence()
         assert seen[:4] == [1, 2, 3, 4] and seen[4:] != seen[:4] * 2
         await tap(7)
+        assert state().mode == 'game_active'
+        await tap(7, 1.6)
         await advance(8.)
         assert state().mode == 'game_menu' and fills(wire) == set(range(1, 6))
         assert state().game_engine_state is None
@@ -121,7 +128,10 @@ async def test_together_shows_anchor_and_pulsing_partner_no_sequential_score(pro
         for i in range(6):
             await advance(.50)
             a, b = desired_buttons(state().game_engine_state)
-            assert abs(a-b) == 1
+            if i < 3:
+                assert abs(a-b) == 1
+            else:
+                assert abs(a-b) > 1
             seen.add((a,b))
             if i % 2:
                 a, b = b, a  # Each neighbour also gets to be the steady key.
@@ -145,7 +155,7 @@ async def test_together_shows_anchor_and_pulsing_partner_no_sequential_score(pro
             assert state().game_engine_state.round == i + 1
             assert not digits(wire)
             await silence()
-        assert len(seen) == 3
+        assert len(seen) == 6
 
 
 @pytest.mark.parametrize('runtime', ['clinical','exhibition'])
@@ -203,18 +213,23 @@ async def test_slot_two_then_one_moves_once_and_accepts_an_already_in_flight_cat
         await silence()
 
 
-async def test_slow_catch_does_not_score_an_old_target_after_grace_or_demand_a_fast_press():
+@pytest.mark.parametrize('seven', [False, True])
+async def test_slow_catch_does_not_score_an_old_target_after_grace_or_demand_a_fast_press(seven):
+    from dataclasses import replace
     async with phone() as (_, wire, state, edge, advance, tap, silence):
         await choose(2, tap, advance)
         await tap(1)
+        # Drive both a regular key and the dual-role arrow through the physical port.
+        state().game_engine_state = replace(state().game_engine_state, seed=5 if seven else 0)
         await advance(5.)
         moved, = fills(wire)
-        assert moved not in (1, 2)
+        assert moved not in (1, 2) and (moved == 7) == seven
         await advance(1.)
         assert (await tap(2))[0]['reason'] == 'game_retry'
         await advance(10.)
         assert fills(wire) == {moved}
-        assert (await tap(moved))[0]['reason'] == 'game_progress'
+        press, release = await tap(moved)
+        assert (release if seven else press)['reason'] == 'game_progress'
         assert state().game_engine_state.round == 2
         await silence()
 
@@ -358,20 +373,45 @@ async def test_short_chord_has_a_wire_ack_both_on_rise_and_fall(protocol, runtim
 
 
 @pytest.mark.parametrize('protocol', ['legacy', 'fill_color'])
-async def test_chord_release_cannot_light_the_games_chooser_or_next_game(protocol):
-    async with phone(protocol) as (_, wire, state, edge, advance, tap, silence):
+@pytest.mark.parametrize('runtime', ['clinical', 'exhibition'])
+@pytest.mark.parametrize('seven_first', [False, True])
+@pytest.mark.parametrize('release_other_early', [False, True])
+async def test_overlap_never_exits_and_fresh_solo_seven_commits_before_release(protocol, runtime, seven_first, release_other_early):
+    async with phone(protocol, runtime_mode=runtime) as (h, wire, state, edge, advance, tap, silence):
         await choose(5, tap, advance)
-        await edge(2, True)
+        run = state().game_engine_state.run_id
+        if seven_first:
+            assert (await edge(7, True))['reason'] == 'game_exit_pending'
+            # Even a recognized (partly filled) gesture is invalidated by overlap.
+            await advance(.65)
+            assert state().game_engine_state.seven_exit_phase == 'progress'
+            assert (await edge(2, True))['reason'] == 'game_waiting_overlap'
+        else:
+            await edge(2, True)
+            await edge(7, True)
+        assert state().game_engine_state.seven_exit_phase == 'idle'
+        assert 2 in dict(state().game_engine_state.down_times)
         assert digits(wire) == {2}
-        await tap(7)
-        assert state().mode == 'game_menu'
+        if release_other_early:
+            await edge(2, False)
+        await advance(2.)
+        assert state().mode == 'game_active' and state().game_engine_state.run_id == run
+        await edge(7, False)
+        if release_other_early:
+            await edge(2, True)
+        assert (await edge(1, True))['reason'] == 'game_progress'
+        await edge(1, False)
         await edge(2, False)
-        await advance(2)
+        await advance(.8)
+        assert state().game_engine_state.round == 1
+        await edge(7, True)
+        await advance(1.6)
+        assert state().mode == 'game_menu' and state().game_engine_state is None
+        await edge(7, False)
+        await advance(.4)
         assert state().mode == 'game_menu' and fills(wire) == set(range(1, 6))
-        await tap(2)
-        await advance(.9)
-        assert state().active_game_id == "catch_light" and not digits(wire)
-        assert fills(wire) == {1} and state().game_engine_state.round == 0
+        await tap(7)
+        assert state().mode in {'root_menu', 'menu_ready'}
         await silence()
 
 
@@ -405,4 +445,142 @@ async def test_chord_opens_without_slow_chooser_ghosts_and_keeps_its_normal_cloc
         last = {int(ch): (int(v), int(ms)) for ch, v, ms in (line.split(b',') for line in wire.lines)}
         assert all(last[ch][0] == 0 and last[ch][1] <= 80 for ch in (12, 13, 14, 15))
         assert all(last[ch][1] <= 140 for ch in (8, 9, 10, 11))
+        await silence()
+
+
+@pytest.mark.parametrize('seven_first', [False, True])
+async def test_free_paint_keeps_both_short_keys_even_when_their_down_intervals_overlap(seven_first):
+    async with phone('fill_color') as (_, wire, state, edge, advance, tap, silence):
+        await choose(1, tap, advance)
+        await advance(.8)
+        a, b = (7, 2) if seven_first else (2, 7)
+        await edge(a, True)
+        await advance(.07)
+        await edge(b, True)
+        await advance(.07)
+        await edge(a, False)
+        await edge(b, False)
+        await advance(2.)
+        assert state().game_engine_state.painted == (2, 7)
+        assert fills(wire) == {2, 7}
+        await silence()
+
+
+@pytest.mark.parametrize('seven_first', [False, True])
+async def test_overlap_without_timer_dispatch_cannot_exit_on_late_release(seven_first):
+    async with phone('fill_color') as (h, wire, state, edge, advance, tap, silence):
+        await choose(5, tap, advance)
+        a, b = (7, 2) if seven_first else (2, 7)
+        await edge(a, True)
+        await advance(.08)
+        await edge(b, True)
+        await edge(2, False)
+        h.clock.advance(2.)  # no scheduler flush at all before terminal edge
+        assert (await edge(7, False))['reason'] != 'game_exited_by_long_button'
+        assert state().mode == 'game_active' and state().game_engine_state.round == 0
+        await silence()
+
+
+@pytest.mark.parametrize('protocol', ['legacy', 'fill_color'])
+@pytest.mark.parametrize('runtime', ['clinical', 'exhibition'])
+async def test_slow_correct_sequence_step_rearms_wait_and_reminder_keeps_confirmed_prefix(protocol, runtime):
+    from app.foundation.game_engine import next_deadline
+    async with phone(protocol, runtime_mode=runtime) as (h, wire, state, edge, advance, tap, silence):
+        await choose(3, tap, advance)
+        app = h.stand.application
+        async def tick_due():
+            due = next_deadline(state().game_engine_state)
+            assert due is not None
+            await advance(max(0., due - h.clock.now()) + .001)
+        initial = state().game_engine_state
+        for _ in range(2 * len(initial.pattern) + 2):
+            if state().game_engine_state.phase == 'playing':
+                break
+            await tick_due()
+        engine = state().game_engine_state
+        assert engine.phase == 'playing' and engine.answer_index == 0
+        old_scope = app._game_timer_scopes['stand']
+        old_due = next_deadline(engine)
+        # A child answers correctly near the first reminder boundary. Do not
+        # make the next movement race the previous step's timer.
+        await advance(old_due - h.clock.now() - .25)
+        await tap(engine.pattern[0], held=.07)
+        partial = state().game_engine_state
+        assert partial.answer_index == 1 and partial.round == engine.round
+        assert next_deadline(partial) > old_due + 1.
+        assert await app._fire_game_timer('stand', old_scope) is None
+        await advance(.5)
+        assert state().game_engine_state.phase == 'playing'
+        assert state().game_engine_state.answer_index == 1
+        assert digits(wire) == {engine.pattern[0]}
+        # A long pause after this confirmed prefix may request a reminder,
+        # but must not take away the completed first answer.
+        await tick_due()
+        hint = state().game_engine_state
+        assert hint.phase == 'demonstrate' and hint.answer_index == 1
+        assert hint.pattern == engine.pattern and hint.run_id == engine.run_id
+        assert not fills(wire)
+        observed = []
+        for _ in range(2 * len(engine.pattern) + 2):
+            if state().game_engine_state.phase == 'playing':
+                break
+            await tick_due()
+            if state().game_engine_state.phase == 'demonstrate' and fills(wire):
+                observed.append(next(iter(fills(wire))))
+        assert observed == list(engine.pattern[1:])
+        assert state().game_engine_state.answer_index == 1
+        assert digits(wire) == {engine.pattern[0]}
+        await tap(engine.pattern[1])
+        assert state().game_engine_state.round == engine.round + 1
+        await silence()
+
+
+async def test_together_second_cycle_varies_order_without_unreachable_or_repeated_chords():
+    async with phone('fill_color') as (h, wire, state, edge, advance, tap, silence):
+        await choose(5, tap, advance)
+        seen = []
+        for i in range(12):
+            await advance(.6)
+            targets = desired_buttons(state().game_engine_state)
+            assert len(targets) == 2 and set(targets) <= set(range(1, 8))
+            assert fills(wire) == set(targets)
+            if seen:
+                assert targets != seen[-1]
+            seen.append(targets)
+            a, b = reversed(targets) if i % 2 else targets
+            await edge(a, True)
+            await advance(.15)
+            assert (await edge(b, True))['reason'] == 'game_progress'
+            await edge(b, False); await edge(a, False)
+            assert state().game_engine_state.round == i + 1
+            await silence()
+        assert len(set(seen[:6])) == len(set(seen[6:])) == 6
+        assert set().union(*seen[6:]) == set(range(1, 8))
+        assert seen[:6] != seen[6:]
+        assert all(abs(a-b) == 1 for a,b in seen[:3])
+
+
+async def test_two_lights_fresh_collection_rearms_wait_without_rewarding_repeated_marker():
+    from app.foundation.game_engine import next_deadline
+    async with phone('fill_color') as (h, wire, state, edge, advance, tap, silence):
+        await choose(4, tap, advance)
+        app = h.stand.application
+        original = state().game_engine_state
+        first, second = desired_buttons(original)
+        old_scope = app._game_timer_scopes['stand']
+        old_due = next_deadline(original)
+        await advance(old_due - h.clock.now() - .25)
+        assert (await tap(first))[0]['reason'] == 'game_pair_partial'
+        partial = state().game_engine_state
+        assert partial.found == (first,) and partial.round == 0
+        assert next_deadline(partial) > old_due + 1.
+        new_due = next_deadline(partial)
+        assert await app._fire_game_timer('stand', old_scope) is None
+        await advance(.5)
+        assert fills(wire) == {second} and digits(wire) == {first}
+        await tap(first)
+        assert next_deadline(state().game_engine_state) == new_due
+        assert state().game_engine_state.round == 0
+        assert (await tap(second))[0]['reason'] == 'game_progress'
+        assert state().game_engine_state.round == 1
         await silence()

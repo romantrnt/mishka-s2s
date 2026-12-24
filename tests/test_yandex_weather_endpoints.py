@@ -1,13 +1,15 @@
 """Configured Yandex endpoint contracts; synthetic HTTP, no credentials/network."""
 import asyncio
 import time
+from datetime import datetime, timezone
 
 import httpx
 import pytest
 
 from app.foundation.schedule_weather import (
-    ScheduleWeatherProviderError, YandexWeatherProvider,
+    ScheduleWeatherProviderError, WeatherCacheStore, YandexWeatherProvider,
 )
+from app.foundation import schedule_weather
 from test_weather_config import weather_http, weather_payload
 
 
@@ -77,8 +79,75 @@ def test_http_denial_has_no_alternate_endpoint_or_demo_fallback(monkeypatch, end
     weather_http(monkeypatch, handle)
     provider = YandexWeatherProvider('SYNTHETIC_PRIVATE_KEY', 1.25, -2.5,
         endpoint='https://api.weather.yandex.ru/v2/' + endpoint)
+    before = time.monotonic()
     with pytest.raises(ScheduleWeatherProviderError) as caught:
         asyncio.run(provider.current({}, ''))
     assert len(calls) == 1 and calls[0].url.path == '/v2/' + endpoint
-    assert str(caught.value) == 'yandex_weather_network_failure'
+    assert calls[0].url.host == 'api.weather.yandex.ru' and calls[0].method == 'GET'
+    if status == 429:
+        # Rate limiting is still denial, with a specific safe error and retry deadline.
+        assert str(caught.value) == 'yandex_weather_rate_limited'
+        assert before + 1800 <= provider._retry_after_monotonic <= time.monotonic() + 1800
+    else:
+        assert str(caught.value) == 'yandex_weather_network_failure'
+        assert not hasattr(provider, '_retry_after_monotonic')
     assert 'SYNTHETIC_PRIVATE' not in str(caught.value)
+
+
+@pytest.mark.parametrize('endpoint', ['forecast', 'informers'])
+@pytest.mark.parametrize('method', ['current', 'fetch_bundle'])
+@pytest.mark.parametrize('retry_after,expected_s', [('15', 60), ('900', 900), ('SYNTHETIC_PRIVATE_HEADER', 1800)])
+def test_rate_limit_never_returns_valid_looking_denied_weather(monkeypatch, endpoint, method, retry_after, expected_s):
+    calls = []
+    payload = weather_payload()
+    # Even a valid-looking current observation in the 429 response must never be accepted.
+    assert YandexWeatherProvider._normalize(payload)['condition'] == 'rain'
+    def handle(request):
+        calls.append(request)
+        return httpx.Response(429, headers={'Retry-After': retry_after,
+                                           'location': 'https://synthetic.invalid/'}, json=payload)
+    weather_http(monkeypatch, handle)
+    provider = YandexWeatherProvider('SYNTHETIC_PRIVATE_KEY', 1.25, -2.5,
+        endpoint='https://api.weather.yandex.ru/v2/' + endpoint)
+    before = time.monotonic()
+    with pytest.raises(ScheduleWeatherProviderError, match='^yandex_weather_rate_limited$') as caught:
+        asyncio.run(provider.current({}, '') if method == 'current' else provider.fetch_bundle())
+    assert len(calls) == 1 and calls[0].url.host == 'api.weather.yandex.ru'
+    assert calls[0].url.path == '/v2/' + endpoint
+    assert before + expected_s <= provider._retry_after_monotonic <= time.monotonic() + expected_s
+    assert 'SYNTHETIC_PRIVATE' not in str(caught.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('endpoint', ['forecast', 'informers'])
+async def test_real_rate_limit_deadline_parks_uncached_background_weather(monkeypatch, tmp_path, endpoint):
+    # Existing independent supplemental source is absent here; no alternate API, network or demo.
+    async def unavailable_supplement(*args, **kwargs):
+        raise TimeoutError('synthetic unavailable')
+    monkeypatch.setattr(schedule_weather, 'fetch_open_meteo_7day', unavailable_supplement)
+    clock = [1000.0]
+    monkeypatch.setattr(schedule_weather.time, 'monotonic', lambda: clock[0])
+    calls = []
+    def handle(request):
+        calls.append(request)
+        return httpx.Response(429, headers={'Retry-After': '900'}, json=weather_payload())
+    weather_http(monkeypatch, handle)
+    provider = YandexWeatherProvider('synthetic-key', 1.25, -2.5,
+        endpoint='https://api.weather.yandex.ru/v2/' + endpoint)
+    now = datetime(2026, 12, 24, 10, tzinfo=timezone.utc)
+    store = WeatherCacheStore(tmp_path / 'weather.json', now_fn=lambda: now)
+    assert not await store.refresh_if_due(provider, now_dt=now, force=False)
+    assert len(calls) == 1 and provider._retry_after_monotonic == 1900
+    with pytest.raises(ScheduleWeatherProviderError, match='^weather_cache_unavailable$'):
+        store.read_weather(now_dt=now)
+    # The server-provided cooldown must still win once the ordinary primary failure delay has elapsed.
+    clock[0] += store.PRIMARY_RETRY_S + 1
+    assert clock[0] < provider._retry_after_monotonic
+    assert not await store.refresh_if_due(provider, now_dt=now, force=False)
+    assert len(calls) == 1
+    clock[0] = 1901
+    assert not await store.refresh_if_due(provider, now_dt=now, force=False)
+    assert len(calls) == 2 and all(r.url.path == '/v2/' + endpoint and
+                                  r.url.host == 'api.weather.yandex.ru' for r in calls)
+    with pytest.raises(ScheduleWeatherProviderError, match='^weather_cache_unavailable$'):
+        store.read_weather(now_dt=now)

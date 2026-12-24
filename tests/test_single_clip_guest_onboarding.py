@@ -111,14 +111,27 @@ async def test_real_vad_early_reply_preserves_utterance_and_never_adopts_greetin
         owner=dict(h.app._active_audio[h.sid])
         _,guard=stand._headless_frame_owner()
         onset=await audio(h,SPEECH,guard)
-        assert onset['barge_in'] and h.state.mode=='exhibition_name_capture'
+        # Native VAD alone is background-only in EXPO. It never interrupts
+        # the greeting or fabricates a child response (including echo).
+        assert onset['reason']=='collecting' and not onset['barge_in']
+        assert h.state.mode=='exhibition_name_question' and guard()
+        assert h.app._active_audio[h.sid]==owner
         assert not h.state.dialogue_memory.greeting_exchanged
-        assert (await h.send('AudioCompleted',{**owner,'response_id':'PHRASE_099'}))['reason']=='stale_exhibition_audio_completion'
         await audio(h,SILENCE,guard)
         assert len(captured)==1 and captured[0].samples==SPEECH+SILENCE
         assert h.state.display_name==name
-        assert h.state.mode==('exhibition_age_prompt'if name else 'exhibition_name_capture')
-        assert not h.state.dialogue_memory.greeting_exchanged
+        if name:
+            assert h.state.mode=='exhibition_age_prompt'
+            assert not guard() and h.app._active_audio[h.sid]['playback_lease']!=owner['playback_lease']
+            assert (await h.send('AudioCompleted',{**owner,'response_id':'PHRASE_099'}))['reason']=='stale_exhibition_audio_completion'
+            assert not h.state.dialogue_memory.greeting_exchanged
+        else:
+            assert h.state.mode=='exhibition_name_question'
+            assert h.app._active_audio[h.sid]==owner and not h.state.pending_name
+            assert not h.state.dialogue_memory.bounded_turns
+            assert (await h.send('AudioCompleted',{**owner,'response_id':'PHRASE_099'}))['reason']=='exhibition_name_capture_started'
+            assert h.state.mode=='exhibition_name_capture'
+            assert h.state.dialogue_memory.greeting_exchanged
 
 
 @pytest.mark.asyncio

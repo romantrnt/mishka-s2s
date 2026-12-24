@@ -44,6 +44,11 @@ async def test_delayed_first_sentence_can_only_deliver_late_verified_safety(old_
                 if index == 0:
                     entered.set()
                     await release.wait()
+                    # The real Whisper provider checks cancellation before
+                    # publishing its completed native decode. Same-visit
+                    # safety must survive even a cooperative provider.
+                    if cancelled():
+                        raise asyncio.CancelledError
                     return STTResult(old_words, .99, 0.)
                 return STTResult("Мишка, расскажи про роботов", .99, 0.)
 

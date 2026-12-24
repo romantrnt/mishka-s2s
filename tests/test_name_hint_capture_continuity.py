@@ -66,21 +66,33 @@ async def name_capture(*, ready=True, worker=True, hint=True):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('boundary', ['interrupt', 'complete', 'queued_completion'])
+@pytest.mark.parametrize('boundary', ['interrupt', 'unrelated_overlap', 'complete', 'queued_completion'])
 async def test_native_hint_keeps_exact_answer_prefix_across_owned_terminal(boundary):
     async with name_capture(worker=boundary != 'queued_completion') as (h, stand, recognized):
         owner = stand._headless_frame_owner()
         assert stand._headless_audio_accepting() and owner[1]()
-        prefix_frames = 10 if boundary == 'interrupt' else 4
+        overlap = boundary in {'interrupt', 'unrelated_overlap'}
+        prefix_frames = 10 if overlap else 4
+        hint_lease = dict(h.app._active_audio[h.sid])
+        if overlap:
+            # Raw VAD is deliberately background-only in EXPO. Interrupt the
+            # owned hint via a verified decoded self-introduction instead.
+            class NameRecognizer:
+                async def transcribe(self, audio, cancelled):
+                    recognized.append(audio.samples)
+                    transcript = 'Меня зовут Рома' if boundary == 'interrupt' else 'Нажми любую кнопку'
+                    return STTResult(transcript, .94, 0.)
+            h.app.s2s_audio.recognizer = NameRecognizer()
         if boundary == 'queued_completion':
             for _ in range(prefix_frames):
                 stand._enqueue_headless_audio_frame(np.full(512, .125, np.float32), owner)
         else:
             await frames(stand, .125, prefix_frames)
-        if boundary == 'interrupt':
-            assert h.state.active_audio_id is None
-            successor = stand._capture_successors[h.sid]
-            assert successor[1].current() and owner[1]()
+        if overlap:
+            assert h.state.active_audio_id == 'NAME_BUTTON_HINT'
+            assert h.state.playback_lease == hint_lease['playback_lease']
+            assert owner[1]() and not recognized
+            assert h.state.display_name is None and h.state.pending_name is None
         else:
             await h.complete()
             assert h.state.substate == 'exhibition_name_hint_finished' and owner[1]()
@@ -98,7 +110,28 @@ async def test_native_hint_keeps_exact_answer_prefix_across_owned_terminal(bound
             expected = np.asarray([.125] * (prefix_frames * 512) + [.25] * 6144, dtype='<f4')
             actual = np.asarray(recognized[0][:len(expected)], dtype='<f4')
             assert actual.tobytes() == expected.tobytes()
-            assert h.state.display_name is None and h.state.pending_name is None
+            if boundary == 'interrupt':
+                from test_name_initial_quiet import cursor, drain
+                await drain(h)
+                cursor(h, stand)
+                assert h.state.display_name == 'Рома' and h.state.pending_name is None
+                assert h.state.mode == 'exhibition_age_prompt'
+                assert h.state.active_audio_id == 'PHRASE_108'
+                assert h.state.playback_lease != hint_lease['playback_lease']
+                assert h.state.dialogue_memory.bounded_turns == [{'kind': 'name', 'value': 'Рома'}]
+                version = h.state.state_version
+                await h.send('AudioCompleted', {'response_id': 'NAME_BUTTON_HINT', **{
+                    key: hint_lease[key] for key in ('token', 'generation', 'playback_id', 'playback_lease')}})
+                assert h.state.state_version == version and h.state.active_audio_id == 'PHRASE_108'
+            elif boundary == 'unrelated_overlap':
+                from test_name_initial_quiet import drain
+                await drain(h)
+                assert h.state.display_name is None and h.state.pending_name is None
+                assert not h.state.dialogue_memory.bounded_turns
+                assert h.state.active_audio_id == 'NAME_BUTTON_HINT'
+                assert h.state.playback_lease == hint_lease['playback_lease']
+            else:
+                assert h.state.display_name is None and h.state.pending_name is None
         finally:
             if worker:
                 worker.cancel()

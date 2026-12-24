@@ -21,7 +21,7 @@ def test_mishka_starts_and_canonical_next_letter_skips_trailing_soft_hard_y():
     state = opening_state()
     assert state.used == (spelling(OPENING_WORD),)
     assert state.required == next_letter(OPENING_WORD) == "т"
-    assert "Я начну: кот." in introduction("5-7")
+    assert "Моё слово — кот. Теперь твоё слово на букву Т." in introduction("5-7")
     assert "на букву Т" in introduction("5-7")
 
     assert next_letter("ветвь") == "в"
@@ -111,3 +111,44 @@ def test_shtorm_expands_spoken_letter_names_across_rules_and_hints(letter, spoke
         prepared = prepare_shtorm_text(phrase)
         assert spoken_name in prepared, f"Expected {spoken_name!r} in {prepared!r} (from {phrase!r})"
         assert prepare_shtorm_text(prepared) == prepared
+
+
+@pytest.mark.parametrize("band", ["1-3", "3-5", "4-5", "5-7", "6-7"])
+def test_opening_cue_names_roles_then_the_letter_and_c21_speaks_it(band):
+    from app.foundation.c21_render import c21_spelling
+
+    intro = introduction(band)
+    assert intro.count("Моё слово — кот.") == 1
+    assert intro.endswith("Теперь твоё слово на букву Т.")
+    assert opening_state().required == "т"
+    # The actual speech-only preprocessing retains the ownership cue and
+    # pronounces the Cyrillic letter, rather than leaving a bare glyph.
+    spoken = c21_spelling(prepare_shtorm_text(intro)).replace("+", "")
+    assert "Моё слово — кот." in spoken
+    assert spoken.endswith("Теперь твоё слово на букву тэ.")
+    continued = introduction(band, opening=False)
+    assert "Продолжаем" in continued
+    assert "кот" not in continued and "Моё слово" not in continued
+
+
+@pytest.mark.parametrize("band", ["1-3", "3-5", "4-5", "5-7", "6-7"])
+def test_regular_moves_are_short_with_occasional_praise_and_no_cadence_advance_on_error(band):
+    state = opening_state()
+    for i, child in enumerate(("трактор", "сыр", "сова"), 1):
+        turn = play(child, state, band)
+        assert turn.accepted
+        name = turn.state.used[-1].capitalize()
+        letter = turn.state.required.upper()
+        cue = f"Тебе на букву {letter}." if band == "1-3" else f"Твоё слово на букву {letter}."
+        if i < 3:
+            expected = f"{name}, тебе на букву {letter}." if band == "1-3" else f"{name}. {cue}"
+            assert turn.text == expected
+        else:
+            assert turn.text.startswith("Верно")
+            assert name in turn.text and f"на букву {letter}." in turn.text
+        assert letter == next_letter(turn.state.used[-1]).upper()
+        if band == "1-3":
+            assert len(turn.text.split()) <= 8
+        rejected = play(child, turn.state, band)
+        assert not rejected.accepted and rejected.state == turn.state
+        state = rejected.state

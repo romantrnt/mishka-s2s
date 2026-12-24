@@ -43,7 +43,7 @@ class Harness:
         self.app, *_ = build_application(settings=Settings(profile='mock'),
             monotonic_now=lambda: self.clock, background_scheduler=False)
         self.state = CanonicalState('context-games', mode=mode, handset='up',
-            age_band=band, age_years={'1-3': 2, '4-5': 4, '6-7': 6}[band],
+            word_deck_seed=2, age_band=band, age_years={'1-3': 2, '4-5': 4, '6-7': 6}[band],
             age_band_source='exhibition_button', age_policy=policy_for_band(band, source='exhibition_button').as_dict())
         self.app.canonical_runtime.sessions[self.state.session_id] = self.state
         self.model = Model(*answers)

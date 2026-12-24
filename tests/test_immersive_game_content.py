@@ -51,12 +51,12 @@ def test_fifty_distinct_original_odd_sets_per_age_not_reordered_duplicates():
     assert len(all_sets) == 150
 
 
-def test_quiz_reserve_has_twenty_four_primary_prompts_per_age():
+def test_quiz_reserve_has_thirty_two_distinct_primary_prompts_per_age():
     for band in BANDS:
         primary = _primary('quiz', band)
-        assert len(primary) == 24
-        assert len({item.id for item in primary}) == 24
-        assert len({item.prompt for item in primary}) == 24
+        assert len(primary) == 32
+        assert len({item.id for item in primary}) == 32
+        assert len({item.prompt for item in primary}) == 32
 
 
 @pytest.mark.parametrize('kind', ('quiz', 'odd_one_out'))
@@ -191,3 +191,20 @@ def test_challenges_are_immutable():
     item = build_deck('quiz', '1-3', seed=1)[0]
     with pytest.raises(FrozenInstanceError):
         item.answer = 1
+
+
+def test_added_quiz_material_is_grounded_in_one_exact_answer_and_age_appropriate():
+    # Evaluate the new authored examples independently, without using the
+    # challenge's answer to derive the expectation.
+    expected = {
+        '1-3': (1,2,3,4,5,6,7,1),
+        '4-5': (3+1, 2-1, 2+3, 3+3, 2+1, 4-2, 5,7),
+        '6-7': (3+2, 7-1, 4, 3*2, 3-1, 3, 1,2),
+    }
+    for band in BANDS:
+        added = sorted((q for q in _primary('quiz',band)
+                        if int(q.id.rsplit('-',1)[1]) >= 25), key=lambda q:q.id)
+        assert tuple(q.answer for q in added) == expected[band]
+        assert all(len(q.options)==7 and q.hints for q in added)
+        if band == '1-3':
+            assert all(q.display=='colors' and len(q.prompt.split())<=8 for q in added)

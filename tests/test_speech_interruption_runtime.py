@@ -77,16 +77,40 @@ async def test_early_reply_after_category_rotation_preserves_all_pcm_and_commits
 
 
 @pytest.mark.asyncio
-async def test_owned_word_prompt_can_yield_to_one_answer_and_late_completion_is_stale():
+@pytest.mark.parametrize('runtime_mode', ['clinical', 'exhibition'])
+@pytest.mark.parametrize('band', ['1-3', '6-7'])
+async def test_owned_word_prompt_can_yield_to_one_answer_and_late_completion_is_stale(runtime_mode, band):
+    from app.foundation.s2s import CachedTTSProvider
     from test_immersive_game_runtime import GameRuntime
-    h = GameRuntime('6-7')
+    h = GameRuntime(band, runtime_mode=runtime_mode)
+    tts = h.app.bounded_s2s.tts
+    while isinstance(tts, CachedTTSProvider):
+        tts = tts.delegate
+    original = tts.synthesize
+    texts = []
+    async def synthesize(text, token, cancelled):
+        texts.append(text)
+        return await original(text, token, cancelled)
+    tts.synthesize = synthesize
     try:
-        await h.start(5)
+        handle, audio = await h.start(5)
+        introduction = next(text for text in texts if 'Моё слово' in text)
+        hint = 'А если захочешь выйти, удерживай стрелочку, пока не загорятся все кнопки.'
+        intro_rules, cue = rules.opening_parts(band)
+        assert introduction == f'{intro_rules} {hint} {cue}'
+        assert introduction.endswith('Моё слово — кот. Теперь твоё слово на букву Т.')
+        assert handle.response_id == 'GAME_PROMPT' and audio.samples
         old = dict(h.app._active_audio[h.state.session_id])
         await h.send('AudioStarted', {**old, 'response_id': old['content_id']})
         assert h.state.audio_status == 'playing' and h.state.game_audio_stage == 'prompt'
+        # Play the actual canonical PCM through its final handoff, before the
+        # old audio terminal. Mock PCM has no semantic word-level timestamps;
+        # the source order above establishes that only a short tail remains.
+        h.clock[0] += len(audio.samples) / audio.sample_rate - .01
+        captured = []
         class Recognizer:
             async def transcribe(self, audio, cancelled):
+                captured.append(audio.samples)
                 return STTResult('Тигр', .99, 1.)
         h.app.s2s_audio.vad = EnergyVADAdapter()
         h.app.s2s_audio.recognizer = Recognizer()
@@ -96,6 +120,9 @@ async def test_owned_word_prompt_can_yield_to_one_answer_and_late_completion_is_
         assert h.state.game_engine_state.round == 1
         context = h.app.conversation_contexts[h.state.session_id]
         assert context._word_state.used[:2] == ('кот', 'тигр') and context.turns == 1
+        assert len(captured) == 1 and context._word_state.used.count('тигр') == 1
+        assert h.state.playback_lease != old['playback_lease']
+        assert h.state.session_id not in h.app._game_prompt_cues
         before = (h.state.mode, h.state.state_version, h.state.game_engine_state)
         await h.send('AudioCompleted', {**old, 'response_id': old['content_id']})
         assert before == (h.state.mode, h.state.state_version, h.state.game_engine_state)
@@ -175,12 +202,13 @@ async def test_bear_dialogue_vad_onset_does_not_barge_in_during_thinking_but_int
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('runtime_mode', ['clinical', 'exhibition'])
 @pytest.mark.parametrize('word, confidence, hold', [
     ('Кот', .99, False), ('Лиса', .99, False), ('Тигр', .05, False), ('Тигр', .99, True),
 ])
-async def test_unqualified_early_word_cannot_claim_the_question(word, confidence, hold):
+async def test_unqualified_early_word_cannot_claim_the_question(word, confidence, hold, runtime_mode):
     from test_immersive_game_runtime import GameRuntime
-    h = GameRuntime('6-7')
+    h = GameRuntime('6-7', runtime_mode=runtime_mode)
     try:
         await h.start(5)
         sid = h.state.session_id

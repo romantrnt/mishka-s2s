@@ -9,10 +9,20 @@ from app.foundation.voice_pipeline import resample_mono
 
 
 @pytest.mark.asyncio
-async def test_resampling_overshoot_is_attenuated_once_after_complete_assembly():
+async def test_resampling_overshoot_is_attenuated_once_after_complete_assembly(monkeypatch):
     source = (0.,) * 400 + (1.,) * 400 + (0.,) * 400
     first, second = AudioChunk(source, 48000, 7), AudioChunk((.1, -.2), 24000, 7)
+    # The lightweight test environment uses linear resampling, which cannot
+    # ring on a step. Inject the band-limited kernel's possible overshoot at
+    # the resampler boundary so this tests assembly on either backend.
+    from app.foundation import voice_pipeline
     converted = resample_mono(source, 48000, 24000)
+    if max(map(abs, converted)) <= 1.:
+        converted = converted[:200] + (1.125,) + converted[201:]
+    def overshoot(samples, source_rate, target_rate):
+        assert tuple(samples) == source and (source_rate, target_rate) == (48000, 24000)
+        return converted
+    monkeypatch.setattr(voice_pipeline, "resample_mono", overshoot)
     assert valid_pcm(first) and max(map(abs, converted)) > 1.
     audio, cues = await GamePresentationMixin()._assemble_game_audio(
         [(first, (1,)), (second, (2,))], 7, lambda: True)

@@ -1,5 +1,8 @@
 from pathlib import Path
 
+import pytest
+from test_p1_2_behavior import _driver, _owned_story_pickup
+
 from app.foundation.canonical_contract import CanonicalEvent, CanonicalRuntime, FixedStoryManifest
 from app.foundation.led_contract import canonical_led_state_from_lighting
 from app.foundation.lighting import LIGHTING_ELEMENT_IDS, BUTTON_FILL_ELEMENTS
@@ -10,34 +13,61 @@ def _event(kind, seq, version, payload=None):
     return CanonicalEvent(kind, "p1-3", seq, version, "test", payload or {}, f"p1-3-{seq}", 100.0)
 
 
-def test_story_analysis_preserves_confirmed_controls_and_completion():
+@pytest.mark.parametrize("confirm_early", [False, True])
+def test_story_analysis_preserves_confirmed_controls_and_completion(confirm_early):
     runtime = CanonicalRuntime(
         stories=FixedStoryManifest("content/stories/fixed_manifest.json", "."),
         allow_development_placeholders=True,
     )
-    runtime.handle(_event("AnonymousStart", 1, 0))
-    runtime.handle(_event("ButtonPressed", 2, 1, {"button_id": 2}))
-    runtime.handle(_event("ButtonPressed", 3, 2, {"button_id": 1}))
-    started = runtime.handle(_event("HandsetLifted", 4, 3))
-    assert started["state"]["mode"] == "fixed_story_playing"
-    unknown = runtime.handle(_event("VoiceIntentReady", 5, started["state"]["state_version"], {"intent": "free_speech", "safety_severity": "none"}))
+    send = _driver(runtime, "p1-3", _event)
+    started = _owned_story_pickup(send)
+    original_lease = started["state"]["playback_lease"]
+    unknown = send("VoiceIntentReady", {"intent": "free_speech", "safety_severity": "none"})
+    assert unknown["reason"] == "story_speech_analysis"
     assert unknown["state"]["mode"] == "story_speech_analysis"
-    paused = runtime.handle(_event("VoiceIntentReady", 6, unknown["state"]["state_version"], {"intent": "pause_story", "safety_severity": "none"}))
+    assert unknown["state"]["playback_lease"] == original_lease
+    assert unknown["effects"] == [{"type": "story_speech_analysis", "playback_continues": True}]
+    paused = send("VoiceIntentReady", {"intent": "pause_story", "safety_severity": "none"})
     assert paused["state"]["mode"] == "story_pause_announcement"
-    paused_ready = runtime.handle(_event("AudioCompleted", 7, paused["state"]["state_version"], {"response_id": "PHRASE_062", "playback_lease": paused["state"]["playback_lease"]}))
-    assert paused_ready["state"]["mode"] == "story_paused"
+    pause_lease = paused["state"]["playback_lease"]
+    assert pause_lease != original_lease
+    assert any(e["type"] == "story_audio_pause" for e in paused["effects"])
+    assert not runtime.sessions["p1-3"].story_checkpoint_confirmed
 
-    checkpoint = runtime.handle(_event("StoryPositionUpdated", 8, paused_ready["state"]["state_version"],
-        {"story_id": "fixed_aibolit_v1", "offset_ms": 700}))
-    assert checkpoint["reason"] == "story_checkpoint_updated"
+    stale = send("AudioCompleted", {"response_id": "fixed_aibolit_v1", "playback_lease": original_lease})
+    assert stale["state"]["mode"] == "story_pause_announcement"
+    assert stale["state"]["playback_lease"] == pause_lease
+
+    if confirm_early:
+        checkpoint = send("StoryPositionUpdated", {"story_id": "fixed_aibolit_v1", "offset_ms": 700})
+        assert checkpoint["reason"] == "story_checkpoint_updated"
+    paused_ready = send("AudioCompleted", {"response_id": "PHRASE_062", "playback_lease": pause_lease})
+    assert paused_ready["state"]["mode"] == "story_paused"
+    if not confirm_early:
+        refused = send("VoiceIntentReady", {"intent": "resume_story", "safety_severity": "none"})
+        assert refused["reason"] == "story_checkpoint_pending"
+        assert refused["state"]["mode"] == "story_paused"
+        checkpoint = send("StoryPositionUpdated", {"story_id": "fixed_aibolit_v1", "offset_ms": 700})
+        assert checkpoint["reason"] == "story_checkpoint_updated"
     assert runtime.sessions["p1-3"].story_checkpoint_confirmed
-    resumed = runtime.handle(_event("VoiceIntentReady", 9, checkpoint["state"]["state_version"], {"intent": "resume_story", "safety_severity": "none"}))
+
+    resumed = send("VoiceIntentReady", {"intent": "resume_story", "safety_severity": "none"})
     assert resumed["state"]["mode"] == "story_resume_announcement"
-    resumed_ready = runtime.handle(_event("AudioCompleted", 10, resumed["state"]["state_version"], {"response_id": "PHRASE_064", "playback_lease": resumed["state"]["playback_lease"]}))
+    resume_lease = resumed["state"]["playback_lease"]
+    resumed_ready = send("AudioCompleted", {"response_id": "PHRASE_064", "playback_lease": resume_lease})
     assert resumed_ready["state"]["mode"] == "fixed_story_playing"
-    assert runtime.sessions["p1-3"].dialogue_memory.story_checkpoint == {"story_id": "fixed_aibolit_v1", "offset_ms": 700}
-    analysis = runtime.handle(_event("VoiceIntentReady", 11, resumed_ready["state"]["state_version"], {"intent": "free_speech", "safety_severity": "none"}))
-    completed = runtime.handle(_event("AudioCompleted", 12, analysis["state"]["state_version"], {"response_id": "fixed_aibolit_v1", "playback_lease": analysis["state"]["playback_lease"]}))
+    story_lease = resumed_ready["state"]["playback_lease"]
+    assert story_lease and story_lease not in {original_lease, pause_lease, resume_lease}
+    assert runtime.sessions["p1-3"].dialogue_memory.story_checkpoint == {
+        "story_id": "fixed_aibolit_v1", "offset_ms": 700}
+    analysis = send("VoiceIntentReady", {"intent": "free_speech", "safety_severity": "none"})
+    assert analysis["state"]["mode"] == "story_speech_analysis"
+    assert analysis["state"]["playback_lease"] == story_lease
+    stale = send("AudioCompleted", {"response_id": "fixed_aibolit_v1", "playback_lease": original_lease})
+    assert stale["state"]["mode"] == "story_speech_analysis"
+    assert stale["state"]["playback_lease"] == story_lease
+    completed = send("AudioCompleted", {"response_id": "fixed_aibolit_v1", "playback_lease": story_lease})
+    assert completed["reason"] == "fixed_story_finished"
     assert completed["state"]["mode"] == "fixed_story_choice_wave"
 
 

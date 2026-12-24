@@ -1,0 +1,159 @@
+'use strict';
+const $=s=>document.querySelector(s), $$=s=>Array.from(document.querySelectorAll(s));
+const C={base:'#090a0b',grid:'#28292a',sub:'#a5a6a7',soft:'#606162',paper:'#f7f8f9',green:'#e2e3e4',cold:'#a3a4a5',warn:'#f0b765',red:'#f58676'};
+const ST=[['vad_decision','VAD','Speech end'],['stt_result','ASR','ASR result'],['llm_request','LLM','LLM request'],['llm_first_token','LLM','First token'],['spoken_validation_end','CHECK','Validation'],['tts_request','TTS','TTS request'],['first_audio_chunk','PCM','First buffer'],['playback_start','OUT','Host playback']];
+const ROLES=['audio','hid','lighting','rfid'], LANE=['asr','llm','tts','pcm','play'], COLORS=['#959697','#e2e3e4','#afb0b1','#d6d7d8','#eeeff0'];
+const DOC=['Digit 7','Fill 7','Digit 6','Fill 6','Bear','Comp. 6','Fill 5','Digit 5','Digit 4','Fill 4','Fill 3','Digit 3','Digit 2','Fill 2','Fill 1','Digit 1','Comp. 7','Weather'];
+const F='"Iosevka Term","Cascadia Mono",Consolas,"Liberation Mono",monospace';
+let now=Date.now()/1000,view='map',win=0,held=false,src=null,received=0,lastSeq=null,hover=null,selection=null,front=[],timeline=[],edgeLog=[],prior={},hf=null,hprev=null,deskStatus='Connecting',frame=0,lastRefresh=0;
+const ledHistory=[];const history={mic:[],clean:[],ref:[],cpu:[],ram:[],gpu:[],vram:[],rx:[],tx:[],compute:[],busy:[],copy:[],tasks:[],chunks:[]};let hfStamp=-1,netId=null,netSample=null;
+const n=x=>typeof x==='number'&&Number.isFinite(x), num=(x,u='',p=0)=>n(x)?x.toFixed(p)+u:'—',pretty=s=>typeof s==='string'?s.replaceAll('_',' '):'—', db=v=>n(v)?Math.max(-72,20*Math.log10(Math.max(1e-8,v))):null;
+const esc=s=>String(s??'—').replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&#39;'}[c]));
+function note(k){edgeLog.unshift([now,k]);edgeLog=edgeLog.slice(0,40)}
+function push(k,v){const a=history[k];a.push(n(v)?v:null);if(a.length>160)a.shift()}
+function data(){return src?.data||{}}
+function ph(){return data().pipeline||{}}
+function toggleHold(){held=!held;$('#pause').textContent=held?'▶':'Ⅱ';$('#pause').setAttribute('aria-pressed',String(held));if(!held){lastSeq=null;poll()}if(window.refreshTopology)window.refreshTopology();stat()}
+$('#pause').onclick=toggleHold;$('#full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen().catch(()=>{});
+$$('[data-sec]').forEach(b=>b.onclick=()=>{win=+b.dataset.sec;$$('[data-sec]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));selection=null;redraw(true)});
+document.addEventListener('keydown',e=>{if(/INPUT|TEXTAREA/.test(e.target.tagName)||e.ctrlKey||e.altKey||e.metaKey)return;
+if(e.key===' '&&e.target.tagName!=='BUTTON'){toggleHold();e.preventDefault()}if(e.key.toLowerCase()==='f')$('#full').click();if(e.key==='Escape'){selection=null;hover=null;redraw(true)}})
+const cv=$('#scene'),cx=cv.getContext('2d',{alpha:false});
+function mouse(e){let r=cv.getBoundingClientRect();return [e.clientX-r.left,e.clientY-r.top]}
+cv.onpointermove=e=>{let [x,y]=mouse(e),best=null,limit=260;for(const p of front){let d=(p.x-x)**2+(p.y-y)**2;if(d<limit){best=p;limit=d}}hover=best;redraw()};cv.onpointerleave=()=>{hover=null;redraw()};cv.onclick=()=>{selection=selection===hover?.id?null:hover?.id;redraw()};cv.onkeydown=e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft'){if(!front.length)return;let i=front.findIndex(p=>p.id===selection);selection=front[(i+(e.key==='ArrowLeft'?-1:1)+front.length)%front.length].id;redraw();e.preventDefault()}}
+function spark(arr,ceil,color,filled=false){let pts=[],seg=[],lo=0;arr=arr.slice(-80);let w=130,h=18;const flush=()=>{if(seg.length){if(filled&&seg.length>1)pts.push('<polygon fill="'+color+'" fill-opacity=".16" points="'+seg[0].split(',')[0]+',16 '+seg.join(' ')+' '+seg.at(-1).split(',')[0]+',16"/>');pts.push('<polyline fill="none" stroke="'+color+'" stroke-width="1.35" points="'+seg.join(' ')+'"/>')}seg=[]};arr.forEach((v,i)=>{if(!n(v)){flush();return}let x=w*(80-arr.length+i)/79,y=16-14*Math.min(1,Math.max(0,(v-lo)/(ceil-lo||1)));seg.push(x.toFixed(1)+','+y.toFixed(1));if(i===arr.length-1)pts.push('<circle cx="'+x+'" cy="'+y+'" r="1.6" fill="'+color+'"/>')});flush();return '<svg viewBox="0 0 132 18" preserveAspectRatio="none" aria-hidden="true"><path d="M0 16h130" stroke="#333435"/>'+pts.join('')+'</svg>'}
+function line(lbl,c,val){return '<div class="measure"><span>'+esc(lbl)+'</span>'+c+'<strong>'+esc(val)+'</strong></div>'}
+function layoutEventRows(){
+ const e=$('#edges'),pane=e?.closest('.events'),bar=pane?.querySelector('.bar');if(!e||!pane||!bar)return;
+ const row=e.querySelector('.edge');if(!row){e.style.height='auto';return}
+ const available=pane.clientHeight-bar.getBoundingClientRect().height,style=getComputedStyle(e),padding=parseFloat(style.paddingTop)+parseFloat(style.paddingBottom),rh=row.getBoundingClientRect().height;
+ if(!rh)return;const fit=Math.max(1,Math.floor((available-padding+0.01)/rh)),count=e.querySelectorAll('.edge').length;
+ e.style.height=Math.min(available,padding+Math.min(fit,count)*rh)+'px';e.style.maxHeight='none';
+ if(count>fit)e.setAttribute('aria-description',fit+' visible rows; scroll for '+(count-fit)+' earlier groups');else e.removeAttribute('aria-description');
+ const total=ph().events_window;$('#nEdges').textContent=(n(total)?num(total)+' retained':edgeLog.length+' local')+(count>fit?' ↓':'');
+}
+function layoutNetworkRows(){
+ const list=$('#ifaceRows'),meta=$('#netMeta'),summary=$('#netSummaryValues'),head=meta?.querySelector('.iface-heading'),first=list?.querySelector('.iface');if(!list||!meta||!summary||!head)return;
+ if(!first){list.style.height='auto';$('#ifaceCount').textContent='IF';return}
+ const avail=meta.clientHeight-summary.getBoundingClientRect().height-head.getBoundingClientRect().height,
+ rowHeight=first.getBoundingClientRect().height,count=list.querySelectorAll('.iface').length;
+ if(!rowHeight)return;
+ const fit=Math.max(1,Math.floor((avail+.01)/rowHeight));list.style.height=Math.max(0,Math.min(count,fit)*rowHeight)+'px';
+ $('#ifaceCount').textContent='IF '+count+(fit<count?' ↓':'');
+ list.setAttribute('aria-description',Math.min(fit,count)+' visible interfaces; '+count+' observed in total. Scroll for remaining rows.');
+}
+function ss(a){return typeof a==='string'?a.slice(0,55):'—'}
+function updatePanels(){const d=data(),p=ph(),c=d.capture||{},usb=d.usb||{},t=p.times_ms||{},w=hf||{},g=(w.adapters||[]).find(a=>a.vendor===0x10de)||(w.adapters||[])[0]||{},valid=src?.data!=null;
+$('#runtime').textContent=pretty(d.runtime);if(window.refreshDevice)window.refreshDevice(d);$('#devstate').innerHTML=['Hook',pretty(d.handset),'Mode',pretty(d.mode),'Light command',Array.isArray(d.led)?d.led.filter(x=>x===1).length+' / 18':'—'].map((s,i)=>i%2?'<dd>'+esc(s)+'</dd>':'<dt>'+esc(s)+'</dt>').join('');
+$('#hdrMode').textContent=pretty(d.mode);$('#hdrHook').textContent=d.handset==='up'?'HANDSET ↑':d.handset==='down'?'HANDSET ↓':'HANDSET —';$('#hdrBoot').textContent='WSL '+pretty(d.boot);const uptime=d.uptime_s;$('#uptime').textContent=n(uptime)?'UP '+Math.floor(uptime/3600)+'h '+Math.floor(uptime%3600/60)+'m':'UP —';const recovery=d.usb_host_recovery||{};$('#usb').innerHTML=ROLES.map(r=>{const x=usb[r]||{},u=x.observed==='present'&&x.bound===true,b=x.observed!=null&&!u;return '<div class="row"><i class="'+(u?'up':b?'down':'')+'"></i><b>'+r.toUpperCase()+'</b><span>'+esc(u?'bound':recovery.state==='retry'&&recovery.roles?.[r]?pretty(recovery.roles[r])+' · '+num(recovery.retry_in_s,'s'):pretty(x.observed))+'</span></div>'}).join('');
+let pe=(Array.isArray(p.recent)&&p.recent.length>0?p.recent:Array.isArray(p.tail)?p.tail:[]).filter(e=>Array.isArray(e)&&n(e[1])).map(e=>[now-e[1],pretty(e[0])]);let recent=[...edgeLog,...pe].sort((a,b)=>b[0]-a[0]),runs=[];for(const [at,msg] of recent){let tail=runs.at(-1);if(tail&&msg===tail[1]&&Math.abs(tail[3]-at)<1.5){tail[2]++;tail[3]=at}else runs.push([at,msg,1,at])}
+$('#edges').innerHTML=runs.slice(0,24).map(([time,msg,count])=>'<div class="edge"><time>'+esc(new Date(time*1000).toLocaleTimeString('en-GB',{hour12:false}))+'</time><span>'+esc(msg)+(count>1?' ×'+count:'')+'</span></div>').join('')||'<span class="missing">No changes observed.</span>';
+layoutEventRows();$('#levels').innerHTML=[['IN','mic',c.rms],['AEC out','clean',c.clean_rms],['Reference','ref',c.ref_rms]].map(([l,k,v],i)=>line(l,spark(history[k].map(a=>n(a)?a+72:null),72,i?'#aeafb0':C.green,true),num(db(v),'',1))).join('');
+$('#traceFlag').textContent=p.trace?pretty(p.outcome||p.trace):'No trace';const traceRows=[['ASR','asr'],['ASR queue','asr_queue'],['ASR call','asr_compute'],['Input safety','input_safety'],['First token','ttft'],['LLM dispatch','dispatch'],['Dispatch→token','token'],['JSON terminal','terminal'],['Validation','validation'],['TTS → PCM','ttfa'],['Host write','host_play']];
+const wp={...(p.completed_window_ms?.intervals||{})};for(const [k,a,b] of [['asr',0,1],['ttft',2,3],['ttfa',5,6],['host_play',6,7]]){if(wp[k])continue;let vals=(p.routes||[]).filter(r=>r.active!==true&&r.outcome==='completed').flatMap(r=>n(r.points?.[a])&&n(r.points?.[b])&&r.points[a]>=r.points[b]?[(r.points[a]-r.points[b])*1000]:[]).sort((a,b)=>a-b);wp[k]={n:vals.length,p50:median(vals),p90:vals.length>=10?vals[Math.ceil(vals.length*.9)-1]:null}}$('#spans').innerHTML='<div class="ts-head"><span>ms</span><span>latest</span><span>p50</span><span>p90</span><span>n</span></div>'+traceRows.map(([label,key])=>{const a=wp[key]||{},value=t[key]??p.optional_ms?.[key],sample=n(a.n)?a.n:0;return '<div class="ts-row" title="'+esc(label+' measured elapsed milliseconds; sample count '+sample+(sample<10?'; p90 suppressed for n<10':''))+'"><span>'+esc(label)+'</span><b>'+esc(num(value))+'</b><span>'+esc(num(a.p50))+'</span><span>'+esc(sample>=10?num(a.p90):'—')+'</span><span>'+esc(n(a.n)?num(a.n):'—')+'</span></div>'}).join('');
+const roles=recovery.roles||{};$('#usbRecovery').innerHTML='<div class="row"><i></i><b>ATTACH</b><span>'+esc(pretty(recovery.state))+'</span></div><div class="row"><i></i><b>ATTEMPT</b><span>'+esc(num(recovery.attempt)+(n(recovery.retry_in_s)?' / '+num(recovery.retry_in_s,'s'):'') )+'</span></div>';
+$('#vitals').innerHTML=[['CPU','cpu',w.cpu,100,'%'],['GPU 3D','gpu',g.g3d,100,'%'],['GPU busy','busy',src?.gpu_busy,100,'%'],['Compute','compute',g.compute,100,'%'],['Copy','copy',g.copy,100,'%'],['VRAM','vram',n(g.dedicated_mib)?g.dedicated_mib/1024:null,n(g.capacity_mib)?g.capacity_mib/1024:Math.max(1,...history.vram.filter(n)),' GiB'],['RAM','ram',n(w.used_mib)?w.used_mib/1024:null,n(w.total_mib)?w.total_mib/1024:Math.max(1,...history.ram.filter(n)),' GiB']].map(([l,k,v,max,u])=>line(l,spark(history[k]||[],max,C.cold,true),num(v,u,1))).join('');
+const totals=p.counts||{},faults=d.http_failures_since_boot&&typeof d.http_failures_since_boot==='object'?Object.entries(d.http_failures_since_boot).filter(([k,v])=>n(v)&&v>0&&typeof k==='string'&&/^[a-z_]{1,40}$/.test(k)).slice(0,12):[];
+ const counts=Object.entries(totals).filter(([k,v])=>n(v)&&v>=0).sort((a,b)=>b[1]-a[1]).slice(0,24),peak=Math.max(1,...counts.map(x=>x[1]));$('#counts').innerHTML=counts.map(([k,v])=>'<div class="count-meter" title="'+esc(k)+'"><span>'+esc(k.replaceAll('_',' '))+'</span><i style="width:'+Math.max(1,Math.min(100,v/peak*100))+'%"></i><b>'+esc(num(v))+'</b></div>').concat(faults.map(([k,v])=>'<div class="count-meter fault" title="HTTP failures since boot: '+esc(k)+'"><span>'+esc('HTTP '+k)+'</span><i></i><b>'+esc(num(v))+'</b></div>')).join('')||'<span class="missing">No retained events</span>';
+ lower(d,w,g);instruments(d,p,w,g);if(window.refreshServiceLog)window.refreshServiceLog(src?.service_log);if(window.refreshTopology)window.refreshTopology();$('#source').textContent=src?.fixture?'Synthetic playback':src?.replay?'Observed stand samples':'Local · read only';$('#healthfoot').textContent=valid?(n(src?.seq)?'Sample '+src.seq:''):'Waiting for local server';stat()}
+function stat(){if(src&&n(src.now))$('#clock').textContent=new Date(src.now*1000).toLocaleString('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});let missing=!src?.data;$('#state').textContent=held?'Display held':missing?(src?.error||deskStatus):src.fixture?'Fixture feed':src.replay?'Sample replay':'Feed live';$('#onlineDot').classList.toggle('on',!held&&!missing&&!src.fixture&&!src.replay);$('#onlineDot').style.background=held||src?.fixture||src?.replay?'#dfa960':missing?'#f58676':''}
+function ingest(s,render=true){received=performance.now();src=s;now=n(s.now)?s.now:Date.now()/1000;let d=s.data||{},u=d.usb||{};if(s.seq!==lastSeq||s.seq==null){const state={feed:!!s.data,hook:d.handset??null,...Object.fromEntries(ROLES.map(r=>[r,u[r]?.observed??null]))};for(const k in state){if(k in prior&&prior[k]!==state[k])note(k==='feed'?(state.feed?'Feed restored':'Feed lost'):k+' → '+pretty(state[k]))}prior=state;lastSeq=s.seq;
+push('tasks',d.pipeline?.tasks?.active_tasks);push('chunks',d.pipeline?.tasks?.queued_chunks);ledHistory.push(Array.isArray(d.led)?{at:now,values:d.led.slice(0,18),bound:d.usb?.lighting?.bound===true}:null);if(ledHistory.length>48)ledHistory.shift();
+for(const [k,v] of [['mic',d.capture?.rms],['clean',d.capture?.clean_rms],['ref',d.capture?.ref_rms]])push(k,db(v))}
+hf=s.host||null;if(hf&&(s.host_stamp==null||s.host_stamp!==hfStamp)){hfStamp=s.host_stamp;const g=(hf.adapters||[]).find(a=>a.vendor===0x10de)||(hf.adapters||[])[0]||{};const links=(hf.interfaces||[]).filter(a=>a.up&&n(a.rx_bps)&&n(a.tx_bps)).sort((a,b)=>(b.rx_bps+b.tx_bps)-(a.rx_bps+a.tx_bps)),net=links.find(a=>a.id===netId)||links[0]||{};netSample=net;
+if(net.id!==netId){history.rx.length=0;history.tx.length=0;netId=net.id??null}
+for(const [k,v] of Object.entries({cpu:hf.cpu,ram:n(hf.used_mib)?hf.used_mib/1024:null,gpu:g.g3d,compute:g.compute,copy:g.copy,vram:n(g.dedicated_mib)?g.dedicated_mib/1024:null,rx:net.rx_bps,tx:net.tx_bps,busy:s.gpu_busy}))push(k,v)}
+else if(!hf&&hprev){for(const k of ['cpu','ram','gpu','compute','vram','rx','tx','busy','copy'])push(k,null)}hprev=hf;
+if(render){updatePanels();redraw(true)}}
+let polling=false;async function poll(bootstrap=false){if(held||polling||(document.hidden&&!bootstrap))return;polling=true;try{const r=await fetch('/snapshot',{cache:'no-store',signal:AbortSignal.timeout(2400),headers:{'X-Desk-Client-Phase':bootstrap?'bootstrap':'follow','X-Desk-Client-Visibility':document.hidden?'hidden':'visible'}});if(!r.ok)throw Error(r.status===401?'Sign-in expired':'Feed unavailable');const s=await r.json();if(!held)ingest(s)}catch(e){if(!held)ingest({now:Date.now()/1000,error:e.message==='Sign-in expired'?e.message:'Feed offline',data:null,host:null})}finally{polling=false}}
+function text(x,y,s,color=C.sub,size=11,align='left',bold=false){cx.fillStyle=color;cx.font=(bold?'600 ':'')+size+'px '+F;cx.textAlign=align;cx.fillText(s,x,y);cx.textAlign='left'}
+function path(points,col,w=1,dash=[]){if(points.length<2)return;cx.beginPath();cx.moveTo(...points[0]);points.slice(1).forEach(p=>cx.lineTo(...p));cx.strokeStyle=col;cx.lineWidth=w;cx.setLineDash(dash);cx.stroke();cx.setLineDash([])}
+function rect(x,y,w,h,c){cx.fillStyle=c;cx.fillRect(x,y,w,h)}
+function dot(x,y,r,c){cx.beginPath();cx.arc(x,y,r,0,Math.PI*2);cx.fillStyle=c;cx.fill()}
+function curv(x,y,u,v,col,w=1){cx.beginPath();cx.moveTo(x,y);let mid=(u+x)/2;cx.bezierCurveTo(mid,y,mid,v,u,v);cx.strokeStyle=col;cx.lineWidth=w;cx.stroke()}
+function tip(){let t=hover||front.find(p=>p.id===selection);$('#notice').hidden=!t;if(t)$('#notice').textContent=t.note}
+function leg(items,end){let l=items.map(([a,c])=>'<span><i style="background:'+c+'"></i>'+esc(a)+'</span>').join('')+'<span class="end">'+esc(end)+'</span>';if($('#legend').innerHTML!==l)$('#legend').innerHTML=l}
+function grid(w,h){for(let x=6;x<w;x+=12)for(let y=6;y<h;y+=12)rect(x,y,1,1,'#222324')}
+function atlas(w,h){const d=data(),p=ph(),rows=Array.isArray(p.routes)?p.routes:[],left=w<620?57:100,right=w-12,top=22,bottom=Math.max(top+34,h-52),rowh=(bottom-top)/7,band=h-29;
+const ts=n(src?.now)?src.now:Date.now()/1000;const aligned=win===0, pool=[];for(const row of rows){let a=row.points?.[0];if(!n(a))continue;for(const z of row.points)if(n(z)&&a>=z&&a-z<=60)pool.push(a-z)}
+const cap=Math.min(60,Math.max(3,Math.ceil(Math.max(0,...pool)/2)*2));const anchor=ts;const xx=t=>left+(right-left)*(1-(anchor-t)/(win||20)),alignedX=(age,a)=>left+(right-left)*Math.log1p(Math.max(0,a-age)*3)/Math.log1p(cap*3),Y=i=>top+i*rowh;
+for(let i=0;i<8;i++){const y=Y(i);path([[left,y],[right,y]],C.grid,1,[2,4]);text(0,y+3,w<620?ST[i][1]:ST[i][2],i===7?C.paper:C.sub,w<620?8:10);rect(left-4,y-2,3,3,C.soft)}
+let ticks=aligned?[0,.1,.25,.5,1,2,4,8,16,32,60].filter(t=>t<cap).concat([cap]):[0,1,2,3,4,5,6];let prevX=-999;for(const i of ticks){let x=aligned?alignedX(0,i):left+(right-left)*i/6,lab=aligned?(i===0?'0':i<1?Math.round(i*1000)+' ms':i+' s'):i===6?'NOW':Math.round((i-6)*win/6)+'s';path([[x,top-12],[x,bottom+9]],'#232425',1);if(x-prevX>38||i===(aligned?cap:6)){text(x,12,lab,C.sub,10,x>right-2?'right':i===0?'left':'center');prevX=x}}
+let validRows=0,latestId=null,cnt=0,hasProjected=Array.isArray(p.routes);
+for(let ri=0;ri<rows.length;ri++){const row=rows[ri];if(!Array.isArray(row.points)||(aligned&&!n(row.points[0])))continue;const pts=row.points.map((age,i)=>n(age)&&age>=0?{x:aligned?(row.points[0]-age<0||row.points[0]-age>cap?-999:alignedX(age,row.points[0])):xx(ts-age),y:Y(i),age}:null);
+if(!pts.some((q,i)=>q&&(!aligned||i>0)&&q.x>=left&&q.x<=right))continue;latestId=ri;validRows++}
+cx.save();cx.beginPath();cx.rect(left-2,top-10,right-left+5,bottom-top+24);cx.clip();
+// Kernel density of measured, linked segments. No random field: each dot requires at
+// least one linked pair at this position. No curve/density across missing stages.
+if(aligned&&w>360){const cw=4,ch=3, map=new Map(),dxs=[-3,-2,-1,0,1,2,3], weights=[.08,.22,.47,1,.47,.22,.08];
+for(const row of rows){let a=row.points?.[0];if(!n(a))continue;
+for(let j=1;j<ST.length;j++){let v=row.points[j-1],z=row.points[j];
+if(!n(v)||!n(z)||a-v<0||a-z<0||a-z>cap||a-v>cap)continue;
+const x1=alignedX(v,a),x2=alignedX(z,a),ya=Y(j-1),yb=Y(j),mid=(x2+x1)/2;
+const steps=Math.max(2,Math.ceil(Math.max(Math.abs(x2-x1)/cw,Math.abs(yb-ya)/ch)));let prev='';
+for(let q=0;q<=steps;q++){let t=q/steps,u=1-t,x=u*u*u*x1+3*u*u*t*mid+3*u*t*t*mid+t*t*t*x2,y=u*u*u*ya+3*u*u*t*ya+3*u*t*t*yb+t*t*t*yb;
+const bx=Math.round((x-left)/cw),by=Math.round((y-top)/ch),id=bx+','+by;
+if(id===prev)continue;prev=id;for(let k=0;k<dxs.length;k++){let col=bx+dxs[k];if(col<0)continue;const code=by*4096+col;map.set(code,(map.get(code)||0)+weights[k])}
+}}}
+for(const [code,value] of map){let by=Math.floor(code/4096),bx=code%4096;if(value<.12)continue;const intensity=Math.min(1,Math.log1p(value)/2.3),sz=.75+intensity*1.9;
+cx.globalAlpha=.25+.63*intensity;rect(left+bx*cw-sz/2,top+by*ch-sz/2,sz,Math.min(1.7,sz),'#c9cacb')}cx.globalAlpha=1}
+
+for(let ri=0;ri<rows.length;ri++){const row=rows[ri];if(!Array.isArray(row.points)||(aligned&&!n(row.points[0])))continue;const current=row.active===true,latest=ri===latestId,hi=current||latest,pts=row.points.map((age,i)=>n(age)&&age>=0?{x:aligned?(row.points[0]-age<0||row.points[0]-age>cap?-999:alignedX(age,row.points[0])):xx(ts-age),y:Y(i),age}:null);
+let col=hi?C.green:'#8f9091',link=hi?'#dedfe0':aligned?'#616263':'#8e8f90';let last=null,gap=false;
+pts.forEach((pt,i)=>{if(!pt){gap=true;return}if(pt.x===-999){last=null;gap=true;return}if(last&&!gap)curv(last.x,last.y,pt.x,pt.y,link,hi?2:1.2);
+if(last&&gap){cx.setLineDash([2,4]);curv(last.x,last.y,pt.x,pt.y,hi?'#676869':'#414243',1);cx.setLineDash([])}
+if(pt.x>=left&&pt.x<=right){cnt++;if(hi){rect(pt.x-4,pt.y-4,8,8,C.base);cx.strokeStyle=col;cx.lineWidth=1;cx.strokeRect(pt.x-3.5,pt.y-3.5,7,7)}else dot(pt.x,pt.y,2.4,col);if(hi)rect(pt.x-1,pt.y-1,3,3,col);front.push({x:pt.x,y:pt.y,id:'t'+ri+'s'+i,note:ST[i][2]+' · '+num(pt.age,' s',2)+' ago · '+pretty(row.outcome)})}gap=false;last=pt})}
+cx.restore();
+// Independent events carry no turn identifier: show as unconnected density, never inferred links.
+let ev=p.recent||[];if(!aligned&&Array.isArray(ev)){const stage={speech_end:0,input_completed:1,token_received:3,tts_started:5,audio_ready:6,playback_started:7,playback_finished:7},bins=new Map();
+for(const e of ev){if(!Array.isArray(e)||!n(e[1])||!(e[0] in stage)||e[1]>win)continue;const j=stage[e[0]],b=Math.floor((xx(ts-e[1])-left)/4),k=j+':'+b;bins.set(k,(bins.get(k)||0)+1)}
+for(const [k,v] of bins){let [j,b]=k.split(':').map(Number),x=left+b*4+1,y=Y(j);for(let z=0;z<Math.min(5,Math.ceil(Math.log2(v+1)));z++)rect(x,y+5+z*2.7,2,1.8,j===3?'#a6a7a8':'#7a7b7c')}}
+text(0,band+6,w<620?'Events':'Event density',C.sub,10);const bins=p.activity||{};let bw=(right-left)/40;for(let i=0;i<40;i++){let y=band+1;for(let j=0;j<5;j++){let v=bins[LANE[j]]?.[i];if(n(v)&&v>0){const lum=Math.min(1,.17+Math.log2(v+1)*.19);cx.globalAlpha=lum;rect(left+i*bw,y,bw-1.1,2.4,COLORS[j]);cx.globalAlpha=1}else if(n(v))rect(left+i*bw,y,bw-1.1,2.4,'#1d1e1f');y+=3.1}}
+text(left,h-2,'−20 s',C.sub,9);text(right,h-2,'now',C.sub,9,'right');
+if(!validRows){text((left+right)/2,(top+bottom)/2,src?.data?'No measured turns':'No live timestamps',C.sub,11,'center')}
+leg([['Newest',C.green],['Earlier','#8f9091'],['Gap','#6c6d6e']],[validRows+' turns',cnt+' marks',aligned?'aligned to speech end · log time':'wall clock'].join('  ·  '))}
+function lower(d,w,g){const p=d.pipeline||{},z=d.writer||{},nics=(w.interfaces||[]).filter(n=>n.up),n0=hf?(netSample||{}):{},q=p.tasks||{};let max=Math.max(1024,...history.rx.filter(n),...history.tx.filter(n));
+const rate=v=>!n(v)?'—':v>=1048576?(v/1048576).toFixed(1)+' MiB/s':v>=1024?(v/1024).toFixed(1)+' KiB/s':v.toFixed(0)+' B/s';
+$('#netSummary').textContent=hf?(n(netId)?'IF '+netId+' · ':'')+nics.length+' links up':'No Windows sample';$('#net').innerHTML=[['RX','rx',n0.rx_bps],['TX','tx',n0.tx_bps]].map(([l,k,v])=>line(l,spark(history[k],max,k==='rx'?C.green:C.cold,true),rate(v))).join('');let led=Array.isArray(d.led)?d.led:[],dis=d.usb?.lighting?.bound!==true;
+$('#lamps').innerHTML=DOC.map((s,i)=>'<span title="'+esc(i+' '+s+': '+(led[i]===1?'command on':led[i]===0?'command off':'unknown'))+'"><i class="'+(led[i]===1?'lit ':'')+(dis?'unsent':'')+'"></i>'+String(i).padStart(2,'0')+'</span>').join('');
+const cols=48,rows=18,stepX=4,stepY=3,svg=[];for(let i=0;i<cols;i++){const cur=ledHistory[i-(cols-ledHistory.length)];if(i<cols-ledHistory.length)continue;
+for(let ch=0;ch<rows;ch++){const val=cur?.values?.[ch],available=cur?.bound,fill=val===1?(available?'#e8e9ea':'#c7a46d'):val===0?(available?'#252627':'#514636'):'#18191a';svg.push('<rect x="'+(i*stepX)+'" y="'+(ch*stepY)+'" width="3" height="2.1" fill="'+fill+'"/>')}}
+$('#ledCount').textContent=ledHistory.length+' / '+cols;$('#ledHistory').innerHTML='<svg viewBox="0 0 192 54" preserveAspectRatio="none" role="img" aria-label="Recent desired LED channel history; amber unavailable transport, gaps unknown">'+svg.join('')+'</svg>';
+$('#writer').textContent=dis?'Link unavailable':n(z.pending_batches)?num(z.pending_batches)+' queued':'Commands';
+$('#infer').innerHTML=[['tokens/s',num(p.gen_tok_s,'',1)],['tokens',num(p.gen_tokens)],['tasks',num(q.active_tasks)],['queued chunks',num(q.queued_chunks)],['queued KiB',n(q.queued_bytes)?num(q.queued_bytes/1024,'',1):'—'],['PCM KiB',n(q.active_audio_bytes)?num(q.active_audio_bytes/1024,'',1):'—']].map(([l,v])=>'<span class="pill"><strong>'+esc(v)+'</strong>'+esc(l)+'</span>').join('');
+let peak=history.gpu.filter(n);$('#hostChip').textContent=g.name?ss(g.name).replace('NVIDIA GeForce ',''):'';$('#hostDetail').innerHTML=[['3D peak',peak.length?Math.max(...peak):null,'%'],['CPU peak',history.cpu.filter(n).length?Math.max(...history.cpu.filter(n)):null,'%']].map(([l,v,u])=>line(l,'<span></span>',num(v,u,1))).join('');}
+function cell(label,value){return '<div class="statcell"><b>'+esc(value)+'</b><span>'+esc(label)+'</span></div>'}
+function median(v){if(!v.length)return null;const a=v.slice().sort((x,y)=>x-y),i=Math.floor(a.length/2);return a.length%2?a[i]:(a[i-1]+a[i])/2}
+function distribution(v){const bars=[],a=[0,0,0,0,0,0,0,0,0],limits=[20,50,100,250,500,1000,2000,5000];for(const x of v){let bin=limits.findIndex(k=>x<k);a[bin<0?8:bin]++}
+const peak=Math.max(1,...a);a.forEach((v,i)=>{let h=v?Math.max(2,18*v/peak):0;bars.push('<rect x="'+(i*10.6+1)+'" y="'+(20-h)+'" width="9" height="'+h+'" fill="'+(i>=6?'#e8e9ea':'#acadae')+'"/>')});
+return '<svg viewBox="0 0 96 24" preserveAspectRatio="none" aria-hidden="true"><path d="M0 20h96" stroke="#474849"/>'+bars.join('')+'</svg>'}
+function ring(label,used,cap,color,series){let valid=n(used)&&n(cap)&&cap>0,ratio=valid?Math.max(0,Math.min(1,used/cap)):0,per=valid?Math.round(ratio*100)+'%':'—',arc=2*Math.PI*27;
+const free=valid?Math.max(0,cap-used)/1024:null;return '<div class="capacity-ring"><svg viewBox="0 0 70 70" role="img" aria-label="'+esc(label+' '+per)+'"><circle cx="35" cy="35" r="27" stroke="#38393a" stroke-width="4" fill="none"/>'+(valid?'<circle cx="35" cy="35" r="27" stroke="'+color+'" stroke-width="4" fill="none" transform="rotate(-90 35 35)" stroke-dasharray="'+(arc*ratio).toFixed(2)+' '+arc+'"/>':'')+'<text x="35" y="39" font-size="12" font-family="monospace" text-anchor="middle" fill="#f7f8f9">'+per+'</text></svg><span>'+esc(label+' '+(n(used)?(used/1024).toFixed(1):'—')+'/'+(n(cap)?(cap/1024).toFixed(0):'—')+' GiB')+'</span><span>'+esc(n(free)?num(free,' GiB free',1):'capacity unavailable')+'</span></div>'}
+function instruments(d,p,w,g){
+ const z=d.writer||{},c=d.capture||{},hid=d.hid||{},usb=d.usb||{},q=p.tasks||{};
+ $('#physicalIo').innerHTML=[['HID press',num(hid.raw_presses)],['HID release',num(hid.raw_releases)],['LED batches',num(z.written_batches)],['LED errors',num(z.failed_batches)],['LED dropped',num(z.dropped_batches)],['Input errors',num(hid.errors)],['Mic frames',num(c.frames)],['Mic drops',num(c.drops)]].map(([l,v])=>cell(l,v)).join('');
+ $('#captureMeta').innerHTML=[['Heartbeat',n(c.heartbeat_s)?num(c.heartbeat_s*1000,'ms'):'—'],['Source',pretty(c.source)]].map(([l,v])=>'<span>'+esc(l)+'</span><b>'+esc(v)+'</b>').join('');
+const routes0=Array.isArray(p.routes)?p.routes:[];$('#safetyMeta').innerHTML='<span title="Number of bounded retained turns rejected by score; an ASR confidence aggregate is unavailable">Low score rejects</span><b>'+esc(routes0.length?num(routes0.filter(a=>a.outcome==='stt_low_confidence').length):'—')+'</b>';
+const play=d.playback_stream||{},age=play.age_s;$('.pcmTitle').textContent='PCM · last attempt'+(n(age)?' · '+num(age,'s',1)+' ago':'');$('.pcmTitle').title='Last attempt · completed: '+num(play.completed)+' · started: '+num(play.stream_started)+' · elapsed: '+num(play.stream_elapsed_ms,'ms')+' · requested: '+num(play.requested_latency_ms,'ms')+' · native I/O max dispatch: '+num(play.io_dispatch_max_ms,'ms',1)+' · operation: '+num(play.io_operation_max_ms,'ms',1)+' · resume: '+num(play.io_resume_max_ms,'ms',1)+' · host writes do not establish acoustic playback.';
+$('#playbackMeta').innerHTML=[['Chunks',num(play.chunks_written)],['Underrun writes',num(play.underflow_writes)],['PCM samples',num(play.pcm_written_samples)],['Device samples',num(play.device_written_samples)],['Output latency',play.stream_started?num(play.actual_latency_ms,'ms',1):'—'],['Write max',num(play.io_write_max_ms,'ms',1)],['Producer max',num(play.producer_wait_max_ms,'ms',1)],['Sample rate',num(play.sample_rate_hz,'Hz')]].map(([l,v])=>'<div class="pcmItem" title="'+esc(l)+'"><span>'+esc(l)+'</span><b>'+esc(v)+'</b></div>').join('');
+const traces=(p.routes||[]).filter(r=>r.active!==true&&r.outcome==='completed');$('#dist').innerHTML=[['ASR',0,1],['LLM TTFT',2,3],['TTS PCM',5,6],['Host out',6,7]].map(([l,a,b])=>{
+ let vals=traces.flatMap(r=>n(r.points?.[a])&&n(r.points?.[b])&&r.points[a]>=r.points[b]?[(r.points[a]-r.points[b])*1000]:[]),m=median(vals);
+ return '<div class="distrow" title="'+esc(l+' · '+vals.length+' measured boundary pairs · fixed 0–20–50–100–250–500–1000–2000–5000–∞ ms bins · median '+num(m,'ms'))+'"><span class="lab">'+esc(l+' ['+vals.length+']')+'</span>'+(vals.length?distribution(vals):'<span class="no-bin">unmeasured</span>')+'<b>'+esc(num(m,'ms'))+'</b></div>'
+ }).join('');$('#capacity').innerHTML=ring('RAM',w.used_mib,w.total_mib,'#eff0f1')+ring('VRAM',g.dedicated_mib,g.capacity_mib,C.green);
+ $('#queue').innerHTML=[['Tasks','tasks',q.active_tasks],['Chunks','chunks',q.queued_chunks]].map(([l,k,v])=>line(l,spark(history[k],Math.max(1,...history[k].filter(n)),C.green,true),num(v))).join('');
+ const extra=document.querySelector('#queueMeta');if(extra)extra.innerHTML=[['Dispatch',num(play.io_dispatch_max_ms,'ms',1)],['Operation',num(play.io_operation_max_ms,'ms',1)],['Resume',num(play.io_resume_max_ms,'ms',1)],['Elapsed',num(play.stream_elapsed_ms,'ms')]].map(([l,v])=>'<div class="qitem"><span>'+esc(l)+'</span><b>'+esc(v)+'</b></div>').join('');
+ const ifs=Array.isArray(w.interfaces)?w.interfaces:[],netKnown=w.net_known===true;
+ const stat=(l,v)=>'<div class="netStat"><b>'+esc(v)+'</b><span>'+esc(l)+'</span></div>';
+ $('#netSummaryValues').innerHTML=stat('Active links'+(netKnown||ifs.length?' / '+ifs.length:''),netKnown||ifs.length?num(ifs.filter(a=>a.up===true).length):'—')+stat('Counter',netKnown?'native':w.net_known===false?'unavailable':'—');
+ const target=$('#ifaceRows'),valid=ifs.filter(a=>a&&n(a.id)).slice(0,32),previousScroll=target.scrollTop;
+ target.innerHTML=valid.map(a=>'<div class="iface" data-selected="'+(a.id===netId)+'"><span>IF '+esc(num(a.id))+'</span><span>'+esc(a.up===true?'up':a.up===false?'down':'—')+'</span><span>'+esc(n(a.rx_bps)?num(a.rx_bps/1024,'',1):'—')+'</span><span>'+esc(n(a.tx_bps)?num(a.tx_bps/1024,'',1):'—')+'</span></div>').join('')||'<span class="missing">No interface sample</span>';
+ target.scrollTop=previousScroll;layoutNetworkRows();
+
+}
+function redraw(reset=false){if(!cv.isConnected)return;front=[];const b=cv.getBoundingClientRect(),width=Math.round(b.width),h=Math.round(b.height),ratio=Math.min(2,window.devicePixelRatio||1);if(width<10||h<10)return;
+if(cv.width!==Math.round(width*ratio)||cv.height!==Math.round(h*ratio)){cv.width=Math.round(width*ratio);cv.height=Math.round(h*ratio)}
+cx.setTransform(ratio,0,0,ratio,0,0);rect(0,0,width,h,C.base);grid(width,h);atlas(width,h);tip()}
+new ResizeObserver(()=>redraw()).observe(cv);new ResizeObserver(layoutEventRows).observe($('.events'));new ResizeObserver(layoutNetworkRows).observe($('.net'));document.addEventListener('visibilitychange',()=>{if(!document.hidden){poll();redraw()}});
+setInterval(()=>{if(!document.hidden&&!held){poll();if(!src)$('#clock').textContent=new Date().toLocaleTimeString('en-GB',{hour12:false})}},750);
+// Prime exactly once even if the native app initially opens hidden; follow only while visible.
+poll(true);

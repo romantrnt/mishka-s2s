@@ -433,3 +433,9 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,su
   .toolbar { grid-template-columns: minmax(0,1fr); }
   .toolbar .nav-tabs { width: 100%; }
 }
+
+/* The stand is paper, not a screen inside a card. Paint the two sparse, stationary
+   dot tiles behind all content. Only the mask moves; there is no animation loop. */
+body{isolation:isolate}body::before,body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:-1;background-image:radial-gradient(circle at 1px 1px,rgba(17,20,20,.14) 0 .72px,transparent 1.06px);background-size:13px 13px;background-position:5px 5px}
+body::after{opacity:0;background-image:radial-gradient(circle at 1px 1px,rgba(17,20,20,.72) 0 .9px,transparent 1.25px);mask-image:radial-gradient(circle 145px at var(--paper-x,-300px) var(--paper-y,-300px),#000 0%,rgba(0,0,0,.75) 33%,transparent 100%);transition:opacity 180ms ease}html[data-paper-lit] body::after{opacity:1}
+@media (prefers-reduced-motion:reduce),(hover:none){body::after{display:none}}

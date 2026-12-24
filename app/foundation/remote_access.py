@@ -16,19 +16,20 @@ import time
 from urllib.parse import parse_qsl, urlsplit
 
 
-def _brand_banner_data_uri() -> str:
+def _login_asset(name: str) -> str:
     try:
-        raw = (Path(__file__).with_name("console") / "mishka-brand-banner.png").read_bytes()
-        return "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
+        return (Path(__file__).with_name("console") / name).read_text(encoding="utf-8")
     except OSError:
         return ""
 
 
-_BRAND_BANNER_URI = _brand_banner_data_uri()
-_BRAND_BANNER_HTML = (
-    f'<img class="brand-banner" src="{_BRAND_BANNER_URI}" alt="Наше Здоровье × ARCHIDIGITAL" width="1158" height="124">'
-    if _BRAND_BANNER_URI else ""
-)
+# Login is intentionally pre-authentication: never inline private CAD/brand
+# derivatives. Both organizations remain accessible as ordinary safe links.
+_BRAND_BANNER_HTML = ('<div class="auth-public-brands">'
+    '<a href="https://nzdorovie.ru/" target="_blank" rel="noopener noreferrer">Наше Здоровье</a>'
+    '<span aria-hidden="true"> × </span>'
+    '<a href="https://archidigital.pro/" target="_blank" rel="noopener noreferrer">ARCHIDIGITAL</a></div>')
+
 
 _LOGIN_HTML = """<!doctype html>
 <html lang="ru">
@@ -57,12 +58,20 @@ _LOGIN_HTML = """<!doctype html>
   button:hover { background:#343a3a; }
   :focus-visible { outline:3px solid #b82c23; outline-offset:3px; }
   .err { font-size:13px; color:#b82c23; background:#fff4f1; border-left:3px solid #b82c23; padding:8px 10px; margin-bottom:4px; }
+/* The stand is paper, not a screen inside a card. Paint the two sparse, stationary
+   dot tiles behind all content. Only the mask moves; there is no animation loop. */
+body{isolation:isolate}body::before,body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:-1;background-image:radial-gradient(circle at 1px 1px,rgba(17,20,20,.14) 0 .72px,transparent 1.06px);background-size:13px 13px;background-position:5px 5px}
+body::after{opacity:0;background-image:radial-gradient(circle at 1px 1px,rgba(17,20,20,.72) 0 .9px,transparent 1.25px);mask-image:radial-gradient(circle 145px at var(--paper-x,-300px) var(--paper-y,-300px),#000 0%,rgba(0,0,0,.75) 33%,transparent 100%);transition:opacity 180ms ease}html[data-paper-lit] body::after{opacity:1}
+@media (prefers-reduced-motion:reduce),(hover:none){body::after{display:none}}
+body{--inset:clamp(16px,2.1vw,38px);display:block;padding:0;min-height:100dvh;background:#f5f6f5}main{width:100%;max-width:none;padding:0;border:0;background:transparent}.auth-brand{padding:18px var(--inset);border-bottom:1px solid #cdd3d2;background:white}.auth-brand .brand-banner{width:min(252px,75vw);height:auto;margin:0}.auth-strip{padding:clamp(34px,6vh,66px) var(--inset) clamp(22px,3vw,42px);display:grid;grid-template-columns:minmax(200px,1fr) minmax(0,2fr);align-items:end;gap:clamp(18px,3vw,52px);border-bottom:1px solid #cdd3d2;background:#ffffffdc}.auth-strip h1{font-size:clamp(26px,3vw,46px);margin:0;letter-spacing:-.043em;font-weight:700;line-height:1.04}.auth-strip form{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:8px;align-items:end}.auth-strip input:not(:placeholder-shown){padding:10px 12px}.auth-strip label span{clip-path:inset(50%);width:1px;height:1px;overflow:hidden;padding:0;margin:-1px}.auth-strip button{margin:0;padding-inline:clamp(18px,2vw,36px)}.auth-strip .err{grid-column:1/-1}.auth-note{margin:12px var(--inset);font-size:12px;color:#4e5656} @media(max-width:850px){.auth-strip{grid-template-columns:1fr;align-items:start;gap:20px}}@media(max-width:530px){.auth-strip{padding-block:26px 22px}.auth-strip form{grid-template-columns:minmax(0,1fr)}.auth-strip button{margin-top:3px}}
+.auth-public-brands{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:650}.auth-public-brands a{color:inherit;text-decoration:underline;text-underline-offset:3px}
+__LOGIN_CSS__
 </style>
 </head>
 <body>
 <main>
-  __BRAND_BANNER__
-  <h1>Телефон Мишки</h1>
+  <header class="auth-brand">__BRAND_BANNER__<span id="clinic-prefs"></span></header>
+  <section class="auth-strip"><h1>Телефон Мишки</h1>
   <form method="post" action="/stand/login" autocomplete="on">
     __ERROR__
     <input name="return_to" type="hidden" value="__RETURN_TO__">
@@ -71,10 +80,17 @@ _LOGIN_HTML = """<!doctype html>
     <label for="password"><span>Пароль</span>
     <input id="password" name="password" type="password" placeholder="password" autocomplete="current-password" required></label>
     <button type="submit">Войти</button>
-  </form>
+  </form>__DEVICE_OUTLINE__</section>
 </main>
+<script>/* One static dot tile and a masked copy; no idle animation or data collection. */
+(()=>{const root=document.documentElement, fine=matchMedia('(hover:hover) and (pointer:fine)'),reduce=matchMedia('(prefers-reduced-motion: reduce)');let raf=0,x=0,y=0;
+function clear(){cancelAnimationFrame(raf);raf=0;root.removeAttribute('data-paper-lit')}
+function render(){raf=0;if(!fine.matches||reduce.matches||document.hidden)return clear();root.style.setProperty('--paper-x',x+'px');root.style.setProperty('--paper-y',y+'px');root.dataset.paperLit=''}
+document.addEventListener('pointermove',e=>{if(e.pointerType==='touch'||!fine.matches||reduce.matches)return;x=e.clientX;y=e.clientY;if(!raf)raf=requestAnimationFrame(render)},{passive:true});document.addEventListener('pointerout',e=>{if(!e.relatedTarget)clear()},{passive:true});document.addEventListener('visibilitychange',clear);window.addEventListener('blur',clear);fine.addEventListener('change',clear);reduce.addEventListener('change',clear)})();</script>
+
+<script>__LOGIN_PREFERENCES__</script>
 </body>
-</html>""".replace("__BRAND_BANNER__", _BRAND_BANNER_HTML)
+</html>""".replace("__BRAND_BANNER__", _BRAND_BANNER_HTML).replace("__DEVICE_OUTLINE__", "").replace("__LOGIN_PREFERENCES__", _login_asset("clinic-login.js")).replace("__LOGIN_CSS__", _login_asset("clinic-login.css"))
 
 
 def normalize_origin(value: str) -> str:

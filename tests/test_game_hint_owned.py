@@ -16,6 +16,7 @@ async def test_real_retry(tmp_path,age,action):
             await tick(h,deadline-h.harness.clock.now())
         assert h.state.game_engine_state.phase=='playing'
         if 'stand' in h.app._active_audio:await h.done()
+        previous_scope=h.app._game_timer_scopes['stand']
         wrong=next(i for i in ge.game_answer_buttons(e) if i not in (7,e.pattern[0]))
         r=await h.key(wrong)
         assert (r['reason'],h.state.audio_failure_code)==('game_sequence_retry',None)
@@ -32,11 +33,22 @@ async def test_real_retry(tmp_path,age,action):
             assert mode==h.state.mode and before==h.app.led.output.snapshot()
             assert 'stand' not in h.app._game_timer_scopes
         else:
-            old=h.app._game_timer_scopes['stand']
+            # The retry hint owns the speaker and suppresses demonstration
+            # until its terminal event. Only that event arms the new lead-in.
+            assert h.state.game_engine_state.phase=='instruction'
+            assert 'stand' not in h.app._game_timer_scopes
+            assert await h.app._fire_game_timer('stand',previous_scope) is None
+            completed_at=h.harness.clock.now()
             await h.done(lease)
             assert h.state.mode=='game_active' and not h.state.active_audio_id
-            assert h.state.game_engine_state.pattern==e.pattern
-            assert h.app._game_timer_scopes['stand']==old
+            engine=h.state.game_engine_state
+            assert engine.pattern==e.pattern and engine.run_id==e.run_id
+            assert engine.phase=='demonstrate' and engine.demonstration_index==-1
+            scope=h.app._game_timer_scopes['stand']
+            assert scope!=previous_scope and scope[1]==e.run_id
+            assert scope[-1]==pytest.approx(completed_at+ge.DEMONSTRATION_LEAD_IN_S)
+            assert await h.app._fire_game_timer('stand',previous_scope) is None
+            assert h.app._game_timer_scopes['stand']==scope
             assert not h.state.audio_failure_code
         assert not h.stand.operator.snapshot()['alert']
     finally:await h.close()

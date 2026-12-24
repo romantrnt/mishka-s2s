@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from .provider_deadline import DeadlineCalls
 import json
 import math
 from dataclasses import dataclass
@@ -85,6 +86,7 @@ class InputSafetyGate:
         self.timeout_s = max(0.01, settings.validation_timeout_ms / 1000)
         self.max_chars = settings.max_input_chars
         self.semantic = semantic
+        self._deadline_calls = DeadlineCalls()
         if self.semantic is None and not self.mock:
             self.semantic = OllamaInputClassifier(
                 base_url=settings.ollama_base_url, model=settings.validation_model,
@@ -95,9 +97,19 @@ class InputSafetyGate:
 
     _supports_context = True
 
+    def native_worker_snapshot(self):
+        return self._deadline_calls.snapshot()
+
     async def classify(self, text: str, *, wellbeing_question: str | None = None,
-                       mode: str | None = None, stt_untrusted: bool = False) -> InputSafetyDecision:
-        deterministic = self.rules.classify(text, wellbeing_question=wellbeing_question)
+                       mode: str | None = None, stt_untrusted: bool = False,
+                       intonation: str | None = None, support_choice: str | None = None) -> InputSafetyDecision:
+        deterministic = self.rules.classify(
+            text,
+            wellbeing_question=wellbeing_question,
+            intonation=intonation,
+            context_mode=mode,
+            support_choice=support_choice,
+        )
         if deterministic.severity == "urgent":
             return InputSafetyDecision("urgent", "deterministic")
         if self.semantic is None and self.mock:
@@ -105,13 +117,16 @@ class InputSafetyGate:
         try:
             if not text.strip() or len(text) > self.max_chars or self.semantic is None:
                 raise ValueError("unclassifiable input")
+            deadline = asyncio.get_running_loop().time() + self.timeout_s
             try:
-                severity, confidence = await asyncio.wait_for(
-                    self.semantic.classify(text, mode=mode, stt_untrusted=stt_untrusted),
-                    self.timeout_s,
-                )
+                severity, confidence = await self._deadline_calls.invoke(
+                    self.semantic.classify, text, mode=mode, stt_untrusted=stt_untrusted,
+                    deadline=deadline)
             except TypeError:
-                severity, confidence = await asyncio.wait_for(self.semantic.classify(text), self.timeout_s)
+                # Legacy semantic adapters do not take context keywords.
+                # A fallback is not permission for another full timeout.
+                severity, confidence = await self._deadline_calls.invoke(
+                    self.semantic.classify, text, deadline=deadline)
             if (severity not in {"none", "concern", "urgent"}
                     or type(confidence) not in (int, float) or not math.isfinite(confidence)
                     or not 0 <= confidence <= 1):
@@ -119,7 +134,14 @@ class InputSafetyGate:
             # Semantic-only urgent requires high confidence; uncertain semantic
             # urgent triggers clarification rather than a false safety_stop.
             effective_semantic = "none" if (severity == "urgent" and confidence < 0.85) else severity
-            raised = self.rules.classify(text, semantic=effective_semantic, wellbeing_question=wellbeing_question)
+            raised = self.rules.classify(
+                text,
+                semantic=effective_semantic,
+                wellbeing_question=wellbeing_question,
+                intonation=intonation,
+                context_mode=mode,
+                support_choice=support_choice,
+            )
             if confidence < 0.75 or (severity == "urgent" and confidence < 0.85):
                 return InputSafetyDecision(raised.severity, "input_safety_uncertain", False)
             return InputSafetyDecision(raised.severity, raised.reason)

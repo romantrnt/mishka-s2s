@@ -97,11 +97,15 @@ async def test_selected_voice_activity_starts_once_after_lift(tmp_path, button, 
   await h.done(ring)
   assert h.state.mode=='awaiting_handset' and not h.app._active_audio
   await h.simulator.action({'action':'handset','state':'up'})
+  assert h.state.pickup_ring_pending and h.state.active_audio_id=='WELCOME_RING'
+  welcome=dict(h.app._active_audio['stand'])
+  await h.done(welcome)
   assert not h.state.pickup_ring_pending
   assert h.state.mode==target
   current=dict(h.app._active_audio['stand'])
-  assert current['content_id']!='RINGTONE'
+  assert current['content_id'] not in {'RINGTONE', 'WELCOME_RING'}
   await h.done(ring)
+  await h.done(welcome)
   assert h.state.handset=='up' and h.state.mode==target
   assert h.app._active_audio['stand']==current
  finally:await h.close()
@@ -180,7 +184,8 @@ async def test_expired_pickup_invitation_cannot_launch_old_selection_on_later_li
   await h.control('start');await h.key(2);await h.key(1);await h.done()
   await h.harness.advance(121)
   await h.app.expire_engagement_sessions()
-  assert h.state.interaction_idle and h.state.mode=='root_menu'
+  assert h.state.mode=='idle' and not h.state.interaction_idle and not h.state.silent_mode
+  assert not h.state.interaction_open
   assert h.state.pending_mode is None and h.state.handset_invitation is None
   assert h.state.active_story_id is None and not h.app._active_audio
   await h.simulator.action({'action':'handset','state':'up'})

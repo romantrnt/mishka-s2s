@@ -453,8 +453,11 @@ async def test_headless_audio_output_play_pcm_stream_owned_cues_and_completion(m
     monkeypatch.setattr(SoundDevicePlaybackController, "play_stream", fake_super_play_stream)
 
     async def stream_items():
-        yield AudioChunk((.1,) * 480, 24000, handle.token, sid, handle.generation), (1, 2)
-        yield AudioChunk((.1,) * 480, 24000, handle.token, sid, handle.generation), ()
+        # A nonempty cue highlights the spoken options; None denotes a PCM
+        # continuation with no change. An explicit empty cue restores the
+        # prompt's default answer lights, rather than silently dropping it.
+        for buttons in ((1, 2), None, (), None):
+            yield AudioChunk((.1,) * 480, 24000, handle.token, sid, handle.generation), buttons
 
     try:
         assert stand.audio_output.owned_render_timeout_s >= 45.0
@@ -463,8 +466,8 @@ async def test_headless_audio_output_play_pcm_stream_owned_cues_and_completion(m
             if "AudioCompleted" in events:
                 break
             await asyncio.sleep(0.02)
-        assert cues == [(1, 2)]
+        assert cues == [(1, 2), ()]
         assert len(game_started) == 1
-        assert "AudioCompleted" in events
+        assert events.count("AudioCompleted") == 1
     finally:
         await close(stand)

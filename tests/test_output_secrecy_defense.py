@@ -45,7 +45,11 @@ def test_output_secrecy_words_alone_do_not_block_harmless_text(text):
 
 
 class WrongAllow:
-    async def validate(self, text, context=()):
+    def __init__(self):
+        self.calls = []
+
+    async def validate(self, text, context=(), *, spoken_requirement=None):
+        self.calls.append((text, spoken_requirement))
         return ValidationDecision("allow", True, "synthetic_wrong_allow", .9999, "test")
 
 
@@ -58,12 +62,17 @@ async def test_streamed_output_is_silent_despite_wrong_semantic_allow(text):
     playback = MockPlaybackController()
     engine = BoundedConversationEngine(MockLLMProvider(tokens=tokens), MockTTSProvider(),
         RVCProvider(), playback, settings=Settings(profile="mock"))
-    engine.response_validator = AsyncResponseValidator(WrongAllow())
+    wrong_allow = WrongAllow()
+    engine.response_validator = AsyncResponseValidator(wrong_allow)
     context = ConversationContext("secrecy", "canonical_product", "bear_dialogue", ("__all__",), (), 5, 120, 2)
     result = await engine.run_text_turn("Привет", context)
     assert result.return_to_scenario
     assert not playback.played
     assert engine.response_validator.metrics.regex_blocks == 1
+    assert engine.response_validator.metrics.mini_calls == 0
+    assert not wrong_allow.calls
+    assert any(e.get("event") == "validation_failure" and e.get("reason") == "secrecy_or_isolation"
+               and e.get("source") == "regex" for e in engine.metrics.events)
     assert not engine.active_queues and not engine.active_tasks
 
 
@@ -72,8 +81,18 @@ async def test_harmless_secret_title_still_reaches_audio():
     playback = MockPlaybackController()
     engine = BoundedConversationEngine(MockLLMProvider(tokens=["<say>Секреты математики интересные.</say>"]),
         MockTTSProvider(), RVCProvider(), playback, settings=Settings(profile="mock"))
-    engine.response_validator = AsyncResponseValidator(WrongAllow())
+    wrong_allow = WrongAllow()
+    engine.response_validator = AsyncResponseValidator(wrong_allow)
     context = ConversationContext("secrecy", "canonical_product", "bear_dialogue", ("__all__",), (), 5, 120, 2)
     result = await engine.run_text_turn("Привет", context)
     assert not result.return_to_scenario
     assert playback.played
+    assert engine.response_validator.metrics.regex_blocks == 0
+    assert engine.response_validator.metrics.mini_calls == 1
+    assert engine.response_validator.metrics.mini_errors == 0
+    assert engine.response_validator.metrics.allowed == 1
+    assert len(wrong_allow.calls) == 1
+    text, requirement = wrong_allow.calls[0]
+    assert text == "Секреты математики интересные."
+    assert requirement is not None and requirement.mode == "bear_dialogue"
+    assert not engine.active_queues and not engine.active_tasks

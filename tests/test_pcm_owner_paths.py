@@ -15,7 +15,7 @@ from test_personal_story_generation_ux import _make_verified_app, enter as story
 from test_sequence_lead_in import PanelStand, enter, tick, ge
 
 
-async def through_port(stand, state, response, *, success=True):
+async def through_port(stand, state, response, *, success=True, during_write=None):
     app, sid = stand.application, state.session_id
     lease = app._active_audio[sid]
     assert lease["content_id"] == response
@@ -46,18 +46,23 @@ async def through_port(stand, state, response, *, success=True):
         assert current()
         if kwargs.get("on_started"):
             kwargs["on_started"]()
-        writes.append(len(pcm.samples))
-        return PCMPlaybackResult(0, len(pcm.samples), success, True)
+        written = len(pcm.samples) if success else len(pcm.samples) // 2
+        writes.append(written)
+        if during_write is not None:
+            await during_write()
+        assert current()
+        return PCMPlaybackResult(0, written, success, True)
     old = stand.playback
     stand.playback = SimpleNamespace(active_token=0, play_owned_pcm=consume)
     try:
         pcm = AudioChunk((.02,) * 2400, 24000, handle.token, session_id=sid)
         await stand._play_pcm_audio(handle, pcm, identity_binding=identity,
                                     story_owner=app._personal_stories.get(sid))
-        assert writes == [2400] and sid not in app._active_audio
+        expected_writes = [2400 if success else 1200]
+        assert writes == expected_writes and sid not in app._active_audio
         assert state.mode == mode and not state.active_audio_id
         await stand._play_pcm_audio(handle, pcm, identity_binding=identity)
-        assert writes == [2400]  # Late callback cannot replay this lease.
+        assert writes == expected_writes  # Late producer cannot replay this lease.
     finally:
         stand.playback = old
 
@@ -98,12 +103,57 @@ async def test_retry_in_real_sequence_playback_keeps_round_and_timer(tmp_path, a
             await tick(h, h.app._game_timer_scopes["stand"][-1] - h.harness.clock.now())
         if "stand" in h.app._active_audio:
             await h.done()
+        game = h.state.game_engine_state
+        assert game.phase == "playing" and game.answer_index == 0
+        previous = h.app._game_timer_scopes["stand"]
         wrong = next(i for i in ge.game_answer_buttons(game) if i not in (7, game.pattern[0]))
         assert (await h.key(wrong))["reason"] == "game_sequence_retry"
+        hint_lease = h.state.playback_lease
+
+        def assert_round(engine):
+            assert (engine.run_id, engine.round, engine.round_generation, engine.level, engine.pattern) == (
+                game.run_id, game.round, game.round_generation, game.level, game.pattern)
+
+        def assert_waiting_for_hint():
+            assert h.state.active_audio_id == "GAME_HINT" and h.state.playback_lease == hint_lease
+            engine = h.state.game_engine_state
+            assert_round(engine)
+            assert engine.phase == "instruction" and engine.demonstration_deadline is None
+            assert engine.answer_index == 0 and not engine.demonstration_on
+            assert "stand" not in h.app._game_timer_scopes
+
+        assert_waiting_for_hint()
+
+        async def hold_writer_past_previous_deadline():
+            # The old answering deadline becomes due while the current PCM
+            # writer still owns the hint. It must not launch a replay or arm
+            # an early timer even though the writer has started.
+            assert_waiting_for_hint()
+            await tick(h, max(0., previous[-1] - h.harness.clock.now()) + .01)
+            assert await h.app._fire_game_timer("stand", previous) is None
+            assert_waiting_for_hint()
+
+        await through_port(h.stand, h.state, "GAME_HINT", success=success,
+                           during_write=hold_writer_past_previous_deadline)
+        finished_at = h.harness.clock.now()
+        engine = h.state.game_engine_state
+        assert_round(engine)
+        assert engine.phase == "demonstrate" and engine.demonstration_index == -1
+        assert engine.answer_index == 0 and not engine.demonstration_on
         timer = h.app._game_timer_scopes["stand"]
-        await through_port(h.stand, h.state, "GAME_HINT", success=success)
-        assert h.state.game_engine_state.pattern == game.pattern
+        assert timer != previous and timer[1:3] == previous[1:3]
+        assert timer[-1] == pytest.approx(finished_at + ge.DEMONSTRATION_LEAD_IN_S)
+        assert await h.app._fire_game_timer("stand", previous) is None
         assert h.app._game_timer_scopes["stand"] == timer
+
+        # Even a terminal after a partial writer failure replays the *same*
+        # round, but never before the fresh lead-in has elapsed.
+        await tick(h, ge.DEMONSTRATION_LEAD_IN_S - .001)
+        assert h.state.game_engine_state.demonstration_index == -1
+        await tick(h, .002)
+        assert h.state.game_engine_state.demonstration_index == 0
+        assert h.state.game_engine_state.demonstration_on
+        assert_round(h.state.game_engine_state)
         assert not h.stand.operator.snapshot()["alert"]
     finally:
         await h.close()

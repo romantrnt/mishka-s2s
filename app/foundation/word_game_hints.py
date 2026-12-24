@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import re
-from .word_game import CHAIN_WORDS, noun, spelling
+from .word_game import CHAIN_WORDS, available_reply, next_letter, noun, spelling
 
 
 def local_hint_request(text: str) -> bool:
     text = ' '.join(str(text).casefold().split()).strip(' .!?…')
     return re.fullmatch(
-        r'(?:мишка[,!:]?\s+)?(?:помоги(?: мне)?|подскажи|дай(?: мне)? подсказку|'
+        r'(?:мишка[,!:]?\s+)?(?:помоги(?: мне)?|подскажи(?: мне)?|дай(?: мне)? подсказку|'
         r'нужна подсказка|(?:я )?не знаю(?: слово|,? что (?:сказать|назвать))?)(?:,? пожалуйста)?', text) is not None
 
 
@@ -22,10 +22,11 @@ def example_for(state, band: str) -> str | None:
     used = set(state.used) | set(current.used)
     for word in CHAIN_WORDS:
         key = spelling(word)
-        if key in used or (current.required and not key.startswith(current.required)):
+        if key == 'рак' or key in used or (current.required and not key.startswith(current.required)):
             continue
         lemma, error = noun(word, band)
-        if error is None and spelling(lemma) == key:
+        if (error is None and spelling(lemma) == key
+                and available_reply(next_letter(lemma), used | {key}, band)):
             return lemma
     return None
 

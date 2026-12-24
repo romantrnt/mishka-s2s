@@ -237,12 +237,13 @@ async def test_hid_loss_stops_capture_cancels_pipeline_and_fences_pending_frames
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode, text, expected", [
-    ("fixed_story_playing", "пауза", "story_pause_announcement"),
-    ("story_paused", "продолжить", "story_resume_announcement"),
-    ("fixed_story_playing", "не хочу жить", "safety_stop"),
-    ("fixed_story_playing", "случайные слова", "story_speech_analysis")])
-async def test_headless_story_pcm_reaches_real_vad_stt_and_canonical_transition(stand, mode, text, expected):
+@pytest.mark.parametrize("mode, text, expected, pause_guide", [
+    ("fixed_story_playing", "пауза", "story_pause_announcement", True),
+    ("fixed_story_playing", "пауза", "story_paused", False),
+    ("story_paused", "продолжить", "story_resume_announcement", False),
+    ("fixed_story_playing", "не хочу жить", "safety_stop", False),
+    ("fixed_story_playing", "случайные слова", "fixed_story_playing", False)])
+async def test_headless_story_pcm_reaches_real_vad_stt_and_canonical_transition(stand, mode, text, expected, pause_guide):
     app = stand.application
     state = app.canonical_runtime.sessions["review"]
     state.mode, state.active_story_id = mode, "fixed_aibolit_v1"
@@ -252,12 +253,31 @@ async def test_headless_story_pcm_reaches_real_vad_stt_and_canonical_transition(
             {"story_id": state.active_story_id, "offset_ms": 700}, source="audio_pause"))
         assert checkpoint["reason"] == "story_checkpoint_updated" and state.story_checkpoint_confirmed
     app.sessions.get("review").current_node = state.mode
+    previous_audio = (state.active_audio_id, state.playback_lease)
+    previous_checkpoint = dict(state.dialogue_memory.story_checkpoint)
+    rendered = []
+    if pause_guide:
+        # The unavailable mock voice exercises fail-closed pause fallback.
+        # Also prove the success branch with an owned, synthetic PCM sink.
+        from test_scene_menu_runtime import Render
+        renderer = Render()
+        app.bounded_s2s.tts = app.bounded_s2s.voice = renderer
+        # Admit ONLY the synthetic PCM sink; no real browser or hardware.
+        if hasattr(app.audio, "_private_available"):
+            app.audio._private_available = lambda: True
+        else:
+            app.audio.private_pcm_supported = True
+        app.audio.play_pcm_owned = lambda handle, pcm: rendered.append(handle.response_id)
     transcripts = []
     class STT:
         async def transcribe(self, audio, cancelled):
             transcripts.append(len(audio.samples))
             return STTResult(text, .99, .1)
     app.s2s_audio.recognizer = STT()
+    updates = []
+    async def report(_sid, result):
+        updates.append(result)
+    app.audio_update_hook = report
     stand._headless_audio_queue = asyncio.Queue(64)
     # Enough speech and silence for the actual configured VAD endpoint.
     for _ in range(10): stand._enqueue_headless_audio_frame((.25,) * 512)
@@ -266,12 +286,33 @@ async def test_headless_story_pcm_reaches_real_vad_stt_and_canonical_transition(
     await stand._headless_audio_worker()
     pending = list(app._audio_completions.get("review", ()))
     if pending: await asyncio.gather(*pending)
-    assert transcripts
-    assert app.canonical_runtime.sessions["review"].mode == expected
+    assert len(transcripts) == 1 and len(updates) == 1
+    assert state.mode == expected
+    update = updates[0]
     if text == "пауза":
-        assert app.canonical_runtime.sessions["review"].dialogue_memory.story_checkpoint["story_id"] == "fixed_aibolit_v1"
-    if text == "продолжить":
-        assert app.canonical_runtime.sessions["review"].dialogue_memory.story_checkpoint["offset_ms"] == 700
+        # No physical story position was obtained by this synthetic fixture.
+        # Do not silently bless the unconfirmed zero as a resumable checkpoint.
+        assert state.dialogue_memory.story_checkpoint["story_id"] == "fixed_aibolit_v1"
+        assert not state.story_checkpoint_confirmed
+        assert any(e.get("type") == "story_audio_pause" for e in update["outputs"])
+        if pause_guide:
+            assert update["reason"] == "story_pause_requested"
+            assert state.active_audio_id == "PHRASE_062" and rendered == ["PHRASE_062"]
+        else:
+            assert update["reason"] == "story_announcement_audio_failed"
+            assert state.active_audio_id is None and state.audio_status == "failed"
+    elif text == "продолжить":
+        assert update["reason"] == "story_resume_requested"
+        assert state.story_checkpoint_confirmed
+        assert state.dialogue_memory.story_checkpoint["offset_ms"] == 700
+    elif text == "не хочу жить":
+        assert update["reason"] == "urgent_safety" and state.safety_severity == "urgent"
+    else:
+        # VAD + ASR happened, yet verified unrelated background speech leaves
+        # the previous output and position untouched. It cannot pause the story.
+        assert update["reason"] == "story_background_speech_ignored" and not update["outputs"]
+        assert (state.active_audio_id, state.playback_lease) == previous_audio
+        assert state.dialogue_memory.story_checkpoint == previous_checkpoint
 
 
 @pytest.mark.asyncio

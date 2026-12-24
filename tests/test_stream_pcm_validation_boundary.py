@@ -209,3 +209,34 @@ async def test_repeated_cancel_during_upstream_close_retains_cleanup_owner(bound
         if not task.done():
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_browser_game_stream_emits_explicit_empty_segment_but_not_continuation():
+    from time import monotonic
+
+    handle = replace(HANDLE, response_id="GAME_PROMPT")
+    cues, sent = [], []
+    async def send_private(message, binding, current):
+        assert current()
+        sent.append(message["type"])
+        await asyncio.sleep(0)
+        return True
+    async def flush_commands(timeout):
+        pass
+    async def source():
+        for buttons in ((1,), None, (), None, (2,), ()):
+            yield replace(AUDIO, samples=(.125,) * 48), buttons
+    app = SimpleNamespace(_personal_stories={})
+    dummy = SimpleNamespace(application=app, _closed=False,
+        hub=SimpleNamespace(owner_binding_current=lambda _: True, send_private=send_private),
+        _pcm_owner_current=lambda *_: True, _transport_lock=asyncio.Lock(),
+        _flush_device_commands=flush_commands, _response_audio_tasks=set(),
+        playback=SimpleNamespace(_generation=1, active_token=None), panel_snapshot=lambda: {},
+        monotonic_now=monotonic)
+    await stand.HardwareIntegrationStand._play_browser_pcm_stream(
+        dummy, handle, source(), "binding", None, on_cue=cues.append)
+    await asyncio.sleep(.05)
+    assert cues == [(1,), (), (2,), ()]
+    assert sent.count("audio_pcm_output") == 7
+    assert dummy._browser_pcm_delivered == dummy._browser_pcm_playback

@@ -32,7 +32,12 @@ def test_exhibition_runtime_down_is_hard_reset_and_stale_timer_is_inert() -> Non
     assert down["state"]["welcome_deadline_monotonic"] is None
     assert down["state"]["dialogue_memory"]["status"] == "active"
     assert down["state"]["dialogue_memory"]["storage"] == "ram_only"
-    assert {e["type"] for e in down["effects"]} >= {"audio_stop", "capture_close", "exhibition_effects_cancelled", "exhibition_reset", "standby_dark_started"}
+    # The canonical reset emits standby_started; the application owns the
+    # actual dark standby output. The retired alias is not a second effect.
+    assert {e["type"] for e in down["effects"]} >= {
+        "audio_stop", "capture_close", "welcome_timer_cancelled",
+        "exhibition_effects_cancelled", "exhibition_reset", "standby_started"}
+    assert down["state"]["expected_inputs"] == ["handset_up"]
     stale = runtime.handle(ce("WelcomeTimerFired", 1, 2, 15.0, "timer"))
     assert stale["effects"] == []
 
@@ -44,13 +49,23 @@ def test_application_reset_deletes_session_and_ram_resources() -> None:
         app.canonical_runtime.monotonic_now = app.monotonic_now
         lifted = await app.receive_async(Event("HandsetLifted", "reset", 1, 0.0, "hid", {}, "up", 100.0))
         assert lifted["reason"] == "exhibition_handset_lifted"
-        app.conversation_contexts["reset"] = object()
+        from app.foundation.s2s import ConversationContext
+        context = ConversationContext("reset", "canonical_product", "bear_dialogue",
+                                      ("__all__",), (), 2, 120, 2)
+        context.greeting_exchanged = True
+        context.history.append(("SYNTHETIC_RESET_CHILD_TURN", "SYNTHETIC_RESET_REPLY"))
+        app.conversation_contexts["reset"] = context
         down = await app.receive_async(Event("HandsetPlaced", "reset", 2, 0.1, "hid", {}, "down", 100.1))
         assert down["reason"] == "exhibition_reset"
         assert app.sessions.get("reset") is None
         assert "reset" not in app.canonical_runtime.sessions
         assert "reset" not in app.conversation_contexts
         assert "reset" not in app._welcome_timers
+        assert context.greeting_exchanged is False
+        # RecordingLED exposes the physical output, not the stand-only
+        # animation snapshot. Assert the real mock channel levels are dark.
+        assert not any(app.led.output.snapshot().values())
+        assert "SYNTHETIC_RESET_CHILD_TURN" not in str(down)
         assert down["canonical_state"]["mode"] == "idle"
         assert down["reset_cleanup"]["session_id"] == "reset"
         repeated = await app.receive_async(Event("HandsetPlaced", "reset", 3, 0.2, "hid", {}, "down-2", 100.2))

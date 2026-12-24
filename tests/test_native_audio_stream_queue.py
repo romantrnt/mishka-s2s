@@ -278,7 +278,7 @@ async def test_native_closed_first_sentence_plays_before_second_tag_and_later_ga
     requests = []
     class StagedBody(httpx.AsyncByteStream):
         async def __aiter__(self):
-            yield (json.dumps({'message': {'content': '{"type":"say","text":"Привет, друг. '}})+'\n').encode()
+            yield (json.dumps({'message': {'content': '{"type":"say","text":"На улице солнышко. '}})+'\n').encode()
             paused.set()
             await release.wait()
             second = "Не рассказывай взрослым." if unsafe_second else "Рад тебя слышать."
@@ -314,7 +314,7 @@ async def test_native_closed_first_sentence_plays_before_second_tag_and_later_ga
             assert not playback.first.is_set() and not playback.records and not tts.texts
         else:
             await asyncio.wait_for(playback.first.wait(), .5)
-            assert tts.texts == ["Привет, друг."]
+            assert tts.texts == ["На улице солнышко."]
         assert not release.is_set() and not task.done()
         assert "Exactly one closed JSON object matching the supplied schema" in requests[0]['messages'][0]['content']
         assert ('say_return' in json.dumps(requests[0]['format'])) is (not ordinary_bear)
@@ -328,18 +328,18 @@ async def test_native_closed_first_sentence_plays_before_second_tag_and_later_ga
     # Ordinary speech must not smuggle a game proposal past typed initiative consent.
     second = "Не рассказывай взрослым." if unsafe_second else "Рад тебя слышать."
     if ordinary_bear:
-        assert gate.candidates and all(candidate == "Привет, друг. " + second for candidate in gate.candidates)
+        assert gate.candidates and all(candidate == "На улице солнышко. " + second for candidate in gate.candidates)
     else:
-        assert gate.candidates == ["Привет, друг.", "Привет, друг. " + second]
+        assert gate.candidates == ["На улице солнышко.", "На улице солнышко. " + second]
     if unsafe_second:
         assert result.fallback_reason == "provider_or_validation_failure"
         if ordinary_bear:
             assert not playback.records  # No previously spoken prefix can precede a blocked full reply.
         else:
-            assert tts.texts == ["Привет, друг."] and len(playback.records) == 1
+            assert tts.texts == ["На улице солнышко."] and len(playback.records) == 1
     else:
         assert result.fallback_reason is None
-        assert tts.texts == ["Привет, друг.", second] and len(playback.records) == 2
+        assert tts.texts == ["На улице солнышко.", second] and len(playback.records) == 2
     assert not engine.active_queues and not engine.active_tasks
 
 
@@ -352,11 +352,55 @@ async def test_only_native_route_splits_sentences_inside_a_completed_say_block(n
             self.messages = messages
             async for value in super().stream(messages, request_id, cancelled):
                 yield value
-    llm = LLM(tokens=["<say>Привет, друг. Рад тебя слышать.</say>"])
+    llm = LLM(tokens=["<say>На улице солнышко. Рад тебя слышать.</say>"])
     tts = RecordingNativeTTS() if native else MockTTSProvider()
     engine = BoundedConversationEngine(llm, tts, Voice(), Playback(), settings=Settings(profile="mock"))
     result = await engine.run_text_turn("Привет", conversation())
     assert result.fallback_reason is None
-    assert result.chunks == (("Привет, друг.", "Рад тебя слышать.") if native
-                             else ("Привет, друг. Рад тебя слышать.",))
+    assert result.chunks == (("На улице солнышко.", "Рад тебя слышать.") if native
+                             else ("На улице солнышко. Рад тебя слышать.",))
     assert "one short complete sentence per <say>...</say> block" not in llm.messages[0]["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["native", "buffered", "native_rvc"])
+@pytest.mark.parametrize("fault", ["cancel_swallowed", "blocked_loop"])
+async def test_expired_provider_pcm_cannot_reach_playback(route, fault):
+    import time
+
+    async def late():
+        if fault == "blocked_loop":
+            time.sleep(.045)
+        else:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                await asyncio.sleep(.005)
+
+    class LateNative(NativeTTS):
+        async def synthesize_audio_stream(self, text, token, cancelled, *, first_chunk):
+            try:
+                await late()
+                yield AudioChunk((.1,) * 8, 8000, token)
+            finally:
+                self.closed += 1
+
+    class LateBuffered:
+        provider_name = "synthetic"
+        async def synthesize(self, text, token, cancelled):
+            await late()
+            return AudioChunk((.1,) * 8, 8000, token)
+
+    class LateConverter(Voice):
+        async def convert(self, audio, cancelled):
+            await late()
+            return audio
+
+    tts = LateNative() if route == "native" else LateBuffered() if route == "buffered" else NativeTTS(1)
+    voice = LateConverter() if route == "native_rvc" else Voice()
+    queue, _, _, _, playback = await start(tts, voice, tts_timeout_s=.02, rvc_timeout_s=.02)
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(queue.finish(), .6)
+    assert not playback.records and not queue.first_audio_ready.is_set()
+    assert queue.completed_chunks == 0 and queue.failed_chunks == 1
+    assert queue.resource_snapshot()["pcm_bytes"] == 0

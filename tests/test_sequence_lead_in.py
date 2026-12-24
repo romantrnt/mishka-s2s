@@ -124,8 +124,15 @@ async def test_exit_and_stale_timer(tmp_path,age):
     try:
         await enter(h,False,age)
         old=h.app._game_timer_scopes['stand']
-        await h.edge(7)
-        if age==6:await tick(h,ge.EXIT_READY_S+.01)
+        assert (await h.edge(7))['reason'] == 'game_exit_pending'
+        await tick(h,.08)
+        await h.edge(7,'release')
+        assert h.state.mode == 'game_active' and h.state.game_engine_state is not None
+        await tick(h,.16)
+        assert (await h.edge(7))['reason'] == 'game_exit_pending'
+        await tick(h,ge.EXIT_READY_S+.01)
+        assert h.state.mode in ('game_menu','root_menu','menu_ready')
+        assert 7 in h.state.accepted_buttons_down
         await h.edge(7,'release')
         assert h.state.mode in ('game_menu','root_menu','menu_ready')
         if h.state.mode!='game_menu':await h.key(1)

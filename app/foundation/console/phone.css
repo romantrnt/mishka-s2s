@@ -46,7 +46,7 @@ body[data-phone] .phone-stage[data-renderer="three"] .phone-key:focus-visible { 
 .phone-render-notice:empty, .phone-conversation #phone-context:empty { display: none; }
 
 .phone-conversation { position: relative; text-align: left; padding: 4px 0; min-width: 0; }
-.phone-conversation h1 { font-size: 20px; font-weight: 700; line-height: 1.3; margin: 0 0 6px; overflow-wrap: anywhere; }
+.phone-conversation h1 { font-size: 20px; font-weight: 700; line-height: 1.3; margin: 0 0 6px; overflow-wrap: anywhere; text-wrap: balance; }
 .phone-conversation #phone-context { font-size: 13px; margin: 0 0 12px; color: var(--muted); }
 .phone-main-actions { justify-content: flex-start; gap: 8px; margin-bottom: 10px; }
 body[data-phone] .phone-primary { background: var(--ink); color: #fff; border-color: var(--ink); min-width: 148px; }
@@ -67,7 +67,8 @@ body[data-phone] .phone-primary:hover:not(:disabled) { background: #343a3a; }
 .phone-diag-actions { grid-column: 1 / -1; padding-bottom: 8px; border-bottom: 1px solid var(--soft); }
 .phone-diagnostics-grid .wide, .phone-diagnostics-grid .live-dialogue { grid-column: 1 / -1; }
 
-.phone-tools { position: fixed; inset: 0 0 0 auto; max-height: 100svh; height: 100svh; width: min(560px, 100%); max-width: 100%; margin: 0; padding: 20px; border: 0; border-left: 1px solid var(--line); background: var(--panel); color: var(--ink); font: inherit; overflow-y: auto; overscroll-behavior: contain; }
+body:has(#phone-tools:modal) { overflow: hidden; }
+.phone-tools { position: fixed; inset: 0 0 0 auto; max-height: 100svh; height: 100svh; width: min(560px, 100%); max-width: 100%; margin: 0; padding: 20px 20px max(20px, env(safe-area-inset-bottom, 0px)); border: 0; border-left: 1px solid var(--line); background: var(--panel); color: var(--ink); font: inherit; overflow-y: auto; overscroll-behavior: contain; }
 .phone-tools::backdrop { background: #15191a4d; }
 .phone-tools-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--soft); }
 .phone-tools-header h2 { font-size: 18px; font-weight: 700; margin: 0; }
@@ -192,3 +193,16 @@ body[data-phone] .phone-key svg { transition: color var(--indicator-fade-ms, 160
   }
   body[data-phone] .phone-key[data-invitation="true"] span, body[data-phone] .phone-key[data-invitation="true"] svg { color: #77858b!important; text-shadow: none!important; filter: none!important; }
 }
+
+/* Retain the shared stand controls and original brand artwork. */
+:root{--surface-edge:clamp(12px,1.4vw,27px)}
+.toolbar{padding-inline:var(--surface-edge);background:#fff;column-gap:clamp(12px,1.8vw,28px)}
+.operator-workbench,body[data-phone] .workbench{max-width:none;width:100%;margin:0;padding-inline:var(--surface-edge);padding-top:14px;gap:12px}.operator-workspace{gap:12px}.operator-workspace .panel,.phone-control-panel{min-width:0}
+.operator-journal-filters{display:flex;flex-wrap:wrap;gap:4px;overflow:visible}.operator-journal-filters button{white-space:normal}
+.operator-context-note{margin:6px 0;color:var(--muted);font-size:12px}.operator-context-note summary{width:fit-content;cursor:pointer}.operator-context-note p{max-width:90ch}.operator-console .operator-alert[data-active="false"][data-stale="false"]{padding-block:10px}
+.operator-feed li time,.operator-meta-item{font-variant-numeric:tabular-nums}
+.toolbar a,.toolbar button,.operator-journal-filters button,.phone-main-actions button{transition:background-color .12s,border-color .12s,color .12s}.toolbar button:active,.operator-journal-filters button:active{border-color:var(--ink)}
+@media(min-width:1050px){.operator-workspace{grid-template-columns:minmax(0,1.7fr) minmax(330px,.82fr)}.operator-workspace .operator-feed{max-height:min(65vh,680px)}.phone-experience{grid-template-columns:minmax(340px,1.1fr) minmax(0,1fr);gap:clamp(22px,3vw,60px)}.phone-stage{height:clamp(310px,42vh,480px)}}
+@media(max-width:680px){.operator-workbench,body[data-phone] .workbench{padding-top:10px;gap:9px}.toolbar{row-gap:7px}.operator-console .panel-heading{row-gap:5px}.operator-journal-filters button{flex:0 1 auto;padding-inline:9px}.operator-journal-fields{grid-template-columns:minmax(66px,max-content) minmax(0,1fr)}}
+@media(prefers-reduced-motion:reduce){.toolbar a,.toolbar button,.operator-journal-filters button,.phone-main-actions button{transition:none}}
+[data-find-hidden]{display:none!important}.stand-find{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0}.stand-find input{width:min(100%,26rem);height:36px;border:1px solid var(--line);border-radius:0;background:#fff;color:var(--ink);padding:6px 9px;font:inherit}.stand-find output{color:var(--muted);font-size:12px}.stand-find input:focus-visible{outline:2px solid var(--ink);outline-offset:2px} @media(min-width:1200px){#operator-settings-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:clamp(22px,3vw,60px);align-items:start}.operator-setting{grid-template-columns:minmax(0,1.35fr) minmax(155px,.9fr)}}

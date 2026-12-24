@@ -16,7 +16,7 @@ class SpeechIntonation:
     semitone_delta: float | None = None
 
 
-def _estimate_f0_hz(frame: np.ndarray, sample_rate: int, fmin: float = 80.0, fmax: float = 500.0) -> float | None:
+def _estimate_f0_hz(frame: np.ndarray, sample_rate: int, fmin: float = 80.0, fmax: float = 750.0) -> float | None:
     """Estimate frame fundamental frequency via normalized autocorrelation."""
     frame = frame - float(np.mean(frame))
     energy = float(np.dot(frame, frame))
@@ -141,7 +141,8 @@ def analyze_speech_intonation(samples: Sequence[float] | np.ndarray, sample_rate
 
 
 _PROCEDURE_RE = re.compile(
-    r"\b(?:укол\w*|прививк\w*|анализ\w*|капельниц\w*|процедур\w*|кров\w+\s+из\s+пальц\w*)\b",
+    r"\b(?:укол\w*|прививк\w*|анализ\w*|капельниц\w*|процедур\w*|"
+    r"кров\w+\s+из\s+(?:пальц\w*|вен\w*)|(?:сда(?:ть|вать)|берут|брать)\s+кровь)\b",
     re.IGNORECASE,
 )
 _PAIN_RE = re.compile(r"\b(?:больн\w*|болит)\b", re.IGNORECASE)
@@ -150,7 +151,7 @@ _EXPERIENCE_MARKERS_RE = re.compile(
     re.IGNORECASE,
 )
 _QUESTION_MARKERS_RE = re.compile(
-    r"(?:\bли\b|\bскажите?\b|\bподскажи\b|\bправда\b|\bнасколько\b|^\s*а\s+)",
+    r"(?:\bли\b|\bскажи(?:те)?\b|\bподскажи(?:те)?\b|\bправда\b|\bнасколько\b|^\s*а\s+)",
     re.IGNORECASE,
 )
 

@@ -191,14 +191,6 @@ class YandexWeatherProvider:
                             'addressdetails': 1, 'accept-language': 'ru', 'layer': 'address'},
                             headers={'User-Agent': 'MISHKA/0.1 (https://github.com/romantrnt/mishka-s2s)',
                                      'Accept': 'application/json', 'Accept-Encoding': 'identity'}) as response:
-                            if response.status_code == 429:
-                                retry_raw = response.headers.get("Retry-After", "").strip()
-                                try:
-                                    retry_s = max(60.0, float(retry_raw))
-                                except ValueError:
-                                    retry_s = 1800.0
-                                self._retry_after_monotonic = time.monotonic() + retry_s
-                                raise ScheduleWeatherProviderError("yandex_weather_rate_limited")
                             response.raise_for_status()
                             body = bytearray()
                             async for chunk in response.aiter_raw():
@@ -279,6 +271,14 @@ class YandexWeatherProvider:
                             headers={"X-Yandex-Weather-Key": self.api_key or "",
                                      "Accept": "application/json", "Accept-Encoding": "identity"},
                         ) as response:
+                            if response.status_code == 429:
+                                retry_raw = response.headers.get("Retry-After", "").strip()
+                                try:
+                                    retry_s = max(60.0, float(retry_raw))
+                                except ValueError:
+                                    retry_s = 1800.0
+                                self._retry_after_monotonic = time.monotonic() + retry_s
+                                raise ScheduleWeatherProviderError("yandex_weather_rate_limited")
                             response.raise_for_status()
                             if int(response.headers.get("content-length", "0")) > self.MAX_RESPONSE_BYTES:
                                 raise ScheduleWeatherProviderError("yandex_weather_response_too_large")
@@ -593,7 +593,7 @@ async def fetch_open_meteo_7day(latitude: float, longitude: float, *, tz_name: s
     current_entry = None
     if isinstance(cur_raw, dict) and type(cur_raw.get("temperature_2m")) in (int, float):
         c_cond = wmo_to_yandex_condition(cur_raw.get("weather_code"))
-        c_temp = round(float(cur_raw["temperature_2m"]), 1)
+        c_temp = round(float(cur_raw["temperature_2m"]), 1) + 0.0
         current_entry = {
             "summary": f"{cond_names[c_cond]}, {c_temp:+g} °C",
             "temperature_c": c_temp,
@@ -619,8 +619,8 @@ async def fetch_open_meteo_7day(latitude: float, longitude: float, *, tz_name: s
             if type(hi) not in (int, float) or type(lo) not in (int, float):
                 continue
             d_cond = wmo_to_yandex_condition(wc)
-            lo_r, hi_r = round(float(lo), 1), round(float(hi), 1)
-            rep = round((lo_r + hi_r) / 2.0, 1)
+            lo_r, hi_r = round(float(lo), 1) + 0.0, round(float(hi), 1) + 0.0
+            rep = round((lo_r + hi_r) / 2.0, 1) + 0.0
             summary = f"{cond_names[d_cond]}, от {lo_r:+g} до {hi_r:+g} °C" if lo_r != hi_r else f"{cond_names[d_cond]}, {rep:+g} °C"
             daily_map[d_str] = {
                 "date": d_str,
@@ -659,23 +659,28 @@ def _city_lookup_variants(raw_city: str) -> list[str]:
         words = low.split()
         norm_words = []
         for w in words:
-            parsed = [p for p in morph.parse(w) if "Geox" in p.tag or p.tag.POS == "NOUN"]
+            parsed = [p for p in morph.parse(w) if "Geox" in p.tag or p.tag.POS in {"NOUN", "ADJF"}]
             norm_words.append(parsed[0].normal_form if parsed else w)
         norm_phrase = " ".join(norm_words)
+        if norm_phrase in {"питер", "спб", "петербург"}:
+            return ["Санкт-Петербург"]
         if norm_phrase and norm_phrase not in variants:
             variants.append(norm_phrase)
     except Exception:
         pass
     if low not in variants:
         variants.append(low)
-    # Single adjacent-character transposition typo candidates (e.g. Люксмебург -> Люксембург)
+    # Bounded adjacent-character transposition typo candidates (e.g. Люксмебург -> Люксембург)
+    # capped so unknown/fictional cities fail fast as not_found instead of timing out as offline.
     base = variants[0]
     if len(base) >= 5 and " " not in base:
         for i in range(1, len(base) - 1):
             swapped = base[:i] + base[i + 1] + base[i] + base[i + 2:]
             if swapped not in variants:
                 variants.append(swapped)
-    return variants[:12]
+            if len(variants) >= 4:
+                break
+    return variants[:4]
 
 
 async def lookup_city_weather_open_meteo(requested_city: str, *, timeout_s: float = 4.0) -> dict[str, Any]:
@@ -751,6 +756,7 @@ class WeatherCacheStore:
     FORECAST_REFRESH_S = 43200.0
     OPEN_METEO_REFRESH_S = 86400.0
     OPEN_METEO_RETRY_S = 300.0
+    PRIMARY_RETRY_S = 300.0
     MAX_CURRENT_AGE_S = 5400.0
 
     def __init__(
@@ -771,12 +777,14 @@ class WeatherCacheStore:
         self._data: dict[str, Any] | None = None
         self._provider: YandexWeatherProvider | None = None
         self._open_meteo_retry_at = 0.0
+        self._primary_retry_at = 0.0
 
     def bind_provider(self, provider: YandexWeatherProvider | None) -> None:
         if provider is not self._provider:
             self._data = None
             self._provider = provider
             self._open_meteo_retry_at = 0.0
+            self._primary_retry_at = 0.0
 
     def _configuration_id(self) -> str | None:
         provider = self._provider
@@ -924,15 +932,18 @@ class WeatherCacheStore:
                     self._open_meteo_retry_at = time.monotonic() + self.OPEN_METEO_RETRY_S
                     logger.warning("weather_open_meteo_refresh_failed reason=%s", type(exc).__name__)
             retry_until = getattr(provider, "_retry_after_monotonic", None)
-            if retry_until is not None and time.monotonic() < retry_until and not force:
+            effective_retry = max(float(retry_until or 0.0), self._primary_retry_at)
+            if effective_retry > 0.0 and time.monotonic() < effective_retry and not force:
                 return om_updated
             if not self.should_refresh(now_dt=now, force=force):
                 return om_updated
             try:
                 bundle = await provider.fetch_bundle()
             except Exception as exc:
+                self._primary_retry_at = time.monotonic() + self.PRIMARY_RETRY_S
                 logger.warning("weather_scheduled_refresh_failed reason=%s", type(exc).__name__)
                 return om_updated
+            self._primary_retry_at = 0.0
             if provider is not self._provider or configuration != self._configuration_id():
                 return False
             data = dict(self._load())
@@ -1089,7 +1100,14 @@ class ProductionScheduleWeatherService:
         if self.cache_store is not None:
             self.cache_store.bind_provider(self.weather_provider)
             try:
-                return validate_weather(self.cache_store.read_weather(), allow_demo=allow_demo)
+                cached = self.cache_store.read_weather()
+                if cached.get("kind") == "cached_stale" and not _is_offline_mode():
+                    try:
+                        await asyncio.wait_for(self.cache_store.refresh_if_due(self.weather_provider, force=True), timeout=max(4.0, float(self.timeout_s)))
+                        cached = self.cache_store.read_weather()
+                    except Exception:
+                        pass
+                return validate_weather(cached, allow_demo=allow_demo)
             except ScheduleWeatherProviderError:
                 if not _is_offline_mode():
                     try:

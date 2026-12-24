@@ -190,3 +190,50 @@ def test_interrupted_story_keeps_exit_and_only_home_can_arm_physical_help(mode, 
             assert h.state.mode == "wellbeing_check"
         finally: await h.close()
     asyncio.run(run())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('terminal', ['AudioCompleted', 'AudioFailed'])
+@pytest.mark.parametrize('already_seen', [False, True])
+async def test_first_fixed_story_fallback_announces_actual_available_choices_after_failure(terminal, already_seen):
+    """The failed own-story chooser is a real new page, not just a failure recording."""
+    from test_contextual_story_generation import _make_verified_app
+    from test_personal_story_generation_ux import enter
+
+    app, send, _, _, _ = await _make_verified_app()
+    original = app.bounded_s2s.tts.synthesize
+    try:
+        state = await enter(app, send)
+        async def late_unavailable(text, token, cancelled):
+            # Leave acknowledgement/menu TTS alone; fail the generated plot.
+            if 'Зайчик' in text or 'Белочка' in text:
+                return None
+            return await original(text, token, cancelled)
+        app.bounded_s2s.tts.synthesize = late_unavailable
+        result = await send('SpeechReceived', {}, 'Придумай сказку про белую сову')
+        assert result['reason'] == 'personal_story_unavailable'
+        assert state.mode == 'fixed_story_menu'
+        assert 'fixed_story_menu' not in state.scene_menu_seen
+        if already_seen:
+            # Exercise the existing visited-menu shortcut separately: never
+            # force a child who has already heard this chooser to hear it again.
+            state.scene_menu_seen.append('fixed_story_menu')
+        assert state.active_audio_id == 'PHRASE_080'
+        items = tuple(state.scene_menu_descriptor['items'])
+        assert items and not app._personal_stories
+        app.bounded_s2s.tts.synthesize = original
+        # The real runtime can speak a menu; fixture had disabled its initial
+        # listing so it doesn't mask this new-page fallback path.
+        app._owned_menu_voice_capable = lambda: True
+        lease = dict(app._active_audio['story-ctx'])
+        result = await send(terminal, {**lease, 'response_id': 'PHRASE_080'})
+        assert tuple(state.scene_menu_descriptor['items']) == items
+        listed = any(out.get('type') == 'narrate_scene_menu' and out.get('scene') == 'fixed_story_menu'
+                     for out in result['outputs'])
+        assert listed is not already_seen, result['reason']
+        if not already_seen:
+            assert not any(out.get('content_id') == 'SECTION_FIXED_STORY' for out in result['outputs'])
+        elif terminal == 'AudioCompleted':
+            assert any(out.get('content_id') == 'SECTION_FIXED_STORY' for out in result['outputs'])
+    finally:
+        await app.shutdown_identity()

@@ -19,7 +19,7 @@ _COLLOQUIAL_SUBS = (
     (re.compile(r'\bпаигра(ть|ю|ем)\b'), r'поигра\1'),
     (re.compile(r'\bпагавар(им|ить)\b'), r'поговор\1'),
     (re.compile(r'\bпаболта(ем|ть)\b'), r'поболта\1'),
-    (re.compile(r'\bсказочк([ауи])\b'), r'сказк\1'),
+    (re.compile(r'\bсказочк(ах|[ауие])\b'), r'сказк\1'),
     (re.compile(r'\bсказк[оа]-?истори[яиюй]\b'), 'сказки'),
 )
 _NOISE_PREFIX_RE = re.compile(
@@ -88,6 +88,15 @@ def _declared_topic(text):
     if not value or len(value) > 120:
         return None
     value = _normalize_colloquial(value)
+    # «Расскажи (мне) ПРО сказки» is an information topic, unlike
+    # «Расскажи (мне) сказку ПРО ...», which asks to hear a story. Keep
+    # this restricted to generic activity categories; «Расскажи про
+    # белочку» can still select the known recording by its exact alias.
+    tell_about = re.fullmatch(
+        r'(?:(?:а|ну) )?(?:(?:расскажи(?:те)?|(?:ты )?можешь(?: мне)? рассказать|'
+        r'давай(?:те)? расскажем)(?: мне| нам)?|(?:я )?хочу узнать) (?:о|об|про) (.+)', value)
+    if tell_about and _is_category_topic(tell_about[1]):
+        return tell_about[1]
     short = re.fullmatch(r'(?:(?:а|ну),? )?давай(?:те)? про (.+)', value)
     if short:
         # «Давай про белочку» already selects a recording by its exact alias.
@@ -105,9 +114,8 @@ def _declared_topic(text):
     return match[1] if match else None
 
 
-def _category_is_a_topic(text):
-    """Even a new game or story title is not a request to launch the catalogue."""
-    topic = _declared_topic(text)
+def _is_category_topic(topic):
+    """A bounded category description, not an instruction inside a topic."""
     if not topic or _PAST_OR_NEG_RE.search(topic) or _DESIRE_CUE_RE.search(topic):
         return False
     if re.search(r'\b(?:помог\w*|помощ\w*|позов\w*|скажи|ответь|меню|стоп|хватит|выйти|включай|дальше)\b', topic):
@@ -117,6 +125,11 @@ def _category_is_a_topic(text):
         r'(?:игр[уеы]|играх|игрушк[уеи]|игрушках|историю|истории|историях|сказк[уеи]|сказках)'
         r'(?: [а-яa-z]{2,24}(?:[-‑][а-яa-z]{1,24})?){0,5}',
         topic))
+
+
+def _category_is_a_topic(text):
+    """Even a new game or story title is not a request to launch the catalogue."""
+    return _is_category_topic(_declared_topic(text))
 
 
 def restricted_opening_subject(text):
@@ -242,16 +255,21 @@ def dialogue_hold_floor(text):
     value = re.sub(r' (?:мишка|здоровяк)$', '', value)
     if re.fullmatch(
             rf'{_WAIT_VERB}(?:[ ‑-]{_WAIT_VERB}){{0,2}}'
-            r'(?: (?:мишка|здоровяк))?(?: (?:пожалуйста|секундочку|минутку|немного|чуть[ ‑-]чуть))?'
+            r'(?: (?:мишка|здоровяк))?(?: (?:пожалуйста|секундочку|секунду|минутку|минуту|немного|чуть[ ‑-]чуть))?'
             rf'(?: (?:(?:я )?(?:еще думаю|думаю|сейчас скажу)|{_FINISH_THOUGHT}))?'
-            r'|(?:секундочку|минутку) я (?:еще )?думаю', value):
+            r'|(?:секундочку|секунду|минутку|минуту)(?: (?:пожалуйста|я (?:еще )?думаю|сейчас скажу))?', value):
         return True
     # Without a wait verb the same words can be a personal account, or a
     # request directed to another person. Require an explicit vocative.
     addressed = re.search(r'\b(?:мишка|здоровяк)\b', spoken)
     return bool(addressed and re.fullmatch(
         rf'{_FINISH_THOUGHT}|(?:дай|можно) я (?:сначала )?(?:договорю|скажу|доскажу)'
-        r'|дай (?:мне )?(?:договорить|досказать)|не перебивай(?: меня)?', value))
+        r'|дай (?:мне )?(?:договорить|досказать)|не перебивай(?: меня)?'
+        # An explicitly addressed request for thinking time is not a new
+        # conversation topic. Full-turn matching preserves explanations,
+        # ordinary overlap, another addressee and reported speech.
+        r'|дай (?:мне )?(?:(?:немного|чуть[ ‑-]чуть) )?подумать'
+        r'|можно я (?:еще )?подумаю|я еще думаю|не торопи(?: меня)?', value))
 
 
 _POSTPOSED_WAIT_ADDRESS = re.compile(
@@ -365,6 +383,18 @@ def resumed_public_chat_reply(text, finished_prompt):
         return False
     if len(words) >= 3 and any(prompt[i:i+len(words)] == words for i in range(len(prompt))):
         return False
+    # A young child often answers with just a noun, e.g. «Машинки!».
+    # The caller already proved this voice continued beyond the exact natural
+    # terminal of an owned, public prompt. Admit a reviewed public subject as
+    # speech, not a provisional command. A word from that very prompt (including
+    # its recognized inflection) must still be rejected as possible echo.
+    if len(words) == 1 and words[0] == value:
+        from .public_chat_topics import PUBLIC_NOUNS
+        label = _public_subject(value)
+        subjects = PUBLIC_NOUNS | {'космос', 'океан', 'машины', 'машинки', 'звери', 'животные'}
+        if label in subjects and label not in {'игры', 'сказки', 'истории', 'помощь'}:
+            prompt_labels = {_public_subject(word) for word in prompt}
+            return value not in prompt and label not in prompt_labels
     # Only a reply-shaped choice or self-authored topic can bridge a
     # prompt seam. The subject is open vocabulary; a formally addressed
     # conversation nearby does not turn into an answer even without morphology.
@@ -396,35 +426,47 @@ def explicit_root_requested(text):
 
 
 def game_exit_requested(text):
+    """Current refusal/completion of this game, not a cut-off transcript."""
     value = command_text(text)
     if value is not None:
-        value = re.sub(r'^(?:(?:да|ну)[,\s]+)+', '', value)
+        value = re.sub(r'^(?:(?:да|ну|все)[,\s]+)+', '', value)
     return value is not None and bool(re.fullmatch(
-        r'(?:(?:я )?(?:же )?(?:не хочу|не буду|не надо|не нужно)(?: больше)?'
-        r'(?: (?:иг(?:р(?:а(?:т(?:ь)?)?)?)?|игру|игры|поиграть|[а-я]{1,2}))?|'
-        r'стоп(?: игра| играть)?|хватит(?: играть)?|закончим(?: игру| играть)?|'
+        r'(?:(?:я )?(?:же )?(?:больше )?(?:не хочу|не буду|не надо|не нужно)(?: больше)?'
+        # Admit a real «играть» stem or its clipped, devoiced final «ик»
+        # already covered by the game refusal contract. A lone conjunction,
+        # preposition or unrelated ASR fragment cannot choose the current game.
+        r'(?: (?:иг(?:р(?:а(?:т(?:ь)?)?)?)?|ик|игру|игры|поиграть|(?:в )?эту игру|я))?|'
+        r'стоп(?: игра| играть)?|хватит(?: играть| игры| этой игры)?|мне хватит|'
+        r'(?:давай(?:те)? )?закончим(?: игру| играть)?|'
         r'закончить игру|останови игру|выйди из игры|выйти(?: из игры)?|'
-        r'давай (?:закончим|в меню)|вернись в меню|надоело играть|'
+        r'давай в меню|вернись в меню|(?:мне )?надоело(?: играть)?|'
+        r'(?:я )?устал[аи]? играть|'
         r'назад|вернись назад|вернемся назад|(?:я )?хочу выйти(?: из игры)?|'
         r'(?:верни меня |вернись |давай вернемся )?в (?:главное )?меню)', value))
 
 
 def game_to_stories_requested(text):
-    """Two complete clauses: decline the game, then positively request stories."""
+    """A positive change of activity, not a word-game answer or story mention."""
     value = command_text(text)
     if not value:
         return False
     value = re.sub(r'^все(?:[,.!…]+\s*|\s+)', '', value)
+    positive = (
+        r'(?:(?:я )?хочу(?: лучше)?|(?:давай(?:те)? )?(?:лучше|теперь)) '
+        r'(?:(?:послушать|слушать) )?(?:сказку|сказки|историю|истории)'
+        r'|давай(?:те)? (?:послушаем|включим) (?:сказку|сказки|историю|истории)'
+    )
+    # A whole, affirmative request for a different activity is sufficient in
+    # an active game: «Давай лучше сказку», «Хочу послушать сказку».
+    if re.fullmatch(positive, _normalize_colloquial(value.removeprefix('а '))):
+        return True
     pair = re.fullmatch(r'(.+?)(?:[,.;!…]+\s*|\s+а\s+)(.+)', value)
     if pair is None:
         pair = re.fullmatch(r'(.+)\s+((?:я )?хочу .+|давай(?:те)? .+)', value)
     if not pair or not game_exit_requested(pair[1]):
         return False
     second = _normalize_colloquial(pair[2].removeprefix('а '))
-    return bool(re.fullmatch(
-        r'(?:(?:я )?хочу(?: лучше)?|(?:давай(?:те)? )?(?:лучше|теперь)) '
-        r'(?:(?:послушать|слушать) )?(?:сказку|сказки|историю|истории)'
-        r'|давай(?:те)? (?:послушаем|включим) (?:сказку|сказки|историю|истории)', second))
+    return bool(re.fullmatch(positive, second))
 
 
 def mishka_addressed(text):
@@ -621,19 +663,25 @@ def navigation_intent(text, *, mode=None, descriptor=None):
     if mode == 'game_active' and game_exit_requested(text):
         return 'stop_game'
     if mode in STORY_MODES or mode is None:
-        if mode in STORY_PLAYING_MODES or mode is None:
-            if re.fullmatch(r'(?:пауза|(?:поставь|поставить)(?: сказку| историю)?(?: на)? паузу|'
-                            r'можно паузу|на паузу|приостанови(?: сказку| историю)?)', value):
-                return 'pause_story'
-        if mode == 'story_paused' or mode is None:
-            if re.fullmatch(r'(?:(?:помоги )?(?:продолжи|продолжить|возобнови)(?: сказку| историю)?|'
-                            r'дальше|давай дальше|продолжай(?: сказку| историю)?)', value):
-                return 'resume_story'
-        if re.fullmatch(r'(?:стоп|остановись|хватит(?: слушать)?|(?:выключи|останови)(?: сказку| историю)?|(?:закончить|закончи)(?: сказку| историю)|'
-                        r'(?:я )?не хочу(?: больше)? (?:(?:сказку|историю) слушать|слушать(?: сказку| историю)?|сказку|историю)|отмена)', value):
+        story_value = re.sub(r'^(?:(?:ну|да|все)[,\s]+)+', '', value)
+        if re.fullmatch(r'(?:пауза|(?:поставь|поставить)(?: сказку| историю)?(?: на)? паузу|'
+                            r'можно паузу|на паузу|приостанови(?: сказку| историю)?|'
+                            r'(?:давай(?:те)? )?(?:сделаем|сделать) паузу|давай(?:те)? на паузу)', story_value):
+            return 'pause_story' if mode in STORY_PLAYING_MODES or mode is None else None
+        if re.fullmatch(r'(?:(?:помоги |(?:давай(?:те)?|можно(?: мне)?|(?:я )?хочу) )?'
+                            r'(?:продолжи|продолжить|продолжим|возобнови|возобновить|возобновим)'
+                            r'(?: сказку| историю)?|дальше|давай дальше|продолжай(?: сказку| историю)?)', story_value):
+            return 'resume_story' if mode in {'story_paused', None} else None
+        if re.fullmatch(r'(?:стоп|остановись|хватит(?: слушать| сказки| истории)?|'
+                        r'(?:выключи|останови|отмени)(?: сказку| историю)?|'
+                        r'(?:закончить|закончи|(?:давай(?:те)? )?закончим)(?: сказку| историю)|'
+                        r'(?:я )?(?:больше )?(?:не хочу|не буду)(?: больше)? '
+                        r'(?:(?:сказку|историю) слушать|слушать(?: сказку| историю)?|продолжать (?:сказку|историю)|(?:эту )?(?:сказку|историю))|'
+                        r'(?:мне )?надоело слушать(?: сказку| историю)?|отмена)', story_value):
             return 'stop_story'
         if (mode in STORY_MODES and re.fullmatch(
-                r'(?:назад|вернись назад|вернемся назад|(?:я )?хочу выйти|(?:вернись |верни меня )?в (?:главное )?меню)', value)):
+                r'(?:назад|вернись назад|вернемся назад|(?:я )?хочу выйти|выйти|выйди|'
+                r'(?:вернись|верни меня)?\s*в (?:главное )?меню)', story_value)):
             return 'stop_story'
     # Repeat the first menu cue, or choose its clinic item once inside 4.
     if mode in {'root_menu', 'menu_ready', 'support_menu'} and re.fullmatch(
@@ -717,8 +765,8 @@ def navigation_intent(text, *, mode=None, descriptor=None):
         if mode in ROOT_MODES and re.fullmatch(r'(?:меню|(?:вернись |верни меня |открой |покажи )?(?:главное )?меню|в (?:главное )?меню)', value):
             return 'return_to_menu'
         # Talking about an activity does not request its catalogue. Exact controls above still win.
-        if mode in ROOT_MODES | MENU_MODES and discussion_requested(text):
-            return 'open_bear_dialogue'
+        if discussion_requested(text):
+            return 'open_bear_dialogue' if mode in ROOT_MODES | MENU_MODES else None
         from .activity_requests import _StoryCatalogueView, current_request_evidence
         from .game_engine import IMMERSIVE_GAME_SPECS
         from .menu_content import catalogue_choice
@@ -737,6 +785,8 @@ def navigation_intent(text, *, mode=None, descriptor=None):
         if named_story is not None and named_game is None:
             return 'play_named_story'
         general = None if mode == 'personal_story_theme' else _general_activity_intent(value)
+        if general == 'open_schedule_weather' and mode == 'schedule_weather':
+            general = None
         if general is not None:
             return general
     if mode == 'wellbeing_check' and re.fullmatch(

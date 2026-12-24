@@ -165,31 +165,44 @@ def test_game_ack_fix_does_not_change_story_or_onboarding_release():
     asyncio.run(run())
 
 
-def test_game_target_is_ignored_while_exit_confirmation_waits_for_7_or_6():
+def test_legacy_game_target_remains_playable_after_short_seven_and_solo_hold_exits():
     async def run():
-        app, _, _, _ = build_application(settings=Settings(profile="mock", runtime_mode="clinical"))
+        from app.foundation.game_engine import start, EXIT_RECOGNITION_S, EXIT_READY_S
+        clock = [100.]
+        app, _, _, _ = build_application(settings=Settings(profile="mock", runtime_mode="clinical"),
+            monotonic_now=lambda: clock[0], background_scheduler=False)
         sid = "game-pending-target"
-        app.canonical_runtime.sessions[sid] = CanonicalState(
-            sid, mode="game_active", handset="up", game_target=1, game_level=0, game_engine_state=GameState("catch_light"),
-        )
-        await app.receive_async(_event("ButtonPressed", sid, 1, {"button_id": 7}))
-        await app.receive_async(_event("ButtonReleased", sid, 2, {"button_id": 7}))
-        blocked = await app.receive_async(_event("ButtonPressed", sid, 3, {"button_id": 1}))
-        assert blocked["canonical_state"]["mode"] == "game_active"
-        assert blocked["canonical_state"]["substate"] == "game_exit_confirmation"
-        assert blocked["canonical_state"]["game_success_streak"] == 0
-        assert blocked["canonical_state"]["game_attempts"] == 0
-        assert not any(effect.get("type") in {"game_level", "game_retry"} for effect in blocked["outputs"])
-        confirmed = await app.receive_async(_event("ButtonPressed", sid, 4, {"button_id": 7}))
-        assert confirmed["reason"] == "game_exit_confirmed"
-
-        normal = "game-normal-target"
-        app.canonical_runtime.sessions[normal] = CanonicalState(
-            normal, mode="game_active", handset="up", game_target=1, game_level=0, game_engine_state=GameState("catch_light"),
-        )
-        progressed = await app.receive_async(_event("ButtonPressed", normal, 1, {"button_id": 1}))
-        assert progressed["reason"] == "game_progress"
-        assert progressed["canonical_state"]["game_engine_state"]["round"] == 1
+        engine = start('catch_light', sequence=0, now=clock[0], selection_button=0, run_id='legacy-target')
+        state = CanonicalState(sid, mode="game_active", handset="up", active_game_id='catch_light',
+            game_target=1, game_level=0, game_engine_state=engine, game_audio_stage='playing')
+        app.canonical_runtime.sessions[sid] = state
+        seq = 0
+        async def send(kind, button):
+            nonlocal seq
+            seq += 1
+            return await app.receive_async(Event(kind, sid, seq, clock[0], 'test', {'button_id':button}, str(seq), clock[0]))
+        try:
+            assert (await send('ButtonPressed', 7))['reason'] == 'game_exit_pending'
+            clock[0] += .1
+            assert (await send('ButtonReleased', 7))['reason'] == 'game_exit_aborted'
+            assert state.game_engine_state.round == 0 and state.mode == 'game_active'
+            assert (await send('ButtonPressed', 1))['reason'] == 'game_progress'
+            await send('ButtonReleased', 1)
+            assert state.game_engine_state.round == 1
+            clock[0] += .2
+            began = clock[0]
+            assert (await send('ButtonPressed', 7))['reason'] == 'game_exit_pending'
+            clock[0] += EXIT_RECOGNITION_S
+            assert (await app.flush_game_timers())[0]['reason'] == 'game_exit_progress'
+            assert state.mode == 'game_active'
+            clock[0] = began + EXIT_READY_S
+            assert (await app.flush_game_timers())[0]['reason'] == 'game_exited_by_long_button'
+            assert state.mode == 'root_menu' and state.game_engine_state is None
+            assert 7 in state.accepted_buttons_down
+            await send('ButtonReleased', 7)
+            assert state.mode == 'root_menu' and state.game_engine_state is None
+        finally:
+            await app._cleanup_session_resources(sid)
     asyncio.run(run())
 
 

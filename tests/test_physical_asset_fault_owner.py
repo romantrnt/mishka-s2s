@@ -11,7 +11,7 @@ from app.foundation.s2s import SoundDevicePlaybackController
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('response', ['RINGTONE', 'PHRASE_001', 'placeholder:fixed_story:sample'])
-@pytest.mark.parametrize('mutation', ['none', 'read_fault', 'native_fault', 'hangup', 'handset_down', 'newlift', 'replacement', 'hid_generation'])
+@pytest.mark.parametrize('mutation', ['none', 'read_fault', 'lease_during_decode', 'native_fault', 'hangup', 'handset_down', 'newlift', 'replacement', 'hid_generation'])
 async def test_physical_asset_retains_owner_through_read_and_native_write(monkeypatch, response, mutation):
     stand = await setup()
     stand.hardware_mode = 'physical'
@@ -42,6 +42,13 @@ async def test_physical_asset_retains_owner_through_read_and_native_write(monkey
         elif mutation == 'hid_generation': stand._hid_generation = 8
         return wav.getvalue()
     stand._offload_audio = read
+    if mutation == 'lease_during_decode':
+        real_decode = stand._decode_recorded_pcm
+        async def decode(raw):
+            await asyncio.sleep(0)
+            stand.application._active_audio[HANDLE.session_id]['playback_lease'] = 'another-lease'
+            return await real_decode(raw)
+        stand._decode_recorded_pcm = decode
     writes = []; opened = []
     class Stream:
         def __init__(self, **kwargs): opened.append(True)
@@ -66,6 +73,9 @@ async def test_physical_asset_retains_owner_through_read_and_native_write(monkey
         else:
             assert not writes and not stand.events
             if mutation != 'native_fault': assert not opened
+            if mutation == 'lease_during_decode':
+                assert not any(c.get('type') == 'asset_audio_play' for c in stand.commands)
+                assert not any(kind == 'audio_playback_started' for kind, _ in stand.diags)
     finally:
         release.set()
         if getattr(stand, '_hid_loss_future', None) is not None:

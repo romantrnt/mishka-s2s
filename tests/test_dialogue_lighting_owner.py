@@ -62,15 +62,26 @@ async def test_same_dialogue_channels_do_not_restart_the_breathing_cycle():
     h.state.mode = 'bear_dialogue'
     try:
         await h.app._set_dialogue_lighting_phase(h.sid, 'listening')
+        assert h.led.exhibition_effects.effect == 'breathing'
         generation = h.led.exhibition_effects.generation
-        for phase in ('output', 'listening', 'preparing', 'listening'):
+        # Repeated listening calls keep the same breathing clock without restarting.
+        h.clock += .1
+        await h.app._set_dialogue_lighting_phase(h.sid, 'listening')
+        assert h.led.exhibition_effects.started_at_monotonic == 10.
+        # Speaking/preparing phases switch to steady bear focus (no breathing),
+        # advancing generation to revoke pending serial writes.
+        for phase in ('output', 'preparing'):
             h.clock += .1
             await h.app._set_dialogue_lighting_phase(h.sid, phase)
-            # Revoke pending serial writes while preserving the breathing clock.
+            assert h.led.exhibition_effects.effect == 'steady'
             assert h.led.exhibition_effects.generation > generation
             generation = h.led.exhibition_effects.generation
-            assert h.led.exhibition_effects.started_at_monotonic == 10.
-        h.clock = 11.1
+        # Returning to listening starts breathing cleanly and settles on anchors on off-phase.
+        h.clock += .1
+        await h.app._set_dialogue_lighting_phase(h.sid, 'listening')
+        assert h.led.exhibition_effects.effect == 'breathing'
+        assert h.led.exhibition_effects.generation > generation
+        h.clock += 1.1
         h.led.advance_effects(h.clock)
         h.assert_lit(DIALOGUE_ANCHORS)
     finally:

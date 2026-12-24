@@ -2,6 +2,8 @@ import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from app.foundation.api import build_application
 from app.foundation.config import Settings
 from app.foundation.domain import Event
@@ -23,29 +25,53 @@ def _build_app():
     return app, led
 
 
-def test_quiz_single_button_ignores_unlit_buttons_and_accepts_lit_button():
-    state = start_game("quiz", age_band="5-7", seed=1, now=1.0, immersive=True, sequence=0, selection_button=2)
+@pytest.mark.parametrize('answer_seven', [False, True])
+def test_quiz_single_button_ignores_unlit_buttons_and_accepts_lit_button(answer_seven):
+    if answer_seven:
+        # Real age-eligible deck, not a fabricated answer or patched engine.
+        for seed in range(1, 200):
+            state = start_game("quiz", age_band="6-7", seed=seed, now=1.0, immersive=True, sequence=0, selection_button=2)
+            ch0 = current_challenge(state)
+            if ch0.answer == 7 and len(ch0.options) > 3:
+                break
+        else:
+            pytest.fail('no real quiz question with answer 7')
+    else:
+        state = start_game("quiz", age_band="5-7", seed=1, now=1.0, immersive=True, sequence=0, selection_button=2)
+        ch0 = current_challenge(state)
+        assert ch0.answer != 7
+    # The selecting key is already held, so a duplicate press is not a miss.
     state = finish_prompt(state, 1.0).state
-    ch0 = current_challenge(state)
-    # 3 misses to narrow to 1 button
-    for seq in range(1, 4):
+    inherited = advance_game(state, edge='ButtonPressed', button=2, sequence=1, now=1.1)
+    assert inherited.status == 'held' and inherited.state.wrong_attempts == 0
+    assert inherited.state.narrowed_options == () and inherited.state.round == 0
+    state = advance_game(inherited.state, edge='ButtonReleased', button=2, sequence=2, now=1.2).state
+    # Account for three actual fresh misses, not an inherited selector/repeat.
+    for attempt in range(1, 4):
         wrong = next(b for b in game_answer_buttons(state) if b != ch0.answer)
-        tr = advance_game(state, edge="ButtonPressed", button=wrong, sequence=seq * 2 - 1, now=1.0 + seq)
-        tr_rel = advance_game(tr.state, edge="ButtonReleased", button=wrong, sequence=seq * 2, now=1.1 + seq)
-        state = finish_prompt(tr_rel.state, 1.2 + seq).state
+        seq = 2 * attempt + 1
+        tr = advance_game(state, edge='ButtonPressed', button=wrong, sequence=seq, now=2.0 + attempt)
+        tr_rel = advance_game(tr.state, edge='ButtonReleased', button=wrong, sequence=seq + 1, now=2.1 + attempt)
+        scored = tr_rel if wrong == 7 else tr
+        assert scored.status == 'retry' and scored.state.wrong_attempts == attempt
+        assert scored.state.round == 0 and scored.state.challenge_index == 0
+        state = finish_prompt(tr_rel.state, 2.2 + attempt).state
+        assert ch0.answer in game_answer_buttons(state)
     assert state.narrowed_options == (ch0.answer,)
-    wrong = next(b for b, _ in ch0.options if b != ch0.answer)
-    # Unlit buttons must remain logically ignored when only 1 hint button is lit
-    tr1 = advance_game(state, edge="ButtonPressed", button=wrong, sequence=10, now=5.0)
-    assert tr1.status == "ignored"
+    assert game_answer_buttons(state) == (ch0.answer,)
+    wrong = next(b for b, _ in ch0.options if b not in (7, ch0.answer))
+    # Unlit taps must remain logically ignored; a solo short seven tap is no exit.
+    tr1 = advance_game(state, edge='ButtonPressed', button=wrong, sequence=9, now=6.0)
+    assert tr1.status == 'ignored' and tr1.state.wrong_attempts == 3
     assert tr1.state.narrowed_options == (ch0.answer,)
-    s1 = advance_game(tr1.state, edge="ButtonReleased", button=wrong, sequence=11, now=5.1).state
-    # Pressing the single lit button advances to the next challenge
-    tr_ok = advance_game(s1, edge="ButtonPressed", button=ch0.answer, sequence=12, now=6.0)
-    assert tr_ok.status == "progress"
-    assert tr_ok.state.challenge_index == 1
-    assert tr_ok.state.round == 1
-    assert tr_ok.state.narrowed_options == ()
+    s1 = advance_game(tr1.state, edge='ButtonReleased', button=wrong, sequence=10, now=6.1).state
+    tr_ok = advance_game(s1, edge='ButtonPressed', button=ch0.answer, sequence=11, now=7.0)
+    if ch0.answer == 7:
+        assert tr_ok.status == 'exit_pending' and tr_ok.state.round == 0
+        tr_ok = advance_game(tr_ok.state, edge='ButtonReleased', button=7, sequence=12, now=7.1)
+    assert tr_ok.status == 'progress'
+    assert tr_ok.state.challenge_index == 1 and tr_ok.state.round == 1
+    assert tr_ok.state.narrowed_options == () and tr_ok.state.wrong_attempts == 0
 
 
 def test_correct_quiz_answer_button_and_voice_trigger_success_wave_without_overwrite():
@@ -100,30 +126,61 @@ def test_correct_quiz_answer_button_and_voice_trigger_success_wave_without_overw
     asyncio.run(scenario())
 
 
-def test_input_retry_stops_after_one_repeat_and_skips_voice_retry_when_mic_unavailable():
-    async def scenario():
-        app, _ = _build_app()
-        sid = "retry-guard"
-        await app.receive_async(Event("HandsetLifted", sid, 1, 1.0, "hid", {}, "c1", 1.0), None)
-        st = app.canonical_runtime.sessions[sid]
-        st.mode = "exhibition_age_selection"
-        # First retry asks once with PHRASE_074
-        r1 = await app.receive_async(Event("SpeechReceived", sid, 2, 2.0, "audio", {}, "c2", 2.0), "")
-        assert r1["reason"] in {"exhibition_age_unrecognized", "input_safety_retry"}
-        assert any(e.get("phrase_id") == "PHRASE_074" for e in r1.get("outputs", []))
-        # Second retry does NOT loop PHRASE_074; offers button hint PHRASE_075
-        r2 = await app.receive_async(Event("SpeechReceived", sid, 3, 3.0, "audio", {}, "c3", 3.0), "")
-        assert r2["reason"] == "exhibition_age_button_hint"
-        assert any(e.get("phrase_id") == "PHRASE_075" for e in r2.get("outputs", []))
-        assert not any(e.get("phrase_id") == "PHRASE_074" for e in r2.get("outputs", []))
-        # With mic_unavailable=True, even first retry never asks to repeat by voice
-        st.voice_retry_count = 0
-        app._mic_unavailable_probe = lambda: True
-        r3 = await app.receive_async(Event("SpeechReceived", sid, 4, 4.0, "audio", {}, "c4", 4.0), "")
-        assert r3["reason"] == "exhibition_age_button_hint"
-        assert not any(e.get("phrase_id") == "PHRASE_074" for e in r3.get("outputs", []))
+@pytest.mark.asyncio
+@pytest.mark.parametrize('safety_uncertain', [False, True])
+@pytest.mark.parametrize('mic_unavailable', [False, True])
+async def test_input_retry_stops_after_one_repeat_and_skips_voice_retry_when_mic_unavailable(safety_uncertain, mic_unavailable):
+    from test_child_button_access import ChildHarness
+    from test_onboarding_voice_slots import age_entry
+    from test_live_input_safety_regression import wire_gate
 
-    asyncio.run(scenario())
+    h = ChildHarness()
+    try:
+        await age_entry(h)  # Actual handset and owned onboarding transitions.
+        st = h.state
+        h.app._mic_unavailable_probe = lambda: mic_unavailable
+        if safety_uncertain:
+            # Native classifier wire returns an uncertain result; the real
+            # safety gate—not a stub verdict—must reject even a plausible age.
+            h.app.safety_classifier = wire_gate({'severity': 'none', 'confidence': .4})
+            text = 'Мне шесть лет'
+        else:
+            # Verified but unrecognized age uses the current visual button hint.
+            text = 'не уверен'
+        first = await h.send('SpeechReceived', text=text)
+        first_phrase = 'PHRASE_074' if safety_uncertain and not mic_unavailable else 'PHRASE_075'
+        first_reason = ('exhibition_age_button_hint' if mic_unavailable else
+                        'input_safety_retry' if safety_uncertain else 'exhibition_age_unrecognized')
+        assert first['reason'] == first_reason
+        assert [e.get('phrase_id') for e in first['outputs'] if e.get('phrase_id')] == [first_phrase]
+        assert st.active_audio_id == first_phrase and st.age_years is None and st.reported_age is None
+        assert st.safety_severity == 'none' and not st.support_alert_kind and not st.non_critical_alert_kind
+        assert h.app.audio.commands[-1]['response_id'] == first_phrase
+        assert h.app._active_audio[h.sid]['playback_lease'] == st.playback_lease
+        assert st.voice_retry_count == (0 if mic_unavailable else 1)
+        if not mic_unavailable:
+            # Natural current terminal permits a fresh attempt, not a replay.
+            await h.complete()
+            second = await h.send('SpeechReceived', text=text)
+            assert second['reason'] == 'exhibition_age_button_hint'
+            assert [e.get('phrase_id') for e in second['outputs'] if e.get('phrase_id')] == ['PHRASE_075']
+            assert st.active_audio_id == 'PHRASE_075' and st.voice_retry_count == 0
+            assert st.age_years is None and st.reported_age is None
+        else:
+            assert not any(e.get('phrase_id') == 'PHRASE_074' for e in first['outputs'])
+        # No speech retry is requested after the fallback. The seven physical
+        # choices remain enabled, even during its actual owned hint playback.
+        assert set(st.expected_inputs) == {*(f'button_{i}' for i in range(1, 8)), 'handset_down'}
+        old = dict(h.app._active_audio[h.sid])
+        assert old['content_id'] == 'PHRASE_075'
+        assert (await h.button(4))['reason'] == 'exhibition_age_selected'
+        assert st.age_years == 4 and st.reported_age == 4
+        current = dict(h.app._active_audio[h.sid])
+        assert current['playback_lease'] != old['playback_lease']
+        await h.send('AudioCompleted', {**old, 'response_id': old['content_id']})
+        assert h.app._active_audio[h.sid] == current and st.age_years == 4
+    finally:
+        await h.close()
 
 
 def test_submenus_never_expose_button5_help_and_silent_hold_has_no_clear_all_flicker():
@@ -202,7 +259,7 @@ def test_s2s_transfer_preserves_dialogue_history_and_reopens_capture():
 
 
 def test_repeat_pattern_uses_button_7_and_lively_exit_hints():
-    for band in ("3-5", "5-7"):
+    for band in ("4-5", "6-7"):
         eng = start_game("repeat_pattern", age_band=band, seed=1, now=1.0, immersive=True, sequence=0, selection_button=3)
         assert 7 in game_answer_buttons(eng)
     app, _ = _build_app()
@@ -210,10 +267,10 @@ def test_repeat_pattern_uses_button_7_and_lively_exit_hints():
     st.mode = "game_active"
     st.game_engine_state = start_game("quiz", age_band="5-7", seed=1, now=1.0, immersive=True, sequence=0, selection_button=2)
     q_prompt = app.canonical_runtime._game_prompt(st)
-    assert "зажми семёрку" in q_prompt["rules_intro"].lower()
+    assert "удерживай стрелочку, пока не загорятся все кнопки" in q_prompt["rules_intro"].lower()
     st.game_engine_state = start_game("free_lights", age_band="5-7", seed=1, now=1.0, immersive=True, sequence=0, selection_button=1)
     f_prompt = app.canonical_runtime._game_prompt(st)
-    assert "зажми семёрку" in f_prompt["exit_hint"].lower()
+    assert "удерживай стрелочку, пока не загорятся все кнопки" in f_prompt["exit_hint"].lower()
 
 
 def test_exhibition_name_ignores_greetings_and_extracts_real_name():

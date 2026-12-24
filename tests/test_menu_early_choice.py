@@ -137,17 +137,62 @@ def test_key_already_held_before_the_tutorial_needs_a_new_physical_edge(button):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('phase', ['exhibition_menu_tutorial_buttons', 'exhibition_menu_wave'])
 @pytest.mark.parametrize('button', range(1, 8))
-async def test_shared_panel_phone_ingress_accepts_enabled_but_unlit_root_choice(tmp_path, button):
-    from test_stand_menu_enabled_buttons import MenuStand
-    h = MenuStand(tmp_path)
+async def test_shared_panel_phone_ingress_accepts_enabled_but_unlit_root_choice(tmp_path, button, phase):
+    from app.foundation.application import EXHIBITION_MENU_PHASE_TIMINGS_MS
+    from app.foundation.domain import Event
+    from test_panel_session_actions import PanelStand
+
+    h = PanelStand(tmp_path)
     h.app.canonical_runtime.exhibition_mode = True
-    h.state.mode = 'exhibition_menu_wave'
-    h.state.menu_lit_buttons = []
-    h.app.led.clear_all()
+    # The fixture has a complete owned PCM sink, not the browser stream sink.
+    h.app.audio._private_stream_play = None
     try:
+        # Open the visit through the actual shared phone boundary. A detached
+        # CanonicalState alone is not an admitted panel session: the cold
+        # projection must expose only the silent-start key.
+        assert h.stand.panel_snapshot()['session']['enabled_buttons'] == [6]
+        await h.simulator.action({'action': 'handset', 'state': 'up'})
+        await h.harness.advance(5)
+        await h.done()
+        assert h.state.mode == 'exhibition_name_capture'
+        await h.control('skip_interview')
+        await h.done()
+        assert h.state.mode == 'exhibition_menu_tutorial_buttons'
+        if h.state.root_listing_pending:
+            assert h.state.active_audio_id == 'SECTION_ROOT'
+            await h.done()
+        assert h.state.active_audio_id == 'PHRASE_008'
+        assert h.state.menu_lit_buttons == []
+
+        if phase == 'exhibition_menu_wave':
+            # Progress the current owned tutorial by its real stage timings;
+            # keep the canonical menu and public session projection in sync.
+            token = h.app.sessions.get('stand').cancellation_token
+            started = h.harness.clock.now()
+            for key, step, offset_ms in EXHIBITION_MENU_PHASE_TIMINGS_MS:
+                await h.harness.advance(started + offset_ms / 1000 - h.harness.clock.now())
+                h.stand._audio_event_sequence += 1
+                sequence = h.stand._audio_event_sequence
+                result = await h.app.receive_async(Event(
+                    'MenuTutorialStep', 'stand', sequence, h.harness.clock.now(),
+                    'simulator_tutorial', {'button': key, 'phase': step, 'token': token},
+                    f'early-choice-tutorial:{sequence}', h.harness.clock.now()))
+                assert result['reason'] == ('menu_tutorial_digit_lit' if step == 'digit'
+                                            else 'menu_tutorial_button_lit')
+            assert h.state.menu_lit_buttons == list(range(1, 8))
+            await h.done()
+        assert h.state.mode == phase and h.state.handset == 'up'
+
+        # Emulate a wholly dark physical frame, not an unavailable action.
+        # Do not edit the canonical state or the projected menu affordances.
+        h.app.led.clear_all()
         before = h.stand.panel_snapshot()
+        assert before['session']['node'] == phase and before['session']['handset_up']
         assert before['session']['enabled_buttons'] == list(range(1, 8))
+        assert [item['id'] for item in before['simulator']['devices']['buttons'] if item['enabled']] == list(range(1, 8))
+        assert len(before['physical_lighting']) == 18 and not any(before['physical_lighting'].values())
         result = await h.edge(button)
         assert h.state.mode == TARGETS[button]
         selections = [e for e in result['outputs'] if e.get('type') == 'exhibition_menu_selected']
@@ -156,5 +201,6 @@ async def test_shared_panel_phone_ingress_accepts_enabled_but_unlit_root_choice(
         assert h.state.mode == TARGETS[button]
         assert not repeated.get('outputs')
         await h.edge(button, 'release')
+        assert button not in h.state.accepted_buttons_down
     finally:
         await h.close()

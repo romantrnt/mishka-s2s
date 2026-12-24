@@ -24,3 +24,30 @@ def test_mock_tts_cancellation_stops_before_audio_is_emitted():
             await MockTTSProvider().synthesize("длинный ответ", 1, lambda: True)
 
     asyncio.run(run())
+
+
+def test_mock_tts_mid_generation_is_cooperative_and_rechecks_revoked_owner():
+    async def run():
+        started = asyncio.Event()
+        revoked = False
+        checks = 0
+        def cancelled():
+            nonlocal checks
+            checks += 1
+            if checks == 1024:
+                started.set()
+            return revoked
+        synthesis = asyncio.create_task(MockTTSProvider().synthesize('Тестовая реплика.' * 12, 1, cancelled))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            # The observer must be able to run *during* the existing waveform
+            # loop. Previously this resumed only after complete PCM escaped.
+            assert not synthesis.done()
+            revoked = True
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(synthesis, 5)
+        finally:
+            if not synthesis.done():
+                synthesis.cancel()
+            await asyncio.gather(synthesis, return_exceptions=True)
+    asyncio.run(run())

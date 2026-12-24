@@ -6,7 +6,7 @@ import pytest
 
 from app.foundation.game_engine import EXIT_READY_S
 from app.foundation.input_adapters import KeyboardHIDInputAdapter
-from app.foundation.lighting import BUTTON_FILL_ELEMENTS, PhysicalLightingOutput, SerialLightingAdapter
+from app.foundation.lighting import BUTTON_DIGIT_ELEMENTS, BUTTON_FILL_ELEMENTS, PhysicalLightingOutput, SerialLightingAdapter
 from app.foundation.stand import UARTLEDController
 from test_hid_dispatch_races import settle_physical_inputs
 from test_lighting_scenario_wire import Wire
@@ -136,9 +136,12 @@ async def test_answer_long_exit_and_new_round_own_their_frames(tmp_path, up, see
 
         monkeypatch.setattr(h.app.led, "set_element", observe)
         await tap(first)
-        if up:
-            assert (BUTTON_FILL_ELEMENTS[first], 1, 0) in direct
+        assert not direct
         assert h.state.game_engine_state.answer_index == 1
+        # A partial pattern answer is acknowledged by the canonical collected
+        # frame, not by an unowned single-element UART flash.
+        assert BUTTON_FILL_ELEMENTS[first] in wire.snapshot()
+        assert BUTTON_DIGIT_ELEMENTS[first][1] in wire.snapshot()
         await advance(.08)
         await tap(7, EXIT_READY_S + .1)
         assert h.state.mode == "game_menu" and h.state.game_engine_state is None
@@ -152,6 +155,57 @@ async def test_answer_long_exit_and_new_round_own_their_frames(tmp_path, up, see
         await advance(deadline - h.harness.clock.now() + .001)
         assert wire.snapshot() == {BUTTON_FILL_ELEMENTS[new.pattern[0]]}
         assert not h.stand.operator.snapshot()["alert"]
+
+
+@pytest.mark.parametrize("kind", ["wrong_answer", "exit_pending", "stale_sequence", "prompt_waiting"])
+async def test_handset_up_playing_edges_have_no_pre_admission_fill(tmp_path, kind, monkeypatch):
+    async with sequence(tmp_path, True) as (h, wire, out, advance, tap, _):
+        game = h.state.game_engine_state
+        for _ in range(2 * len(game.pattern) + 1):
+            deadline = h.app._game_timer_scopes["stand"][-1]
+            await advance(deadline - h.harness.clock.now() + .001)
+        if "stand" in h.app._active_audio:
+            await h.done()
+        assert h.state.game_engine_state.phase == "playing"
+        assert "button" in h.state.expected_inputs
+        first = game.pattern[0]
+        direct = []
+        single = h.app.led.set_element
+
+        def delivered(*a, **kw):
+            direct.append((a, kw))
+            single(*a, **kw)
+            out.flush()
+
+        monkeypatch.setattr(h.app.led, "set_element", delivered)
+        stand = h.stand
+        # The direct stand ingress shares HID admission with feed_key. Reuse an
+        # old sequence only for the staleness case; actual HID assigns new ones.
+        payload = {"type": "ButtonPressed", "_source": "physical_hid",
+                   "_hid_generation": 1, "button_id": first}
+        if kind == "wrong_answer":
+            payload["button_id"] = next(i for i in range(1, 5) if i != first)
+        elif kind == "exit_pending":
+            payload["button_id"] = 7
+        elif kind == "stale_sequence":
+            payload["_sequence"] = h.state.last_sequence_by_source["physical_hid"] - 1
+        else:
+            # Inject the transient stage mismatch explicitly: a prompt owns
+            # answers even if the game engine itself is already playing.
+            h.state.game_audio_stage = "prompt"
+        before = len(wire.lines)
+        result = await stand.inject_physical(payload)
+        out.flush()
+        assert result["reason"] == {
+            "wrong_answer": "game_sequence_retry",
+            "exit_pending": "game_exit_pending",
+            "stale_sequence": "stale_sequence",
+            "prompt_waiting": "game_prompt_waiting",
+        }[kind]
+        assert h.state.game_engine_state.answer_index == 0
+        assert not direct
+        if kind != "wrong_answer":
+            assert wire.lines[before:] == []
 
 
 async def test_direct_voice_help_still_preempts_the_lead_in(tmp_path):

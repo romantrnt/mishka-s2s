@@ -190,6 +190,7 @@ def test_private_dialogue_name_stays_out_of_public_state_and_audio_completion():
 
     async def run():
         app.last_canonical_state = state.snapshot()
+        stand.hub.clients.add(object())  # connected sink exercises the broadcast redaction, not the idle fast path
         stand.hub.publish = capture
         await stand._publish_audio_completion(sid, {
             "reason": "test_completion", "session_id": sid,
@@ -204,6 +205,7 @@ def test_private_dialogue_name_stays_out_of_public_state_and_audio_completion():
         assert private_name not in json.dumps(list(stand.results), ensure_ascii=False)
         assert private_name not in json.dumps(stand.snapshot(), ensure_ascii=False)
         assert private_name not in json.dumps(stand.diagnostics_snapshot(), ensure_ascii=False)
+        assert published and published[0]["type"] == "stand_state"
         assert private_name not in json.dumps(published, ensure_ascii=False)
     finally:
         stand.close()

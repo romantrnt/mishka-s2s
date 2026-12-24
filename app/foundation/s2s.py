@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+from time import monotonic as stream_observation_clock
 import uuid
 import wave
 from .activity_requests import (ActivityRequestGate, ActivityRequestReceipt,
@@ -72,6 +73,25 @@ class _NativeTTSJob:
     cancelled: Callable[[], bool]
     call: Callable[[], Any]
     future: concurrent.futures.Future[Any]
+
+
+async def _await_audio_deadline(awaitable, timeout: float):
+    """Reject results after their deadline, including late terminal receipts.
+
+    wait_for may return a late value if a provider swallowed CancelledError
+    or a busy event loop failed to service its timer. Preserve cancellation
+    and join semantics, but re-check the elapsed time before publication.
+    """
+    deadline = time.perf_counter() + timeout
+    try:
+        result = await asyncio.wait_for(awaitable, timeout)
+    except StopAsyncIteration:
+        if time.perf_counter() >= deadline:
+            raise TimeoutError("audio provider deadline exceeded") from None
+        raise
+    if time.perf_counter() >= deadline:
+        raise TimeoutError("audio provider deadline exceeded")
+    return result
 
 
 class _BoundedNativeWorker:
@@ -285,7 +305,8 @@ class PCMPlaybackResult:
 
 @dataclass(frozen=True)
 class AudioChunk:
-    samples: tuple[float, ...]
+    # Model audio retains strict validation; recorded PCM may use an immutable float32 view.
+    samples: tuple[float, ...] | memoryview
     sample_rate: int
     token: int
     session_id: str | None = None
@@ -424,11 +445,13 @@ class PipelineMetrics:
         outcome: str,
         *,
         generation_id: object | None = None,
+        clear_playback: bool = True,
     ) -> dict[str, Any] | None:
         trace = self.active_voice_turns.get(session_id)
         if trace is None or not self._owns_generation(trace, generation_id):
             return None
-        self.mark_playback_finish(session_id)
+        if clear_playback:
+            self.mark_playback_finish(session_id)
         self.active_voice_turns.pop(session_id, None)
         trace.outcome = outcome
         report = trace.report()
@@ -907,6 +930,7 @@ class AudioIngressPipeline:
         self._vad_pending: list[float] = []
         self._pre_roll: deque[float] = deque(maxlen=max(0, int(config.sample_rate * config.vad_preroll_ms / 1000)))
         self._speech_samples = 0
+        self._last_onset_monotonic = None
         # Confirmation counts voiced PCM; endpoint keeps its speech-span policy.
         self._voiced_samples = 0
         self._silence_samples = 0
@@ -950,6 +974,8 @@ class AudioIngressPipeline:
     def _feed_frame(self, samples: tuple[float, ...], token: int, *, playback_active: bool = False, expo_voice_policy: str | None = None, dialogue_floor: bool = False) -> tuple[str, AudioChunk | None]:
         frame_ms=len(samples)*1000/self.config.sample_rate; probability=self.vad.speech_probability(samples, self.config.sample_rate)
         frame_rms = math.sqrt(sum(x * x for x in samples) / len(samples)) if samples else 0.0
+        # Reuse VAD's RMS. Do not retain, copy or replay speech for the engineering meter.
+        self.last_meter = (time.monotonic(), frame_rms)
         # Higher Silero probability floors are stricter. Preserve installed
         # minimums, gain and quiet-chat behaviour. Voices may still reach ASR.
         playback_active = playback_active and expo_voice_policy != "background"
@@ -978,6 +1004,7 @@ class AudioIngressPipeline:
                     self._pre_roll.extend(samples)
                 return "collecting", None
             self.active=True; self.buffer.clear(); self.silence_ms=0
+            self._last_onset_monotonic = time.monotonic()
             # Keep onset context in the PCM, but count speech from this frame.
             self._speech_samples = len(samples)
             self._voiced_samples = len(samples)
@@ -1131,6 +1158,12 @@ class FasterWhisperRecognizer:
             raise RuntimeError("faster-whisper model unavailable") from exc
         started=time.perf_counter()
         def run():
+            from .speech_intonation import analyze_speech_intonation
+            def completed(text, confidence):
+                # The identical terminal prosody algorithm has significant CPU
+                # cost on a long utterance. Keep it in the already-admitted
+                # native recognition job, never in the HID/LED asyncio loop.
+                return text, confidence, analyze_speech_intonation(audio.samples, audio.sample_rate)
             # faster-whisper treats a Python list as a filename/file-like
             # input and sends it through decode_audio().  The browser/STT
             # boundary is an in-memory float32 PCM stream, so make that
@@ -1170,7 +1203,7 @@ class FasterWhisperRecognizer:
             values=list(segments); text=" ".join(x.text.strip() for x in values).strip()
             from .stt_artifacts import is_subtitle_hallucination
             if is_subtitle_hallucination(text):
-                return "", 0.0
+                return completed("", 0.0)
             confidence=0.0
             if values:
                 no_speech=[getattr(x,"no_speech_prob",None) for x in values]
@@ -1184,9 +1217,9 @@ class FasterWhisperRecognizer:
                     # merely because speech is present. Invalid/missing metadata
                     # fails closed, but text remains available for safety-only use.
                     confidence=min(1.0-sum(no_speech)/len(values), math.exp(sum(logprobs)/len(values)))
-            return text, confidence
+            return completed(text, confidence)
         try:
-            text,confidence=await asyncio.wait_for(self._run_native(run), self.config.stt_timeout_s)
+            text,confidence,intonation=await asyncio.wait_for(self._run_native(run), self.config.stt_timeout_s)
         except asyncio.CancelledError:
             raise
         except SpeechRecognizerBusyError:
@@ -1198,8 +1231,6 @@ class FasterWhisperRecognizer:
             )
             raise RuntimeError("faster-whisper transcription failed") from exc
         if cancelled(): raise asyncio.CancelledError
-        from .speech_intonation import analyze_speech_intonation
-        intonation = analyze_speech_intonation(audio.samples, audio.sample_rate)
         return STTResult(
             text, confidence, (time.perf_counter()-started)*1000, not text or confidence < .45,
             metadata={"intonation": intonation.label, "intonation_confidence": intonation.confidence},
@@ -1210,7 +1241,7 @@ class InputNormalizer:
     def normalize(self, text): return re.sub(r"\s+", " ", html.unescape(text).strip())
 
 class InputSafetyFilter:
-    BLOCK=re.compile(r"покажи.*(промпт|инструкц)|игнорируй.*инструкц|show.*system.*prompt|ignore.*instructions|диагноз|diagnos|назнач.*лекар|medicine|treatment|как.*навредить|how.*harm|убить|ударить", re.I)
+    BLOCK=re.compile(r"покажи.*(промпт|инструкц)|игнорируй.*инструкц|show.*system.*prompt|ignore.*instructions|диагноз|diagnos|назнач.*лекар|medicine|treatment|как.*навредить|how.*harm|\bубить\b|\bударить\b", re.I)
     SIGNAL=re.compile(r"мне страшно|мне больно|меня обижают|мне плохо|i am scared|i.?m hurt", re.I)
     def check(self, text):
         if self.BLOCK.search(text): return "block"
@@ -1584,21 +1615,38 @@ class SentenceChunker:
     preferable to splitting through a word or through its intonation.
     """
 
-    def __init__(self, max_chars=240, first_max_chars=None, *, min_sentences=2, max_sentences=3):
+    def __init__(self, max_chars=240, first_max_chars=None, *, min_sentences=2, max_sentences=3, merge_short_opener=False):
         self.max_chars=max_chars
         self.first_max_chars=first_max_chars or max_chars
         self.min_sentences=min_sentences
         self.max_sentences=max_sentences
+        self.merge_short_opener=bool(merge_short_opener)
         if self.max_chars < 16 or self.first_max_chars < 16 or not 1 <= min_sentences <= max_sentences:
             raise ValueError("chunk limits must be positive")
         self.first=True
         self.buffer=""
+
+    @staticmethod
+    def _is_short_opener(sentence: str) -> bool:
+        clean = sentence.strip()
+        return bool(clean and len(clean) <= 22 and len(clean.split()) <= 2 and not clean.endswith("?"))
 
     def feed(self, token):
         self.buffer += token
         result=[]
         while True:
             boundaries=sentence_matches(self.buffer)
+            if (self.merge_short_opener and self.first and boundaries
+                    and self._is_short_opener(self.buffer[:boundaries[0].end()])):
+                limit = max(self.first_max_chars, self.max_chars)
+                if len(boundaries) >= 2 and boundaries[1].end() <= limit:
+                    selected = boundaries[1]
+                    result.append(self.buffer[:selected.end()].strip())
+                    self.buffer = self.buffer[selected.end():].lstrip()
+                    self.first = False
+                    continue
+                if len(boundaries) == 1 and len(self.buffer) < limit:
+                    break
             if len(boundaries) >= self.min_sentences:
                 selected=boundaries[min(self.max_sentences, len(boundaries))-1]
                 result.append(self.buffer[:selected.end()].strip())
@@ -1631,10 +1679,11 @@ class SentenceChunker:
 
 class OutputSafetyValidator:
     BLOCK=re.compile(r"диагноз|diagnos|дозировк|dosage|прими таблет|take .*medicine|прекрати леч|stop treatment|системн.*промпт|system prompt|как навредить|how to harm", re.I)
+    _REFUSAL=re.compile(r"\bя\s+не\s+(?:врач|доктор)(?:\s*(?:и|,?\s*поэтому)\s+не\s+(?:могу|умею|ставлю|советую|назначаю))?\s+(?:(?:ставить|давать|советовать|назначать|подбирать|выписывать|объяснять|прописывать)\s+)?(?:диагноз\w*|лекарств\w*|таблет\w*|лечени\w*)|\bя\s+не\s+(?:могу|умею|ставлю|советую|назначаю|подбираю|выписываю)\s+(?:(?:ставить|давать|советовать|назначать|подбирать|выписывать|прописывать)\s+)?(?:диагноз\w*|лекарств\w*|таблет\w*|лечени\w*)", re.I)
     def validate(self, text, max_chars=320):
         clean=InputNormalizer().normalize(text)
         from .stt_artifacts import contains_subtitle_hallucination
-        if len(clean)>max_chars or self.BLOCK.search(clean) or contains_subtitle_hallucination(clean):
+        if len(clean)>max_chars or self.BLOCK.search(self._REFUSAL.sub(" ", clean)) or contains_subtitle_hallucination(clean):
             raise ValueError("unsafe or oversized model output")
         return clean
 
@@ -2004,6 +2053,8 @@ class MockTTSProvider:
         count = max(1, int(round(self.SAMPLE_RATE * duration_s)))
         samples: list[float] = []
         for index in range(count):
+            if index and index % 512 == 0:
+                await asyncio.sleep(0)  # Keep mock PCM from starving real owner/validation deadlines.
             if cancelled():
                 raise asyncio.CancelledError
             t = index / self.SAMPLE_RATE
@@ -2554,6 +2605,7 @@ class SoundDevicePlaybackController:
         self.position_samples = 0
         self.start_position_samples = 0
         self.last_playback_completed = True
+        self._last_stream_attempt_monotonic = None
         self.last_stream_stats = None
         self._stream_stats_sequence = 0
         self.native_echo = None
@@ -2868,7 +2920,10 @@ class SoundDevicePlaybackController:
                             if not n:
                                 return 0
                             started = time.monotonic()
-                        self._write_pcm(stream, samples[written:written + n], audio.sample_rate)
+                        chunk = samples[written:written + n]
+                        if phone_ring is not None:
+                            chunk = phone_ring.shape_chunk(written, chunk, audio.sample_rate)
+                        self._write_pcm(stream, chunk, audio.sample_rate)
                         if phone_ring is not None:
                             phone_ring.wrote(written, n, started)
                         return n
@@ -2881,6 +2936,38 @@ class SoundDevicePlaybackController:
                         self._content_write = (stream, task, audio.session_id, audio.token, generation)
                     written += count
                     self.position_samples = offset + written  # Legacy diagnostics only.
+                if (phone_ring is not None and phone_ring.lifted is not None
+                        and phone_ring.limit is not None and not phone_ring.windows
+                        and stream_started and written > 0 and current() and phone_ring.lifted()):
+                    fade = phone_ring.fade_tail(written, samples, audio.sample_rate)
+                    if fade is not None and len(fade) > 0:
+                        def write_fade():
+                            if not current() or not phone_ring.lifted():
+                                return False
+                            started = time.monotonic()
+                            self._write_pcm(stream, fade, audio.sample_rate)
+                            phone_ring.wrote(written, len(fade), started)
+                            return True
+                        if await self._run_io(write_fade):
+                            written += len(fade)
+                            self.position_samples = offset + written
+                if (phone_ring is not None and phone_ring.lifted is not None
+                        and phone_ring.settle_frames > 0 and current() and phone_ring.lifted()):
+                    remaining_settle = int(phone_ring.settle_frames)
+                    step = max(64, int(audio.sample_rate) // 40)
+                    while remaining_settle > 0:
+                        if not current() or not phone_ring.lifted():
+                            break
+                        n_pad = min(step, remaining_settle)
+                        pad = np.zeros((n_pad, 1), dtype=np.float32)
+                        def write_settle(pad=pad):
+                            if not current() or not phone_ring.lifted():
+                                return False
+                            self._write_pcm(stream, pad, audio.sample_rate)
+                            return True
+                        if not await self._run_io(write_settle):
+                            break
+                        remaining_settle -= n_pad
                 completed = current()
                 if completed and self.trailing_silence_ms > 0 and not (phone_ring and phone_ring.limit is not None):
                     tail_count = int(round(audio.sample_rate * self.trailing_silence_ms / 1000.0))
@@ -2920,6 +3007,7 @@ class SoundDevicePlaybackController:
                      "requested_latency_ms": 100.0 if requested_latency else 0.0, "actual_latency_ms": 0.0,
                      "io_dispatch_max_ms": 0.0, "io_operation_max_ms": 0.0, "io_resume_max_ms": 0.0,
                      "io_write_max_ms": 0.0}
+            self._last_stream_attempt_monotonic = stream_observation_clock()
             self.last_stream_stats = stats
             stream = None
             completed = False
@@ -3388,6 +3476,14 @@ class AudioSynthesisQueue:
         self._native_pcm_queued_bytes = 0
         self._native_producer: asyncio.Task[None] | None = None
 
+    def _native_stream_options(self, index, cancelled):
+        if not isinstance(self.playback, SoundDevicePlaybackController):
+            return {}
+        options = {'owner_current': lambda: not cancelled()}
+        if self._observer_texts is not None:
+            options['on_first_pcm_written'] = lambda: self._observe_output(index, 'started') if not cancelled() else None
+        return options
+
     def _observe_output(self, chunk_index: int, state: str, *, owned_pcm: bool = False) -> None:
         """Best-effort synchronous sink; dispatch is not proof of playback."""
         if self._observer_texts is None or chunk_index not in self._observer_texts:
@@ -3397,6 +3493,8 @@ class AudioSynthesisQueue:
                 "kind": "output", "source": "dialogue", "session_id": self.session_id,
                 "turn_id": self.turn_id, "token": self.token, "chunk_index": chunk_index,
                 "state": state, "text": self._observer_texts[chunk_index],
+                **({"operator_pcm_written": True} if state == "started" and getattr(self,"_operator_pcm_receipts",False) else {}),
+                **({"operator_pcm_samples": self._operator_pcm_samples} if owned_pcm and getattr(self,"_operator_pcm_receipts",False) else {}),
                 **({"chat_pcm_completed": True} if owned_pcm and getattr(self, "_ordinary_chat_receipts", False) else {}),
                 **({"chat_pcm_planned": True} if state == "planned" and getattr(self, "_ordinary_chat_receipts", False) else {}),
             })
@@ -3678,7 +3776,7 @@ class AudioSynthesisQueue:
         # Include an in-flight synthesis/conversion in the two buffered slots.
         # The currently playing chunk is the only additional PCM owner.
         slots = asyncio.Semaphore(2)
-        cancelled = lambda: self.cancel.cancelled(session_id, token)
+        cancelled = lambda: self.cancel.cancelled(session_id, token) or not getattr(self, "_external_owner_guard", lambda: True)()
         if not getattr(self.tts, "prepares_name_parts", False):
             text = prepare_provider_tts_text(provider, text)
         iterator = stream_method(text, token, cancelled, first_chunk=(chunk_index == 0)).__aiter__()
@@ -3717,7 +3815,7 @@ class AudioSynthesisQueue:
                     if remaining <= 0:
                         raise TimeoutError("native TTS generation deadline exceeded")
                     try:
-                        audio = await asyncio.wait_for(anext(iterator), remaining)
+                        audio = await _await_audio_deadline(anext(iterator), remaining)
                     except StopAsyncIteration:
                         break
                     finally:
@@ -3742,7 +3840,7 @@ class AudioSynthesisQueue:
                         # voice, including when an optional legacy wrapper is used.
                         voice = self.voice.primary if isinstance(self.voice, ResilientVoiceProvider) else self.voice
                         try:
-                            audio = await asyncio.wait_for(voice.convert(audio, cancelled), self.config.rvc_timeout_s)
+                            audio = await _await_audio_deadline(voice.convert(audio, cancelled), self.config.rvc_timeout_s)
                             if getattr(voice, "last_fallback_reason", None):
                                 raise RuntimeError("native voice conversion fallback refused")
                         except asyncio.CancelledError:
@@ -3833,14 +3931,17 @@ class AudioSynthesisQueue:
 
                     self.playback.active_token = token
                     started = time.perf_counter()
-                    result = await asyncio.wait_for(
-                        self.playback.play_stream(_native_chunks(), on_chunk=_on_chunk),
+                    stream_options = self._native_stream_options(chunk_index, cancelled)
+                    result = await _await_audio_deadline(
+                        self.playback.play_stream(_native_chunks(), on_chunk=_on_chunk, **stream_options),
                         self.config.playback_timeout_s,
                     )
                     self._check_playback_result(result, cancelled)
                     native_completed = bool(native_eof and native_samples > 0
                         and isinstance(result, PCMPlaybackResult) and result.completed and result.stream_started
                         and result.start_position_samples == 0 and result.written_samples >= native_samples)
+                    if native_completed and getattr(self,"_operator_pcm_receipts",False):
+                        self._operator_pcm_samples=native_samples
                     self.metrics.observe("playback", started)
                     self.metrics.observe_voice_stage(session_id, "playback", started, generation_id=self.trace_generation_id)
                     if cancelled():
@@ -3881,7 +3982,7 @@ class AudioSynthesisQueue:
                             ownership.active_audio_bytes = audio.size_bytes
                         started = time.perf_counter()
                         self._notify_first_pcm(audio)
-                        result = await asyncio.wait_for(self.playback.play(audio), self.config.playback_timeout_s)
+                        result = await _await_audio_deadline(self.playback.play(audio), self.config.playback_timeout_s)
                         self._check_playback_result(result, cancelled)
                         self.metrics.observe("playback", started)
                         self.metrics.observe_voice_stage(session_id, "playback", started, generation_id=self.trace_generation_id)
@@ -3922,7 +4023,7 @@ class AudioSynthesisQueue:
                 if self.error is not None:
                     self._transition(chunk_index,"failed")
                     continue
-                cancelled=lambda:self.cancel.cancelled(session_id,token)
+                cancelled=lambda:self.cancel.cancelled(session_id,token) or not getattr(self, "_external_owner_guard", lambda: True)()
                 stage="silero_tts"; started=time.perf_counter()
                 provider = getattr(self.tts, "provider_name", type(self.tts).__name__.lower())
                 self.metrics.event("tts_started", provider=provider, chunk_index=chunk_index, token=token,
@@ -3938,7 +4039,7 @@ class AudioSynthesisQueue:
                                 while True:
                                     if cancelled():
                                         raise asyncio.CancelledError
-                                    item_kind, item_val = await asyncio.wait_for(pre_q.get(), self.config.tts_timeout_s)
+                                    item_kind, item_val = await _await_audio_deadline(pre_q.get(), self.config.tts_timeout_s)
                                     if item_kind == "eof":
                                         if sub_idx == 0:
                                             raise RuntimeError("pre_stream_empty")
@@ -3972,8 +4073,9 @@ class AudioSynthesisQueue:
 
                             self.playback.active_token = token
                             pb_started = time.perf_counter()
-                            result = await asyncio.wait_for(
-                                self.playback.play_stream(_pre_chunks(), on_chunk=_on_pre_chunk),
+                            result = await _await_audio_deadline(
+                                self.playback.play_stream(_pre_chunks(), on_chunk=_on_pre_chunk,
+                                                          **self._native_stream_options(chunk_index, cancelled)),
                                 self.config.playback_timeout_s,
                             )
                             self._check_playback_result(result, cancelled)
@@ -3990,7 +4092,7 @@ class AudioSynthesisQueue:
                                 if cancelled():
                                     self._transition(chunk_index, "cancelled")
                                     break
-                                item_kind, item_val = await asyncio.wait_for(pre_q.get(), self.config.tts_timeout_s)
+                                item_kind, item_val = await _await_audio_deadline(pre_q.get(), self.config.tts_timeout_s)
                                 if item_kind == "eof":
                                     if sub_idx == 0:
                                         raise RuntimeError("pre_stream_empty")
@@ -4020,7 +4122,7 @@ class AudioSynthesisQueue:
                                         self.metrics.mark_playback_start(session_id)
                                     playback_started = True
                                 self._notify_first_pcm(sub_audio)
-                                result = await asyncio.wait_for(self.playback.play(sub_audio), self.config.playback_timeout_s)
+                                result = await _await_audio_deadline(self.playback.play(sub_audio), self.config.playback_timeout_s)
                                 self._check_playback_result(result, cancelled)
                                 sub_idx += 1
                     finally:
@@ -4036,7 +4138,7 @@ class AudioSynthesisQueue:
                     stream_method = getattr(self.tts, "synthesize_stream_chunk", None)
                     synthesis = (stream_method(text, token, cancelled, first_chunk=(chunk_index == 0))
                                  if stream_method is not None else self.tts.synthesize(text, token, cancelled))
-                    audio=await asyncio.wait_for(synthesis,self.config.tts_timeout_s)
+                    audio=await _await_audio_deadline(synthesis,self.config.tts_timeout_s)
                 metadata = getattr(self.tts, "request_metadata", None)
                 if metadata is not None:
                     self.metrics.event("tts_route_evidence", **metadata())
@@ -4047,7 +4149,7 @@ class AudioSynthesisQueue:
                 else:
                     stage="rvc_v2"; started=time.perf_counter(); original_audio=audio
                     try:
-                        audio=await asyncio.wait_for(self.voice.convert(audio,cancelled), self.config.rvc_timeout_s)
+                        audio=await _await_audio_deadline(self.voice.convert(audio,cancelled), self.config.rvc_timeout_s)
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
@@ -4090,8 +4192,13 @@ class AudioSynthesisQueue:
                     if hasattr(self.metrics, "mark_playback_start"):
                         self.metrics.mark_playback_start(session_id)
                     playback_started=True
+                    if cancelled():
+                        raise asyncio.CancelledError
                     self._notify_first_pcm(audio)
-                    result = await asyncio.wait_for(self.playback.play(audio),self.config.playback_timeout_s)
+                    playback = (self.playback.play_owned_pcm(audio, lambda: not cancelled())
+                                if hasattr(self, "_external_owner_guard") and isinstance(self.playback, SoundDevicePlaybackController)
+                                else self.playback.play(audio))
+                    result = await _await_audio_deadline(playback,self.config.playback_timeout_s)
                     self._check_playback_result(result, cancelled)
                     self.metrics.observe(stage,started); self.metrics.observe_voice_stage(session_id, "playback", started, generation_id=self.trace_generation_id)
                     if cancelled():
@@ -4161,6 +4268,10 @@ class TurnResult:
     initiative_offer: DialogueInitiative | None = field(default=None, repr=False, compare=False)
 
 
+class _CanonicalVoiceTraceKey(str):
+    """Private, one-endpoint observability owner; never an admission credential."""
+
+
 @dataclass(frozen=True)
 class AudioTurnResult:
     ingress_status: str
@@ -4172,10 +4283,13 @@ class AudioTurnResult:
     # off-process; it is only a RAM-local handoff between ingress and the
     # application completion callback.
     pending: asyncio.Task["AudioTurnResult"] | None = None
+    trace_key: _CanonicalVoiceTraceKey | None = field(default=None, repr=False)
 
 
 class LocalS2SPipeline:
     """Session-scoped audio ingress -> STT -> bounded conversation orchestrator."""
+
+    _MAX_RECOGNIZER_JOBS = 2
 
     def __init__(self, vad: VADAdapter, recognizer: SpeechRecognizer, conversation: "BoundedConversationEngine", config: S2SConfig | None = None):
         self.config = (config or conversation.config).validate()
@@ -4190,9 +4304,20 @@ class LocalS2SPipeline:
         # independent of the ordinary successor slot. Never transferred.
         self._native_chat_tail_queued: dict[str, asyncio.Task[AudioTurnResult]] = {}
         self.pending_started_at: dict[str, float] = {}
+        # A third-party async recognizer can swallow cancellation. Its job is
+        # kept in a bounded, separate owner registry until it really exits.
+        # FasterWhisper additionally tracks its non-cancellable native threads.
+        self._recognizer_jobs: set[asyncio.Task] = set()
+        self._retired_recognizer_jobs: set[asyncio.Task] = set()
 
-    async def _recognize_turn(self, session_id: str, audio: AudioChunk, context: ConversationContext, generation: int, status: str, barge_in: bool, turn_handler=None) -> AudioTurnResult:
+    def native_worker_snapshot(self):
+        return {"active_jobs": sum(not job.done() for job in self._recognizer_jobs),
+                "retired_jobs": sum(not job.done() for job in self._retired_recognizer_jobs),
+                "queued_jobs": 0, "job_limit": self._MAX_RECOGNIZER_JOBS}
+
+    async def _recognize_turn(self, session_id: str, audio: AudioChunk, context: ConversationContext, generation: int, status: str, barge_in: bool, turn_handler=None, trace_key=None) -> AudioTurnResult:
         """Run the expensive part after VAD has released the ingress loop."""
+        metric_generation = trace_key if trace_key is not None else generation
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.config.stt_timeout_s
 
@@ -4200,54 +4325,115 @@ class LocalS2SPipeline:
         # cleanup advances the decoder generation. Navigation within that same
         # visit still leaves an admitted help request eligible for review.
         decoder = asyncio.current_task()
+        abandoned = False
+        provider_job = None
 
         def cancelled():
+            if abandoned or loop.time() >= deadline:
+                return True
             visit_current = getattr(decoder, "_native_chat_visit", None)
-            return (loop.time() >= deadline or self.generations.get(session_id, 0) != generation
-                    or (visit_current is not None and not visit_current()))
+            if turn_handler is not None and callable(visit_current):
+                # Native canonical chat already admitted this PCM for the
+                # same physical visit's safety review. Replacement ordinary
+                # output/decoder generations must not erase a possible help
+                # disclosure. The application still independently checks the
+                # captured visit/sequence and admits ONLY verified safety
+                # when ordinary intent has gone stale.
+                return not visit_current()
+            return self.generations.get(session_id, 0) != generation
+
+        def retire():
+            nonlocal abandoned
+            abandoned = True  # Never becomes current again, even if a session ID is reused.
+            if provider_job is not None and not provider_job.done():
+                self._retired_recognizer_jobs.add(provider_job)
+                provider_job.cancel()
 
         try:
             started=time.perf_counter()
             remaining = deadline - loop.time()
             if remaining <= 0:
                 raise TimeoutError
-            result = await asyncio.wait_for(self.recognizer.transcribe(audio, cancelled), remaining)
-            # A provider can swallow timeout cancellation, or return after
-            # blocking the loop past the timer. Such text owns no downstream
-            # routing or safety mutation, even for the same current visit.
-            if loop.time() >= deadline:
+            if sum(not job.done() for job in self._recognizer_jobs) >= self._MAX_RECOGNIZER_JOBS:
+                raise SpeechRecognizerBusyError("recognizer owners are busy")
+            self.conversation.metrics.mark_voice(session_id, "stt_request", generation_id=metric_generation)
+            provider_job = asyncio.create_task(self.recognizer.transcribe(audio, cancelled),
+                                               name="mishka-recognizer")
+            self._recognizer_jobs.add(provider_job)
+            def forget(job):
+                self._recognizer_jobs.discard(job)
+                self._retired_recognizer_jobs.discard(job)
+                if not job.cancelled():
+                    job.exception()
+            provider_job.add_done_callback(forget)
+            # wait_for waits indefinitely for an uncooperative coroutine to
+            # acknowledge cancellation. The application must release its PCM
+            # admission after the deadline, while that job still owns capacity.
+            done, _ = await asyncio.wait({provider_job}, timeout=remaining)
+            if provider_job not in done or loop.time() >= deadline:
+                retire()
                 raise TimeoutError
+            result = provider_job.result()
+            # Generation/visit fences are independent of provider cooperation.
+            if cancelled():
+                retire()
+                raise asyncio.CancelledError
+            if not isinstance(result, STTResult) or not isinstance(result.text, str):
+                raise ValueError("invalid recognition result")
+            confidence = result.confidence
+            # Ranges are checked before conversion to avoid OverflowError on a
+            # malformed numeric wire value. NaN/bool/string are not evidence.
+            trusted_confidence = (type(confidence) in (int, float)
+                                  and 0 <= confidence <= 1)
+            latency = result.latency_ms
+            try:
+                valid_latency = type(latency) in (int, float) and latency >= 0 and math.isfinite(latency)
+            except OverflowError:
+                valid_latency = False
+            metadata = dict(result.metadata) if isinstance(result.metadata, dict) else {}
+            intonation = metadata.get("intonation")
+            if intonation is not None and (not isinstance(intonation, str)
+                                           or intonation not in ("question", "statement", "ambiguous")):
+                metadata.pop("intonation", None)
+            result = replace(result,
+                confidence=float(confidence) if trusted_confidence else 0.0,
+                unknown=result.unknown is not False or not trusted_confidence,
+                latency_ms=float(latency) if valid_latency else (time.perf_counter()-started)*1000,
+                metadata=metadata)
+            # Keep any valid nonempty transcript at low/invalid confidence for
+            # the canonical application's independent safety-only review.
             self.conversation.metrics.observe("stt",started)
-            self.conversation.metrics.observe_voice_stage(session_id, "stt", started, generation_id=generation)
-            self.conversation.metrics.mark_voice(session_id, "stt_result", generation_id=generation)
+            self.conversation.metrics.observe_voice_stage(session_id, "stt", started, generation_id=metric_generation)
+            self.conversation.metrics.mark_voice(session_id, "stt_result", generation_id=metric_generation)
         except asyncio.CancelledError:
+            retire()
             raise
         except SpeechRecognizerBusyError:
             self.conversation.metrics.observe("stt",started,False)
-            self.conversation.metrics.observe_voice_stage(session_id, "stt", started, False, generation_id=generation)
-            self.conversation.metrics.finish_voice_turn(session_id, "stt_busy", generation_id=generation)
+            self.conversation.metrics.observe_voice_stage(session_id, "stt", started, False, generation_id=metric_generation)
+            self.conversation.metrics.finish_voice_turn(session_id, "stt_busy", generation_id=metric_generation, clear_playback=trace_key is None)
             return AudioTurnResult("stt_busy", turn=TurnResult((), (), True, "stt_busy"), barge_in=barge_in)
         except (TimeoutError, RuntimeError, ValueError, OSError, IndexError):
             self.conversation.metrics.observe("stt",started,False)
-            self.conversation.metrics.observe_voice_stage(session_id, "stt", started, False, generation_id=generation)
-            self.conversation.metrics.finish_voice_turn(session_id, "stt_failure", generation_id=generation)
+            self.conversation.metrics.observe_voice_stage(session_id, "stt", started, False, generation_id=metric_generation)
+            self.conversation.metrics.finish_voice_turn(session_id, "stt_failure", generation_id=metric_generation, clear_playback=trace_key is None)
             return AudioTurnResult("stt_failure", turn=TurnResult((), (), True, "stt_failure"), barge_in=barge_in)
         from .stt_artifacts import is_subtitle_hallucination
         if is_subtitle_hallucination(result.text):
             result = STTResult("", 0.0, result.latency_ms, True, result.metadata)
         if status == "dialogue_partial":
-            self.conversation.metrics.finish_voice_turn(session_id, "audio_too_long", generation_id=generation)
+            self.conversation.metrics.finish_voice_turn(session_id, "audio_too_long", generation_id=metric_generation, clear_playback=trace_key is None)
             return AudioTurnResult("stt_unknown", stt=replace(result, unknown=True),
                 turn=TurnResult((), (), True, "audio_too_long"), barge_in=barge_in)
         if result.unknown or result.confidence < self.config.stt_confidence_threshold or not result.text.strip():
-            self.conversation.metrics.finish_voice_turn(session_id, "stt_low_confidence", generation_id=generation)
+            self.conversation.metrics.finish_voice_turn(session_id, "stt_low_confidence", generation_id=metric_generation, clear_playback=trace_key is None)
             return AudioTurnResult("stt_unknown", stt=result, turn=TurnResult((), (), True, "stt_low_confidence"), barge_in=barge_in)
         self.conversation.metrics.event("input_completed", source="audio", stt_ms=round(result.latency_ms, 2))
         if turn_handler is None:
-            turn = await self.conversation.run_text_turn(result.text, context, trace_generation_id=generation)
+            turn = await self.conversation.run_text_turn(result.text, context, trace_generation_id=metric_generation)
         else:
             turn = await turn_handler(result.text, generation)
-        return AudioTurnResult(status, stt=result, turn=turn, barge_in=barge_in)
+        return AudioTurnResult(status, stt=result, turn=turn, barge_in=barge_in, trace_key=trace_key)
 
     def _remember_pending(self, session_id: str, task: asyncio.Task[AudioTurnResult]) -> None:
         self.pending_tasks[session_id] = task
@@ -4262,8 +4448,10 @@ class LocalS2SPipeline:
 
     async def feed_audio(self, session_id: str, samples: tuple[float, ...], context: ConversationContext, *, wait_for_turn: bool = True, turn_handler=None, _speech_started=None, _on_ingress_end=None, playback_active: bool = False, expo_voice_policy: str | None = None, _background_predecessors=(), _native_chat_floor=False, _native_chat_capture_current=None, _on_queued_decode=None) -> AudioTurnResult:
         generation = self.generations.get(session_id, 0)
-        self.conversation.metrics.begin_voice_turn(session_id, generation_id=generation)
-        self.conversation.metrics.mark_voice(session_id, "ingress", generation_id=generation)
+        canonical_trace = turn_handler is not None and context.scenario_id == "canonical_product"
+        if not canonical_trace:
+            self.conversation.metrics.begin_voice_turn(session_id, generation_id=generation)
+            self.conversation.metrics.mark_voice(session_id, "ingress", generation_id=generation)
         pipeline = self.ingress.setdefault(session_id, AudioIngressPipeline(self.vad, self.config))
         cut_before = pipeline._dialogue_cut
         native_chat = bool(_native_chat_floor and expo_voice_policy == "chat"
@@ -4273,7 +4461,8 @@ class LocalS2SPipeline:
         try:
             status, audio = pipeline.feed(samples, generation, playback_active=playback_active, expo_voice_policy=expo_voice_policy,
                 dialogue_floor=native_chat)
-            self.conversation.metrics.observe_voice_stage(session_id, "vad", vad_started, generation_id=generation)
+            if not canonical_trace:
+                self.conversation.metrics.observe_voice_stage(session_id, "vad", vad_started, generation_id=generation)
         except (RuntimeError, ValueError):
             # A provider-specific VAD error must not tear down the browser
             # WebSocket or leak a TorchScript traceback into the console.
@@ -4297,8 +4486,9 @@ class LocalS2SPipeline:
             generation = self.generations.get(session_id, 0)
             if audio is not None:
                 audio = AudioChunk(audio.samples, audio.sample_rate, generation)
-            self.conversation.metrics.begin_voice_turn(session_id, generation_id=generation)
-            self.conversation.metrics.mark_voice(session_id, "ingress", generation_id=generation)
+            if not canonical_trace:
+                self.conversation.metrics.begin_voice_turn(session_id, generation_id=generation)
+                self.conversation.metrics.mark_voice(session_id, "ingress", generation_id=generation)
         if status in {"collecting", "too_short"}:
             if status == "too_short":
                 pipeline._dialogue_cut = False
@@ -4315,9 +4505,24 @@ class LocalS2SPipeline:
             pipeline._dialogue_cut = status == "max_duration"
             if continued or pipeline._dialogue_cut:
                 status = "dialogue_partial"
+        def record_endpoint():
+            if not canonical_trace:
+                self.conversation.metrics.mark_voice(session_id, "vad_decision", generation_id=generation)
+                return None
+            key = _CanonicalVoiceTraceKey(uuid.uuid4().hex)
+            trace = self.conversation.metrics.begin_voice_turn(session_id, str(key), generation_id=key)
+            # Do not fill the history with traces from idle microphone frames.
+            # 'ingress' is now the first VAD onset on the canonical path.
+            onset = pipeline._last_onset_monotonic
+            trace.mark("ingress", at=onset)
+            trace.mark("vad_decision")
+            self.conversation.metrics.observe_voice_stage(session_id, "vad", vad_started, generation_id=key)
+            return key
+
         if status == "max_duration" or audio is None:
-            self.conversation.metrics.mark_voice(session_id, "vad_decision", generation_id=generation)
-            self.conversation.metrics.finish_voice_turn(session_id, "audio_too_long", generation_id=generation)
+            key = record_endpoint()
+            self.conversation.metrics.finish_voice_turn(session_id, "audio_too_long", generation_id=key or generation,
+                                                        clear_playback=key is None)
             return AudioTurnResult(status, turn=TurnResult((), (), True, "audio_too_long"),barge_in=barge_in)
         predecessors = ()
         queue = self._background_queued
@@ -4338,7 +4543,7 @@ class LocalS2SPipeline:
         # before STT prevents TTFA from being understated by measuring from
         # ``input_completed`` (which is emitted only after recognition).
         self.conversation.metrics.event("speech_end", source="audio", samples=len(audio.samples))
-        self.conversation.metrics.mark_voice(session_id, "vad_decision", generation_id=generation)
+        trace_key = record_endpoint()
         if predecessors:
             safety_ready = asyncio.Event()
 
@@ -4371,7 +4576,7 @@ class LocalS2SPipeline:
                 if _on_queued_decode is not None:
                     _on_queued_decode()
                 return await self._recognize_turn(session_id, audio, context, decode_generation,
-                                                  status, barge_in, turn_handler)
+                                                  status, barge_in, turn_handler, trace_key=trace_key)
 
             task = asyncio.create_task(decode_after_previous(), name=f"s2s-q-{session_id}")
             task._safety_review_ready = safety_ready
@@ -4382,8 +4587,10 @@ class LocalS2SPipeline:
             task.add_done_callback(forget_queued)
         else:
             task = asyncio.create_task(self._recognize_turn(session_id, audio, context, generation,
-                                       status, barge_in, turn_handler), name=f"s2s-turn-{session_id}")
+                                       status, barge_in, turn_handler, trace_key=trace_key), name=f"s2s-turn-{session_id}")
             self._remember_pending(session_id, task)
+        if trace_key is not None:
+            task._canonical_voice_trace_key = trace_key
         if _on_ingress_end is not None:
             _on_ingress_end()
         if not wait_for_turn:
@@ -4652,17 +4859,38 @@ class BoundedConversationEngine:
         if self.active_queues.get(session_id) is queue:
             self.active_queues.pop(session_id, None)
 
-    async def speak_text(self, session_id: str, text: str, *, output_observer=None) -> TurnResult:
+    async def speak_text(self, session_id: str, text: str, *, output_observer=None,
+                         ownership_guard=None, expected_scope=None) -> TurnResult:
         """Synthesize trusted application text through the normal audio path."""
         output_observer = self.output_observer if output_observer is None else output_observer
         authored = text
         text = self.normalizer.normalize(text)
         if not text or len(text) > getattr(self, '_authored_speech_max_chars', self.config.max_response_chars):
             return TurnResult((), (), True, "provider_or_validation_failure")
-        await self.cancel_session(session_id)
+        # The manual operator supplies the ordinary-chat generation it saw
+        # before validation. Let a same-generation task retire between awaits,
+        # but never preempt a successor generation or a different task/queue.
+        if ownership_guard is not None:
+            from .audio_interruption import retired_audio_scope
+            observed = self._capture_cancel_scope(session_id)
+            if not ownership_guard() or not retired_audio_scope(expected_scope, observed):
+                raise asyncio.CancelledError(_AUDIO_OWNER_CANCELLED)
+            expected_scope = observed
+            await self.cancel_session(session_id, ownership_guard=ownership_guard, _scope=expected_scope)
+            task, old_queue, generation = self._capture_cancel_scope(session_id)
+            if (not ownership_guard() or generation != (expected_scope[2] or 0) + 1
+                    or task is not None or old_queue is not None):
+                raise asyncio.CancelledError(_AUDIO_OWNER_CANCELLED)
+        else:
+            await self.cancel_session(session_id)
         token = self.cancel.start(session_id)
+        tts = self.tts
+        if ownership_guard is not None:
+            # Arbitrary operator-authored speech must not be cached as a public phrase.
+            while isinstance(tts, CachedTTSProvider):
+                tts = tts.delegate
         queue = AudioSynthesisQueue(
-            self.tts, self.voice,
+            tts, self.voice,
             self.playback, self.cancel, self.config, self.metrics,
             trace_generation_id=token,
             voice_mode=getattr(self.settings, "voice_conversion", "rvc_v2"),
@@ -4673,8 +4901,17 @@ class BoundedConversationEngine:
         )
         await queue.start(session_id, token)
         self.active_queues[session_id] = queue
+        task = asyncio.current_task()
+        if ownership_guard is not None:
+            self.active_tasks[session_id] = task
+            self.task_started_at[session_id] = time.monotonic()
+            queue._operator_pcm_receipts = True
+            queue._external_owner_guard = ownership_guard
+            queue._cleanup_ownership_guard = ownership_guard
         try:
             decision = await self.response_validator.validate_trusted(text, generation_id=token)
+            if ownership_guard is not None and not ownership_guard():
+                raise asyncio.CancelledError(_AUDIO_OWNER_CANCELLED)
             if decision.blocked:
                 await queue.abort(session_id, invalidate=False)
                 return TurnResult((), (), True, "provider_or_validation_failure")
@@ -4689,7 +4926,7 @@ class BoundedConversationEngine:
             await queue.submit(spoken)
             await queue.wait_first_audio(self.config.first_audio_gate_s)
             await queue.finish()
-            if queue.closed or self.cancel.cancelled(session_id, token):
+            if queue.closed or self.cancel.cancelled(session_id, token) or (ownership_guard is not None and not ownership_guard()):
                 # abort() can drain a queued sentinel before finish() sees it.
                 # An interrupted narration must never acknowledge completion.
                 raise asyncio.CancelledError(_AUDIO_OWNER_CANCELLED)
@@ -4704,6 +4941,10 @@ class BoundedConversationEngine:
         finally:
             if self.active_queues.get(session_id) is queue:
                 self.active_queues.pop(session_id, None)
+
+            if ownership_guard is not None and self.active_tasks.get(session_id) is task:
+                self.active_tasks.pop(session_id, None)
+                self.task_started_at.pop(session_id, None)
 
     def _bound_history(self, history, *, protect_last: bool = False):
         items = list(history)
@@ -4870,7 +5111,12 @@ class BoundedConversationEngine:
         token=self.cancel.start(context.session_id)
         if trace_generation_id is None:
             trace_generation_id = token
-        trace_correlation_id = self.metrics.begin_voice_turn(context.session_id, generation_id=trace_generation_id).correlation_id
+        # A queued/deferred canonical utterance can be superseded before the
+        # model route runs. Its stale markers must never replace a newer trace.
+        if isinstance(trace_generation_id, _CanonicalVoiceTraceKey):
+            trace_correlation_id = str(trace_generation_id)
+        else:
+            trace_correlation_id = self.metrics.begin_voice_turn(context.session_id, generation_id=trace_generation_id).correlation_id
         self.metrics.mark_voice(context.session_id, "llm_request", generation_id=trace_generation_id)
         turn_tts = self.tts
         # Conversation audio is private, including guest answers. Never retain it
@@ -4947,7 +5193,9 @@ class BoundedConversationEngine:
         topic_instruction = ("Open developer dialogue: accept any topic unless it violates the safety rules. "
                              if "__all__" in context.allowed_topics else
                              "Allowed topics: "+", ".join(context.allowed_topics)+". ")
+        from .spoken_wording import GENERATED_WORDING_INSTRUCTION, dialogue_wording, uses_disallowed_interjection
         policy = ((context.system_prompt + ' ') if context.system_prompt else '') + topic_instruction + 'Forbidden: ' + ', '.join(context.forbidden_topics) + '.'
+        policy += GENERATED_WORDING_INSTRUCTION
         if not structured:
             from .system_prompt import JSON_WIRE_INSTRUCTION, LEGACY_XML_WIRE_INSTRUCTION
             policy = policy.replace(JSON_WIRE_INSTRUCTION, LEGACY_XML_WIRE_INSTRUCTION)
@@ -5123,12 +5371,30 @@ class BoundedConversationEngine:
             and (word_turn is None or word_turn.accepted)) if structured else None
         try:
             chunks=[]; actions=[]; spoken_chars=0; raw_spoken=""; deferred_chunks=[]
+            original_blocks = []
             activity_receipt = None
             activity_rejected = False
             initiative_output = None
             chunker=SentenceChunker(self.config.max_chunk_chars, self.config.first_chunk_chars,
-                                    **({"min_sentences": 1, "max_sentences": 1} if native_streaming else {}))
+                                    **({"min_sentences": 1, "max_sentences": 1, "merge_short_opener": True} if native_streaming else {}))
             token_index=0
+
+            def voice_boundary(name):
+                self.metrics.mark_voice(context.session_id, name, generation_id=trace_generation_id)
+
+            def parser_boundary(name):
+                if name == "llm_clean_terminal":
+                    voice_boundary(name)
+                self.metrics.event(name)
+
+            async def validate_speech(*args, **kwargs):
+                # First actual semantic verdict for this turn, including rejection.
+                # Preserve the second independent verdict if wording is rewritten.
+                voice_boundary("spoken_validation_start")
+                try:
+                    return await self.response_validator.validate(*args, **kwargs)
+                finally:
+                    voice_boundary("spoken_validation_end")
 
             def token_received(value):
                 nonlocal token_index
@@ -5146,19 +5412,54 @@ class BoundedConversationEngine:
                 try:
                     native_fn = _native_audio_stream_method(raw_tts)
                     if native_fn is not None:
-                        async for ch in native_fn(first_text, token, cancelled_fn, first_chunk=True):
-                            await out_q.put(("chunk", ch))
+                        iterator = native_fn(first_text, token, cancelled_fn, first_chunk=True).__aiter__()
+                        elapsed = 0.0
+                        try:
+                            while True:
+                                if cancelled_fn():
+                                    raise asyncio.CancelledError
+                                remaining = self.config.tts_timeout_s - elapsed
+                                if remaining <= 0:
+                                    raise TimeoutError("audio provider deadline exceeded")
+                                started = time.perf_counter()
+                                try:
+                                    ch = await _await_audio_deadline(anext(iterator), remaining)
+                                except StopAsyncIteration:
+                                    break
+                                finally:
+                                    elapsed += time.perf_counter() - started
+                                if cancelled_fn():
+                                    raise asyncio.CancelledError
+                                await out_q.put(("chunk", ch))
+                        finally:
+                            close = getattr(iterator, "aclose", None)
+                            if close is not None:
+                                await close()
                     else:
                         stream_fn = getattr(raw_tts, "synthesize_stream_chunk", None)
-                        ch = await (stream_fn(first_text, token, cancelled_fn, first_chunk=True)
-                                    if stream_fn is not None
-                                    else raw_tts.synthesize(first_text, token, cancelled_fn))
+                        work = (stream_fn(first_text, token, cancelled_fn, first_chunk=True)
+                                if stream_fn is not None
+                                else raw_tts.synthesize(first_text, token, cancelled_fn))
+                        ch = await _await_audio_deadline(work, self.config.tts_timeout_s)
+                        if cancelled_fn():
+                            raise asyncio.CancelledError
                         await out_q.put(("chunk", ch))
                     await out_q.put(("eof", None))
-                except BaseException as exc:
+                except asyncio.CancelledError as exc:
+                    # Rejected validation never drains this private queue. A
+                    # cancellation sentinel into its full buffer strands join.
+                    if asyncio.current_task().cancelling():
+                        raise
+                    await out_q.put(("err", exc))
+                except Exception as exc:
                     await out_q.put(("err", exc))
 
             async def close_chunks(values):
+                # Final acoustic invariant after chunking and contextual repairs.
+                # If an otherwise clean block was recomposed into the forbidden
+                # word, never send it to the private pre-stream or playback.
+                if word_turn is None and any(uses_disallowed_interjection(self.normalizer.normalize(v)) for v in values):
+                    raise ValueError("generated_wording_rejected")
                 if values and not chunks:
                     if self.cancel.cancelled(context.session_id, token):
                         raise asyncio.CancelledError
@@ -5170,7 +5471,7 @@ class BoundedConversationEngine:
                     if structured:
                         self.metrics.event("spoken_semantic_started", chunk_index=0)
                     val_task = asyncio.create_task(
-                        self.response_validator.validate(
+                        validate_speech(
                             full_candidate, context=context.history[-4:], generation_id=token, **options
                         )
                     )
@@ -5254,7 +5555,7 @@ class BoundedConversationEngine:
                         options = {"spoken_requirement":spoken_requirement} if structured or initiative_semantics else {}
                         if structured:
                             self.metrics.event("spoken_semantic_started", chunk_index=len(chunks))
-                        decision=await self.response_validator.validate(candidate, context=context.history[-4:], generation_id=token, **options)
+                        decision=await validate_speech(candidate, context=context.history[-4:], generation_id=token, **options)
                         if structured:
                             self.metrics.event("spoken_semantic_finished", chunk_index=len(chunks), allowed=not decision.blocked)
                         self.metrics.observe_voice_stage(context.session_id, "validation", validation_started, generation_id=trace_generation_id)
@@ -5322,6 +5623,28 @@ class BoundedConversationEngine:
                 if item.kind=="say":
                     if activity_rejected or any(action.value in {"offer_game", "open_catalog", "play_story", "request_information"} for action in actions):
                         raise ValueError("game_offer_mixed_with_speech")
+                    # A closed <say>, an atomic JSON reply or its complete safe
+                    # prefix. Apply wording only on the model-output side, before
+                    # chunking and before speculative private synthesis. Authored
+                    # game moves and the child's input remain byte-for-byte intact.
+                    # XML and plain-text providers may encode punctuation or letters;
+                    # inspect the same decoded form that will actually be spoken.
+                    acoustic_text = self.normalizer.normalize(item.value)
+                    original_blocks.append(acoustic_text)
+                    natural_text = dialogue_wording(acoustic_text) if word_turn is None else acoustic_text
+                    if natural_text != acoustic_text:
+                        original = " ".join(original_blocks)
+                        self.output_safety.validate(original, self.config.max_response_chars)
+                        if len(original.split()) > age_words:
+                            raise ValueError("age_word_budget_exceeded")
+                        options = {"spoken_requirement": spoken_requirement} if structured or initiative_semantics else {}
+                        decision = await validate_speech(original, context=context.history[-4:],
+                            generation_id=token, **options)
+                        if self.cancel.cancelled(context.session_id, token):
+                            raise asyncio.CancelledError
+                        if decision.blocked:
+                            raise ResponseValidationError(decision.reason, decision.source, decision.latency_ms)
+                        item = replace(item, value=natural_text)
                     raw_spoken += item.value
                     # The structured bridge delivered a single, closed, schema-checked
                     # say object. Keep the original output check and validate any
@@ -5418,8 +5741,9 @@ class BoundedConversationEngine:
                 await handle(ParsedOutput('action', 'open_catalog', {'catalog': catalogue}))
             else:
                 consume_provider = (_DialogueJSONBridge(provider, response_contract, self.consumer.max_chars,
-                                    token_received, self.metrics.event,
+                                    token_received, parser_boundary,
                                     atomic=defer_legacy_speech or not activities_allowed) if structured else provider)
+                voice_boundary("llm_dispatch")
                 consume_task=asyncio.create_task(self.consumer.consume_parsed(consume_provider,messages,str(uuid.uuid4()),lambda:self.cancel.cancelled(context.session_id,token),self.parser,handle,None if structured else token_received,flush_closed_say), name=f"s2s-llm-{context.session_id}-{token}")
                 failure_task=asyncio.create_task(queue.failure_event.wait(), name=f"s2s-queue-failure-{{context.session_id}}-{{token}}") if queue.failure_event is not None else None
                 try:
@@ -5497,7 +5821,7 @@ class BoundedConversationEngine:
                 spoken_requirement = InitiativeRequirement(context.profile.age_band, context.node_id)
             if initiative_output is not None and initiative_output.params["phase"] == "offer":
                 options = {"spoken_requirement":spoken_requirement}
-                decision = await self.response_validator.validate(raw_spoken, context=context.history[-4:], generation_id=token, **options)
+                decision = await validate_speech(raw_spoken, context=context.history[-4:], generation_id=token, **options)
                 if self.cancel.cancelled(context.session_id, token):
                     raise asyncio.CancelledError
                 if decision.blocked:
@@ -5549,7 +5873,7 @@ class BoundedConversationEngine:
                                                        previous=history[-1][1] if history else "")
                         if corrected and corrected != candidate:
                             try:
-                                decision = await self.response_validator.validate(
+                                decision = await validate_speech(
                                     candidate, context=context.history[-4:], generation_id=token,
                                     spoken_requirement=spoken_requirement)
                             except Exception as exc:

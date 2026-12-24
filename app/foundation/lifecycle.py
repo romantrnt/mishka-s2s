@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from enum import Enum
 from typing import Any, Awaitable, Callable
@@ -17,6 +18,18 @@ class RuntimeState(str, Enum):
 Warmup = Callable[[], Awaitable[dict[str, Any]]]
 
 
+def _warmup_report(result: Any) -> dict[str, Any]:
+    """Never let an ill-typed provider report strand the lifecycle in WARMING_UP."""
+    if (not isinstance(result, dict) or type(result.get("ok")) is not bool
+            or ("e2e" in result and not isinstance(result["e2e"], dict))):
+        return {"ok": False, "reason": "invalid_warmup_result"}
+    return result
+
+
+def _end_to_end_ready(result: dict[str, Any]) -> bool:
+    return result["ok"] and result.get("e2e", {}).get("ok") is True and not result.get("mock")
+
+
 class RuntimeBusyError(RuntimeError):
     pass
 
@@ -27,6 +40,12 @@ class StartupLifecycle:
     def __init__(self, *, admission_guard: Callable[[], bool] | None = None,
                  maintenance_acquire: Callable[[], Callable[[], None]] | None = None) -> None:
         self._admission_guard = admission_guard
+        # Coalesce observations from the existing shared ingress/health
+        # guard; this receipt is not a new hardware probe or an admission.
+        self._admission_observation_lock = threading.Lock()
+        self._observed_admission_open = False
+        self._admission_denied_latched = False
+        self._observed_denial_epoch = 0
         self._stopping = False
         self._state = RuntimeState.BOOTING
         self._reason = "process_started"
@@ -83,12 +102,14 @@ class StartupLifecycle:
                 task.cancel()
 
     def snapshot(self) -> dict[str, Any]:
+        # All three compatibility names describe one observation, not three device probes.
+        admitted = self.admits_users()
         return {
             "state": self._state.value,
             "live": True,
-            "ready": self.admits_users(),
-            "readiness": self.admits_users(),
-            "user_available": self.admits_users(),
+            "ready": admitted,
+            "readiness": admitted,
+            "user_available": admitted,
 
             "reason": self._reason,
             "changed_monotonic": self._changed_at,
@@ -102,14 +123,31 @@ class StartupLifecycle:
     def is_live(self) -> bool:
         return True
 
+    def observed_admission_denial_epoch(self) -> int:
+        """Read only the already-observed shared admission stop receipt."""
+        with self._admission_observation_lock:
+            return self._observed_denial_epoch
+
     def admits_users(self) -> bool:
-        if self._stopping or self._state is not RuntimeState.READY:
-            return False
-        try:
-            return self._admission_guard is None or bool(self._admission_guard())
-        except Exception:
-            # Missing/unavailable live diagnostics must never admit a user.
-            return False
+        ready_state = not self._stopping and self._state is RuntimeState.READY
+        admitted = False
+        if ready_state:
+            try:
+                admitted = self._admission_guard is None or bool(self._admission_guard())
+            except Exception:
+                # Missing/unavailable live diagnostics must never admit a user.
+                admitted = False
+        with self._admission_observation_lock:
+            if admitted:
+                self._observed_admission_open = True
+                self._admission_denied_latched = False
+            elif (ready_state or self._observed_admission_open) and not self._admission_denied_latched:
+                # Initial BOOTING/WARMING_UP does not close an episode that
+                # never opened. A real READY guard denial, or an observed open
+                # episode becoming unavailable, gets one monotonic receipt.
+                self._observed_denial_epoch += 1
+                self._admission_denied_latched = True
+        return admitted
 
     def observe_noncritical(self, reason: str, details: dict[str, Any] | None = None) -> None:
         self._last_observation = {"timestamp_unix": time.time(), "reason": reason, "details": details or {}, "generation": self._generation}
@@ -154,8 +192,10 @@ class StartupLifecycle:
     def _finish_recovery(self, generation: int, result: dict[str, Any]) -> bool:
         if self._stopping or generation != self._generation or generation != self._recovery_generation:
             return False
-        self._recovery_state = "ready" if result.get("ok") else "degraded"
-        if result.get("ok") and result.get("e2e", {}).get("ok") is True and not result.get("mock"):
+        result = _warmup_report(result)
+        ready = _end_to_end_ready(result)
+        self._recovery_state = "ready" if ready else "degraded"
+        if ready:
             self._state = RuntimeState.READY
             self._reason = "recovery_complete"
         else:
@@ -200,7 +240,7 @@ class StartupLifecycle:
 
     async def _run_warmup(self, warmup: Warmup, generation: int) -> dict[str, Any]:
         try:
-            result = await warmup()
+            result = _warmup_report(await warmup())
         except asyncio.CancelledError:
             # A superseded warmup no longer owns lifecycle state or diagnostics.
             if not self._stopping and generation == self._generation:
@@ -211,7 +251,7 @@ class StartupLifecycle:
             result = {"ok": False, "reason": f"warmup_exception:{type(exc).__name__}"}
         if self._stopping or generation != self._generation:
             return result
-        if result.get("ok") and result.get("e2e", {}).get("ok") is True and not result.get("mock"):
+        if _end_to_end_ready(result):
             self._state = RuntimeState.READY
             self._reason = "warmup_complete"
         else:

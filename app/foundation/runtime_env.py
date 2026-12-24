@@ -97,7 +97,7 @@ def resolve_port() -> int:
     return port
 
 
-def attach_wsl_usb(*, best_effort: bool = False) -> dict[str, object]:
+def attach_wsl_usb(*, best_effort: bool = False, only_ids: tuple[str, ...] | None = None) -> dict[str, object]:
     """Attach explicitly configured, already-shared USB devices to this WSL."""
     report: dict[str, object] = {
         "attached": [], "already_attached": [], "missing": [],
@@ -111,6 +111,11 @@ def attach_wsl_usb(*, best_effort: bool = False) -> dict[str, object]:
     if (any(not re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{4}", value) for value in ids)
             or len(ids) != len(set(ids))):
         raise RuntimeError("MISHKA_USB_IDS requires unique comma-separated VID:PID values")
+    if only_ids is not None:
+        # A runtime request can narrow the boot allowlist, never enlarge it.
+        ids = [hardware_id for hardware_id in ids if hardware_id in only_ids]
+        if not ids:
+            return report
     executable = shutil.which("usbipd.exe")
     if executable is None:
         if best_effort:
@@ -172,7 +177,11 @@ def attach_wsl_usb(*, best_effort: bool = False) -> dict[str, object]:
         plan.append((hardware_id, device["BusId"]))
     for hardware_id, bus in plan:
         try:
-            run("attach", "--wsl", distro, "--busid", bus)
+            # A hub port may already belong to a different device when the
+            # running monitor executes. Re-select by approved identity in
+            # usbipd itself; unsupported hosts fail closed, never use a stale port.
+            selector = ("--hardware-id", hardware_id) if only_ids is not None else ("--busid", bus)
+            run("attach", "--wsl", distro, *selector)
             report["attached"].append(hardware_id)
         except RuntimeError:
             if not best_effort:

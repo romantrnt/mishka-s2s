@@ -8,6 +8,7 @@ import math
 import re
 from dataclasses import dataclass, field
 
+from .provider_deadline import DeadlineCalls
 from .game_engine import IMMERSIVE_GAME_SPECS
 from .voice_controls import discussion_requested
 from .menu_content import (GAME_ALIASES, STORY_TITLES, catalogue_choice, has_alternative, mask_choice_aside,
@@ -90,7 +91,9 @@ def inline_request(text):
     for clause in re.split(r"[.!?;,]+|\b(?:но|зато)\b", plain, flags=re.I):
         if _REPORTED.search(clause) or re.search(r"\bне\b", clause, re.I):
             continue
-        if not re.search(r"\b(?:хочу|давай|загадай|расскажи|пошути|сыграем|поиграем|можешь\s+(?:загадать|рассказать|пошутить))\b", clause, re.I):
+        if re.search(r"\b(?:пошути|можешь\s+пошутить|давай\s+пошутим)\b", clause, re.I):
+            return "joke"
+        if not re.search(r"\b(?:хочу|давай|загадай|расскажи|пошути|сыграем|поиграем|ещ[её]|можешь\s+(?:загадать|рассказать|пошутить))\b", clause, re.I):
             continue
         for kind, pattern in _INLINE.items():
             term = re.search(r"\b(?:" + pattern + r")\b", clause, re.I)
@@ -491,7 +494,9 @@ class OllamaActivityRequestClassifier:
         "Do not require a named game/story or explicit catalogue/list request for open_catalog. "
         "A first-person current wish for the category is an activity request, not a mere mention. "
         "Polite conditional wording expressing what the child would like NOW is also a request. "
-        "Only offer_game requires a specific matching named game; a generic wish to play cannot authorize a guessed quiz. "
+        "For offer_game require a uniquely identified game; generic play never authorizes a guessed quiz. "
+        "For free_lights only, a current wish to play freely with the telephone buttons identifies the game by its mechanic. "
+        "A single button command, another device, a report or asking about buttons is not a request for free play. "
         "An isolated exact public game title/alias is a current request for that matching game; an allowed named request launches it without another confirmation. "
         "bare yes/no or a title embedded in an opinion/report is not such a request. "
         "Only play_story requires a specific matching public recording; never guess a recording from a generic story request. "
@@ -549,6 +554,10 @@ class ActivityRequestGate:
     def __init__(self, classifier=None, *, timeout_s=2.):
         self.classifier = classifier
         self.timeout_s = min(4.0, max(.01, timeout_s))
+        self._deadline_calls = DeadlineCalls()
+
+    def native_worker_snapshot(self):
+        return self._deadline_calls.snapshot()
 
     async def authorize(self, text, action, context):
         target = activity_target(action, context)
@@ -559,8 +568,9 @@ class ActivityRequestGate:
         if target[0] == 'new_stories' and not consistent_activity_evidence(text, action.value, target[0]):
             return None
         try:
-            allowed = await asyncio.wait_for(
-                self.classifier.classify(normalized_request(text), action.value, target), self.timeout_s)
+            allowed = await self._deadline_calls.invoke(
+                self.classifier.classify, normalized_request(text), action.value, target,
+                deadline=asyncio.get_running_loop().time() + self.timeout_s)
         except Exception:
             return None
         if allowed is not True or activity_target(action, context) != target:

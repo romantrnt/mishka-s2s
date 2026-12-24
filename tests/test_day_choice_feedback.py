@@ -28,16 +28,17 @@ async def test_lift_keeps_the_actual_chosen_day_digit_and_restores_page_after_an
         assert ring['content_id'] == 'RINGTONE'
         await edge(0, False)
         assert h.state.pickup_ring_pending and lease(h)['playback_id'] == ring['playback_id']
-        assert wire.snapshot() == {13, 14}
-        await advance(.43)
-        fill, digit = BUTTON_DIGIT_ELEMENTS[choice]
-        assert wire.snapshot() == digits(h) | {fill}
-        assert not {0, 1, 17} & wire.snapshot()
+        # Same welcoming 7-stage pickup wave as normal lift: button 1 -> ... -> full warm hold.
+        assert wire.snapshot() == {14, 15}
+        await advance(.86)
+        assert wire.snapshot() == set(range(18))
         await h.done(ring)
         await advance(.25)
+        fill, digit = BUTTON_DIGIT_ELEMENTS[choice]
         current = lease(h)
         assert current["content_id"] == ("TYPED_SCHEDULE", "TYPED_DATE", "TYPED_WEATHER")[choice-1]
         assert wire.snapshot() == digits(h) | {fill}
+        assert not {0, 1, 17} & wire.snapshot()
         assert h.stand.panel_snapshot()["session"]["enabled_buttons"] == [1, 2, 3, 7]
         await advance(1.03)
         assert wire.snapshot() == digits(h)
@@ -82,7 +83,8 @@ async def test_slow_date_render_has_feedback_before_synthesis_and_cannot_relight
         await tap(7)
         await tap(2)
         ring = lease(h)
-        # The invitation already ended. Lifting starts the action directly.
+        # The invitation already ended. Lifting plays one crisp WELCOME_RING strike
+        # with day_answer breathing, then renders the date on completion.
         await h.done(ring)
         entered, release = asyncio.Event(), asyncio.Event()
         render = h.app._render_typed_audio
@@ -93,7 +95,10 @@ async def test_slow_date_render_has_feedback_before_synthesis_and_cannot_relight
             return await render(*args, **kwargs)
 
         monkeypatch.setattr(h.app, '_render_typed_audio', delayed)
-        work = asyncio.create_task(edge(0, False))
+        await edge(0, False)
+        welcome = lease(h)
+        assert h.state.pickup_ring_pending and welcome["content_id"] == "WELCOME_RING"
+        work = asyncio.create_task(h.done(welcome))
         try:
             await asyncio.wait_for(entered.wait(), 2)
             await advance(.45)
@@ -106,13 +111,13 @@ async def test_slow_date_render_has_feedback_before_synthesis_and_cannot_relight
             try:
                 for _ in range(150):
                     await asyncio.sleep(.01)
-                    if h.state.handset == "down":
+                    if h.state is None or h.state.handset == "down":
                         break
-                assert h.state.handset == "down"
+                assert h.state is None or h.state.handset == "down"
             finally:
                 release.set()
                 results = await asyncio.wait_for(asyncio.gather(down, work, return_exceptions=True), 4)
-                assert all(v is None or isinstance(v, asyncio.CancelledError) for v in results)
+                assert all(not isinstance(v, BaseException) or isinstance(v, asyncio.CancelledError) for v in results)
         finally:
             release.set()
             if not work.done():
@@ -200,8 +205,8 @@ async def test_synthetic_personal_schedule_has_the_same_key_but_no_private_panel
         await tap(1)
         assert lease(h) == ring
         await edge(0, False)
-        await advance(.45)
-        assert wire.snapshot() == digits(h) | {14}
+        await advance(.86)
+        assert wire.snapshot() == set(range(18))
         await h.done(ring)
         await advance(.45)
         selected = lease(h)

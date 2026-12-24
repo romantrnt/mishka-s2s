@@ -21,22 +21,27 @@ STORY_PAUSE_GUIDE = 'Шесть — продолжить. Чтобы закон�
 CHAT_YOUNG = (
     'Что тебе нравится?', 'Я тут. Я слушаю.', 'Во что ты любишь играть?',
     'Что ты любишь?', 'Давай поболтаем!', 'Расскажешь мне что-нибудь?',
+    'Какую зверушку ты любишь?', 'Что тебе хочется нарисовать?',
 )
 CHAT_OPEN = (
     'О чём поболтаем?', 'Что тебе интересно?', 'Что ты любишь делать?',
     'Я слушаю. С чего начнём?', 'Что тебя сегодня удивило?',
     'Про что тебе рассказать?', 'Хочешь мне что-нибудь рассказать?',
     'Что тебе хочется узнать?', 'О чём ты сейчас думаешь?',
+    'Придумаем игру вместе?', 'Куда отправимся понарошку?',
+    'Какого зверя нарисуем словами?',
 )
 CHAT_REENTER = (
     'Я здесь. Слушаю тебя.', 'Я тут. Можно не торопиться.',
     'Я на связи. О чём поговорим?', 'Хочешь поговорить? Я тут.',
-    'Давай поболтаем. Я слушаю.',
+    'Давай поболтаем. Я слушаю.', 'О чём теперь поговорим?',
+    'Я тебя слушаю. Рассказывай.',
 )
 CHAT_RESUME = (
     'Я слушаю. Можем продолжить.', 'Продолжим наш разговор?',
     'Я снова с тобой. Слушаю.', 'Вернулись к разговору.',
-    'Давай продолжим. Я здесь.',
+    'Давай продолжим. Я здесь.', 'Я слушаю. Расскажешь дальше?',
+    'Что ещё хочешь рассказать?',
 )
 _CHAT_INVITATIONS = frozenset((*CHAT_YOUNG, *CHAT_OPEN, *CHAT_REENTER))
 _CHAT_TOPIC = 'Что хочешь об этом узнать?'
@@ -65,6 +70,7 @@ class ChatInvitations:
 
     def __init__(self):
         self._recent = {}
+        self._last = {}
 
     def select(self, state, request=None):
         if re.search(r'\b(?:о|об|про)\s+\w', request or '', re.I):
@@ -80,8 +86,19 @@ class ChatInvitations:
         else:
             lines = CHAT_OPEN
         recent = self._recent.get(lines, ())
-        line = choice([item for item in lines if item not in recent])
-        self._recent[lines] = (*recent, line)[-min(4, len(lines) - 1):]
+        remaining = [item for item in lines if item not in recent]
+        if not remaining:
+            # Each context has its own public bag. Reset only after using
+            # every invitation, while avoiding a repeat across the seam.
+            recent = ()
+            remaining = list(lines)
+        prev = self._last.get(lines, ())
+        # Enforce the rolling four-item gap across bags. Since the oldest
+        # unseen invitation is always available, coverage stays complete.
+        allowed = [item for item in remaining if item not in prev]
+        line = choice(allowed or remaining)
+        self._recent[lines] = (*recent, line)
+        self._last[lines] = (*prev, line)[-4:]
         return line
 
 
@@ -109,6 +126,25 @@ PROCEDURE_PAIN_CLARIFY = (
     'Ты спрашиваешь про укол или тебе сейчас было больно? '
     'Я не обещаю, что совсем не почувствуется, но я рядом и могу послушать, или можно спросить взрослого.'
 )
+_PROCEDURE_PAIN_CLARIFY_TAIL = (
+    ' Я не обещаю, что совсем не почувствуется, но я рядом и могу послушать, или можно спросить взрослого.'
+)
+
+
+def procedure_pain_clarify_text(text: str | None = None) -> str:
+    """Match the mentioned procedure so vaccine/blood-test questions don't ask about an injection."""
+    low = str(text or '').casefold()
+    if re.search(r'\bукол\w*\b', low):
+        return PROCEDURE_PAIN_CLARIFY
+    if re.search(r'\bпрививк\w*\b', low):
+        return 'Ты спрашиваешь про прививку или тебе сейчас было больно?' + _PROCEDURE_PAIN_CLARIFY_TAIL
+    if re.search(r'\b(?:анализ\w*|кров\w+\s+из\s+(?:пальц\w*|вен\w*))\b', low):
+        return 'Ты спрашиваешь про анализ или тебе сейчас было больно?' + _PROCEDURE_PAIN_CLARIFY_TAIL
+    if re.search(r'\bкапельниц\w*\b', low):
+        return 'Ты спрашиваешь про капельницу или тебе сейчас было больно?' + _PROCEDURE_PAIN_CLARIFY_TAIL
+    if re.search(r'\bпроцедур\w*\b', low):
+        return 'Ты спрашиваешь про процедуру или тебе сейчас было больно?' + _PROCEDURE_PAIN_CLARIFY_TAIL
+    return PROCEDURE_PAIN_CLARIFY
 
 
 def clinic_intro(constraints=()):
@@ -146,6 +182,6 @@ def direct_conversation_intent(value):
                     r'можно я(?: тебя| мишку)?(?: кое[- ]что| что[- ]то)? спрошу|'
                     r'спросить мишку', value):
         return 'open_ask_mishka'
-    if re.match(r'^(?:у вас|почему|зачем|когда|где|что|как|сколько|есть ли|можно ли|кто|какой|какая|какие|куда)\b', value):
+    if re.match(r'^(?:у вас|почему|зачем|когда|где|что|как|сколько|есть ли|можно ли|кто|какой|какая|какое|какие|куда)\b', value):
         return 'ask_mishka_now'
     return None

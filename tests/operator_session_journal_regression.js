@@ -123,6 +123,73 @@ async function main(){
   assert(!text(feed.children[4]).includes('Воспроизведение началось'));
   assert(!text(feed.children[5]).includes('Воспроизведение началось'),'Dispatch start is not a native playback acknowledgement');
 
+
+  // Operator projection is fed by the real authorized DOM bridge, not fabricated UI bubbles.
+  const {projectDialog}=await import('../web/clinic/src/JournalProjection.mjs');
+  const readProjection=()=>projectDialog(feed.children.map(el=>el._clinic).filter(Boolean));
+  const synthetic=(sequence,data)=>({sequence,at,...data});
+  const rows=[
+    {kind:'output',source:'operator',state:'planned',response_id:'first',text:'Synthetic operator line'},
+    {kind:'output',source:'recorded',state:'planned',response_id:'second',text:'Synthetic recording'},
+    {kind:'playback',state:'dispatch_started',response_id:'first'},
+    {kind:'playback',state:'completed',response_id:'second'},
+    {kind:'playback',state:'cancelled',response_id:'first'},
+    {kind:'playback',state:'started',response_id:'first'}, // stale receipt after cancellation
+    {kind:'playback',state:'failed',response_id:'no-known-plan'},
+    {kind:'output',source:'dialogue',state:'planned',response_id:'redacted',label:'Личная реплика: текст не сохраняется'},
+    {kind:'playback',state:'completed',response_id:'redacted'},
+    {kind:'input',source:'voice',recognized:false},
+    {kind:'input',source:'voice',recognized:true,text:'Ответ о возрасте скрыт',label:'Распознан ответ на вопрос о возрасте'},
+    {kind:'game',phase:'question',game_id:'free_lights',question:'Synthetic silent cues'},
+    {kind:'game',phase:'answer',game_id:'free_lights',answer:'7'},
+    {kind:'input',source:'button',button_id:7,edge:'released'},
+    {kind:'decision',action:'ButtonReleased',accepted:false,reason:'button_edge_ack'},
+    {kind:'decision',action:'ButtonReleased',accepted:false,reason:'unknown_rejection'},
+    {kind:'game',phase:'result',game_id:'free_lights',result:'correct'},
+    {kind:'input',source:'voice',recognized:true,text:'Synthetic actual speech'},
+  ];
+  journal={mode:'session',visit_id:'synthetic-view-proof',events:rows.map((r,i)=>synthetic(i+1,r)),error:null,unsaved:false};
+  await refresh();
+  let projected=readProjection(),bySeq=new Map(projected.map(r=>[r.seq,r]));
+  assert.equal(feed.children.length,rows.length,'Complete journal is not filtered');
+  assert.match(text(feed.children[0]),/Источник.*Оператор голосом Мишки/);
+  assert.deepEqual(projected.filter(r=>r.actor!=='device').map(r=>r.seq),[1,2,18]);
+  assert.equal(bySeq.get(1).operator,true);assert.equal(bySeq.get(2).operator,false);
+  assert.equal(bySeq.get(1).state,'Воспроизведение отменено');
+  assert.equal(bySeq.get(2).state,'Воспроизведение завершилось');
+  assert.equal(feed.children[0]._clinic.phase,'planned','Projection must not mutate source snapshots');
+  assert.equal(bySeq.get(7).actor,'device');assert.equal(bySeq.get(7).x,'Ошибка воспроизведения');
+  assert.equal(bySeq.get(8).actor,'device');assert.equal(bySeq.get(8).detail,true);assert.equal(bySeq.get(8).state,'Воспроизведение завершилось');assert.equal(bySeq.get(8).x,'Личная реплика: текст не сохраняется');
+  assert.equal(bySeq.get(10).actor,'device');assert.equal(bySeq.get(11).x,'Ответ о возрасте скрыт');
+  assert.equal(bySeq.get(12).actor,'device');assert.equal(bySeq.get(13).actor,'device');
+  assert.equal(bySeq.get(14).keyId,7);assert.equal(bySeq.has(15),false);assert.equal(bySeq.has(16),true);
+  assert.equal(bySeq.get(17).state,'Верно');
+  assert.equal(bySeq.get(18).actor,'child');
+  journal={...journal,visit_id:'synthetic-disjoint-visit',events:[
+    synthetic(1,{kind:'playback',state:'completed',response_id:'first'}),
+    synthetic(2,{kind:'output',state:'planned',source:'recorded',response_id:'first',text:'A new plan'}),
+    synthetic(3,{kind:'playback',state:'dispatch_started',response_id:'first'})]};
+  await refresh();projected=readProjection();
+  assert.deepEqual(projected.map(r=>[r.seq,r.phase]),[[1,'completed'],[2,'dispatch_started']]);
+  assert.equal(projected[1].state,'Начата передача звука на воспроизведение','Dispatch is not hearing or even playback start');
+  journal.events.push(synthetic(4,{kind:'output',source:'recorded',response_id:'first',state:'planned',text:'An ambiguous legacy plan'}));
+  await refresh();assert.deepEqual(readProjection().map(r=>r.seq),[1,2,3,4],'Reused IDs must not bind cross-plan');
+  // One minute of silence returns to the menu. A raw or rejected timer
+  // is never a session-end receipt; only the second committed timeout closes it.
+  journal={...journal,visit_id:'synthetic-two-stage-idle',events:[
+    synthetic(1,{kind:'decision',action:'InteractionIdleExpired',accepted:true,reason:'dialogue_idle_menu',label:'Возврат в главное меню после минуты тишины'}),
+    synthetic(2,{kind:'decision',action:'InteractionIdleExpired',accepted:false,reason:'interaction_idle_safety_preserved'}),
+    synthetic(3,{kind:'decision',action:'InteractionIdleExpired',accepted:true,reason:'interaction_idle'}),
+    synthetic(4,{kind:'lifecycle',state:'ended'}),
+  ]};await refresh();
+  assert.equal(readProjection().find(r=>r.seq===1).x,'Возврат в главное меню после минуты тишины');
+  assert.match(text(feed.children[0]),/Таймер бездействия/);assert.doesNotMatch(text(feed.children[0]),/заверш[её]н/i);
+  assert.doesNotMatch(text(feed.children[1]),/заверш[её]н/i);assert.match(text(feed.children[2]),/Сеанс завершён по бездействию/);
+  assert.deepEqual(readProjection().filter(r=>r.seq>=3).map(r=>r.seq),[4],'One session-end event in the dialogue, not two');
+
+  journal={...journal,visit_id:'synthetic-empty',events:[]};await refresh();
+  assert.deepEqual(readProjection(),[],'An empty or changed visit carries no old replies');
+
   journal={mode:'session',visit_id:'synthetic-visit-b',events:[event(1,{kind:'lifecycle',state:'started',label:'Новый синтетический визит'})],error:null,unsaved:false};
   await refresh();
   assert.equal(feed.children.length,1);

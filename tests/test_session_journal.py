@@ -197,7 +197,9 @@ def test_symlink_directory_rejected_but_event_remains_in_ram_with_readable_error
 
 def test_nonprivate_directory_is_not_chmodded_or_written(tmp_path):
     root = tmp_path / "journal"
-    root.mkdir(mode=0o755)
+    root.mkdir()
+    root.chmod(0o755)
+    assert stat.S_IMODE(root.stat().st_mode) == 0o755
     journal = SessionJournal(root=root, mode="file")
     assert not begin(journal) and assert_private_error(journal)["unsaved"]
     assert stat.S_IMODE(root.stat().st_mode) == 0o755 and not list(root.iterdir())

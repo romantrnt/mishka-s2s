@@ -176,9 +176,13 @@ def test_awaiting_handset_with_pending_mode_enters_activity_on_lift_without_seco
     state.pending_mode = "support_intake"
 
     lifted = runtime.handle(CanonicalEvent("HandsetLifted", sid, 3, state.state_version, "handset", {}, "h1", now + 2))
-    # No active invitation in this synthetic state. Do not start a fresh ring.
-    done = lifted
-    assert not any(e.get("type") == "play_asset" for e in done["effects"])
+    # Silent awaiting_handset with no active ring plays one crisp pickup strike,
+    # then enters the selected mode without repeating onboarding welcome.
+    assert lifted["reason"] == "pickup_ring_before_deferred_action"
+    assert any(e.get("type") == "play_asset" and e.get("content_id") == "WELCOME_RING" for e in lifted["effects"])
+    done = runtime.handle(CanonicalEvent("AudioCompleted", sid, 4, state.state_version, "audio", {
+        "response_id": "WELCOME_RING", "playback_lease": state.playback_lease,
+    }, "a1", now + 3))
     assert done["reason"] == "voice_open_pending_activity"
     assert done["state"]["mode"] == "support_intake"
     assert done["state"]["handset"] == "up"

@@ -217,11 +217,16 @@ async def test_commit_hold_then_common_wave(age,named,proto,tones):
                         expected_wire[PICTOGRAM_ELEMENTS[int(age)]] = 2
                 assert {ch: value for ch, value in live.items() if value} == expected_wire
                 assert 'lighting_dark' not in commits[0][1]
-                assert len(wire.rows[before:]) == 18
-                assert set(ch for _, ch, _, _ in wire.rows[before:]) == set(range(18))
+                # Previously written unchanged targets need not be retransmitted.
+                # All differences still reach the actual wire exactly once.
+                rows = wire.rows[before:]
+                written = {ch for _, ch, _, _ in rows}
+                assert len(rows) == len(written)
+                assert {ch for ch in range(18) if before_targets[ch] != live[ch]} <= written
+                assert rows[0][1:3] == (next(iter(expected)), 1)
                 initial = before_targets.copy()
                 for _, ch, value, fade in wire.rows[before:]:
-                    assert fade == 0
+                    assert fade == 120
                     initial[ch] = value
                     # Check no separately emitted dark frame when replacing the
                     # prior held digit wave. Not an optical timing assertion.

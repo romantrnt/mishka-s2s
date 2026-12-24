@@ -4,7 +4,7 @@ import pytest
 
 from app.foundation.domain import Event
 from app.foundation.events import EventValidationError, parse_event
-from test_contextual_game_flow import Model, WORD_GAME_WORDS
+from test_contextual_game_flow import Model
 from test_browser_private_pcm import Socket, drain
 from test_game_audio_reminder_race import DelayedRecognizer, SPEECH, SILENCE
 from test_panel_session_actions import PanelStand
@@ -53,13 +53,15 @@ async def test_actual_browser_pcm_vad_stt_semantic_dialogue_works_after_handset_
 
 
 @pytest.mark.asyncio
-async def test_word_game_natural_finish_restores_one_caller_after_handset_lift(tmp_path):
+@pytest.mark.parametrize("seed", [0,2,8,19])
+async def test_word_game_natural_finish_restores_one_caller_after_handset_lift(tmp_path,seed):
     h = PanelStand(tmp_path)
-    h.app.bounded_s2s.llm = Model('<action type="offer_game" game_id="word_game"/>',
-        *("<say>Лиса, теперь твоя очередь.</say>" for _ in range(4)),
-        "<say>Спасибо, мы закончили играть.</say>")
+    from app.foundation import word_game
+    model=Model('<action type="offer_game" game_id="word_game"/>')
+    h.app.bounded_s2s.llm=model
     try:
         await dialogue(h)
+        h.state.word_deck_seed=seed
         await h.stand.inject("text", {"text": "Расскажи, как живёт лиса"})
         assert h.state.pending_game_offer == "word_game"
         await h.done()
@@ -69,10 +71,34 @@ async def test_word_game_natural_finish_restores_one_caller_after_handset_lift(t
         assert h.state.active_game_id == "word_game" and h.state.game_audio_stage == "playing"
         caller = h.app._game_callers["stand"]["context"]
         limit = h.app._canonical_audio_context("stand").max_turns
-        for i, word in enumerate(WORD_GAME_WORDS["6-7"][:limit], 1):
+        engine=h.state.game_engine_state
+        band=engine.age_band
+        chain=h.app._bounded_dialogue_context("stand",game_id="word_game")._word_state
+        assert chain==word_game.opening_state(engine.word_opener)
+        assert 0<limit<=engine.rounds
+        # Follow the actual opening and each required letter, not the
+        # historical fixed кот→Трактор path. The public word bank is a
+        # deterministic pool of synthetic player answers, not dialogue data.
+        def has_reply(word,used):
+            letter=word_game.next_letter(word)
+            return any(word_game.spelling(reply).startswith(letter)
+                       and word_game.spelling(reply) not in (*used,word_game.spelling(word))
+                       and word_game.noun(reply,band)[1] is None
+                       for reply in word_game.WORDS)
+        for i in range(1,limit+1):
+            chain=h.app.conversation_contexts["stand"]._word_state
+            heard=chain.pending or chain
+            word=next(w for w in word_game.WORDS
+                      if word_game.spelling(w).startswith(heard.required)
+                      and word_game.spelling(w) not in heard.used
+                      and word_game.noun(w,band)[1] is None
+                      and (i==limit or has_reply(w,heard.used)))
             await h.stand.inject("text", {"text": word})
             if i < limit:
                 assert h.state.game_engine_state.round == i
+                assert h.state.game_engine_state.run_id==engine.run_id
+                assert h.app.conversation_contexts["stand"] is not caller
+        assert len(model.calls)==1
         assert h.state.dialogue_memory.last_game["completed_rounds"] == limit
         assert h.state.mode == "bear_dialogue" and not h.app._game_callers
         assert h.app.conversation_contexts["stand"] is caller
@@ -134,24 +160,51 @@ async def test_start_and_skip_are_real_activity_but_rejected_replays_do_not_exte
         await h.control("start")
         owner = h.app._engagement_owners["stand"]
         nonce = owner["nonce"]
+        assert owner["wait"]==120 and owner["stage"] is None
+        first_deadline=owner["deadline"]
         h.harness.clock.advance(1)
         await h.control("start")
         assert h.app._engagement_owners["stand"] is owner and owner["nonce"] == nonce
+        assert owner["deadline"]==first_deadline
         await h.menu()
         await h.simulator.action({"action": "handset", "state": "up"})
         await h.key(6)
         while "stand" in h.app._active_audio:
             await h.done()
         owner = h.app._engagement_owners["stand"]
+        assert owner["wait"]==60 and owner["stage"]=="chat"
         deadline, nonce = owner["deadline"], owner["nonce"]
+        epoch=h.app._session_epochs.get("stand",0)
         assert (await h.control("skip_interview"))["reason"] == "interview_skip_unavailable"
         assert (await h.control("start"))["reason"] == "interaction_already_started"
         assert (owner["deadline"], owner["nonce"]) == (deadline, nonce)
         h.harness.clock.advance(deadline - h.app.monotonic_now() - .01)
         assert await h.app.expire_engagement_sessions() == []
         h.harness.clock.advance(.02)
-        assert (await h.app.expire_engagement_sessions())[0]["reason"] == "interaction_idle"
-        assert h.state.interaction_idle and h.state.mode == "root_menu"
+        assert (await h.app.expire_engagement_sessions())[0]["reason"] == "dialogue_idle_menu"
+        assert not h.state.interaction_idle and h.state.mode=="root_menu"
+        assert h.state.interaction_open and h.app._session_epochs.get("stand",0)==epoch
+        home=h.app._engagement_owners["stand"]
+        assert home is not owner and home["nonce"]!=nonce and home["stage"]=="home"
+        assert home["wait"]==60
+        deadline,nonce=home["deadline"],home["nonce"]
+        assert deadline-h.app.monotonic_now()==pytest.approx(60)
+        if h.state.active_audio_id:
+            assert h.state.active_audio_id=="SECTION_ROOT"
+            await h.done()
+        assert h.app._engagement_owners["stand"] is home
+        assert home["deadline"]==deadline
+        assert h.stand.panel_snapshot()["session"]["enabled_buttons"]==list(range(1,8))
+        assert not h.state.interaction_idle
+        assert (await h.control("skip_interview"))["reason"]=="interview_skip_unavailable"
+        assert (await h.control("start"))["reason"]=="interaction_already_started"
+        assert (home["deadline"],home["nonce"])==(deadline,nonce)
+        h.harness.clock.advance(deadline-h.app.monotonic_now()-.01)
+        assert await h.app.expire_engagement_sessions()==[]
+        h.harness.clock.advance(.02)
+        assert (await h.app.expire_engagement_sessions())[0]["reason"]=="interaction_idle"
+        assert h.state.interaction_idle and h.state.mode=="root_menu"
+        assert h.app._session_epochs.get("stand",0)==epoch+1
         assert not h.app._active_audio and not h.stand._interaction_audio_accepting()
         assert not any(h.stand.lighting_output.snapshot().values())
     finally:

@@ -354,7 +354,15 @@ class SceneMenuMixin:
             changed = False
         if changed:
             state.state_version += 1
-            if not already_seen:
+            # A previously heard section normally redraws silently. But an
+            # explicit replay still owns the old numbered map: never turn its
+            # next key into a different title just because the section is seen.
+            replaying_old_map = ((state.active_audio_id == SCENE_AUDIO.get(state.mode)
+                                  and bool(state.playback_lease))
+                                 or listing_requested
+                                 or any(e.get('type') == 'narrate_scene_menu' for e in effects))
+            if not already_seen or replaying_old_map:
+                listing_requested = listing_requested or replaying_old_map
                 # Revoke the old spoken mapping, not just its visual projection.
                 # The triggering edge is consumed; a fresh edge may interrupt the
                 # replacement narration but cannot silently select its new slot.
@@ -379,23 +387,27 @@ class SceneMenuMixin:
             and not (e.get('type') == 'lighting_preset' and e.get('preset') in {'GAME_MENU','STORY_MENU','PERSONAL_STORY','SCHEDULE_WEATHER'})]
         # Day stays on its page while the selected answer is being prepared.
         # Start the visual acknowledgement before awaiting any provider or TTS.
+        # During the deferred pickup wave/ring, let handset_lift_wave hold the
+        # panel warmly until the ring finishes and typed_info_after_handset runs.
         day = state.mode == "schedule_weather" and state.audio_open
-        invitation = day and reason == 'pickup_ring_before_deferred_action'
         info = next((e for e in effects if e.get('type') == 'typed_info_request'), None) if day else None
-        answer = state.pending_tool if invitation else info and info.get('kind')
+        prompt = next((e for e in effects if e.get('type') == 'dialogue_prompt'), None)
+        answer = info and info.get('kind')
         selected = next((item.slot for item in page.items
                          if answer and self._day_kind(state, item.id) == answer), None)
-        if (invitation or info or redraw or (day and reason in {'typed_information_finished',
-                'typed_information_unavailable', 'schedule_requires_profile'})
-                or reason in {'scene_menu_audio_failed', 'scene_menu_skipped',
-                              'scene_menu_repeat_question', 'scene_menu_finished'}):
+        if (reason != 'pickup_ring_before_deferred_action'
+                and (info or redraw or (day and reason in {'typed_information_finished',
+                     'typed_information_unavailable', 'schedule_requires_profile'})
+                     or reason in {'scene_menu_audio_failed', 'scene_menu_skipped',
+                                   'scene_menu_repeat_question', 'scene_menu_finished'})):
             frame = {'type': 'scene_menu_page', 'descriptor': page.as_dict()}
             if selected:
                 frame['answer_button'] = selected
             if day or reason in {'panel_handset_lifted', 'voice_open_activity', 'typed_menu_after_handset'}:
                 frame['transition_ms'] = 180
-            if info:
-                effects.insert(effects.index(info), frame)
+            anchor = info or prompt
+            if anchor is not None:
+                effects.insert(effects.index(anchor), frame)
             else:
                 effects.append(frame)
         state.expected_inputs = ['button_'+str(b) for b in page.buttons] + ['handset_down']
@@ -411,6 +423,12 @@ class SceneMenuMixin:
                     and state.scene_menu_phase=='ready' and page.items)):
             state.expected_inputs.append('speech')
         if state.mode == 'fixed_story_menu':
+            if (reason in {'personal_story_failure_finished', 'personal_story_failure_audio_failed'}
+                    and page.items and not already_seen):
+                # The failure recording owned the new page's entry. Giving
+                # only its section name afterwards leaves a first-time child
+                # without the spoken numbered choices.
+                listing_requested = True
             if reason in {'fixed_story_playback_failed', 'story_choice_wave_complete', 'story_choice_prompt_failed'}:
                 if self._recording_slots_changed(state, page):
                     listing_requested = True
@@ -423,6 +441,10 @@ class SceneMenuMixin:
                         listing_requested = True
             if reason == 'scene_menu_refresh' and state.scene_menu_refresh_required:
                 listing_requested = True
+        if reason == 'scene_menu_refresh' and state.scene_menu_refresh_required:
+            # An interrupted or failed replacement map remains unconfirmed
+            # even if a different layout was heard earlier in the visit.
+            listing_requested = True
         should_prompt = (
             listing_requested
             or entering
@@ -505,8 +527,9 @@ class SceneMenuMixin:
                 state.scene_menu_phase='ready'
                 state.scene_menu_answers[state.mode]='skipped'
                 state.state_version+=1
+                reopen = state.audio_open and state.interaction_open and state.mode in SCENE_AUDIO
                 return self._decision(state,[{'type':'audio_stop'},{'type':'capture_close'}] +
-                    ([{'type':'capture_open'}] if state.mode=='game_menu' else []),
+                    ([{'type':'capture_open'}] if reopen else []),
                     'scene_menu_skipped',clear_audio=True)
         if state.scene_menu_refresh_required and button in ((1,2,3,4,5) if state.mode in {'game_menu','fixed_story_menu'} else (1,2,3,4)):
             return self._decision(state,[{'type':'audio_stop'},{'type':'capture_close'}],
@@ -569,7 +592,7 @@ class SceneMenuMixin:
             if state.mode not in state.scene_menu_seen and state.mode in state.menu_entries:
                 state.menu_entries.remove(state.mode)
             state.audio_status='failed'
-            capture = 'capture_open' if state.mode in {'game_menu','support_menu'} and state.interaction_open else 'capture_close'
+            capture = 'capture_open' if state.audio_open and state.interaction_open and state.mode in SCENE_AUDIO else 'capture_close'
             return self._decision(state,[{'type':capture}],'scene_menu_audio_failed',clear_audio=True)
         state.audio_status='finished'
         if state.scene_menu_phase=='invite':
@@ -588,7 +611,8 @@ class SceneMenuMixin:
             state.scene_menu_phase='repeat_listen'
             return self._decision(state,[{'type':'capture_open'}],'scene_menu_repeat_listen',clear_audio=True)
         state.scene_menu_phase='ready'
-        return self._decision(state,[{'type':'capture_open'}] if state.mode in {'game_menu','support_menu'} else [],
+        reopen = state.audio_open and state.interaction_open and state.mode in SCENE_AUDIO
+        return self._decision(state,[{'type':'capture_open'}] if reopen else [],
                               'scene_menu_finished',clear_audio=True)
 
     def _scene_menu_repeat_silence(self, state):
@@ -742,5 +766,5 @@ class SceneMenuMixin:
         state.state_version+=1
         effects=[{'type':'capture_close'}]
         if answer=='yes':effects.append({'type':'narrate_scene_menu','content_id':SCENE_AUDIO[state.mode],'scene':state.mode})
-        elif state.mode=='game_menu':effects.append({'type':'capture_open'})
+        elif state.audio_open and state.interaction_open and state.mode in SCENE_AUDIO:effects.append({'type':'capture_open'})
         return self._decision(state,effects,'scene_menu_repeat_'+answer,clear_audio=True)

@@ -47,8 +47,10 @@ logger = logging.getLogger("mishka.application")
 
 def _seven_is_exit_only(state):
     """Role of the digit only; game mechanics, fill and pictogram stay unchanged."""
-    if state is None or state.mode == 'game_active':
+    if state is None:
         return False
+    if state.mode == 'game_active':
+        return state.active_game_id == 'word_game'
     if state.mode == 'bear_dialogue':
         return True  # Including decline/back from an owned offer or notice.
     return state.mode in {'game_menu','fixed_story_menu','personal_story_theme','schedule_weather','support_menu',
@@ -752,8 +754,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         state = runtime.sessions.get(session_id) if runtime is not None else None
         support = bool(state and state.mode == "support_intake"
                        and is_information_dialogue(state.mode, state.safety_severity))
+        word_engine = state.game_engine_state if state is not None else None
         word_game = bool(state and state.mode == "game_active" and state.active_game_id == "word_game"
-                         and state.game_audio_stage == "playing")
+                         and state.game_audio_stage in {"starting", "prompt", "playing"}
+                         and (word_engine is None or word_engine.seven_exit_phase == "idle"))
         if state is None or (state.mode != "bear_dialogue" and not word_game and not support) or not state.interaction_open:
             return None
         revision, epoch, version = (self._session_revisions.get(session_id, 0),
@@ -775,21 +779,32 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if not support_current():
                 return None
             phase = phase if phase in {"preparing", "processing", "output"} else "listening"
+            # Safe support has its own geometry, not a separate microphone owner.
+            # Like free chat, retain the previous frame until physical capture
+            # accepts input; a later eligible frame resumes this exact scene.
+            defer = getattr(self, '_defer_dialogue_listening', None)
+            if defer is not None and defer(session_id, state, phase):
+                return dict(self.runtime_status.get("dialogue_lighting") or {})
             anchors = (BUTTON_DIGIT_ELEMENTS[5][1],)
             fills = tuple(BUTTON_FILL_ELEMENTS[button] for button in (4, 5, 7))
             wave, breathing = getattr(self.led, "start_wave", None), getattr(self.led, "start_breathing", None)
+            set_steady = getattr(self.led, "set_steady", None)
             if phase in {"preparing", "processing"} and callable(wave):
                 lighting = wave(now=self.monotonic_now(), groups=tuple((element,) for element in fills),
-                    base_elements=anchors, loop=True, stage_duration_ms=self._runtime_effect_value("lighting.dialogue_wait_stage_ms", 520))
+                    base_elements=anchors, loop=True, follow_fill=False,
+                    stage_duration_ms=self._runtime_effect_value("lighting.dialogue_wait_stage_ms", 520))
             elif phase == "listening" and callable(breathing):
                 lighting = breathing(now=self.monotonic_now(), elements=(BUTTON_FILL_ELEMENTS[4],),
-                    base_elements=anchors, phase=phase, **self._runtime_breathing_options())
+                    base_elements=anchors, phase=phase, follow_fill=False, **self._runtime_breathing_options())
+            elif callable(set_steady):
+                lighting = set_steady(now=self.monotonic_now(), elements=(BUTTON_FILL_ELEMENTS[4],),
+                    base_elements=anchors, phase=phase, transition_ms=180, follow_fill=False)
             else:
                 cancel = getattr(self.led, "cancel_effects", None)
                 if callable(cancel):
                     cancel(clear=False)
                 active = {BUTTON_FILL_ELEMENTS[4], *anchors}
-                self.led.set_elements(tuple(LightingCommand(element, int(element in active), 0)
+                self.led.set_elements(tuple(LightingCommand(element, int(element in active), 0, follow_fill=False)
                     for element in LIGHTING_ELEMENT_IDS))
                 lighting = {"effect": "steady", "phase": phase, "active_elements": sorted(active),
                     "protocol": "binary_transition"}
@@ -803,15 +818,31 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         if state.mode == "bear_dialogue" and (state.pending_initiative or state.pending_game_offer):
             ready = (state.pending_initiative.ready if state.pending_initiative else state.game_offer_ready)
             ready = ready and not state.active_audio_id and "button_1" in state.expected_inputs
-            breathing = getattr(self.led, "start_breathing", None)
-            if not callable(breathing):
-                return None
-            target = 1 if ready else 6
-            frame = breathing(now=self.monotonic_now(), phase="listening" if ready else "output",
-                elements=(BUTTON_FILL_ELEMENTS[target],),
-                base_elements=(BUTTON_DIGIT_ELEMENTS[1][1] if ready else PICTOGRAM_ELEMENTS[6],),
-                **self._runtime_breathing_options())
-            return dict(frame)
+            if ready:
+                breathing = getattr(self.led, "start_breathing", None)
+                if not callable(breathing):
+                    return None
+                frame = breathing(now=self.monotonic_now(), phase="listening",
+                    elements=(BUTTON_FILL_ELEMENTS[1],),
+                    base_elements=(BUTTON_DIGIT_ELEMENTS[1][1],),
+                    follow_fill=False,
+                    **self._runtime_breathing_options())
+                return dict(frame)
+            set_steady = getattr(self.led, "set_steady", None)
+            if callable(set_steady):
+                frame = set_steady(now=self.monotonic_now(),
+                    elements=(BUTTON_FILL_ELEMENTS[6],),
+                    base_elements=(PICTOGRAM_ELEMENTS[6],),
+                    phase="output", transition_ms=180, follow_fill=False)
+                return dict(frame)
+            cancel = getattr(self.led, "cancel_effects", None)
+            if callable(cancel):
+                cancel(clear=False)
+            active = {BUTTON_FILL_ELEMENTS[6], PICTOGRAM_ELEMENTS[6]}
+            self.led.set_elements(tuple(LightingCommand(element, int(element in active), 180, follow_fill=False)
+                for element in LIGHTING_ELEMENT_IDS))
+            return {"effect": "steady", "phase": "output", "active_elements": sorted(active),
+                    "protocol": "binary_transition"}
         defer = getattr(self, '_defer_dialogue_listening', None)
         if defer is not None and defer(session_id, state, phase):
             # Preserve the current frame until the physical input accepts audio.
@@ -828,25 +859,47 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 groups=tuple((element_id,) for element_id in fills),
                 base_elements=anchors,
                 loop=True,
+                follow_fill=False,
                 stage_duration_ms=self._runtime_effect_value("lighting.dialogue_wait_stage_ms", 520),
             )
+        elif phase in {"output", "preparing"} and (state.mode == "bear_dialogue" or word_game) and state.safety_severity == "none" and not state.non_critical_alert_kind:
+            # The greeting bridges pickup/entry to conversation: its *shape* stays
+            # wide from the warm welcome through actual output and mic admission.
+            # Steady means Mishka is speaking; breathing starts only when it can hear.
+            # Later turns and the word game keep their usual focused speaker cue.
+            opening = state.mode == "bear_dialogue" and state.active_audio_id == "DIALOGUE_INTRO"
+            speaking_fills = DIALOGUE_FILL_ELEMENTS if opening else (BUTTON_FILL_ELEMENTS[6],)
+            set_steady = getattr(self.led, "set_steady", None)
+            if callable(set_steady):
+                lighting = set_steady(
+                    now=self.monotonic_now(),
+                    elements=speaking_fills,
+                    base_elements=anchors,
+                    phase=phase,
+                    transition_ms=180,
+                    follow_fill=False,
+                )
+            else:
+                cancel = getattr(self.led, "cancel_effects", None)
+                if callable(cancel):
+                    cancel(clear=False)
+                active = {*speaking_fills, *anchors}
+                self.led.set_elements(tuple(LightingCommand(element, int(element in active), 180, follow_fill=False)
+                    for element in LIGHTING_ELEMENT_IDS))
+                lighting = {"effect": "steady", "phase": phase, "active_elements": sorted(active),
+                    "protocol": "binary_transition"}
         else:
             phase = phase if phase in {"output", "preparing"} else "listening"
             start_breathing = getattr(self.led, "start_breathing", None)
             if not callable(start_breathing):
                 return None
             options = self._runtime_breathing_options()
-            if (state.mode == "bear_dialogue" and state.safety_severity == "none"
-                    and not state.non_critical_alert_kind):
-                # The same breathing clock used to make both turns look identical.
-                # Focus on the bear while speaking, open the field on mic admission.
-                if phase == "listening":
-                    options["entry_rise_ms"] = 180
-                else:
-                    fills = (BUTTON_FILL_ELEMENTS[6],)
+            if ((state.mode == "bear_dialogue" or word_game) and state.safety_severity == "none"
+                    and not state.non_critical_alert_kind and phase == "listening"):
+                options["entry_rise_ms"] = 180
             lighting = start_breathing(
                 now=self.monotonic_now(), elements=fills, base_elements=anchors, phase=phase,
-                **options,
+                follow_fill=False, **options,
             )
         self.runtime_status["dialogue_lighting_phase"] = phase
         self.runtime_status["dialogue_lighting"] = dict(lighting)
@@ -1117,8 +1170,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if any(getattr(ingress, "active", False) for ingress in getattr(owner, "ingress", {}).values()):
                 return True
         manager = self.runtime_manager
-        for provider in (getattr(self.s2s_audio, "recognizer", None), getattr(manager, "stt", None),
-                         getattr(manager, "tts", None), getattr(manager, "voice", None)):
+        for provider in (self.s2s_audio, getattr(self.s2s_audio, "recognizer", None), getattr(manager, "stt", None),
+                         getattr(manager, "tts", None), getattr(manager, "voice", None),
+                         self.safety_classifier, getattr(self.bounded_s2s, 'response_validator', None),
+                         getattr(self.bounded_s2s, 'activity_request_gate', None)):
             snapshot = getattr(provider, "native_worker_snapshot", None)
             if callable(snapshot):
                 try:
@@ -1637,6 +1692,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                      "audio_hook_counters": dict(self._audio_hook_counters),
                      "last_audio_cleanup": self._last_audio_cleanup,
                      "audio_runtime_diagnostics": list(self.audio_runtime_diagnostics)})
+        for name, owner in (('asr_async_owners', self.s2s_audio),
+                            ('input_safety_async_owners', self.safety_classifier),
+                            ('output_validation_async_owners', getattr(self.bounded_s2s, 'response_validator', None)),
+                            ('activity_request_async_owners', getattr(self.bounded_s2s, 'activity_request_gate', None))):
+            snapshot = getattr(owner, 'native_worker_snapshot', None)
+            if callable(snapshot):
+                base[name] = snapshot()
         return base
 
     def _cancel_menu_tutorial(self, session_id: str) -> None:
@@ -2027,7 +2089,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             return
         async def wait() -> None:
             try:
-                await asyncio.sleep(max(0., scope[-1] - self.monotonic_now()))
+                while (remaining := scope[-1] - self.monotonic_now()) > 0:
+                    await asyncio.sleep(max(0.001, remaining))
                 await self._fire_game_timer(session_id, scope)
             except asyncio.CancelledError:
                 return
@@ -2089,7 +2152,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             return
         async def wait() -> None:
             try:
-                await asyncio.sleep(max(0.0, scope[-1] - self.monotonic_now()))
+                while (remaining := scope[-1] - self.monotonic_now()) > 0:
+                    await asyncio.sleep(max(0.001, remaining))
                 await self._fire_silent_hold_tick(session_id, scope)
             except asyncio.CancelledError:
                 return
@@ -2169,7 +2233,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             return
         async def wait() -> None:
             try:
-                await asyncio.sleep(max(0.0, deadline - self.monotonic_now()))
+                while (remaining := deadline - self.monotonic_now()) > 0:
+                    await asyncio.sleep(max(0.001, remaining))
                 await self._fire_menu_repeat_timer(session_id, scope)
             except asyncio.CancelledError:
                 return
@@ -2228,7 +2293,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             # Production wakeup only; fake-clock tests call
             # flush_welcome_timers() to advance this canonical deadline
             # without waiting on wall time.
-            await asyncio.sleep(max(0.0, deadline - self.monotonic_now()))
+            while (remaining := deadline - self.monotonic_now()) > 0:
+                await asyncio.sleep(max(0.001, remaining))
             await self._fire_exhibition_welcome(session_id, deadline, epoch=epoch)
         except asyncio.CancelledError:
             return
@@ -2293,7 +2359,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                        identity_profile: dict[str, Any] | None = None,
                                        identity_current=None,
                                        _speech_ingress_guard=None, _speech_lifecycle_guard=None,
-                                       _speech_interrupt_owner=None,
+                                       _speech_trace_key=None, _speech_interrupt_owner=None,
                                        _stt_busy_authorized: bool = False,
                                        _initiative_offer=None, _initiative_execution=None,
                                        _weather_scope: str | None = None, _weather_origin_current=None,
@@ -2340,6 +2406,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 identity_current=identity_current,
                 _speech_ingress_guard=_speech_ingress_guard,
                 _speech_lifecycle_guard=_speech_lifecycle_guard,
+                _speech_trace_key=_speech_trace_key,
                 _speech_interrupt_owner=_speech_interrupt_owner,
                 _stt_busy_authorized=_stt_busy_authorized,
                 _initiative_offer=_initiative_offer, _initiative_execution=_initiative_execution,
@@ -2383,7 +2450,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                              identity_profile: dict[str, Any] | None = None,
                                              identity_current=None,
                                              _speech_ingress_guard=None, _speech_lifecycle_guard=None,
-                                       _speech_interrupt_owner=None,
+                                       _speech_trace_key=None, _speech_interrupt_owner=None,
                                              _stt_busy_authorized: bool = False,
                                              _initiative_offer=None, _initiative_execution=None,
                                              _weather_scope: str | None = None,
@@ -2405,9 +2472,29 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         admitted_profile_generation = self._profile_context_generations.get(event.session_id, 0)
         verified_voice_activity = False
         current = self.canonical_runtime.sessions.get(event.session_id)
+        if event.event_type in {"ClientRfidScanStarted", "ClientRfidScanRejected", "ClientProfileReady"}:
+            if not self.max_json or not identity_event_authorized:
+                return self._identity_result(event.session_id, "client_profile_untrusted")
+            # Ingress may have awaited an actual reset. Fence stale source
+            # metadata BEFORE the generic scope check: that check can poll
+            # or revoke the current card and must not run for an older event.
+            boundary = self._max_client_boundary
+            generation = event.payload.get("client_generation" if event.event_type == "ClientProfileReady" else "scan_generation")
+            def source_current():
+                return (boundary is not None and self._max_client_boundary is boundary
+                        and boundary.session_id == event.session_id and not boundary._closed
+                        and type(generation) is int and generation == boundary.generation)
+            if not source_current():
+                return self._identity_result(event.session_id, "stale_client_generation")
+            if event.event_type != "ClientProfileReady":
+                admitted = boundary._users_admitted()
+                if not source_current():
+                    return self._identity_result(event.session_id, "stale_client_generation")
+                if not admitted:
+                    return self._identity_result(event.session_id, "runtime_unavailable")
         if (current is not None and current.identity_request_id
                 and event.event_type not in {'ClientProfileReady','ClientProfileCleared',
-                    'IdentityReadyExpired','IdentityAuthorizationExpired','HandsetLifted','HandsetPlaced',
+                    'ClientRfidScanStarted','ClientRfidScanRejected','IdentityReadyExpired','IdentityAuthorizationExpired','HandsetLifted','HandsetPlaced',
                     'SessionCancel','SessionReset','AnonymousStart','HardwareDisconnected','HardwareReconnected',
                     'ButtonReleased','SpeechReceived'} and not self._identity_scope_live(event.session_id)):
             urgent = (event.event_type == 'VoiceIntentReady' and
@@ -2483,8 +2570,6 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     and event.payload['request_id'] != getattr(current, 'identity_request_id', None)):
                 return self._identity_result(event.session_id, "stale_profile_context")
             if event.event_type == "ClientProfileReady":
-                if self._max_client_boundary is None or event.payload.get("client_generation") != self._max_client_boundary.generation:
-                    return self._identity_result(event.session_id, "stale_client_generation")
                 if current is not None and (current.mode == 'safety_stop' or current.safety_severity == 'urgent' or getattr(current, 'silent_hold_active', False)
                         or (current.mode in {'soft_end', 'session_closed'}
                             and self._identity_replacements.get(event.session_id, (None,))[0] is not current
@@ -2604,6 +2689,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 # while its mandatory safety decision is still pending.
                 self._game_speech_checks[asyncio.current_task()] = game_check_owner
                 self._sync_game_timer(event.session_id)
+            speech_metrics = getattr(self.bounded_s2s, 'metrics', None)
+            if _speech_trace_key is not None and speech_metrics is not None:
+                speech_metrics.mark_voice(event.session_id, 'input_safety_start', generation_id=_speech_trace_key)
             safety_started = self.monotonic_now()
             # A delayed reassurance still answers its captured question for
             # safety classification; it cannot authorize a new question's intent.
@@ -2612,15 +2700,25 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     and current.mode == "wellbeing_check" and current.safety_severity == "none" else None))
             reassurance = wellbeing_reassurance(text, wellbeing_question)
             if getattr(self.safety_classifier, "_supports_context", False):
-                safety = await self.safety_classifier.classify(
-                    text,
-                    wellbeing_question=wellbeing_question if reassurance else None,
-                    mode=admitted_mode,
-                    stt_untrusted=bool(payload.get("_stt_untrusted", False)),
-                )
+                safety_kwargs = {
+                    "wellbeing_question": wellbeing_question if reassurance else None,
+                    "mode": admitted_mode,
+                    "stt_untrusted": bool(payload.get("_stt_untrusted", False)),
+                }
+                try:
+                    safety = await self.safety_classifier.classify(
+                        text,
+                        **safety_kwargs,
+                        intonation=payload.get("speech_intonation"),
+                        support_choice=getattr(current, "support_conversation_choice", None),
+                    )
+                except TypeError:
+                    safety = await self.safety_classifier.classify(text, **safety_kwargs)
             else:
                 safety = (await self.safety_classifier.classify(text, wellbeing_question=wellbeing_question)
                           if reassurance else await self.safety_classifier.classify(text))
+            if _speech_trace_key is not None and speech_metrics is not None:
+                speech_metrics.mark_voice(event.session_id, 'input_safety_end', generation_id=_speech_trace_key)
             # Retain fixed outcome codes, never a transcript, name, text hash,
             # model response or exception message. Keep diagnostics independent
             # of the latest canonical event projection.
@@ -2894,40 +2992,49 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if (current.mode == "personal_story_theme"
                     and not str(payload.get("intent", "")).startswith(("menu_", "open_"))):
                 from .menu_content import catalogue_choice
+                from .personal_story import parse_story_request_with_identity
                 capable = PersonalStoryService(self.bounded_s2s).capable()
-                explicit = parse_story_topic_request(transient_text, require_invent=True) if capable else None
-                answer = (parse_story_topic_request(transient_text, allow_bare=True, allow_answer=True)
+                explicit = parse_story_request_with_identity(transient_text, require_invent=True) if capable else None
+                answer = (parse_story_request_with_identity(transient_text, allow_bare=True, allow_answer=True)
                     if capable and current.substate == 'individual_story_topic' else None)
                 matched = None if explicit or answer else catalogue_choice(
                     transient_text, 'personal_story_theme', current.age_band, descriptor=current.scene_menu_descriptor)
-                custom = explicit or answer or (parse_story_topic_request(transient_text, allow_bare=True) if capable else None)
+                custom = explicit or answer or (parse_story_request_with_identity(transient_text, allow_bare=True) if capable else None)
                 if matched:
                     payload["intent"] = matched
                 elif custom:
-                    bucket, topic = custom
+                    bucket, topic, spoken_name = custom
                     payload["intent"] = "__custom_story__"
                     payload["custom_story_theme"] = bucket
                     payload["custom_story_topic"] = topic
+                    if spoken_name:
+                        payload["custom_story_guest_name"] = spoken_name
                 else:
                     payload["intent"] = "unsupported_story_theme"
             elif current.mode in {"personal_story_generating", "personal_story_validating", "personal_story_playing"}:
-                switched = parse_story_topic_request(transient_text, require_switch=True)
+                from .personal_story import parse_story_request_with_identity
+                switched = parse_story_request_with_identity(transient_text, require_switch=True)
                 if switched and PersonalStoryService(self.bounded_s2s).capable():
                     self._discard_personal_story(event.session_id)
-                    bucket, topic = switched
+                    bucket, topic, spoken_name = switched
                     payload["intent"] = "__switch_story__"
                     payload["custom_story_theme"] = bucket
                     payload["custom_story_topic"] = topic
+                    if spoken_name:
+                        payload["custom_story_guest_name"] = spoken_name
             elif (current.mode in {"bear_dialogue", "root_menu", "menu_ready", "game_menu", "fixed_story_menu",
                     "schedule_weather", "support_menu", "exhibition_menu_tutorial_buttons", "exhibition_menu_replay_buttons"}
                     or (current.mode == "exhibition_menu_wave" and _speech_ingress_guard is not None
                         and getattr(_speech_ingress_guard, "menu_tour_capture_current", lambda: False)())):
-                invented = parse_story_topic_request(transient_text, require_invent=True)
+                from .personal_story import parse_story_request_with_identity
+                invented = parse_story_request_with_identity(transient_text, require_invent=True)
                 if invented and PersonalStoryService(self.bounded_s2s).capable():
-                    bucket, topic = invented
+                    bucket, topic, spoken_name = invented
                     payload["intent"] = "__invent_story__"
                     payload["custom_story_theme"] = bucket
                     payload["custom_story_topic"] = topic
+                    if spoken_name:
+                        payload["custom_story_guest_name"] = spoken_name
         # Transport-supplied timestamps cannot make the real welcome clock due.
         if (event.event_type == "WelcomeTimerFired" and current is not None
                 and current.welcome_deadline_monotonic is not None
@@ -3061,7 +3168,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             context = self.conversation_contexts.get(event.session_id)
             chain = getattr(context, "_word_state", None)
             if chain is None and current.game_engine_state.round == 0:
-                chain = opening_state()
+                chain = opening_state(current.game_engine_state.word_opener)
             if chain is not None:
                 early_word = play(transient_text, chain, current.game_engine_state.age_band).accepted
         decision = self.canonical_runtime.handle(CanonicalEvent(
@@ -3096,6 +3203,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
            public_story_expiry=public_story,
            public_story_checkpoint_authorized=public_story_checkpoint_authorized,
            game_timer_authorized=game_timer_authorized, interaction_idle_authorized=interaction_idle_authorized,
+           dialogue_idle_to_menu=(event.event_type == 'InteractionIdleExpired' and interaction_idle_authorized
+               and self._engagement_owners.get(event.session_id, {}).get('stage') == 'chat'),
            **({"information_followup": information_followup} if information_followup is not None else {}))
         if clinical_intro_finished and decision["reason"] in {
                 "welcome_started", "personal_welcome_started", "exhibition_name_question_started"}:
@@ -3129,6 +3238,23 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         self.last_canonical_event = {"type": event_type, "source": event.source, "sequence": event.sequence, "session_id": event.session_id, "timestamp": event.timestamp, "monotonic_timestamp": accepted_monotonic, "correlation_id": event.correlation_id, "payload": dict(payload)}
         voice_open = bool(self.canonical_runtime.sessions[event.session_id].audio_open)
         auth_intent = str(payload.get("intent") or "")
+        if (event_type == "VoiceIntentReady" and previous_state
+                and previous_state.mode == "exhibition_age_prompt"
+                and snapshot.get("mode") == "exhibition_name_capture"):
+            # Mint the narrow transition only from the verified original
+            # speech and the exact still-owned age question. A caller's
+            # VoiceIntentReady/intent field cannot take this private prompt.
+            age_lease = self._active_audio.get(event.session_id)
+            auth_intent = ("verified_age_name_correction"
+                if (event.event_type == "SpeechReceived" and personal_welcome_answer_verified
+                    and previous_state.profile_status == "anonymous"
+                    and previous_state.safety_severity == "none"
+                    and previous_state.active_audio_id == "PHRASE_108"
+                    and previous_state.playback_lease and age_lease
+                    and age_lease.get("content_id") == "PHRASE_108"
+                    and age_lease.get("playback_lease") == previous_state.playback_lease
+                    and decision["reason"] == "exhibition_name_confirmation_started")
+                else "")
         if event_type == 'DialogueFallback' and previous_state and previous_state.mode == 'exhibition_name_capture':
             # A client-provided intent cannot substitute for the wait owner.
             auth_intent = ('optional_name_skipped' if dialogue_fallback_authorized and _action_guard is not None
@@ -3147,7 +3273,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                            and previous_state.pickup_ring_pending
                            and previous_state.pending_mode == "fixed_story_playing"
                            and previous_state.active_story_id
-                           and previous_state.active_audio_id == payload.get("response_id") == "RINGTONE"
+                           and previous_state.active_audio_id == payload.get("response_id")
+                           and payload.get("response_id") in {"RINGTONE", "WELCOME_RING"}
                            and previous_state.playback_lease == payload.get("playback_lease")
                            else "")
         if (event_type == "HandsetLifted" and previous_state and previous_state.mode == "awaiting_handset"
@@ -3155,6 +3282,12 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             auth_intent = ("lift_selected_support_menu" if previous_state.handset == "down"
                            and previous_state.pending_mode == "support_menu"
                            and decision["reason"] == "voice_open_pending_activity" else "")
+        if event_type == "InteractionIdleExpired":
+            # The graph receives this witness only from the accepted internal
+            # deadline and its *pre*-transition quiet owner, never caller data.
+            auth_intent = ("quiet_menu_expired" if interaction_idle_authorized
+                and decision["reason"] == "interaction_idle" and snapshot.get("mode") == "idle"
+                and self.canonical_runtime.quiet_menu_expires_to_idle(previous_state) else "")
         authorization = self.transition_authorizer.authorize(
             previous_state.mode if previous_state is not None else "idle",
             str(snapshot.get("mode") or "idle"),
@@ -3292,6 +3425,21 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 self._cancel_audio_timeout(event.session_id)
                 completed['status'] = 'finished'
                 self._active_audio.pop(event.session_id, None)
+        if event.event_type in {"AudioCompleted", "AudioFailed"} and self._audio_callback_is_current(event):
+            completed = self._active_audio.get(event.session_id)
+            next_state = self.canonical_runtime.sessions.get(event.session_id)
+            if (completed is not None and completed.get("content_id") in {"RINGTONE", "WELCOME_RING"}
+                    and (next_state is None or next_state.playback_lease != completed.get("playback_lease"))):
+                self._cancel_audio_timeout(event.session_id)
+                completed["status"] = "finished" if event.event_type == "AudioCompleted" else "failed"
+                self._active_audio.pop(event.session_id, None)
+        if event.event_type == "StoryPositionUpdated" and decision["reason"] == "story_checkpoint_updated":
+            next_state = self.canonical_runtime.sessions.get(event.session_id)
+            active_lease = self._active_audio.get(event.session_id)
+            if (next_state is not None and next_state.mode == "story_paused"
+                    and next_state.active_audio_id is None and active_lease is not None
+                    and active_lease.get("content_id") == str(event.payload.get("story_id") or "")):
+                self._invalidate_audio_lease(event.session_id, "paused")
         speech_interrupted = (event.event_type == "SpeechStarted" and decision["reason"] in
             {"speech_started_interrupted", "story_speech_started_paused"})
         if speech_interrupted:
@@ -3334,7 +3482,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if event.event_type == 'ClientProfileCleared' and decision['reason'] == 'profile_cleared':
                 self._identity_replacements[event.session_id] = (self.canonical_runtime.sessions[event.session_id], None)
             elif event.event_type in {'HandsetLifted', 'HandsetPlaced', 'SessionCancel', 'SessionReset', 'AnonymousStart',
-                                      'HardwareDisconnected', 'InteractionIdleExpired'}:
+                                      'HardwareDisconnected'} or interaction_stopped:
                 self._identity_replacements.pop(event.session_id, None)
         if (previous_state is not None and previous_state.mode == "safety_stop"
                 and snapshot.get("mode") == "safety_stop" and not effects and not exhibition_reset):
@@ -3408,7 +3556,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 and self._max_client_boundary is not None
                 and self._max_client_boundary.session_id == event.session_id):
             self._max_client_boundary.clear_client()
-        journal_ending = ((takes_ownership and event.event_type in {"SessionStarted", "HandsetPlaced", "SessionCancel", "SessionReset", "AnonymousStart", "HardwareDisconnected", "InteractionIdleExpired"}) or exhibition_reset or identity_cleanup)
+        journal_ending = ((takes_ownership and event.event_type in {"SessionStarted", "HandsetPlaced", "SessionCancel", "SessionReset", "AnonymousStart", "HardwareDisconnected"}) or interaction_stopped or exhibition_reset or identity_cleanup)
         self._journal_transition(event, previous_state, next_owner, decision["reason"], effects,
                                  journal_input_text, accepted=takes_ownership, ending=journal_ending)
         if journal_ending:
@@ -3518,7 +3666,20 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             elif engagement is not None:
                 engagement['scope'] = self._engagement_scope(event.session_id)
         else:
-            self._engagement_event(event, decision, accepted=takes_ownership, voice_activity=verified_voice_activity,
+            # Free-light play owns even a tiny ripple, but deliberately does
+            # not replace the semantic revision or the narrated turn. Count
+            # that admitted physical answer as real engagement independently.
+            game_play = (
+                decision["reason"] == "game_free_play"
+                and (event.event_type == "ButtonPressed" or (
+                    event.event_type == "ButtonReleased" and event.payload.get("button_id") == 7))
+                and any(effect.get("type") == "game_lighting"
+                        and effect.get("animation") == "ripple"
+                        and effect.get("origin_button") == event.payload.get("button_id")
+                        for effect in effects)
+            )
+            self._engagement_event(event, decision, accepted=takes_ownership or game_play,
+                                   game_play=game_play, voice_activity=verified_voice_activity,
                                    voice_text=transient_text if verified_voice_activity else None)
 
         # A local safety signal must be visible before old audio cleanup awaits.
@@ -3883,9 +4044,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 if pattern == "story_choice_wave":
                     slots = [item["slot"] for item in state_owner.scene_menu_descriptor["items"]]
                     choice_ms = self._runtime_effect_value("lighting.story_choice_stage_ms", int(effect.get("stage_ms") or 420))
-                    # Keep the prompt's five-stage window even on a short page or without LEDs.
+                    # Match actual slot count so short pages never sit dark waiting for missing slots.
                     self._schedule_lighting_wave_completion(event.session_id, record.cancellation_token,
-                        "StoryChoiceWaveComplete", 5 * choice_ms)
+                        "StoryChoiceWaveComplete", max(1, len(slots) or 5) * choice_ms)
                     if not slots:
                         continue
                 if callable(start_wave):
@@ -3923,7 +4084,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                 hold_on_complete=False, stage_duration_ms=choice_ms)
                         else:
                             options = dict(groups=STORY_PLAYBACK_WAVE_GROUPS, hold_on_complete=True,
-                                loop=True, stage_duration_ms=self._runtime_effect_value(
+                                loop=True, follow_fill=False, stage_duration_ms=self._runtime_effect_value(
                                     "lighting.story_playback_stage_ms", int(effect.get("stage_ms") or 620)))
                         try:
                             lighting = dict(start_wave(now=accepted_monotonic, **options))
@@ -3992,6 +4153,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                             return stale_result()
                         effect["checkpoint"] = checkpoint.get("canonical_state", {}).get("story_checkpoint")
                         self._paused_story_playback.pop(event.session_id, None)
+                        if (state_owner.mode == "story_paused" and state_owner.active_audio_id is None
+                                and paused_owner is not None
+                                and self._active_audio.get(event.session_id) is paused_owner):
+                            self._invalidate_audio_lease(event.session_id, "paused")
                     effect["resolution"] = "story_audio_paused"
                 except asyncio.CancelledError:
                     if pause_task is not None and not pause_task.done():
@@ -4082,31 +4247,41 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         for element in LIGHTING_ELEMENT_IDS
                     ))
                 else:
+                    fills = {BUTTON_FILL_ELEMENTS[7]}
+                    follows_fill = set()
+                    if resume_ready:
+                        fills.add(BUTTON_FILL_ELEMENTS[6])
+                        follows_fill.update((BUTTON_DIGIT_ELEMENTS[6][1], PICTOGRAM_ELEMENTS[6]))
                     self.led.set_elements(tuple(
-                        LightingCommand(element, int(button == 7 or (button == 6 and resume_ready)), 180)
-                        for button, element in BUTTON_FILL_ELEMENTS.items()))
+                        LightingCommand(element, int(element in fills), 180 if element in BUTTON_FILL_ELEMENTS.values() else 0,
+                                        follow_fill=element not in INDICATOR_ELEMENTS or element in follows_fill)
+                        for element in LIGHTING_ELEMENT_IDS
+                    ))
                 effect["resolution"] = "story_pause_resume_cue"
             elif kind == "lighting_select_button":
-                cancel_effects = getattr(self.led, "cancel_effects", None)
-                if callable(cancel_effects):
-                    cancel_effects(clear=False)
                 button = int(effect.get("button", 0))
                 element_id = BUTTON_FILL_ELEMENTS.get(button)
                 if element_id is None:
                     effect["resolution"] = "invalid_button"
                 else:
                     target = int(effect.get("state", 1))
-                    if (effect.get("age_confirmation_frame") is True
-                            and state_owner.mode == "exhibition_age_complete"):
-                        # A queued dark frame would be revoked by the next
-                        # cancel_effects. Clear the old digits in the same
-                        # generation and keep the selected group's usual fill.
-                        channels = (element_id, *(el for el in LIGHTING_ELEMENT_IDS if el != element_id))
-                        self.led.set_elements(tuple(
-                            LightingCommand(el, target if el == element_id else 0, 0) for el in channels
-                        ))
+                    age_confirmation = (effect.get("age_confirmation_frame") is True
+                                        and state_owner.mode == "exhibition_age_complete")
+                    start_ack = getattr(self.led, "start_age_confirmation", None)
+                    if age_confirmation and target and callable(start_ack):
+                        start_ack(button, now=accepted_monotonic)
                     else:
-                        self.led.set_element(element_id, target)
+                        cancel_effects = getattr(self.led, "cancel_effects", None)
+                        if callable(cancel_effects):
+                            cancel_effects(clear=False)
+                        if age_confirmation:
+                            # Simple/mock adapters without a scheduler.
+                            channels = (element_id, *(el for el in LIGHTING_ELEMENT_IDS if el != element_id))
+                            self.led.set_elements(tuple(
+                                LightingCommand(el, target if el == element_id else 0, 120) for el in channels
+                            ))
+                        else:
+                            self.led.set_element(element_id, target)
                     effect["resolution"] = "selected_button_fill_lit"
                     effect["element_id"] = element_id
             elif kind == "play_asset":
@@ -4314,6 +4489,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         and getattr(self.audio, "menu_cues_supported", False)
                         and getattr(self.audio, "private_pcm_stream_supported", False)):
                     buttons = ()
+                    if not effect.get("transition_ms"):
+                        effect["transition_ms"] = 140
                 if (not state_owner.audio_open and snapshot.get("mode") in
                         {"fixed_story_menu", "personal_story_theme", "schedule_weather"}):
                     digits = tuple(BUTTON_DIGIT_ELEMENTS[int(item["slot"])][1] for item in descriptor["items"])
@@ -4578,7 +4755,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     if callable(ripple):
                         kwargs = {}
                         engine = state_owner.game_engine_state
-                        if engine and engine.quiet_start and engine.game_id == "free_lights":
+                        if engine and engine.game_id == "free_lights":
                             kwargs["next_commands"] = game_light_frame(
                                 engine.painted or range(1, 8), "colors" if engine.painted else "digits")
                         if getattr(self, "runtime_controls", None) is not None:
@@ -4622,6 +4799,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                             if fill_elements:
                                 kwargs["final_breathing_elements"] = fill_elements
                                 kwargs["final_breathing_phase"] = "press_together"
+                                kwargs["final_breathing_follow_fill"] = False
                                 if getattr(self, "runtime_controls", None) is not None:
                                     kwargs["final_breathing_phase_duration_ms"] = self._runtime_effect_value("lighting.breathing_phase_ms", 1000)
                         effect["lighting_effect"] = start_success(
@@ -4658,6 +4836,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                             if fill_elements:
                                 kwargs["final_breathing_elements"] = fill_elements
                                 kwargs["final_breathing_phase"] = "press_together"
+                                kwargs["final_breathing_follow_fill"] = False
                                 if getattr(self, "runtime_controls", None) is not None:
                                     kwargs["final_breathing_phase_duration_ms"] = self._runtime_effect_value("lighting.breathing_phase_ms", 1000)
                         effect["lighting_effect"] = start_retry(
@@ -4697,12 +4876,25 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         effect["lighting_effect"] = dict(lighting)
                         effect["resolution"] = "dialogue_entry_" + phase
                         continue
+                if (preset == "GAME_OUTPUT" and state_owner.mode == "game_active"
+                        and state_owner.active_game_id == "word_game"
+                        and (state_owner.game_engine_state is None
+                             or state_owner.game_engine_state.seven_exit_phase == "idle")
+                        and callable(start_breathing)):
+                    phase = "listening" if state_owner.game_audio_stage == "playing" else "output"
+                    lighting = await self._set_dialogue_lighting_phase(event.session_id, phase, current=still_current)
+                    if not still_current():
+                        return stale_result()
+                    if lighting is not None:
+                        effect["lighting_effect"] = dict(lighting)
+                        effect["resolution"] = "word_game_" + phase
+                        continue
                 if (preset == "NAME_LISTENING" and callable(start_breathing)
                         and state_owner.mode in {"exhibition_name_question", "exhibition_name_capture"}):
                     effect["lighting_effect"] = dict(start_breathing(
                         now=self.monotonic_now(), elements=DIALOGUE_FILL_ELEMENTS,
                         base_elements=(), phase="listening", preserve_current=True,
-                        **self._runtime_breathing_options()))
+                        follow_fill=False, **self._runtime_breathing_options()))
                     effect["resolution"] = "name_listening_lighting"
                     continue
                 if preset == "LISTENING" and callable(start_breathing):
@@ -4710,7 +4902,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         now=self.monotonic_now(), elements=DIALOGUE_FILL_ELEMENTS,
                         base_elements=tuple(element for element in DIALOGUE_ANCHOR_ELEMENTS
                             if element != BUTTON_DIGIT_ELEMENTS[7][1] or not _seven_is_exit_only(state_owner)), phase="listening",
-                        preserve_current=True, **self._runtime_breathing_options(),
+                        preserve_current=True, follow_fill=False, **self._runtime_breathing_options(),
                     ))
                     effect["resolution"] = "canonical_listening_lighting"
                     continue
@@ -4764,7 +4956,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                 elements=tuple(e for e in fill_elements if e not in steady),
                                 base_elements=steady,
                                 phase="press_together",
-                                preserve_current=False, **self._runtime_breathing_options(),
+                                preserve_current=False, follow_fill=False, **self._runtime_breathing_options(),
                             )
                             continue
                     commands = game_light_commands(effect.get("buttons", ()), effect.get("display", "digits"))
@@ -5048,7 +5240,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                 and event.event_type == "SpeechReceived" and personal_welcome_answer_verified
                                 and state_owner.safety_severity == "none" and payload.get("safety_severity") == "none"):
                             from .dialogue_memory import visit_interest
-                            interest = visit_interest(transient_text)
+                            interest = visit_interest(transient_text, current=state_owner.dialogue_memory.named_interest)
                             if interest:
                                 from .story_creative_context import creative_motif_allowed
                                 if not creative_motif_allowed(state_owner.dialogue_memory, interest):
@@ -5186,6 +5378,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                     options["output_observer"] = observe_chat_output
                                 elif journal_observer is not None:
                                     options["output_observer"] = journal_observer
+                                if _speech_trace_key is not None:
+                                    from .s2s import BoundedConversationEngine
+                                    if getattr(self.bounded_s2s.run_text_turn, "__func__", None) is BoundedConversationEngine.run_text_turn:
+                                        options["trace_generation_id"] = _speech_trace_key
                                 turn = await self.bounded_s2s.run_text_turn(transient_text or "", turn_context, **options)
                         finally:
                             if lighting_owner is not None and self._support_lighting_owners.get(event.session_id) is lighting_owner:
@@ -5317,7 +5513,18 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                 effects_engine = getattr(self.led, "exhibition_effects", None)
                                 start_success = getattr(effects_engine, "start_game_success_wave", None)
                                 if callable(start_success):
-                                    start_success(4, now=self.monotonic_now())
+                                    anchors = tuple(
+                                        element for element in DIALOGUE_ANCHOR_ELEMENTS
+                                        if element != BUTTON_DIGIT_ELEMENTS[7][1] or not _seven_is_exit_only(state_owner)
+                                    )
+                                    start_success(
+                                        4,
+                                        final_breathing_elements=DIALOGUE_FILL_ELEMENTS,
+                                        final_breathing_base_elements=anchors,
+                                        final_breathing_follow_fill=False,
+                                        final_breathing_phase="listening",
+                                        now=self.monotonic_now(),
+                                    )
                             self._journal_emit(event.session_id, {"kind": "game", "game_id": "word_game",
                                 "phase": "result", "result": "accepted" if turn.word_accepted is True else "rejected" if turn.word_accepted is False else "unknown",
                                 "round": state_owner.game_engine_state.round + 1,
@@ -5450,7 +5657,17 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     snapshot = self.canonical_runtime.sessions[event.session_id].snapshot()
             elif kind in {"capture_open", "capture_close", "audio_stop"}:
                 if kind == "capture_open":
-                    lighting = self._set_name_confirmation_lighting(event.session_id, "listening", current=still_current)
+                    if decision["reason"] == "dialogue_wait_for_child":
+                        # This accepted hand-off deliberately has no next prompt
+                        # and thus no AudioCompleted callback to release the light.
+                        # Use the same physical capture/admission guard as a
+                        # normal turn; never show listening on VAD onset alone.
+                        lighting = await self._set_dialogue_lighting_phase(
+                            event.session_id, "listening", current=still_current)
+                        if not still_current():
+                            return stale_result()
+                    else:
+                        lighting = self._set_name_confirmation_lighting(event.session_id, "listening", current=still_current)
                     if lighting is not None:
                         effect["lighting_effect"] = lighting
                 if local_safety_batch and kind == "capture_close":
@@ -5838,7 +6055,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         and is_information_dialogue(state_after_audio.mode, state_after_audio.safety_severity)
                         and result.get("reason") in {"dialogue_prompt_finished", "typed_information_finished"})
                     or (state_after_audio.mode == "game_active" and state_after_audio.active_game_id == "word_game"
-                        and state_after_audio.game_audio_stage == "playing")):
+                        and state_after_audio.game_audio_stage == "playing"
+                        and not (getattr(getattr(self.led, "exhibition_effects", None), "effect", None) == "wave"
+                                 and getattr(getattr(self.led, "exhibition_effects", None), "wave_phase", None) == "game_success"))):
                 await self._set_dialogue_lighting_phase(event.session_id, "listening")
         if event.event_type in {"AudioCompleted", "AudioFailed"} and callback_lease is not None:
             if self._active_audio.get(event.session_id) is callback_lease:
@@ -5921,7 +6140,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         if game_id == "word_game":
             fresh._game_id = game_id
             from .word_game import opening_state
-            fresh._word_state = opening_state()
+            fresh._word_state = opening_state(state.game_engine_state.word_opener)
             fresh._word_return_to_dialogue = state.game_return_mode == "bear_dialogue"
             fresh._word_game_age_band = getattr(state.game_engine_state, 'age_band', fresh.profile.age_band)
             fresh.allowed_topics = ("__all__",)
@@ -6099,7 +6318,17 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         result.update(reason="audio_retry", audio_status="stt_busy", pending=False, barge_in=barge_in)
         return result
 
+    def _finish_canonical_voice_trace(self, session_id, key, outcome):
+        if key is not None:
+            from .s2s import _CanonicalVoiceTraceKey
+            metrics = getattr(self.bounded_s2s, 'metrics', None)
+            if isinstance(key, _CanonicalVoiceTraceKey) and metrics is not None:
+                metrics.mark_voice(session_id, 'turn_complete', generation_id=key)
+                metrics.finish_voice_turn(session_id, outcome, generation_id=key, clear_playback=False)
+
     async def _complete_canonical_audio_turn(self, session_id: str, sequence: int, pending: asyncio.Task[Any], epoch: int, correlation_id: str, *, _ingress_guard=None, _game_audio_wait=None, _disposition=None) -> None:
+        trace_key = getattr(pending, '_canonical_voice_trace_key', None)
+        trace_outcome = 'cancelled'
         def disposition_ready():
             if _disposition is not None and not _disposition.done():
                 _disposition.set_result(None)
@@ -6195,11 +6424,14 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 audio_result.stt.text,
                 _speech_ingress_guard=_ingress_guard,
                 _speech_lifecycle_guard=getattr(_ingress_guard, "lifecycle_current", _ingress_guard),
+                _speech_trace_key=trace_key,
             )
+            trace_outcome = 'completed' if payload.get("reason") not in {"stale_session_generation", "stale_sequence"} else 'cancelled'
             disposition_ready()
             if payload.get("reason") != "stale_session_generation" and self._session_epochs.get(session_id, 0) == epoch:
                 await self._invoke_audio_update_hook(session_id, payload, generation=epoch, correlation_id=correlation_id)
         finally:
+            self._finish_canonical_voice_trace(session_id, trace_key, trace_outcome)
             disposition_ready()
             self._finish_game_audio_wait(_game_audio_wait)
 
@@ -6306,9 +6538,11 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             current = self.canonical_runtime.sessions.get(session_id)
             if current is None or not current.audio_open or current.handset != "up":
                 return False
-            if (self.canonical_runtime.exhibition_mode and (current.mode != "bear_dialogue"
+            word_prompt = (current.mode == 'game_active' and current.active_game_id == 'word_game'
+                and current.game_audio_stage == 'prompt' and current.active_audio_id == 'GAME_PROMPT')
+            if (word_prompt or (self.canonical_runtime.exhibition_mode and (current.mode != "bear_dialogue"
                     or current.safety_severity != "none" or current.pending_initiative
-                    or current.pending_game_offer)):
+                    or current.pending_game_offer))):
                 return False  # Preserve audio/ASR ownership until recognized and verified.
 
             pending_decode = getattr(self.s2s_audio, "pending_tasks", {}).get(session_id)
@@ -6503,7 +6737,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     float(getattr(audio_result.stt, "confidence", 0.0) or 0.0),
                     getattr(active, "mode", None),
                 )
-                result = await self._receive_canonical_event(Event("SpeechReceived", session_id, sequence, self.now(), "uart_audio", {"length": len(audio_result.stt.text), "_chat_partial_audio": bool(audio_result.turn and audio_result.turn.fallback_reason == "audio_too_long"), "_stt_untrusted": self._untrusted_stt(audio_result), "_name_confident": (not self._untrusted_stt(audio_result) and audio_result.stt.confidence >= 0.75)}, f"{session.correlation_id}:audio:{sequence}"), audio_result.stt.text, _speech_ingress_guard=_ingress_guard, _speech_lifecycle_guard=getattr(_ingress_guard, "lifecycle_current", _ingress_guard))
+                trace_key = getattr(audio_result, 'trace_key', None)
+                trace_outcome = 'cancelled'
+                try:
+                    result = await self._receive_canonical_event(Event("SpeechReceived", session_id, sequence, self.now(), "uart_audio", {"length": len(audio_result.stt.text), "_chat_partial_audio": bool(audio_result.turn and audio_result.turn.fallback_reason == "audio_too_long"), "_stt_untrusted": self._untrusted_stt(audio_result), "_name_confident": (not self._untrusted_stt(audio_result) and audio_result.stt.confidence >= 0.75)}, f"{session.correlation_id}:audio:{sequence}"), audio_result.stt.text, _speech_ingress_guard=_ingress_guard, _speech_lifecycle_guard=getattr(_ingress_guard, "lifecycle_current", _ingress_guard), _speech_trace_key=trace_key)
+                    trace_outcome = 'completed' if result.get("reason") not in {"stale_session_generation", "stale_sequence"} else 'cancelled'
+                finally:
+                    self._finish_canonical_voice_trace(session_id, trace_key, trace_outcome)
                 result["audio_status"] = audio_result.ingress_status; result["pending"] = False; result["barge_in"] = audio_result.barge_in
                 return result
             if (_ingress_guard is not None and not _ingress_guard()

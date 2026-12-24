@@ -1,5 +1,11 @@
 # Operator screen
 
+## Which screen am I looking at?
+
+The operator desk is at `/console/operator`; the phone and its controls are at `/console`. In the new desk, open **Настройки → Версия интерфейса** to choose **Исходная**. In the original desk, **Новый интерфейс** takes you back. Changing the appearance does not change roles, server settings or the session.
+
+The diagnostic grid shows the last requested state of 18 channels, not a sensor measurement. “Выкл.” is an explicit zero; “Нет данных” means a valid state has not arrived, including after a disconnect. If all channels are unknown, check connectivity before interpreting the drawing. The token readout counts token events in the retained diagnostic window; it is not tokens per second or a lifetime total.
+
 ## When the light controller is slow or disconnects
 
 The technical view distinguishes a pending standby frame, a write timeout and a transport failure when the verified light controller is still present. If a hardware stop also interrupts audio, check light power and the controller cable first. The automatic hardware monitor retries. Wait for readiness before starting a new call. If the handset is still up after the hardware recovers and there is no safety signal, put it down and wait for idle. A hardware retry never acknowledges adult assistance.

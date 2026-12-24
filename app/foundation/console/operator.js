@@ -4,7 +4,7 @@
   const events = {
     AnonymousStart:'Гостевой вход',SessionStarted:'Сеанс начат',SessionAudioEnabled:'Звук разрешён',
     InterviewSkipped:'Знакомство пропущено',SessionReset:'Сеанс сброшен',SessionCancel:'Сеанс завершён',
-    InteractionIdleExpired:'Завершение по бездействию',HandsetLifted:'Трубка поднята',HandsetPlaced:'Трубка положена',
+    InteractionIdleExpired:'Таймер бездействия',HandsetLifted:'Трубка поднята',HandsetPlaced:'Трубка положена',
     ButtonPressed:'Нажата кнопка',ButtonReleased:'Кнопка отпущена',ButtonHeld:'Удержание кнопки',ButtonLongHeld:'Долгое удержание',
     SpeechReceived:'Обнаружена речь',VoiceIntentReady:'Голосовая команда обработана',
     AudioStarted:'Воспроизведение началось',AudioCompleted:'Воспроизведение завершилось',AudioFailed:'Ошибка воспроизведения',
@@ -50,20 +50,20 @@
   const clock = value => localClock.format(new Date(value * 1000));
   let cursor=0,stream='',items=[],stopped=false;
   const statusPoll={timer:null,request:null},journalPoll={timer:null,request:null};
-  let journalSignature='',journalVisit='',journalEventsSignature='',journalFilter='all',lastSampledAt=null;
+  let significantSignature=null,journalSignature='',journalVisit='',journalEventsSignature='',journalFilter='all',lastSampledAt=null;
   const journalRows=new Map();
   const journalKinds=new Set(['input','decision','output','playback','game','lifecycle','error']);
   const outputStates={planned:'Запланировано',queued:'В очереди',dispatch_started:'Начата передача на воспроизведение',started:'Началось',completed:'Завершилось',cancelled:'Отменено',failed:'Ошибка'};
   const playbackStates={queued:'Воспроизведение в очереди',dispatch_started:'Начата передача звука на воспроизведение',started:'Воспроизведение началось',completed:'Воспроизведение завершилось',cancelled:'Воспроизведение отменено',failed:'Ошибка воспроизведения'};
   const gamePhases={started:'Игра началась',question:'Вопрос игры',answer:'Ответ в игре',result:'Результат игры',hint:'Подсказка игры',round:'Раунд игры',completed:'Игра завершилась',cancelled:'Игра отменена'};
   const gameResults={correct:'Верно',incorrect:'Неверно',accepted:'Ответ принят',rejected:'Ответ не принят',unknown:'Результат неизвестен',skipped:'Пропущено'};
-  const journalSources={voice:'Микрофон',text:'Текстовый ввод',button:'Кнопка',handset:'Трубка',recorded:'Готовая запись',generated:'Сгенерированный ответ',authored:'Авторская сказка',dialogue:'Разговор'};
+  const journalSources={voice:'Микрофон',text:'Текстовый ввод',button:'Кнопка',handset:'Трубка',recorded:'Готовая запись',generated:'Сгенерированный ответ',authored:'Авторская сказка',dialogue:'Разговор',operator:'Оператор голосом Мишки'};
   const journalErrors={stt_failure:'Не удалось распознать речь',stt_busy:'Распознавание речи занято',vad_failure:'Не удалось обработать речевой фрагмент',audio_too_long:'Речевой фрагмент слишком длинный',audio_failed:'Ошибка воспроизведения',response_audio_failed:'Не удалось озвучить ответ',provider_or_validation_failure:'Ответ не подготовлен или не прошёл проверку'};
   const journalStages={vad:'Выделение речи',stt:'Распознавание речи',playback:'Воспроизведение звука',audio_pipeline:'Подготовка звука',dialogue_response:'Подготовка ответа Мишки',storage:'Локальная запись журнала'};
   const journalReactions={retry_input:'Ожидается повторный ввод',canonical_recovery:'Восстановление по правилам текущего сценария',safe_fallback:'Безопасный резервный ответ'};
   const significantReasons = {
-    urgent_safety: {level:'urgent', badge:'Срочный сигнал', reason:'Сигнал безопасности · телефон остановлен'},
-    help_requested: {level:'urgent', badge:'Срочный сигнал', reason:'Запрошена помощь взрослого · телефон остановлен'},
+    urgent_safety: {level:'urgent', badge:'Срочный сигнал', reason:'Сигнал безопасности'},
+    help_requested: {level:'urgent', badge:'Срочный сигнал', reason:'Запрошена помощь взрослого'},
     concern_dialogue_empathy: {level:'notice', badge:'Обращение', reason:'Жалоба или дискомфорт · без блокировки'},
     ambiguous_pain_clarify: {level:'notice', badge:'Обращение', reason:'Упоминание боли · Мишка уточняет самочувствие'},
     ambiguous_fear_clarify: {level:'notice', badge:'Обращение', reason:'Упоминание страха · Мишка уточняет самочувствие'},
@@ -79,7 +79,7 @@
   const makeBadge=(text,tone)=>{const b=document.createElement('span');b.className='badge';if(tone)b.dataset.tone=tone;b.textContent=text;return b;};
 
   function clearJournal() {
-    $('operator-journal-feed')?.replaceChildren();
+    if($('operator-journal-feed')){ $('operator-journal-feed')._clinicVisit=null; $('operator-journal-feed').dataset.journalMode=''; $('operator-journal-feed')._addressing=null; $('operator-journal-feed').replaceChildren(); }
     $('operator-significant-list')?.replaceChildren();
     if($('operator-significant-panel')) $('operator-significant-panel').dataset.empty='true';
     setText('operator-significant-count','0');
@@ -87,7 +87,7 @@
     if($('operator-journal-content')) $('operator-journal-content').hidden=true;
     if($('operator-journal-latest')) $('operator-journal-latest').hidden=true;
     setText('operator-journal-count','');
-    journalRows.clear();
+    journalRows.clear();significantSignature=null;
     journalSignature='';journalVisit='';journalEventsSignature='';
   }
 
@@ -103,8 +103,7 @@
         // A later device action cannot make an earlier quote significant.
         if(next.kind==='input'||next.kind==='lifecycle') break;
         if(next.kind==='decision') {
-          if(next.action&&!['SpeechReceived','VoiceIntentReady'].includes(next.action)) continue;
-          if(next.accepted===false) break;
+          if(!['SpeechReceived','VoiceIntentReady'].includes(next.action)||next.accepted!==true) break;
           if(next.reason&&Object.hasOwn(significantReasons,next.reason)) {match=significantReasons[next.reason];break;}
           if(next.to_mode==='safety_stop'&&next.accepted===true) match=significantReasons.urgent_safety;
           break;
@@ -144,6 +143,9 @@
   function updateRowSignificance(li, sig) {
     const slot=li._sigSlot;
     if(!slot) return;
+    const prev=li._clinicSignal;
+    if(prev===null&&!sig||prev&&sig&&prev.level===sig.level&&prev.badge===sig.badge&&prev.reason===sig.reason)return;
+    li._clinicSignal=sig?{level:sig.level,badge:sig.badge,reason:sig.reason}:null;
     if(sig) {
       li.dataset.significance=sig.level;
       li.dataset.significant='true';
@@ -158,6 +160,12 @@
   }
 
   function journalRow(item, sig) {
+    // A timer reaching its deadline is not a session ending. Only a
+    // committed decision carries the outcome; the raw monitor event does not.
+    const committedIdle=item.kind==='decision'&&item.action==='InteractionIdleExpired'&&item.accepted===true;
+    const returnedToMenu=committedIdle&&item.reason==='dialogue_idle_menu';
+    const idleTitle=returnedToMenu?'Возврат в главное меню после минуты тишины':
+      committedIdle&&item.reason==='interaction_idle'?'Сеанс завершён по бездействию':null;
     const li=document.createElement('li'),time=document.createElement('time'),body=document.createElement('div');
     const stamp=new Date(item.at);time.textContent=localClock.format(stamp);time.dateTime=stamp.toISOString();
     const head=document.createElement('div');head.className='operator-row-head';
@@ -181,11 +189,11 @@
       }
     } else if(item.kind==='decision') {
       sourceBadge=makeBadge('Событие','event');
-      title.textContent=item.accepted===true?'Действие принято':item.accepted===false?'Действие не принято':'Решение системы';
+      title.textContent=idleTitle||(item.accepted===true?'Действие принято':item.accepted===false?'Действие не принято':'Решение системы');
       if(item.from_mode||item.to_mode) field('Переход',`${label(modes,item.from_mode,item.from_mode||'Неизвестно')} → ${label(modes,item.to_mode,item.to_mode||'Неизвестно')}`);
       field('Действие',label(events,item.action,item.action));field('Причина',item.reason);field('Код',item.code);
     } else if(item.kind==='output') {
-      sourceBadge=makeBadge('Мишка','mishka');
+      sourceBadge=makeBadge(item.source==='operator'?'Оператор голосом Мишки':'Мишка','mishka');
       title.textContent='Ответ Мишки';
       if(typeof item.text==='string'&&item.text.trim()) quoteText=item.text;
       field('Этап',item.state?label(outputStates,item.state):undefined);
@@ -214,9 +222,33 @@
     head.append(title);
     body.append(head);
     if(quoteText) {const q=document.createElement('div');q.className='operator-row-quote';q.textContent=quoteText;body.append(q);}
-    if(typeof item.label==='string'&&item.label&&item.label!==title.textContent) {const detail=document.createElement('div');detail.className='operator-row-detail';detail.textContent=item.label;body.append(detail);}
+    if(typeof item.label==='string'&&item.label&&item.label!==title.textContent) {const detail=document.createElement('div');detail.className='operator-row-detail';detail.textContent=item.label;detail.setAttribute?.('translate','no');body.append(detail);}
     body.append(sigSlot,fields);
     li.append(time,body);
+    // A compact read model for the same, role-authorized event stream. No extra I/O,
+    // cache, retention or patient fields. The original journal retains full provenance.
+    const actionTitle=title.textContent;let actor='device',x=actionTitle,raw=false,keyId=null,part='',detail=false;
+    const speechInput=item.kind==='input'&&['text','voice'].includes(item.source);
+    const ageNotice=quoteText==='Ответ о возрасте скрыт'&&['Получен ответ на вопрос о возрасте','Распознан ответ на вопрос о возрасте'].includes(item.label);
+    if(speechInput&&quoteText&&!ageNotice&&item.recognized!==false){
+      actor='child';x=quoteText;raw=true;part=item.source==='voice'?'Распознано ASR · возможны ошибки':'';
+    }else if(speechInput&&ageNotice){x='Ответ о возрасте скрыт'}
+    else if(item.kind==='input'&&item.source==='button'){keyId=Number.isInteger(item.button_id)&&item.button_id>=1&&item.button_id<=7?item.button_id:null;part=label({pressed:'Нажата',released:'Отпущена',hold:'Удержание',long_hold:'Удержание'},item.edge,'Кнопка')}
+    else if(item.kind==='input'&&item.source==='handset'){x=item.handset==='up'?'Трубка поднята':item.handset==='down'?'Трубка положена':actionTitle}
+    else if(item.kind==='output'){
+      part=item.state==='planned'?'Запланировано':label(playbackStates,item.state,'');
+      if(quoteText){actor='bear';x=quoteText;raw=true}
+      else {x=item.label==='Личная реплика: текст не сохраняется'?item.label:'Точный текст записи недоступен';detail=true}
+    }else if(item.kind==='game'&&item.phase==='result'&&item.result){part=label(gameResults,item.result);detail=true}
+    // An input edge acknowledged by the engine isn't a failed operator action.
+    // Unknown or safety-related rejections stay visible, and every event remains in Journal.
+    const ordinary=item.kind==='decision'&&item.accepted===false&&(
+      item.action==='ButtonReleased'&&['button_edge_ack','silent_hold_release_consumed','exhibition_menu_button_release_ignored'].includes(item.reason)
+      ||item.action==='ButtonPressed'&&item.reason==='game_free_play');
+    const audio=item.kind==='output'||item.kind==='playback';
+    const responseId=audio&&typeof item.response_id==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(item.response_id)?item.response_id:null;
+    if(!ordinary&&(item.kind!=='decision'||item.accepted!==true||returnedToMenu))li._clinic={seq:item.sequence,at:item.at,kind:item.kind,operator:item.source==='operator',actor,x,raw,keyId,state:part,detail,responseId,phase:audio?item.state:null,sessionStart:item.kind==='lifecycle'&&item.state==='started'};
+    for(const element of [body.querySelector?.('.operator-row-quote'),...Array.from(fields.children||[]).filter(v=>v.tagName==='DD'&&['Вопрос','Ответ','Подсказка','Событие','Причина','Код'].includes(v.previousElementSibling?.textContent))])element?.setAttribute?.('translate','no');
     li.dataset.category=feedCategory(item,sig);
     updateRowSignificance(li,sig);
     li.hidden=!matchesJournalFilter(li);
@@ -224,14 +256,17 @@
     return li;
   }
 
-  function renderSignificantList(list) {
+  function renderSignificantList(list,visit) {
     const container=$('operator-significant-list'),panel=$('operator-significant-panel'),empty=$('operator-significant-empty');
     if(!container) return;
+    const next=JSON.stringify([visit,list]);
+    if(next===significantSignature)return;
+    significantSignature=next;
     setText('operator-significant-count',String(list.length));
     if(panel) panel.dataset.empty=String(list.length===0);
     if(empty) empty.hidden=list.length>0;
     container.replaceChildren(...list.map(entry=>{
-      const li=document.createElement('li');li.className='operator-significant-item';li.dataset.level=entry.level;
+      const li=document.createElement('li');li.className='operator-significant-item';li.dataset.level=entry.level;li.dataset.sequence=String(entry.sequence);
       const meta=document.createElement('div');meta.className='operator-significant-meta';
       const stamp=new Date(entry.at);const time=document.createElement('time');
       time.textContent=localClock.format(stamp);time.dateTime=stamp.toISOString();
@@ -243,6 +278,9 @@
         const target=journalRows.get(entry.sequence);
         if(!target) return;
         if(target.hidden) setJournalFilter('all');
+        target.dispatchEvent?.(new Event('clinic-reveal-record',{bubbles:true}));
+        target.tabIndex=-1;
+        target.focus?.({preventScroll:true});
         target.scrollIntoView?.({block:'center'});
         target.classList?.add('is-focused');
         setTimeout(()=>target.classList?.remove('is-focused'),1600);
@@ -270,15 +308,29 @@
   }
   function renderJournal(data) {
     if(!data||!['off','session','file'].includes(data.mode)) throw new Error('invalid_journal');
-    if(data.mode==='off') {clearJournal();if($('operator-journal-error'))$('operator-journal-error').hidden=true;setText('operator-journal-error','');setText('operator-journal-status','Журнал выключен');return;}
+    if(data.mode==='off') {clearJournal();if($('operator-journal-feed'))$('operator-journal-feed').dataset.journalMode='off';if($('operator-journal-error'))$('operator-journal-error').hidden=true;setText('operator-journal-error','');setText('operator-journal-status','Журнал выключен');return;}
     if(!Array.isArray(data.events)||data.events.length>2048||data.events.some(item=>!item||!Number.isSafeInteger(item.sequence)||item.sequence<1||!journalKinds.has(item.kind)||typeof item.at!=='string'||!Number.isFinite(new Date(item.at).getTime()))) throw new Error('invalid_journal');
     if(new Set(data.events.map(item=>item.sequence)).size!==data.events.length) throw new Error('invalid_journal');
     const ordered=data.events.slice().sort((a,b)=>a.sequence-b.sequence);
     const nextVisit=typeof data.visit_id==='string'?data.visit_id:(ordered[0]?.at||'');
-    const signature=JSON.stringify([data.mode,nextVisit,ordered,data.error,data.unsaved]);
+    // Extra fields are optional: old backends remain anonymous. No inference from speech.
+    const a=data.addressing,byId=new Map(ordered.map(e=>[e.sequence,e]));
+    const names=(a&&nextVisit&&a.visit_id===nextVisit&&Array.isArray(a.changes)?a.changes:[]).slice(0,2048).filter(v=>{
+      const e=byId.get(v?.after);return e?.kind==='decision'&&e.accepted===true&&(v.name===null||
+        (typeof v.name==='string'&&v.name.length<=64&&/^[\p{L}][\p{L} ’'-]*$/u.test(v.name)&&
+        ['exhibition_age_question_started','exhibition_name_corrected'].includes(e.reason)))
+    }).sort((a,b)=>a.after-b.after);
+    const signature=JSON.stringify([data.mode,nextVisit,ordered,data.error,data.unsaved,names]);
     if(signature===journalSignature) return;
     const {bySequence,list}=extractSignificant(ordered);
     const feed=$('operator-journal-feed'),follow=journalAtBottom()||nextVisit!==journalVisit,priorScroll=feed.scrollTop;
+    feed._clinicVisit=nextVisit;feed.dataset.journalMode=data.mode;
+    feed._addressing={names,spans:new Map()};for(const n of names){
+      const e=byId.get(n.input);if(e?.kind!=='input'||!['voice','text'].includes(e.source)||typeof e.text!=='string'||
+        !n.name||typeof n.literal!=='string'||n.literal.toLowerCase()!==n.name.toLowerCase()||!(n.input<n.after))continue;
+      const pos=e.text.indexOf(n.literal);if(pos!==-1&&e.text.indexOf(n.literal,pos+1)===-1)
+        feed._addressing.spans.set(n.input,{start:pos,end:pos+n.literal.length})
+    }
     const priorCount=feed.children.length;
     if(nextVisit===journalVisit&&ordered.length>=priorCount&&JSON.stringify(ordered.slice(0,priorCount))===journalEventsSignature) {
       for(const item of ordered.slice(0,priorCount)) {
@@ -295,7 +347,7 @@
       journalRows.clear();
       feed.replaceChildren(...ordered.map(item=>journalRow(item,bySequence.get(item.sequence))));
     }
-    renderSignificantList(list);
+    renderSignificantList(list,nextVisit);
     journalSignature=signature;journalVisit=nextVisit;journalEventsSignature=JSON.stringify(ordered);
     $('operator-journal-content').hidden=false;$('operator-journal-empty').hidden=ordered.length>0;
     setText('operator-journal-count',`Событий: ${ordered.length}`);
@@ -403,6 +455,7 @@
     const alertEl=$('operator-alert');
     alertEl.dataset.active=String(Boolean(active));alertEl.dataset.stale='false';
     alertEl.dataset.level=provisional?'provisional':active?'urgent':(ncActive?'non_critical':'');
+    if(typeof alertEl.setAttribute==='function') alertEl.setAttribute('aria-live', active && !provisional ? 'assertive' : 'polite');
     const badgeEl=$('operator-alert-badge'),boundaryEl=$('operator-alert-boundary');
     if(badgeEl) {
       badgeEl.hidden=!active&&!ncActive;
@@ -457,7 +510,7 @@
       if(directions.length===2)fields.splice(3,1,...directions);
       else fields.splice(4,0,...directions);
     }
-    $('operator-health').replaceChildren(...fields.map(([a,b])=>{const div=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=a;dd.textContent=b;div.append(dt,dd);return div;}));
+    $('operator-health').replaceChildren(...fields.map(([a,b])=>{const div=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');div.dataset.clinicHealth=a;div.dataset.clinicValue=b;dt.textContent=a;dd.textContent=b;div.append(dt,dd);return div;}));
     const put=(id,val)=>{const el=$(id);if(el&&el.textContent!==val)el.textContent=val;};
     put('operator-health-title','Состояние компонентов');
     const isIdleMode=m=>['idle','session_closed','awaiting_handset','profile_ready','unknown'].includes(m);

@@ -36,8 +36,10 @@ class TurnLatency:
 
 
 VOICE_BOUNDARIES = (
-    "ingress", "vad_decision", "stt_result", "llm_request",
-    "llm_first_token", "tts_request", "first_audio_chunk",
+    "ingress", "vad_decision", "stt_request", "stt_result", "llm_request",
+    "llm_dispatch", "llm_first_token", "llm_clean_terminal",
+    "input_safety_start", "input_safety_end",
+    "spoken_validation_start", "spoken_validation_end", "tts_request", "first_audio_chunk",
     "proxy_receive", "proxy_send", "playback_start", "turn_complete",
 )
 
@@ -67,7 +69,14 @@ class VoiceTurnTrace:
         pairs = {
             "ingress_to_vad_decision_ms": ("ingress", "vad_decision"),
             "vad_to_stt_result_ms": ("vad_decision", "stt_result"),
+            "vad_to_stt_request_ms": ("vad_decision", "stt_request"),
+            "stt_request_to_result_ms": ("stt_request", "stt_result"),
             "stt_to_llm_request_ms": ("stt_result", "llm_request"),
+            "input_safety_ms": ("input_safety_start", "input_safety_end"),
+            "llm_request_to_dispatch_ms": ("llm_request", "llm_dispatch"),
+            "dispatch_to_first_token_ms": ("llm_dispatch", "llm_first_token"),
+            "first_token_to_clean_terminal_ms": ("llm_first_token", "llm_clean_terminal"),
+            "spoken_validation_ms": ("spoken_validation_start", "spoken_validation_end"),
             "llm_to_first_token_ms": ("llm_request", "llm_first_token"),
             "first_token_to_tts_request_ms": ("llm_first_token", "tts_request"),
             "llm_to_tts_request_ms": ("llm_request", "tts_request"),

@@ -128,6 +128,8 @@ def _quantity(raw: str, case: str, prefix: str = '') -> str:
     match = _QUANTITY.fullmatch(raw)
     number,unit = match['number'],match['unit'].lower()
     celsius = bool(re.fullmatch(r'°\s*[cс]|℃',unit))
+    if celsius and number in {'+0', '-0', '−0', '–0'}:
+        number = '0'
     suffix = ' по Цельсию' if celsius else ''
     rate = re.fullmatch(r'(м|км)\s*/\s*(с|ч)',unit)
     if celsius or unit=='°': key='degree'
@@ -141,7 +143,9 @@ def _quantity(raw: str, case: str, prefix: str = '') -> str:
         return f'{_words(number, "accusative", "feminine")} {noun}'
     pair = _RANGE_PARTS.fullmatch(number)
     if pair:
-        return f'от {_words(pair["a"], "genitive", _UNITS[key][1])} до {_words(pair["b"], "genitive", _UNITS[key][1])} {_noun(pair["b"],key,"genitive")}{suffix}'
+        a = '0' if (celsius and pair['a'] in {'+0', '-0', '−0', '–0'}) else pair['a']
+        b = '0' if (celsius and pair['b'] in {'+0', '-0', '−0', '–0'}) else pair['b']
+        return f'от {_words(a, "genitive", _UNITS[key][1])} до {_words(b, "genitive", _UNITS[key][1])} {_noun(b,key,"genitive")}{suffix}'
     return f'{_words(number,case,_UNITS[key][1])} {_noun(number,key,case)}{suffix}'
 
 
@@ -181,8 +185,8 @@ _ROOM_LETTERS = {
     'Ъ': 'твёрдый знак', 'Ы': 'ы', 'Ь': 'мягкий знак', 'Э': 'э', 'Ю': 'ю', 'Я': 'я',
 }
 _ROOM_ID = re.compile(
-    r'(?P<label>(?i:\bкабинет(?:[аеу]|ом)?\s+(?:№\s*|номер\s+)?|\bномер\s+|(?<!\w)№\s*))'
-    rf'(?P<num>[0-9]{{1,4}})(?P<letter>[{"".join(_ROOM_LETTERS)}])(?=$|\s|[.,!?…;:»)])'
+    r'(?P<label>(?i:\bкабинет(?:[аеу]|ом)?\s+(?:№\s*|номер\s+)?|\bкаб\.\s*(?:№\s*|номер\s+)?|\bномер\s+|(?<!\w)№\s*))'
+    rf'(?P<num>[0-9]{{1,4}})(?P<letter>[{"".join(_ROOM_LETTERS)}{"".join(_ROOM_LETTERS).lower()}])(?=$|\s|[.,!?…;:»)])'
 )
 
 
@@ -364,8 +368,9 @@ def normalize_spoken_numbers(text: str, *, flatten_whitespace: bool = False, clo
         return text
 
     def room(match):
-        label = re.sub(r'№\s*', 'номер ', match['label'])
-        return f'{label}{_words(match["num"])} {_ROOM_LETTERS[match["letter"]]}'
+        label = re.sub(r'\bкаб\.\s*', 'кабинет ', match['label'], flags=re.I)
+        label = re.sub(r'№\s*', 'номер ', label)
+        return f'{label}{_words(match["num"])} {_ROOM_LETTERS[match["letter"].upper()]}'
 
     # Normalize only the end of the typed schedule. A separated room letter
     # must not become a unit ("12 Г", "12 С", "12 М") or a preposition.
@@ -374,9 +379,11 @@ def normalize_spoken_numbers(text: str, *, flatten_whitespace: bool = False, clo
                       r'(?=(?:, [1-9][0-9]? этаж)?[.!?…]?$)',
                       lambda m: m[1] + m[2].upper(), text)
         text = re.sub(r', ([1-9][0-9]?) этаж(?=[.!?…]?$)', r', \1-й этаж', text)
-    # The typed location ends with e.g. "кабинет 12Г, 2 этаж".
-    text = re.sub(r'(\b(?i:кабинете?\s+(?:(?:номер|№)\s*)?)\d{1,4}[А-ЯЁ]?,\s+)([1-9]\d?)\s+(?i:этаж)\b',
-                  r'\1\2-й этаж', text)
+    # Signed zero in "от +0 до +5 °C" / "от -0 до +5 °C" should be spoken as plain "ноля".
+    text = re.sub(r'(\bот\s+)[+\-−–]0(?=\s+до\s+[+\-−–]?\d+(?:[.,]\d+)?\s*(?:°\s*[cс]|℃))', r'\g<1>0', text, flags=re.I)
+    # The typed location ends with e.g. "кабинет 12Г, 2 этаж" or "на 2 этаже".
+    text = re.sub(r'(?<!\d)([1-9]\d?)\s+(?i:этаж)(?=$|\s|[.,!?…;:»)])', r'\1-й этаж', text)
+    text = re.sub(r'\b(на|в)\s+([1-9]\d?)\s+(этаже)(?=$|\s|[.,!?…;:»)])', r'\1 \2-м \3', text, flags=re.I)
     text = _equations(_ROOM_ID.sub(room, text))
     # Only the standalone ordinal «второй» has the initial cluster, not
     # «два», «двадцать второй», clock readings or a two-metre quantity.
@@ -408,6 +415,8 @@ def normalize_spoken_numbers(text: str, *, flatten_whitespace: bool = False, clo
                     time_words := _clock_with_units(raw, prefix, text[match.end():])):
                 return time_words
             parts=raw.split(':')
+            if len(parts) == 2 and int(parts[0]) == 0 and int(parts[1]) == 0:
+                return 'ноль ноль'
             return ' '.join(_words(part,case) if int(part)>=10 else ('ноль ноль' if int(part)==0 else 'ноль '+_words(str(int(part)),case)) if i else _words(str(int(part)),case) for i,part in enumerate(parts))
         if match['quantity']:
             if _button_with(raw, prefix, text[match.end():]):

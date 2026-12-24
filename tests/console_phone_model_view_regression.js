@@ -1,6 +1,8 @@
 'use strict';
 const assert=require('assert'),fs=require('fs'),vm=require('vm');
-const source=fs.readFileSync('app/foundation/console/phone-model.js','utf8');
+const assetRoot=process.argv[2]||'app/foundation/console';
+const classicRoot=fs.existsSync(assetRoot+'/classic/phone-model.js')?assetRoot+'/classic':assetRoot;
+const source=fs.readFileSync(classicRoot+'/phone-model.js','utf8');
 const start=source.indexOf('  const bounded='),end=source.indexOf('    update(simulator',start);
 assert(start>=0&&end>start,'exercise the actual optional view methods');
 const root={rotation:{x:-.035,y:-.12}},camera={zoom:1,updates:0,updateProjectionMatrix(){this.updates++;}};

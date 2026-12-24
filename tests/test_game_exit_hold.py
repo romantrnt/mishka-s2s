@@ -92,13 +92,17 @@ def test_whole_quiz_has_the_same_hold_policy_even_when_seven_is_not_an_answer():
     assert edge(result.state, 'ButtonReleased', 106.).status == 'exit_requested'
 
 
-def test_repeated_press_and_other_key_noise_cannot_score_or_exit():
+def test_repeated_seven_press_cannot_rearm_and_other_gameplay_edge_is_not_swallowed():
     state = edge(quiz(), 'ButtonPressed', 100.).state
     repeated = edge(state, 'ButtonPressed', 101.)
     assert repeated.state.seven_exit_down_at == 100.
-    noisy = edge(repeated.state, 'ButtonPressed', 102., button=1)
-    assert noisy.status == 'exit_aborted'
-    assert noisy.state.round == 0 and noisy.state.challenge_attempts == 0
+    answer = current_challenge(repeated.state).answer
+    if answer == 7:
+        answer = next(b for b in game_answer_buttons(repeated.state) if b != 7)
+    noisy = edge(repeated.state, 'ButtonPressed', 102., button=answer)
+    assert noisy.status in {'progress', 'retry'}
+    assert noisy.state.round == 1 or noisy.state.challenge_attempts == 1
+    assert noisy.state.seven_exit_phase == 'idle'
     assert edge(noisy.state, 'ButtonReleased', 106.).status != 'exit_requested'
 
 
@@ -461,3 +465,36 @@ def test_ws_simulator_action_enforces_owner_and_preserves_fifo():
     assert [(item['press'], item['button_id']) for item in seen] == [('press', 7), ('release', 7)]
     assert owners[0][0] == owners[1][0] and owners[0][0].startswith('browser_ws:')
     assert all(current for _, current in owners)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('seven_first', [False, True])
+@pytest.mark.parametrize('release_other_early', [False, True])
+async def test_voice_game_dispatch_preserves_answer_during_overlap(seven_first, release_other_early):
+    from test_contextual_game_flow import Harness
+    h = Harness(band='6-7')
+    try:
+        await h.launch('quiz')
+        q = current_challenge(h.state.game_engine_state)
+        answer = q.answer if q.answer != 7 else next(b for b, _ in q.options if b != 7)
+        if seven_first:
+            await h.send('ButtonPressed', {'button_id':7})
+            h.clock += .65
+            await h.app.flush_game_timers()
+            assert h.state.game_engine_state.seven_exit_phase == 'progress'
+        result = await h.send('ButtonPressed', {'button_id':answer})
+        assert result['reason'] in {'game_progress', 'game_retry'}
+        if not seven_first:
+            await h.send('ButtonPressed', {'button_id':7})
+        assert h.state.game_engine_state.seven_exit_phase == 'idle'
+        if release_other_early:
+            await h.send('ButtonReleased', {'button_id':answer})
+        h.clock += 2.
+        await h.app.flush_game_timers()
+        assert h.state.mode == 'game_active'
+        await h.send('ButtonReleased', {'button_id':7})
+        if not release_other_early:
+            await h.send('ButtonReleased', {'button_id':answer})
+        assert h.state.mode == 'game_active'
+    finally:
+        await h.close()

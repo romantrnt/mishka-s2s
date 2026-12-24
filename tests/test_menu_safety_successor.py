@@ -20,7 +20,7 @@ async def two_turns(h, stand, first, second, *, partial=False, revoke=None, expe
     sync_sequence(h, stand)
     pcm, reasons = [], []
     release_first, release_second, entered = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    seen_one = asyncio.Event()
+    first_entered = asyncio.Event()
     monitor = OperatorMonitor()
     h.app.technical_state_observer = monitor.observe
 
@@ -28,6 +28,7 @@ async def two_turns(h, stand, first, second, *, partial=False, revoke=None, expe
         async def transcribe(self, audio, cancelled):
             pcm.append(list(audio.samples))
             if len(pcm) == 1:
+                first_entered.set()
                 await release_first.wait()
                 return STTResult(first, .99, 0., False)
             entered.set()
@@ -40,7 +41,6 @@ async def two_turns(h, stand, first, second, *, partial=False, revoke=None, expe
 
     async def updated(_, result):
         reasons.append(result["reason"])
-        seen_one.set()
 
     h.app.s2s_audio.recognizer = ASR()
     h.app.audio_update_hook = updated
@@ -48,6 +48,12 @@ async def two_turns(h, stand, first, second, *, partial=False, revoke=None, expe
     try:
         await frames(stand, .18, 12)
         await frames(stand, 0., 18)
+        # Coordinate the actual first ASR and canonical completion owner,
+        # before admitting any successor frames. Do not rely on the worker's
+        # scheduling speed or an optional telemetry callback to identify it.
+        await asyncio.wait_for(first_entered.wait(), 2.)
+        first_owner, = h.app._audio_completions[h.sid]
+        assert len(pcm) == 1 and not first_owner.done()
         await frames(stand, .29, 6 if partial else 12)
         if not partial:
             await frames(stand, 0., 18)
@@ -56,8 +62,14 @@ async def two_turns(h, stand, first, second, *, partial=False, revoke=None, expe
             assert h.app.s2s_audio.ingress[h.sid].active
         assert len(pcm) == 1
         release_first.set()
-        await asyncio.wait_for(seen_one.wait(), 2.)
-        assert reasons[0] == expected_first
+        # Wait on the exact owned completion, not a notification-only timer.
+        # This is a fixture watchdog (matching cleanup below), not an ASR or
+        # safety deadline. A missed hook, error, or dropped turn still fails;
+        # asyncio.wait leaves the real task uncancelled for orderly cleanup.
+        done, _ = await asyncio.wait({first_owner}, timeout=5.)
+        assert first_owner in done, "first canonical completion owner did not settle"
+        await first_owner
+        assert reasons == [expected_first]
         if partial:
             await frames(stand, .21, 6)
             await frames(stand, 0., 18)

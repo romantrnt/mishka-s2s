@@ -8,14 +8,14 @@ const posts = [], sources = [], timers = new Map(), fields = {};
 let clock = 10000, timerId = 0, storyFetches = 0, decodes = 0, decodeGate = null;
 const field = id => (fields[id] ||= {value: 'stand', textContent: '', dataset: {}, open: false,
   classList: {add() {}, remove() {}, toggle() {}, contains() {return true;}},
-  setAttribute() {}, addEventListener() {}, replaceChildren() {}, focus() {}, style: {removeProperty() {}}});
+  setAttribute() {}, addEventListener() {}, dispatchEvent(e) {assert.equal(e.type,'clinic-device');return true;}, replaceChildren() {}, focus() {}, style: {removeProperty() {}}});
 const audioContext = {state: 'running', currentTime: 100, destination: {},
   decodeAudioData: async () => {decodes++;if(decodeGate)await decodeGate;return {duration: 522.716};},
   createBufferSource() {
     const value = {connect() {}, start(...args) {this.started = args;}, stop() {this.onended?.();}};
     sources.push(value); return value;
   }};
-const context = vm.createContext({console, AbortController, Map, Set, Date: {now: () => clock},
+const context = vm.createContext({console, Event, AbortController, Map, Set, Date: {now: () => clock},
   performance: {now: () => clock}, setTimeout: fn => {const id=++timerId;timers.set(id,fn);return id;},
   clearTimeout: id => timers.delete(id), current: null, suppressPhoneAudio: false, audioReconnectPending: false,
   authBlocked: false, wsSnapshotReady: true, wsReloadRequired: false, mic: null, micStarting: false,

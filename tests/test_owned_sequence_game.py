@@ -30,9 +30,13 @@ async def sequence_game():
         if button is not None:payload['button_id']=button
         return await app.receive_async(Event(kind,'sequence',seq,clock[0],'test',payload,
             f'seq:{seq}',clock[0]),text)
-    async def choose(up=False):
+    async def choose(up=False,seed=None):
         if up:await send('HandsetLifted')
         await send('ButtonPressed',1);await send('ButtonReleased',1)
+        if seed is not None:
+            # Pin only the generated menu entropy; use the real action to
+            # create the game, its pattern and LED/audio owners.
+            app.canonical_runtime.sessions['sequence'].game_entry_seed=seed
         await send('ButtonPressed',3);await send('ButtonReleased',3)
         assert app.canonical_runtime.sessions['sequence'].active_game_id=='repeat_pattern'
     def frame(buttons):
@@ -56,10 +60,16 @@ async def test_actual_demo_frames_then_input_and_endless_progress(sequence_game)
     app,clock,send,choose,frame,tick,terminal=sequence_game
     await choose()
     state=app.canonical_runtime.sessions['sequence']
+    previous=()
     for level in range(5):
         assert state.game_engine_state.phase=='demonstrate'
         pattern=state.game_engine_state.pattern
-        assert len(pattern)==min(5,2+level//2)
+        # Quiet mode teaches by adding one cue to the same learned phrase,
+        # then starts a fresh two-light phrase after the age-specific cap.
+        assert len(pattern)==2+level%4
+        if level%4:
+            assert pattern[:len(previous)]==previous
+        previous=pattern
         if not level:frame([])
         await tick()
         for button in pattern:
@@ -71,9 +81,11 @@ async def test_actual_demo_frames_then_input_and_endless_progress(sequence_game)
         assert state.game_engine_state.phase=='playing'
         frame(game_answer_buttons(state.game_engine_state))
         for button in pattern:
-            await send('ButtonReleased',button)
-            result=await send('ButtonPressed',button)
-            if button==7:result=await send('ButtonReleased',button)
+            pressed=await send('ButtonPressed',button)
+            clock[0]+=.06
+            released=await send('ButtonReleased',button)
+            result=released if button==7 else pressed
+            assert state.game_engine_state.held==()
         assert result['reason']=='game_progress'
         assert state.game_level==level+1 and state.game_progress['repeat_pattern']==level+1
     assert state.mode=='game_active' and 'sequence' in app._game_timer_scopes
@@ -126,9 +138,10 @@ async def test_owned_start_and_prompt_terminal_start_one_demo(sequence_game,term
 
 
 @pytest.mark.asyncio
-async def test_clinical_hangup_during_prompt_starts_silent_demo(sequence_game):
+@pytest.mark.parametrize('seed,expected',[(0,(7,4)),(20,(6,7))])
+async def test_clinical_hangup_during_prompt_starts_silent_demo(sequence_game,seed,expected):
     app,clock,send,choose,frame,tick,terminal=sequence_game
-    await choose(up=True);await terminal()
+    await choose(up=True,seed=seed);await terminal()
     old=dict(app._active_audio['sequence'])
     await send('HandsetPlaced');state=app.canonical_runtime.sessions['sequence']
     frame([]);await tick();frame([state.game_engine_state.pattern[0]])
@@ -138,11 +151,19 @@ async def test_clinical_hangup_during_prompt_starts_silent_demo(sequence_game):
     await terminal('AudioFailed',old)
     frame(game_answer_buttons(state.game_engine_state))
     pattern=state.game_engine_state.pattern
-    for button in pattern:
-        await send('ButtonReleased',button)
-        result=await send('ButtonPressed',button)
-        if button==7:result=await send('ButtonReleased',button)
-    assert result['reason']=='game_progress' and state.game_level==1
+    assert pattern==expected
+    for index,button in enumerate(pattern):
+        before=state.game_engine_state.round
+        pressed=await send('ButtonPressed',button)
+        if button==7:
+            assert pressed['reason']=='game_exit_pending'
+            assert state.game_engine_state.round==before and state.game_engine_state.answer_index==index
+        clock[0]+=.06
+        released=await send('ButtonReleased',button)
+        result=released if button==7 else pressed
+        assert result['reason']==('game_progress' if index+1==len(pattern) else 'game_sequence_partial')
+        assert state.game_engine_state.held==()
+    assert state.game_level==1
 
 
 @pytest.mark.asyncio
@@ -237,31 +258,135 @@ async def test_spoken_repeat_hint_waits_for_owned_prompt_before_flashing(sequenc
 
 
 @pytest.mark.asyncio
-async def test_actual_uart_success_lands_on_next_pattern_before_demo_deadline(sequence_game):
-    from app.foundation.lighting import FakeLightingOutput
+@pytest.mark.parametrize('proto',['legacy','fill_color'])
+@pytest.mark.parametrize('seed,expected',[(0,(7,4)),(20,(6,7)),(5,(5,3))])
+async def test_actual_uart_success_lands_on_next_pattern_before_demo_deadline(sequence_game,proto,seed,expected):
+    from app.foundation.lighting import PhysicalLightingOutput,SerialLightingAdapter
     from app.foundation.stand import UARTLEDController
+    from test_lighting_scenario_wire import Wire
     app,clock,send,choose,frame,tick,terminal=sequence_game
-    app.led=UARTLEDController(None,output=FakeLightingOutput(),
+    old_led=app.led
+    wire=Wire()
+    transport=SerialLightingAdapter('/synthetic-only',transport=wire,digit_mode=proto)
+    transport.open()
+    output=PhysicalLightingOutput(transport)
+    app.led=UARTLEDController(None,output=output,
         monotonic_now=lambda:clock[0],background_scheduler=False)
-    await choose()
-    state=app.canonical_runtime.sessions['sequence']
-    pattern=state.game_engine_state.pattern
-    for _ in range(1+2*len(pattern)):await tick()
-    for button in pattern:
-        await send('ButtonReleased',button)
-        result=await send('ButtonPressed',button)
-        if button==7:result=await send('ButtonReleased',button)
-    assert result['reason']=='game_progress'
-    next_engine=state.game_engine_state
-    assert next_engine.phase=='demonstrate' and not next_engine.demonstration_on
-    started=clock[0]
-    assert next_engine.demonstration_deadline==pytest.approx(started+.35+.45)
-    # Any 4x80ms feedback must finish before the first 700ms demo dwell.
-    clock[0]=started+.321
-    app.led.advance_effects(clock[0])
-    assert app.led.exhibition_effects.effect=='idle'
-    assert clock[0]<app._game_timer_scopes['sequence'][-1]
+
+    def written_frame(buttons):
+        output.flush()
+        frame(buttons)
+        assert wire.snapshot()=={BUTTON_FILL_ELEMENTS[b] for b in buttons}
+
+    try:
+        await choose(seed=seed)
+        state=app.canonical_runtime.sessions['sequence']
+        pattern=state.game_engine_state.pattern
+        assert pattern==expected
+        written_frame([])
+        for _ in range(1+2*len(pattern)):await tick()
+        assert state.game_engine_state.phase=='playing'
+        written_frame(game_answer_buttons(state.game_engine_state))
+        scored_at=None
+        for index,button in enumerate(pattern):
+            before=state.game_engine_state.round
+            pressed=await send('ButtonPressed',button)
+            if button==7:
+                assert pressed['reason']=='game_exit_pending'
+                assert state.game_engine_state.round==before and state.game_engine_state.answer_index==index
+            if button!=7 and index+1==len(pattern):
+                scored_at=clock[0]
+            clock[0]+=.06
+            # Reproduce the exact formerly random failure: seven is pressed
+            # while the previous six is still physically held. No score or
+            # exit is allowed, even if the overlapping seven is held long.
+            if seed==20 and index==0:
+                assert pressed['reason']=='game_sequence_partial'
+                overlap=await send('ButtonPressed',7)
+                assert overlap['reason']=='game_held' and state.game_engine_state.seven_exit_phase=='idle'
+                clock[0]+=1.6
+                await app.flush_game_timers()
+                assert state.mode=='game_active' and state.game_engine_state.round==0
+                assert state.game_engine_state.answer_index==1
+                assert (await send('ButtonReleased',7))['reason']=='game_released'
+            released=await send('ButtonReleased',button)
+            result=released if button==7 else pressed
+            assert result['reason']==('game_progress' if index+1==len(pattern) else 'game_sequence_partial')
+            if button==7 and index+1==len(pattern):
+                scored_at=clock[0]
+            assert state.game_engine_state.held==()
+        assert state.game_level==1 and scored_at is not None
+        next_engine=state.game_engine_state
+        assert next_engine.phase=='demonstrate' and not next_engine.demonstration_on
+        assert next_engine.demonstration_deadline==pytest.approx(scored_at+.35+.45)
+        # Any 4x80ms feedback must finish before the first 700ms demo dwell;
+        # measure from the edge that actually scored (press or seven release).
+        clock[0]=scored_at+.321
+        app.led.advance_effects(clock[0])
+        assert app.led.exhibition_effects.effect=='idle'
+        assert clock[0]<app._game_timer_scopes['sequence'][-1]
+        written_frame([])
+        clock[0]=scored_at+.799
+        assert await app.flush_game_timers()==[]
+        written_frame([])
+        await tick()
+        written_frame([next_engine.pattern[0]])
+        assert app._game_timer_scopes['sequence'][-1]==pytest.approx(clock[0]+.7)
+        old_scope=app._game_timer_scopes['sequence']
+        # A new solo long seven during the next demonstration still exits.
+        assert (await send('ButtonPressed',7))['reason']=='game_exit_pending'
+        clock[0]+=1.6
+        await app.flush_game_timers()
+        assert state.mode in {'game_menu','root_menu'} and state.game_engine_state is None
+        await send('ButtonReleased',7)
+        output.flush()
+        after=wire.snapshot()
+        assert await app._fire_game_timer('sequence',old_scope) is None
+        output.flush()
+        assert wire.snapshot()==after
+    finally:
+        app.led=old_led
+        output.close()
+        transport.close()
+
+
+@pytest.mark.asyncio
+async def test_spoken_reminder_keeps_partial_sequence_across_owned_instruction(sequence_game):
+    from app.foundation.game_engine import next_deadline
+    app, clock, send, choose, frame, tick, terminal = sequence_game
+    await choose(up=True)
+    await terminal(); await terminal()
+    state = app.canonical_runtime.sessions['sequence']
+    pattern = state.game_engine_state.pattern
+    for _ in range(1 + 2 * len(pattern)):
+        await tick()
+    assert state.game_engine_state.phase == 'playing'
+    await terminal()  # PHRASE_042 handoff
+    old = app._game_timer_scopes['sequence']
+    clock[0] = old[-1] - .2
+    await send('ButtonPressed', pattern[0]); clock[0] += .06
+    await send('ButtonReleased', pattern[0])
+    assert state.game_engine_state.answer_index == 1
+    assert next_deadline(state.game_engine_state) > old[-1] + 1.
+    clock[0] = old[-1] + .1
+    assert await app._fire_game_timer('sequence', old) is None
+    await tick()  # delayed automatic reminder, not a mistake
+    assert state.game_engine_state.phase == 'instruction'
+    assert state.game_engine_state.answer_index == 1
+    assert 'sequence' not in app._game_timer_scopes
+    owner = dict(app._active_audio['sequence'])
+    assert owner['content_id'] == 'PHRASE_041'
+    await terminal(owner=owner)
+    assert state.game_engine_state.phase == 'demonstrate'
+    assert state.game_engine_state.answer_index == 1
     frame([])
+    for button in pattern[1:]:
+        await tick(); frame([button])
+        await tick(); frame([])
     await tick()
-    frame([next_engine.pattern[0]])
-    assert app._game_timer_scopes['sequence'][-1]==pytest.approx(clock[0]+.7)
+    assert state.game_engine_state.phase == 'playing' and state.game_engine_state.answer_index == 1
+    await terminal()  # PHRASE_042 for remaining cues
+    await send('ButtonPressed', pattern[1]); clock[0] += .06
+    result = await send('ButtonReleased', pattern[1])
+    assert state.game_engine_state.round == 1 and state.game_engine_state.answer_index == 0
+    assert state.mode == 'game_active'

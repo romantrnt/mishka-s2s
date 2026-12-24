@@ -5,7 +5,7 @@ from copy import deepcopy
 import pytest
 
 from test_panel_session_actions import PanelStand
-from test_button_input_ownership import setup, button
+from test_button_input_ownership import setup, button, event
 
 
 @pytest.mark.asyncio
@@ -51,11 +51,17 @@ async def test_safety_stop_releases_only_owned_mechanical_edges_without_advancin
         ws, task = await h.connect()
         await h.stand.inject_physical({'type':'ButtonPressed', 'button_id':2,
                                       '_source':'physical_hid', '_sequence':100})
-        await button(h, ws, 5, 'press', 'help-five')
-        await button(h, ws, 5, 'release', 'help-five')
-        await button(h, ws, 7, 'press', 'help-seven')
         state = h.app.canonical_runtime.sessions[h.sid]
+        assert state.mode == 'bear_dialogue' and state.accepted_buttons_down == [2]
+        await button(h, ws, 7, 'press', 'help-seven')
+        # In dialogue, 5 no longer enters help and 7 is an ordinary exit.
+        # Preserve both held mechanical owners, then admit genuine urgent speech.
+        assert state.mode == 'root_menu' and state.accepted_buttons_down == [2,7]
+        assert state.safety_severity == 'none' and state.support_alert_kind is None
+        result = await event(h, 'SpeechReceived', text='Мне трудно дышать')
+        assert result['reason'] == 'urgent_safety'
         assert state.mode == 'safety_stop' and state.accepted_buttons_down == [2,7]
+        assert state.safety_severity == 'urgent' and state.support_alert_kind == 'urgent_safety'
         before = (state.state_version, state.mode, state.safety_severity, state.active_audio_id,
                   state.playback_lease, deepcopy(h.app._active_audio),
                   h.stand.lighting_output.snapshot(), h.app.led.effect_snapshot()['generation'],

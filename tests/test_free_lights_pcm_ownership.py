@@ -122,11 +122,20 @@ async def test_free_lights_instruction_stays_owned_during_ordinary_key_release(s
                 if stage == "after_hangup":
                     await h.send("HandsetPlaced")
                 else:
-                    if stage == "pending_exit":
-                        await h.send("ButtonPressed", {"button_id": 7})
-                        assert h.state.game_engine_state.seven_exit_phase == "pending"
                     await h.send("ButtonReleased", {"button_id": 4})
                     await h.send("ButtonReleased", {"button_id": 3})
+                    assert h.state.state_version == version
+                    assert h.app._session_revisions[sid] == revision
+                    assert h.state.playback_lease == lease
+                    if stage == "pending_exit":
+                        from app.foundation.game_engine import EXIT_RECOGNITION_S, next_deadline
+                        # A real solo gesture starts only after the other keys
+                        # have physically released. The very same producer
+                        # is still blocked, so pending exit must preserve it.
+                        assert h.state.game_engine_state.held == ()
+                        assert (await h.send("ButtonPressed", {"button_id": 7}))["reason"] == "game_exit_pending"
+                        assert h.state.game_engine_state.seven_exit_phase == "pending"
+                        assert next_deadline(h.state.game_engine_state) == h.clock[0] + EXIT_RECOGNITION_S
                     assert h.state.state_version == version
                     assert h.app._session_revisions[sid] == revision
                     assert h.state.playback_lease == lease
@@ -152,4 +161,51 @@ async def test_free_lights_instruction_stays_owned_during_ordinary_key_release(s
             await asyncio.gather(task, return_exceptions=True)
         for _, chunks, _ in jobs:
             await chunks.aclose()
+        await h.close()
+
+
+@pytest.mark.asyncio
+async def test_odd_question_restores_all_answer_lights_after_spoken_option_list(mock_device):
+    """The final question/exit sentence is a real cue, not PCM continuation."""
+    from app.foundation.game_engine import game_answer_buttons, current_challenge
+    from app.foundation.game_presentation import game_light_commands
+
+    h = GameRuntime("1-3")
+    class Native:
+        async def synthesize_audio_stream(self, text, token, cancelled, *, first_chunk):
+            yield AudioChunk((.125,) * 480, 24000, token)
+            yield AudioChunk((.125,) * 480, 24000, token)
+    try:
+        h.app._schedule_game_prompt_prewarm = lambda *_: None
+        await h.key(1)
+        for _ in range(8):
+            if h.state.scene_menu_phase == "ready":
+                break
+            if h.app._active_audio.get(h.state.session_id):
+                await h.complete()
+            elif h.state.scene_menu_phase == "repeat_listen":
+                await h.send("SpeechReceived", text="нет")
+        assert h.state.scene_menu_phase == "ready"
+        await h.key(4)
+        assert h.state.active_audio_id == "PHRASE_020"
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            jobs, run, _ = bind_pcm(h, pool)
+            h.app.bounded_s2s.tts = Native()
+            await h.complete()
+            assert len(jobs) == 1
+            handle, chunks, on_cue = jobs[0]
+            options = game_answer_buttons(h.state.game_engine_state)
+            display = current_challenge(h.state.game_engine_state).display
+            frames = []
+            def observed(buttons):
+                on_cue(buttons)
+                frames.append((buttons, {int(k) for k,v in h.app.led.output.snapshot().items() if v}))
+            jobs[0] = handle, chunks, observed
+            await run(0)
+            assert h.state.game_audio_stage == "playing"
+            assert [b for b,_ in frames if b] == [(b,) for b in options]
+            assert frames[-1] == ((), {e for e,_ in game_light_commands(options, display)})
+            assert frames[-2][0] == ()  # final question followed by exit instruction
+            assert all(buttons is not None for buttons,_ in frames)
+    finally:
         await h.close()

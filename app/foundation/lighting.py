@@ -152,6 +152,7 @@ class FakeLightingOutput:
         self.state = LightingState()
         self.commands: list[LightingCommand] = []
         self.batches: list[tuple[LightingCommand, ...]] = []
+        self._desired_commands = {i: LightingCommand(i, 0) for i in LIGHTING_ELEMENT_IDS}
 
     def set_element(self, element_id: int, state: int, transition_ms: int = 0) -> None:
         self.set_elements((LightingCommand(element_id, state, transition_ms),))
@@ -160,6 +161,7 @@ class FakeLightingOutput:
         validated = tuple(command if isinstance(command, LightingCommand) else LightingCommand(**command) for command in commands)
         for command in validated:
             self.state.apply(command)
+            self._desired_commands[command.element_id] = command
         self.batches.append(validated)
         self.commands.extend(validated)
 
@@ -168,6 +170,9 @@ class FakeLightingOutput:
 
     def snapshot(self) -> dict[str, int]:
         return self.state.snapshot()
+
+    def desired_frame(self) -> tuple[LightingCommand, ...]:
+        return tuple(self._desired_commands.values())
 
 
 class LightingController:
@@ -374,6 +379,10 @@ class ExhibitionLightingEngine:
                 # Non-authoritative production wakeup only. The injected
                 # monotonic clock remains the sole effect-time source.
                 wakeup_s = EXHIBITION_BREATHING_TICK_MS / 1000.0
+                if self.effect == "wave" and self.started_at_monotonic is not None and self._wave_stage_ms > 0:
+                    next_stage = max(0, self.wave_stage + 1)
+                    remaining = self.started_at_monotonic + next_stage * (self._wave_stage_ms / 1000.0) - self.monotonic_now()
+                    wakeup_s = min(wakeup_s, max(0.001, remaining))
                 if self.pickup_active:
                     remaining = self._pickup_at + (self._pickup_stage + 1) * .12 - self.monotonic_now()
                     wakeup_s = min(wakeup_s, max(.001, remaining))
@@ -437,22 +446,36 @@ class ExhibitionLightingEngine:
         return bool(self._pickup_frames)
 
     def start_pickup(self, *, now: float, button=None, home=False, keep_controls=False):
-        """One short visual acknowledgement, independent of remaining audio.
+        """Visual pickup transition wave landing directly on the new mode's lighting.
 
         Do not sleep or replay a scene to restore it. All subsequent writers
         update the live destination during the sweep. A game keeps its actual
         targets; only the handset pictogram pulses over those targets.
         """
+        saved_breathing = None
         if keep_controls:
             last = self.output.snapshot()
+            if self.effect == "breathing" and self._breathing_elements:
+                saved_breathing = (
+                    self._breathing_elements,
+                    self._breathing_base_elements,
+                    self.breathing_phase,
+                    self._breathing_phase_ms,
+                    self._breathing_follow_fill,
+                )
         self.cancel_effects(clear=False)
         self._pickup_at = now
         self._pickup_stage = -1
         self._pickup_preserve = keep_controls
+        self._pickup_saved_breathing = saved_breathing
         self._pickup_frames = ((PICTOGRAM_ELEMENTS[6],), (), (PICTOGRAM_ELEMENTS[6],)) if keep_controls else (
             (14, 13), (10, 9), (6, 3, 4, 5) + ((1, 16) if home else ()))
-        anchor = (BUTTON_DIGIT_ELEMENTS[button][1] if button in range(1, 7) else PICTOGRAM_ELEMENTS[6])
-        self._pickup_target = {e: LightingCommand(e, int(last[str(e)] if keep_controls else e == anchor),
+        if keep_controls:
+            fallback = ()
+        else:
+            anchor = (BUTTON_FILL_ELEMENTS[button] if button in range(1, 7) else PICTOGRAM_ELEMENTS[6])
+            fallback = (anchor,)
+        self._pickup_target = {e: LightingCommand(e, int(last[str(e)] if keep_controls else e in fallback),
                                                    0, follow_fill=False) for e in LIGHTING_ELEMENT_IDS}
         self._advance_pickup(now)
         self._schedule(self.generation)
@@ -463,8 +486,21 @@ class ExhibitionLightingEngine:
             return
         self._pickup_frames = ()
         target, self._pickup_target = self._pickup_target, {}
+        saved_breathing = getattr(self, "_pickup_saved_breathing", None)
+        self._pickup_saved_breathing = None
         if restore:
-            self.output.set_elements(tuple(target.values()))
+            if saved_breathing is not None:
+                elems, base, phase, phase_ms, follow_fill = saved_breathing
+                self.start_breathing(
+                    now=self.monotonic_now(),
+                    elements=elems,
+                    base_elements=base,
+                    phase=phase,
+                    phase_duration_ms=phase_ms,
+                    follow_fill=follow_fill,
+                )
+            else:
+                self.output.set_elements(tuple(target.values()))
             self._notify_frame({"effect": "handset_join_finished"})
 
     def _advance_pickup(self, now):
@@ -483,16 +519,21 @@ class ExhibitionLightingEngine:
             for c in self._pickup_target.values()))
         self._notify_frame({"effect": "handset_join", "stage": self._pickup_stage})
 
-    def set_targets(self, commands):
+    def set_targets(self, commands, *, from_effect: bool = False):
         if not self.pickup_active:
             self.output.set_elements(commands)
             return
+        if not from_effect:
+            commands = tuple(commands)
+            if commands:
+                # A direct command is also a destination change during pickup.
+                self._pickup_saved_breathing = None
         self._pickup_target.update((c.element_id, c) for c in commands)
         if self._pickup_preserve:
             self._show_pickup()
 
     def _emit(self, commands: tuple[LightingCommand, ...], frame: dict[str, object]) -> dict[str, object]:
-        self.set_targets(commands)
+        self.set_targets(commands, from_effect=True)
         self.frame_count += 1
         if frame.get("phase") != "press_together":
             self._pair_held_digit, self._pair_overrides = None, {}
@@ -588,12 +629,65 @@ class ExhibitionLightingEngine:
         self.breathing_phase = "breathing"
         self._profile_ready = False
         self._profile_stage_at = None
+        if self.pickup_active:
+            # The overlay may finish after a game has advanced or speech has
+            # taken over. Restore the live destination, not the pre-lift pair.
+            # Static destinations do not otherwise schedule their own ticks.
+            self._pickup_saved_breathing = None
+            self._schedule(self.generation)
         return self.generation
 
     def watch_breathing_element(self, element_id: int, available) -> None:
         """Recheck one optional channel on phase boundaries of this effect only."""
         if self.effect == "breathing":
             self._breathing_gate = (_element_id(element_id), available)
+
+    def set_steady(
+        self,
+        *,
+        now: float | None = None,
+        elements: Sequence[int] = (),
+        base_elements: Sequence[int] = (),
+        phase: str = "output",
+        transition_ms: int = 180,
+        follow_fill: bool = False,
+    ) -> dict[str, object]:
+        """Hold a calm, non-breathing steady frame (e.g. while Mishka is speaking)."""
+        now = self.monotonic_now() if now is None else float(now)
+        phase = str(phase or "output")
+        normalized_elements = frozenset(_element_id(int(eid)) for eid in elements)
+        normalized_base = frozenset(_element_id(int(eid)) for eid in base_elements)
+        active = normalized_elements | normalized_base
+        follow_fill = bool(follow_fill)
+        self._breathing_gate = None
+        self._start_generation("steady", now)
+        self._breathing_elements = normalized_elements
+        self._breathing_base_elements = normalized_base
+        self.breathing_phase = phase
+        self._breathing_follow_fill = follow_fill
+        commands = tuple(
+            LightingCommand(
+                element_id,
+                1 if element_id in active else 0,
+                max(0, int(transition_ms)),
+                follow_fill=(follow_fill or element_id in active or element_id not in INDICATOR_ELEMENTS),
+            )
+            for element_id in LIGHTING_ELEMENT_IDS
+        )
+        self._emit(
+            commands,
+            {
+                "effect": "steady",
+                "phase": phase,
+                "protocol": "binary_transition",
+                "at_monotonic": now,
+                "state": 1 if active else 0,
+                "transition_ms": max(0, int(transition_ms)),
+                "active_elements": sorted(active),
+                "brightness_percent": 100 if active else 0,
+            },
+        )
+        return self.snapshot()
 
     def start_breathing(
         self, *, now: float | None = None, elements: Sequence[int] | None = None,
@@ -709,6 +803,8 @@ class ExhibitionLightingEngine:
         *,
         next_commands: tuple[LightingCommand, ...] = (),
         final_breathing_elements: Sequence[int] = (),
+        final_breathing_base_elements: Sequence[int] = (),
+        final_breathing_follow_fill: bool = True,
         final_breathing_phase: str = "press_together",
         now: float | None = None,
         stage_duration_ms: int = 80,
@@ -734,7 +830,11 @@ class ExhibitionLightingEngine:
         self.wave_phase = "game_success"
         self._wave_final_commands = tuple(next_commands) if next_commands else None
         elems = tuple(_element_id(int(eid)) for eid in final_breathing_elements)
-        self._wave_final_breathing = (elems, str(final_breathing_phase or "breathing"), final_breathing_phase_duration_ms, True) if elems else None
+        base = tuple(_element_id(int(eid)) for eid in final_breathing_base_elements)
+        self._wave_final_breathing = (
+            (elems, str(final_breathing_phase or "breathing"), final_breathing_phase_duration_ms, bool(final_breathing_follow_fill), base)
+            if elems else None
+        )
         return self.snapshot()
 
     def start_game_retry_blink(
@@ -747,6 +847,7 @@ class ExhibitionLightingEngine:
         now: float | None = None,
         stage_duration_ms: int = 90,
         final_breathing_phase_duration_ms: int = EXHIBITION_BREATHING_PHASE_MS,
+        final_breathing_follow_fill: bool = True,
     ) -> dict[str, object]:
         """Show one local retry cue, then restore the active target buttons."""
         if type(stage_duration_ms) is not int or not 40 <= stage_duration_ms <= 270:
@@ -767,7 +868,7 @@ class ExhibitionLightingEngine:
         self.wave_phase = "game_retry"
         self._wave_final_commands = tuple(next_commands) if next_commands else None
         elems = tuple(_element_id(int(eid)) for eid in final_breathing_elements)
-        self._wave_final_breathing = (elems, str(final_breathing_phase or "breathing"), final_breathing_phase_duration_ms, True) if elems else None
+        self._wave_final_breathing = (elems, str(final_breathing_phase or "breathing"), final_breathing_phase_duration_ms, bool(final_breathing_follow_fill)) if elems else None
         return self.snapshot()
 
     def start_profile_ready(self, *, now: float | None = None) -> dict[str, object]:
@@ -819,6 +920,7 @@ class ExhibitionLightingEngine:
         self._profile_ready = False
         self._profile_stage_at = None
         if self.pickup_active:
+            self._pickup_saved_breathing = None
             self._schedule(self.generation)
         if clear:
             self.output.clear_all()
@@ -946,6 +1048,34 @@ class ExhibitionLightingEngine:
         self._wave_final_commands = tuple(next_commands)
         return self.snapshot()
 
+    def start_age_confirmation(self, button_id: int, *, now: float | None = None) -> dict[str, object]:
+        """Acknowledge the answer once; cold rendering cannot latch the age key.
+
+        A normal wave's stage duration doubles as its hardware fade. Here the
+        press must be acknowledged promptly, yet remain legible for a beat.
+        Greeting playback and its closing wave own their original timing.
+        """
+        selected = BUTTON_FILL_ELEMENTS[button_id]
+        now = self.monotonic_now() if now is None else float(now)
+        generation = self._start_generation("wave", now)
+        self._wave_groups = ((selected,),)
+        self._wave_stage_ms = 480
+        self.wave_stage = 0
+        self.wave_phase = "age_confirmation"
+        self._wave_hold_on_complete = False
+        # The child has already answered: keep a steady speech frame rather
+        # than inviting another keypress or blinking all the digits.
+        self._wave_final_commands = tuple(
+            LightingCommand(ch, int(ch in EXHIBITION_FILL_ELEMENTS), 240, follow_fill=False)
+            for ch in LIGHTING_ELEMENT_IDS
+        )
+        ordered = (selected, *(ch for ch in LIGHTING_ELEMENT_IDS if ch != selected))
+        self._emit(tuple(LightingCommand(ch, int(ch == selected), 120) for ch in ordered), {
+            "effect": "age_confirmation", "at_monotonic": now, "active_elements": [selected],
+        })
+        self._schedule(generation)
+        return self.snapshot()
+
     def start_selection_ack(
         self,
         button_id: int,
@@ -1045,7 +1175,7 @@ class ExhibitionLightingEngine:
         now = self.monotonic_now() if now is None else float(now)
         if self.pickup_active:
             self._advance_pickup(now)
-        if self.effect in {"idle", "wave_paused"} or self.started_at_monotonic is None:
+        if self.effect in {"idle", "steady", "wave_paused", "wave_hold"} or self.started_at_monotonic is None:
             return None
         elapsed_ms = max(0.0, (now - self.started_at_monotonic) * 1000.0)
         if self.effect == "breathing":
@@ -1115,7 +1245,7 @@ class ExhibitionLightingEngine:
 
 
         groups = self._wave_groups
-        stage = int(elapsed_ms // self._wave_stage_ms)
+        stage = int((elapsed_ms + 1e-6) // self._wave_stage_ms)
         if self._profile_ready:
             # Do not skip required stages when the event loop wakes late, or
             # finish the sequence while the final stage is still fading.
@@ -1162,7 +1292,8 @@ class ExhibitionLightingEngine:
                 if self._wave_hold_on_complete:
                     self.effect = "wave_hold"
                     commands = tuple(
-                        LightingCommand(element_id, 1 if element_id in active or element_id in self._wave_base_elements else 0, self._wave_stage_ms)
+                        LightingCommand(element_id, 1 if element_id in active or element_id in self._wave_base_elements else 0,
+                                        self._wave_stage_ms, follow_fill=self._wave_follow_fill)
                         for element_id in LIGHTING_ELEMENT_IDS
                     )
                     return self._emit(commands, {
@@ -1201,6 +1332,17 @@ class ExhibitionLightingEngine:
                     self._schedule(self.generation)
                     return self.advance(now, force=True)
                 self.effect = "idle"
+                if final_cmds is None and self._wave_base_elements:
+                    # Base channels belong to the still-visible menu, not to
+                    # the travelling pulse. Preserve their targets until the
+                    # next canonical owner deliberately replaces the frame.
+                    # In particular, a story-menu handoff can be delayed by
+                    # narration or event-loop scheduling without a black flash.
+                    final_cmds = tuple(
+                        LightingCommand(ch, int(ch in self._wave_base_elements),
+                                        min(240, self._wave_stage_ms), follow_fill=False)
+                        for ch in LIGHTING_ELEMENT_IDS
+                    )
                 return self._emit(
                     final_cmds if final_cmds is not None else self._all_binary_commands(0),
                     {"effect": "wave_complete", "at_monotonic": now, "wave_stage": self.wave_stage},
@@ -1244,7 +1386,7 @@ class ExhibitionLightingEngine:
         return {"active": self.effect != "idle" or self.pickup_active,
                 "pickup_stage": self._pickup_stage if self.pickup_active else None,
                 "pickup_started_ms": round(self._pickup_at * 1000) if self.pickup_active else None,
-                "effect": self.effect, "generation": self.generation, "clock": "monotonic_injected", "task_active": self.task_active, "scheduler": "background_wakeup" if self.background_scheduler else "manual_fake_clock", "phase": self.breathing_phase if self.effect == "breathing" else self.wave_phase, "breathing_elements": sorted(self._breathing_elements), "breathing_base_elements": sorted(self._breathing_base_elements), "breathing_phase_ms": self._breathing_phase_ms, "wave_stage": self.wave_stage, "wave_phase": self.wave_phase, "wave_loop": self._wave_loop, "wave_stage_ms": self._wave_stage_ms, "frame_count": self.frame_count, "state": frame.get("state"), "transition_ms": frame.get("transition_ms"), "protocol": frame.get("protocol"), "brightness_percent": frame.get("brightness_percent"), "requested_brightness_percent": frame.get("requested_brightness_percent"), "on_slots": frame.get("on_slots"), "pwm_slots": frame.get("pwm_slots"), "elements": list(LIGHTING_ELEMENT_IDS), "last_frame": frame, "last_error": dict(self.last_error) if self.last_error else None}
+                "effect": self.effect, "generation": self.generation, "clock": "monotonic_injected", "task_active": self.task_active, "scheduler": "background_wakeup" if self.background_scheduler else "manual_fake_clock", "phase": self.breathing_phase if self.effect in {"breathing", "steady"} else self.wave_phase, "breathing_elements": sorted(self._breathing_elements), "breathing_base_elements": sorted(self._breathing_base_elements), "active_elements": sorted(self._breathing_elements | self._breathing_base_elements) if self.effect in {"breathing", "steady"} else list(frame.get("active_elements") or ()), "breathing_phase_ms": self._breathing_phase_ms, "wave_stage": self.wave_stage, "wave_phase": self.wave_phase, "wave_loop": self._wave_loop, "wave_stage_ms": self._wave_stage_ms, "frame_count": self.frame_count, "state": frame.get("state"), "transition_ms": frame.get("transition_ms"), "protocol": frame.get("protocol"), "brightness_percent": frame.get("brightness_percent"), "requested_brightness_percent": frame.get("requested_brightness_percent"), "on_slots": frame.get("on_slots"), "pwm_slots": frame.get("pwm_slots"), "elements": list(LIGHTING_ELEMENT_IDS), "last_frame": frame, "last_error": dict(self.last_error) if self.last_error else None}
 
 
 
@@ -1305,6 +1447,9 @@ class SerialLightingAdapter:
         self._reader_state_lock = threading.Lock()
         self._written_targets: dict[int, tuple[int, int]] = {}
         self._written_targets_epoch = 0
+        self._wire_targets: dict[int, tuple[int, int, int]] = {}
+        self._wire_batch_seq = 0
+        self._recent_batches: deque[dict[str, object]] = deque(maxlen=16)
         self._ready = False
         self._closed = False
         self._sent = 0
@@ -1341,13 +1486,26 @@ class SerialLightingAdapter:
             self._closed = False
             self._last_error = None
             self._last_open_at = time.time()
-            self._start_reader_locked()
+            try:
+                self._start_reader_locked()
+            except Exception:
+                # Native open completed but starting the RX owner failed. An
+                # unstarted thread cannot be joined, and a later generation
+                # must never reuse this descriptor or its ready bit.
+                with self._reader_state_lock:
+                    self._ready = False
+                    self._closed = True
+                    self._drain_stop.set()
+                    self._drain_thread = None
+                self.transport.close()
+                raise
 
     def _start_reader_locked(self) -> None:
         # A timed-out old reader owns its old stop token forever. Reopening
         # must never revive that reader against the replacement descriptor.
         with self._reader_state_lock:
             self._written_targets.clear()
+            self._wire_targets.clear()
             self._written_targets_epoch += 1
             self._drain_stop.set()
             stop = self._drain_stop = threading.Event()
@@ -1390,6 +1548,7 @@ class SerialLightingAdapter:
                     error = _lighting_failure_evidence(exc, stage="serial_read")
                     self._ready = False
                     self._written_targets.clear()
+                    self._wire_targets.clear()
                     self._written_targets_epoch += 1
                     self._read_failures += 1
                     self._last_read_failure = dict(error)
@@ -1407,6 +1566,7 @@ class SerialLightingAdapter:
                 self._ready = False
                 self._closed = True
                 self._written_targets.clear()
+                self._wire_targets.clear()
                 self._written_targets_epoch += 1
                 self._drain_stop.set()
                 thread, self._drain_thread = self._drain_thread, None
@@ -1429,9 +1589,10 @@ class SerialLightingAdapter:
     def _invalidate_written_targets(self) -> None:
         with self._reader_state_lock:
             self._written_targets.clear()
+            self._wire_targets.clear()
             self._written_targets_epoch += 1
 
-    def _write_command(self, command: LightingCommand, wire_state: int | None = None) -> bool:
+    def _write_command(self, command: LightingCommand, wire_state: int | None = None, *, batch_seq: int = 0) -> bool:
         # The desired-output snapshot may include lines not yet sent or cancelled
         # midway through a frame. Only this sole writer knows completed lines.
         state = command.state if wire_state is None else wire_state
@@ -1447,6 +1608,7 @@ class SerialLightingAdapter:
             # Never repopulate the cache from that old in-flight line.
             if epoch == self._written_targets_epoch and self._ready and not self._closed:
                 self._written_targets[command.element_id] = target
+                self._wire_targets[command.element_id] = (state, command.transition_ms, batch_seq)
         return True
 
     def _write_validated_batch(self, validated: tuple[LightingCommand, ...], is_current) -> bool:
@@ -1477,21 +1639,41 @@ class SerialLightingAdapter:
                     command = LightingCommand(element, logical[element], transition)
                     projected.append((command, 1 if logical[element] else
                                       2 if logical[fill] and follow_fill[element] else 0))
+        self._wire_batch_seq += 1
+        batch_seq = self._wire_batch_seq
+        written_map: dict[str, int] = {}
         last_index = len(projected) - 1
+        completed = True
         for index, (command, wire_state) in enumerate(projected):
             if callable(is_current) and not is_current():
-                return False
-            wrote = self._write_command(command, wire_state)
+                completed = False
+                break
+            wrote = self._write_command(command, wire_state, batch_seq=batch_seq)
+            if wrote:
+                actual_state = command.state if wire_state is None else wire_state
+                written_map[str(command.element_id)] = actual_state
             if wrote and self.inter_command_delay_s > 0 and index < last_index:
                 time.sleep(self.inter_command_delay_s)
-        if logical is not None:
+        if completed and logical is not None:
             if not self.is_ready() or (callable(is_current) and not is_current()):
-                return False
-            # A superseded or failed partial frame cannot become the next
-            # generation's logical pair state. Reconnect retains this baseline.
-            self._logical_targets = logical
-            self._logical_follow_fill = follow_fill
-        return True
+                completed = False
+            else:
+                # A superseded or failed partial frame cannot become the next
+                # generation's logical pair state. Reconnect retains this baseline.
+                self._logical_targets = logical
+                self._logical_follow_fill = follow_fill
+        if written_map:
+            lit_written = {ch: st for ch, st in written_map.items() if st > 0}
+            with self._reader_state_lock:
+                self._recent_batches.append({
+                    "seq": batch_seq,
+                    "at_monotonic": round(time.monotonic(), 3),
+                    "lines_written": len(written_map),
+                    "completed": completed,
+                    "lit_wire": lit_written,
+                    "cleared_count": sum(1 for st in written_map.values() if st == 0),
+                })
+        return completed
 
     def _write_line(self, payload: bytes) -> None:
         # PosixSerialTransport already completes partial os.write calls. Also
@@ -1584,7 +1766,19 @@ class SerialLightingAdapter:
         self.close()
         self.open()
 
+    def known_wire_targets(self) -> tuple[int | None, ...]:
+        with self._reader_state_lock:
+            return tuple(self._wire_targets[i][0] if i in self._wire_targets else None
+                         for i in LIGHTING_ELEMENT_IDS)
+
     def diagnostics(self) -> dict:
+        with self._reader_state_lock:
+            wire_state = {
+                str(ch): self._wire_targets[ch][0] if ch in self._wire_targets else 0
+                for ch in LIGHTING_ELEMENT_IDS
+            }
+            wire_targets_known = len(self._wire_targets)
+            recent_batches = [dict(batch) for batch in self._recent_batches]
         return {
             "ready": self.is_ready(),
             "backend": "serial",
@@ -1603,6 +1797,10 @@ class SerialLightingAdapter:
             "framing_recovery_pending": self._line_boundary_pending,
             "framing_recoveries": self._line_boundary_recoveries,
             "drain_alive": bool(self._drain_thread and self._drain_thread.is_alive()),
+            "dtr_rts_asserted": bool(getattr(self.transport, "modem_lines_asserted", False)),
+            "wire_state": wire_state,
+            "wire_targets_known": wire_targets_known,
+            "recent_batches": recent_batches,
         }
 
 
@@ -1624,6 +1822,7 @@ class PhysicalLightingOutput:
             raise ValueError("max_pending_batches must be an integer of at least two")
         self.adapter = adapter
         self.state = LightingState()
+        self._desired_commands = {i: LightingCommand(i, 0) for i in LIGHTING_ELEMENT_IDS}
         self._generation = 0
         self._lock = threading.Lock()
         self._condition = threading.Condition(self._lock)
@@ -1724,6 +1923,7 @@ class PhysicalLightingOutput:
             commands = tuple(LightingCommand(i, 0) for i in LIGHTING_ELEMENT_IDS)
             for command in commands:
                 self.state.apply(command)
+                self._desired_commands[command.element_id] = command
         # One native POSIX line may finish after this budget, but no further
         # line is admitted. No retry loop and no extra queued batch is created.
         deadline = time.monotonic() + 1.0
@@ -1823,6 +2023,7 @@ class PhysicalLightingOutput:
         self._submitted_batches += 1
         for command in commands:
             self.state.apply(command)
+            self._desired_commands[command.element_id] = command
         if not self._draining:
             self._draining = True
             self._writer.submit(self._drain_pending)
@@ -1857,6 +2058,33 @@ class PhysicalLightingOutput:
         except BufferError as exc:
             self._external_fault(_lighting_failure_evidence(exc, stage="output_queue_overflow"))
             raise
+
+    def submit_operator_batch(self, commands: Sequence[LightingCommand]) -> tuple[Future[bool], int]:
+        """Bounded acceptance receipt; never blocks the event loop or asserts optical output."""
+        frame = tuple(commands)
+        if (not frame or len(frame) > len(LIGHTING_ELEMENT_IDS)
+                or not all(isinstance(c, LightingCommand) for c in frame)
+                or len({c.element_id for c in frame}) != len(frame)):
+            raise ValueError("invalid operator lighting batch")
+        receipt: Future[bool] = Future()
+        with self._lock:
+            if self._closed or self._closing or self._fault_latched or self._generation_error is not None:
+                raise ConnectionError("lighting output unavailable")
+            # Operator commands cannot saturate the shared canonical writer.
+            # Refuse before enqueue rather than turn backpressure into a fault.
+            if len(self._pending) + int(self._in_flight) >= max(2, min(6, self._max_pending_batches - 1)):
+                raise BufferError("lighting output busy")
+            generation = self._generation
+            self._enqueue_locked(frame, receipt)
+        return receipt, generation
+
+    def owner_generation(self) -> int:
+        with self._lock:
+            return self._generation
+
+    def desired_frame(self) -> tuple[LightingCommand, ...]:
+        with self._lock:
+            return tuple(self._desired_commands.values())
 
     async def write_dark_frame(self, commands: Sequence[LightingCommand], *, wait_s: float) -> tuple[bool, int] | None:
         """Host-only receipt: (written, owner generation) or None if revoked."""

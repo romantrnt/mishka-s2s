@@ -1,5 +1,6 @@
 """Question semantics reach actual LED frames, including owned prompt cues."""
 import asyncio
+import re
 import pytest
 
 from app.foundation.game_content import BANDS, build_deck
@@ -25,13 +26,15 @@ def expected_elements(question, buttons):
 
 @pytest.mark.parametrize("question", QUESTIONS, ids=lambda question: question.id)
 def test_entire_question_bank_uses_only_its_answer_role(question):
-    numeric = question.prompt.startswith(("Сколько", "Какое число", "Какой по счёту"))
+    # Numeric questions can now open with a one-sentence concrete scenario
+    # rather than beginning immediately with «Сколько».
+    numeric = bool(re.search(r"\b(?:сколько|какое число|какой по счёту)\b", question.prompt, re.I))
     assert question.display == ("digits" if numeric else "colors")
     for buttons in (tuple(button for button, _ in question.options), (question.answer,)):
         actual = {element for element, state in game_light_commands(buttons, question.display) if state}
         assert actual == expected_elements(question, buttons)
         assert actual.isdisjoint(FILLS if numeric else DIGITS)
-    assert len(QUESTIONS) == 72
+    assert len(QUESTIONS) == 96
 
 
 @pytest.mark.parametrize("mode", ["legacy", "fill_color"])
@@ -192,4 +195,41 @@ async def test_success_cannot_leave_old_colored_frame_under_next_numeric_questio
         await h.complete()
         assert lit(h) == DIGITS
     finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("playback", ["assembled", "streaming"])
+async def test_spoken_odd_option_supersedes_previous_success_animation(playback):
+    h = GameRuntime("6-7")
+    h.app.led.exhibition_effects = ExhibitionLightingEngine(
+        h.app.led.output, monotonic_now=lambda: h.clock[0], background_scheduler=False)
+    h.app.led.cancel_effects = h.app.led.exhibition_effects.cancel_effects
+    streams = []
+    try:
+        await h.start(4)
+        await h.complete()
+        if playback == "streaming":
+            h.app.audio.play_pcm_stream_owned = lambda handle, stream, *, on_cue: streams.append((stream, on_cue))
+        result = await h.key(current_challenge(h.state.game_engine_state).answer)
+        assert result["reason"] == "game_progress"
+        assert h.app.led.exhibition_effects.wave_phase == "game_success"
+        # A first individually narrated option owns its exact light even if
+        # the previous answer's animation has not yet finished.
+        question = current_challenge(h.state.game_engine_state)
+        button = game_answer_buttons(h.state.game_engine_state)[0]
+        if playback == "assembled":
+            owner = h.app._game_prompt_cues[h.state.session_id]
+            h.app._game_prompt_cues[h.state.session_id] = (*owner[:3], ((0., (button,)),), owner[4])
+            await play_start(h)
+        else:
+            assert len(streams) == 1
+            streams[0][1]((button,))
+        assert h.app.led.exhibition_effects.effect == "idle"
+        assert lit(h) == expected_elements(question, (button,))
+        await h.complete()
+        assert lit(h) == expected_elements(question, game_answer_buttons(h.state.game_engine_state))
+    finally:
+        for stream, _ in streams:
+            await stream.aclose()
         await h.close()

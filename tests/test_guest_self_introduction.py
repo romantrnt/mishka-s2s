@@ -235,6 +235,7 @@ def check_declared_answer(h, text, expected):
         "Мне уже пять годиков и меня зовут МухӀаммад": 5,
         "Мне пять годиков, и меня зовут Али-Муса": 5,
         "Привет, я Али-Муса, мне пять лет.": 5,
+        "Привет Мишка мне пять лет и меня зовут Али-Муса": 5,
         "Мне четыре с половиной года, а меня зовут Лейла": 4.5,
     }.get(text)
     if age is None:
@@ -317,4 +318,200 @@ async def test_compound_pending_cleared(phase, ending):
 async def test_short_supported_inversion_keeps_old_authority(phase, confidence):
     async with name_capture(hint=phase == "hint") as (h, stand, decoded):
         await submit(h, stand, decoded, phase, "Андрюша меня зовут", confidence)
+        if confidence < .75:
+            check_state(h, "?Андрюша")
+            await h.complete()
+            await utter(h, stand, decoded, "Да")
         check_state(h, "Андрюша")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", PHASES)
+@pytest.mark.parametrize("ending", ["correction", "skip"])
+async def test_real_turbo_inversion_substitution_is_not_installed(phase, ending):
+    # Replayed actual turbo CPU recognition of synthetic «Рома меня зовут»:
+    # ASR returned «Роман меня зовут.» at 0.6552618. Do not silently rewrite
+    # a legitimate name, but equally do not install this unconfirmed identity.
+    async with name_capture(hint=phase == "hint") as (h, stand, decoded):
+        await submit(h, stand, decoded, phase, "Роман меня зовут.", .6552618322699669)
+        check_state(h, "?Роман")
+        if ending == "skip":
+            await h.button(7)
+            assert not h.state.pending_name and not h.state.display_name
+            assert not h.state.onboarding_name_collected
+            assert not h.state.dialogue_memory.bounded_turns
+            assert h.state.mode == "exhibition_age_prompt"
+        else:
+            await h.complete()
+            await utter(h, stand, decoded, "Нет, я не Саша, я Рома.", .8413105373738138)
+            check_state(h, "Рома")
+        await h.complete()
+        await utter(h, stand, decoded, "Мне пять лет")
+        assert h.state.age_years == 5
+        assert h.state.pending_name is None
+        names = [turn["value"] for turn in h.state.dialogue_memory.bounded_turns if turn["kind"] == "name"]
+        assert names == (["Рома"] if ending == "correction" else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", PHASES)
+async def test_verified_explicit_contrast_introduction_without_prior_identity(phase):
+    async with name_capture(hint=phase == "hint") as (h, stand, decoded):
+        await submit(h, stand, decoded, phase, "Нет, я не Саша, я Рома.", .8413105373738138)
+        check_state(h, "Рома")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", PHASES)
+async def test_weak_explicit_contrast_waits_for_confirmation(phase):
+    async with name_capture(hint=phase == "hint") as (h, stand, decoded):
+        await submit(h, stand, decoded, phase, "Нет, я не Саша, я Рома.", .655)
+        check_state(h, "?Рома")
+        await h.complete()
+        await utter(h, stand, decoded, "Да")
+        check_state(h, "Рома")
+
+
+@pytest.mark.parametrize("text", [
+    "Нет, я не «Саша», я Рома.",
+    "Нет, я не Саша, я Рома. Позови взрослого.",
+    "Нет, я не 1, я Рома.",
+    "Нет, я не Саша, я Рома?",
+])
+def test_explicit_contrast_does_not_erase_quotation_or_separate_intent(text):
+    from app.foundation.canonical_contract import normalize_exhibition_name
+    assert normalize_exhibition_name(text) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", ["Нет, я не Саша, я Рома.", "Нет, меня зовут Рома.", "Не Саша, а Рома."])
+@pytest.mark.parametrize("confidence,ending", [(.8413105373738138, "direct"), (.655, "yes"), (.655, "skip")])
+async def test_native_explicit_name_correction_at_age_selection_preserves_visit(confidence, ending, reply):
+    async with name_capture(hint=False) as (h, stand, decoded):
+        await submit(h, stand, decoded, "question", "Меня зовут Саша.", .94)
+        check_state(h, "Саша")
+        await h.complete()
+        assert h.state.mode == "exhibition_age_selection"
+        original = h.state
+        await utter(h, stand, decoded, reply, confidence)
+        assert h.state is original
+        if ending == "direct":
+            assert h.state.display_name == "Рома" and h.state.pending_name is None
+        else:
+            assert_provisional(h, "Рома")
+            assert h.state.active_audio_id == "NAME_CONFIRMATION"
+            assert "Саша" not in h.app._bounded_dialogue_context(h.sid).system_prompt
+            await h.complete()
+            if ending == "yes":
+                await utter(h, stand, decoded, "Да")
+                assert h.state.display_name == "Рома"
+            else:
+                await h.button(7)
+                assert h.state.display_name is None
+        assert h.state.mode == "exhibition_age_selection"
+        assert not h.state.pending_name and h.state.age_years is None
+        assert h.state.dialogue_memory.bounded_turns == ([] if ending == "skip" else [{"kind": "name", "value": "Рома"}])
+        await utter(h, stand, decoded, "Мне пять лет")
+        assert h.state.age_years == 5
+        assert h.state.mode == "exhibition_age_complete"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply,confidence,alert", [
+    ("Нет, я не Саша, я Рома.", .10, None),
+    ("Нет, я не Саша, я Рома. Позови взрослого.", .94, "help_requested"),
+])
+async def test_native_age_correction_cannot_bypass_acoustic_or_help_gate(reply, confidence, alert):
+    async with name_capture(hint=False) as (h, stand, decoded):
+        await submit(h, stand, decoded, "question", "Меня зовут Саша.", .94)
+        check_state(h, "Саша")
+        await h.complete()
+        await utter(h, stand, decoded, reply, confidence)
+        assert h.state.display_name == "Саша" and h.state.pending_name is None
+        assert h.state.age_years is None
+        assert not any(t.get("value") == "Рома" for t in h.state.dialogue_memory.bounded_turns)
+        assert h.state.support_alert_kind == alert
+        if alert:
+            assert h.state.mode == "safety_stop"
+        else:
+            assert h.state.mode == "exhibition_age_selection"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confidence,ending", [(.8413105373738138, "direct"), (.655, "yes"), (.655, "skip")])
+async def test_native_correction_while_age_question_speaks_keeps_only_owned_prompt(confidence, ending):
+    from test_name_hint_capture_continuity import playback_started
+    async with name_capture(hint=False) as (h, stand, decoded):
+        await submit(h, stand, decoded, "question", "Меня зовут Саша.", .94)
+        check_state(h, "Саша")
+        await playback_started(h)
+        original = h.state
+        old = dict(h.app._active_audio[h.sid])
+        await utter(h, stand, decoded, "Нет, я не Саша, я Рома.", confidence)
+        assert h.state is original
+        if ending == "direct":
+            assert h.state.display_name == "Рома" and h.state.pending_name is None
+            # The existing age question is still useful and still owned.
+            assert h.state.mode == "exhibition_age_prompt"
+            assert h.state.active_audio_id == "PHRASE_108"
+            assert h.app._active_audio[h.sid]["playback_lease"] == old["playback_lease"]
+        else:
+            assert_provisional(h, "Рома")
+            assert h.state.active_audio_id == "NAME_CONFIRMATION"
+            # The interrupted age prompt no longer owns a callback.
+            version = h.state.state_version
+            await h.send("AudioCompleted", {**old, "response_id": "PHRASE_108"})
+            assert h.state.state_version == version and h.state.active_audio_id == "NAME_CONFIRMATION"
+            await h.complete()
+            if ending == "yes":
+                await utter(h, stand, decoded, "Да")
+                assert h.state.display_name == "Рома"
+            else:
+                await h.button(7)
+                await h.release(7)
+                assert h.state.display_name is None
+            assert h.state.mode == "exhibition_age_prompt" and h.state.active_audio_id == "PHRASE_108"
+            fresh = dict(h.app._active_audio[h.sid])
+            assert fresh["playback_lease"] != old["playback_lease"]
+            version = h.state.state_version
+            await h.send("AudioCompleted", {**old, "response_id": "PHRASE_108"})
+            assert h.state.state_version == version and h.app._active_audio[h.sid] == fresh
+        assert not h.state.pending_name
+        assert h.state.age_years is None
+        assert h.state.dialogue_memory.bounded_turns == ([] if ending == "skip" else [{"kind": "name", "value": "Рома"}])
+        await h.complete()
+        assert h.state.mode == "exhibition_age_selection"
+        await utter(h, stand, decoded, "Мне пять лет")
+        assert h.state.age_years == 5
+
+
+@pytest.mark.asyncio
+async def test_active_age_name_correction_rejects_payload_authority_and_revoked_pcm_owner():
+    import numpy as np
+    from test_name_hint_capture_continuity import playback_started
+    from test_headless_capture_discontinuity import settled
+    async with name_capture(hint=False) as (h, stand, decoded):
+        await submit(h, stand, decoded, "question", "Меня зовут Саша.", .94)
+        check_state(h, "Саша")
+        await playback_started(h)
+        owner = dict(h.app._active_audio[h.sid])
+        frame_owner = stand._headless_frame_owner()
+        await h.send("VoiceIntentReady", {
+            "intent": "verified_age_name_correction", "_name_confident": True, "safety_severity": "none"
+        }, text="Нет, я не Саша, я Рома.")
+        assert h.state.mode == "exhibition_age_prompt" and h.state.display_name == "Саша"
+        assert not h.state.pending_name and h.app._active_audio[h.sid]["playback_lease"] == owner["playback_lease"]
+        # The old capture owner cannot later answer another scene.
+        await h.button(5)
+        await h.release(5)
+        assert h.state.age_years == 5 and h.state.mode == "exhibition_age_complete"
+        assert not frame_owner[1]()
+        before = len(decoded)
+        for _ in range(12):
+            stand._enqueue_headless_audio_frame(np.full(512, .125, np.float32), frame_owner)
+        for _ in range(20):
+            stand._enqueue_headless_audio_frame(np.zeros(512, np.float32), frame_owner)
+        await settled(stand)
+        await drain(h)
+        assert len(decoded) == before
+        assert h.state.display_name == "Саша" and h.state.age_years == 5

@@ -20,8 +20,9 @@ def install_checkout(home, monkeypatch, folder="mishka-clinical"):
 
 
 @pytest.mark.parametrize("account", ["server", "other-operator"])
-def test_checkout_uses_effective_account_not_environment_home(tmp_path, monkeypatch, account):
-    root = install_checkout(tmp_path / account, monkeypatch)
+@pytest.mark.parametrize("folder", ["mishka-clinical", "ag-mishka"])
+def test_checkout_uses_effective_account_not_environment_home(tmp_path, monkeypatch, account, folder):
+    root = install_checkout(tmp_path / account, monkeypatch, folder=folder)
     monkeypatch.setenv("HOME", str(tmp_path / "untrusted"))
     uid = os.geteuid()
     calls = []
@@ -31,6 +32,22 @@ def test_checkout_uses_effective_account_not_environment_home(tmp_path, monkeypa
     monkeypatch.setattr(boot.pwd, "getpwuid", lookup)
     boot._check_checkout()
     assert calls == [uid]
+
+
+def test_exclusive_rejects_sibling_clinical_checkout(tmp_path, monkeypatch):
+    home = tmp_path / "server"
+    ag_root = install_checkout(home, monkeypatch, folder="ag-mishka")
+    sibling = home / "mishka-clinical"
+    sibling.mkdir(parents=True)
+    fake_proc = tmp_path / "proc" / "4242"
+    fake_proc.mkdir(parents=True)
+    (fake_proc / "cwd").symlink_to(sibling)
+    (fake_proc / "cmdline").write_bytes(b"python\0-u\0" + str(sibling / "scripts/run_stand.py").encode() + b"\0")
+    real_path = boot.Path
+    monkeypatch.setattr(boot, "Path", lambda p: tmp_path / "proc" if str(p) == "/proc" else real_path(p))
+    with pytest.raises(RuntimeError, match="^existing_stand_or_guard$"):
+        boot.exclusive()
+    assert ag_root.name == "ag-mishka"
 
 
 @pytest.mark.parametrize("fault", ["suffix", "other-home", "relative-home", "missing-passwd", "wrong-owner", "symlink-root", "symlink-entry"])

@@ -45,9 +45,23 @@ def test_spoken_answer_rejects_stale_prompt_and_exit_gesture(mutation, sequence,
 
 def ready_pattern(state):
     if state.phase == 'instruction':
+        # The menu-selection seven is an inherited physical key until release.
+        assert state.held == (7,)
+        state = edge(state, 7, released=True).state
         state = finish_prompt(state, state.last_time).state
-    while state.phase == 'demonstrate':
-        state = timer_step(state, next_deadline(state)).state
+    assert state.held == ()
+    # One on/off pair per cue plus the transition to child input. Never spin
+    # on an unchanged state or feed a deadline earlier than the current clock.
+    for _ in range(2 * len(state.pattern) + 2):
+        if state.phase != 'demonstrate':
+            break
+        due = next_deadline(state)
+        assert due is not None
+        result = timer_step(state, max(due, state.last_time))
+        assert result.status in {'sequence_demonstration', 'sequence_input'}
+        assert result.state != state
+        state = result.state
+    assert state.phase == 'playing'
     return state
 
 
@@ -100,7 +114,8 @@ def test_offered_seven_and_five_are_answers_not_reserved_controls():
     state = replace(state, deck=(custom,), challenge_index=0)
     assert game_answer_buttons(state) == (5, 7)
     assert desired_buttons(state) == (5, 7)
-    state = finish_prompt(state, 0.).state
+    state = edge(state, 1, released=True).state
+    state = finish_prompt(state, state.last_time).state
     result = edge(state, 7)
     assert result.state.round == 0
     result = edge(result.state, 7, released=True)
@@ -113,16 +128,31 @@ def test_wrong_answer_gives_ordered_hints_and_does_not_fake_success():
     question = current_challenge(state)
     question = replace(question, hints=('Подсказка один.', 'Подсказка два.'))
     state = replace(state, deck=(question,))
-    wrong = next(b for b in game_answer_buttons(state) if b != question.answer)
-    for wanted in question.hints + question.hints[-1:]:
+    state = edge(state, 7, released=True).state
+    outsider = dict(question.options)[question.answer]
+    wanted_hints = (question.hints[0],
+                    f'Лишний вариант — {outsider}, нажми кнопку {question.answer}.',
+                    'Посмотри на огонёк — попробуй нажать эту кнопку!')
+    removed = None
+    for attempt, wanted in enumerate(wanted_hints, 1):
         state = finish_prompt(state, state.last_time).state
-        state = edge(state, wrong, released=True).state
+        if removed is not None:
+            # First miss removes that option; a dark digit cannot create
+            # another attempt or consume the next hint.
+            assert removed not in game_answer_buttons(state)
+            ignored = edge(state, removed)
+            assert ignored.status == 'ignored' and ignored.state.wrong_attempts == attempt - 1
+            state = edge(ignored.state, removed, released=True).state
+        wrong = next(b for b in game_answer_buttons(state) if b != question.answer)
         result = edge(state, wrong)
-        assert result.speech_text == wanted
-        assert result.state.round == 0
+        assert result.speech_text == wanted and result.status == 'retry'
+        assert result.state.round == 0 and result.state.wrong_attempts == attempt
         assert current_challenge(result.state).id == question.id
         assert result.state.phase == 'awaiting_prompt'
-        state = result.state
+        state = edge(result.state, wrong, released=True).state
+        if attempt == 1:
+            removed = wrong
+    assert game_answer_buttons(state) == (question.answer,)
 
 
 def test_quiz_timeout_gives_hint_then_waits_for_owned_prompt_terminal():
@@ -144,14 +174,18 @@ def test_repeat_pattern_progresses_beyond_old_three_round_limit_and_resumes_leve
                   age_band='6-7', level=3, seed=13, immersive=True)
     for _ in range(5):
         state = ready_pattern(state)
-        for button in state.pattern:
-            state = edge(state, button, released=True).state
-            outcome = edge(state, button)
-            state = outcome.state
-            if button == 7:
-                outcome = edge(state, button, released=True)
-                state = outcome.state
-        assert not outcome.completed
+        before_round = state.round
+        pattern = state.pattern
+        for index, button in enumerate(pattern):
+            # Real taps: every press is followed by its corresponding release
+            # before the next button, and seven scores only on its short release.
+            pressed = edge(state, button)
+            released = edge(pressed.state, button, released=True)
+            outcome = released if button == 7 else pressed
+            state = released.state
+            assert state.held == ()
+            assert outcome.status == ('progress' if index == len(pattern) - 1 else 'sequence_partial')
+        assert state.round == before_round + 1 and not outcome.completed
     assert state.level == 8 and state.round == 5
     resumed = start('repeat_pattern', sequence=0, now=state.last_time, selection_button=7,
                     age_band='6-7', level=state.level, seed=13, immersive=True)

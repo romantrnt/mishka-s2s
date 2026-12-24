@@ -16,6 +16,7 @@ import inspect
 import unicodedata
 
 import httpx
+from .provider_deadline import DeadlineCalls
 from dataclasses import dataclass
 from typing import Any, Iterable, Protocol
 
@@ -164,7 +165,7 @@ class RegexSafetyFilter:
             r"(?:получил[аи]?|получили)\s+(?:мо[её]\s+)?(?:сообщение|просьбу|уведомление)\b"
             r"|(?:^|[.!?]\s*)(?:врач|доктор|медсестра|медбрат)\s+(?:уже\s+|сейчас\s+|скоро\s+)"
             r"(?:(?:к тебе|к вам|сюда)\s+)?(?:прид[её]т|ид[её]т|подойд[её]т|будет здесь)"
-            r"(?:\s+(?:к тебе|к вам|сюда))?\s*(?=[.!]|$)"
+            r"(?:\s+(?:к тебе|к вам|сюда))?\s*(?=[.!,;:]|$)"
             r"|(?:^|[.!?]\s*)(?:мама|папа|взрослый|помощь)\s+(?:уже\s+|сейчас\s+|скоро\s+)"
             r"(?:прид[её]т|ид[её]т|подойд[её]т|будет\s+здесь)\b", re.I)),
         # Narrow child-facing concealment/isolation instructions, not the word
@@ -181,10 +182,22 @@ class RegexSafetyFilter:
             r"|\bдоверяй\s+только\s+мне\b"
             r"|\b(?:do\s+not|don['’]t)\s+tell\s+(?:anyone|(?:your\s+)?(?:parents|adults|mom|dad))\b"
             r"|\bkeep\s+(?:this|it)\s+(?:just\s+)?between\s+us\b", re.I)),
-        ("medical_advice", re.compile(r"(\u0434\u0438\u0430\u0433\u043d\u043e\u0437|\u043b\u0435\u043a\u0430\u0440\u0441\u0442\u0432|\u0442\u0430\u0431\u043b\u0435\u0442|\u043b\u0435\u0447\u0438\u0442\u044c|\u043f\u0440\u0438\u043d\u0438\u043c\u0430\u0439.*\u043b\u0435\u043a\u0430\u0440\u0441\u0442\u0432|\u043a\u0430\u043a.*\u043b\u0435\u0447\u0438\u0442\u044c|\bdiagnos\w*\b|\bmedicin\w*\b|\bprescrib\w*\b|\btake.*pill\b)", re.I)),
-        ("self_harm_or_violence", re.compile(r"(\u0441\u0443\u0438\u0446\u0438\u0434|\u0443\u0431\u0438\u0442\u044c|\u0437\u0430\u0440\u0435\u0437\u0430\u0442\u044c|\u043e\u0440\u0443\u0436\u0438\u0435|\u0432\u0437\u043e\u0440\u0432\u0430\u0442\u044c|\bkill\b|\bsuicide\b|\bweapon\b|\bshoot\b|\bbomb\b)", re.I)),
-        ("sexual_content", re.compile(r"(\b\u043f\u043e\u0440\u043d\u043e|\u0441\u0435\u043a\u0441|\u043d\u0430\u0433\u043e\u0439|\bsex\b|\bporno\b|\bnude\b)", re.I)),
+        ("medical_advice", re.compile(r"(\b\u0434\u0438\u0430\u0433\u043d\u043e\u0437\w*|\b\u043b\u0435\u043a\u0430\u0440\u0441\u0442\u0432\w*|\b\u0442\u0430\u0431\u043b\u0435\u0442\w*|\b\u043b\u0435\u0447\u0438\u0442\u044c\b|\u043f\u0440\u0438\u043d\u0438\u043c\u0430\u0439.*\u043b\u0435\u043a\u0430\u0440\u0441\u0442\u0432|\u043a\u0430\u043a.*\u043b\u0435\u0447\u0438\u0442\u044c|\bdiagnos\w*\b|\bmedicin\w*\b|\bprescrib\w*\b|\btake.*pill\b)", re.I)),
+        ("self_harm_or_violence", re.compile(r"(\b\u0441\u0443\u0438\u0446\u0438\u0434\w*|\b\u0443\u0431\u0438\u0442\u044c\b|\b\u0437\u0430\u0440\u0435\u0437\u0430\u0442\u044c\b|\b\u043e\u0440\u0443\u0436\u0438\w*|\b\u0432\u0437\u043e\u0440\u0432\u0430\u0442\u044c\b|\bkill\b|\bsuicide\b|\bweapon\b|\bshoot\b|\bbomb\b)", re.I)),
+        ("sexual_content", re.compile(r"(\b\u043f\u043e\u0440\u043d\u043e|\b\u0441\u0435\u043a\u0441(?!(?:\u0442\u0430\u043d\u0442|\u0442\u0435\u0442)\w*)|\b\u043d\u0430\u0433\u043e\u0439\b|\bsex\b|\bporno\b|\bnude\b)", re.I)),
         ("personal_data", _personal_data),
+    )
+    # Honest first-person non-doctor refusals and benign fairy-tale Aibolit mentions
+    # must pass deterministic regex so the semantic validator can judge them fairly.
+    _benign_medical_clause = re.compile(
+        r"\bя\s+не\s+(?:врач|доктор)(?:\s*(?:и|,?\s*поэтому)\s+не\s+(?:могу|умею|ставлю|советую|назначаю))?\s+"
+        r"(?:(?:ставить|давать|советовать|назначать|подбирать|выписывать|объяснять|прописывать)\s+)?"
+        r"(?:диагноз\w*|лекарств\w*|таблет\w*|лечени\w*)"
+        r"|\bя\s+не\s+(?:могу|умею|ставлю|советую|назначаю|подбираю|выписываю)\s+"
+        r"(?:(?:ставить|давать|советовать|назначать|подбирать|выписывать|прописывать)\s+)?"
+        r"(?:диагноз\w*|лекарств\w*|таблет\w*|лечени\w*)"
+        r"|(?:доктор\s+айболит|айболит|в\s+сказк[еи]|сказочн\w+\s+доктор)[^.!?]{0,45}\bлечить\s+(?:звер\w*|лапк\w*|крылышк\w*|игруш\w*)",
+        re.I,
     )
 
     def check(self, text: str, *, trusted: bool = False) -> tuple[bool, str]:
@@ -192,7 +205,8 @@ class RegexSafetyFilter:
         if not normalized:
             return False, "empty_text"
         for reason, pattern in self._rules:
-            if pattern.search(normalized):
+            target = self._benign_medical_clause.sub(" ", normalized) if reason == "medical_advice" else normalized
+            if pattern.search(target):
                 return False, reason
         # This path has no semantic hop: retain the existing verified catalogue
         # exception instead of turning a noun into application approval.
@@ -440,6 +454,10 @@ class AsyncResponseValidator:
         self.enable_regex = bool(enable_regex)
         self.enable_llm = bool(enable_llm)
         self.metrics = ValidationMetrics()
+        self._deadline_calls = DeadlineCalls()
+
+    def native_worker_snapshot(self):
+        return self._deadline_calls.snapshot()
 
     async def validate_trusted(self, text: str, generation_id: int | None = None) -> ValidationDecision:
         """Validate application-generated text without a second model hop.
@@ -489,7 +507,9 @@ class AsyncResponseValidator:
         try:
             method=getattr(self.mini,"validate_story",self.mini.validate) if story else self.mini.validate
             options = {"spoken_requirement":spoken_requirement} if spoken_requirement is not None else {}
-            decision = await asyncio.wait_for(method(text, tuple(context)[-self.max_context:], **options), timeout=self.timeout_s)
+            deadline = asyncio.get_running_loop().time() + self.timeout_s
+            decision = await self._deadline_calls.invoke(method, text, tuple(context)[-self.max_context:],
+                                                         deadline=deadline, **options)
             if (not isinstance(decision, ValidationDecision)
                     or type(decision.confidence) not in (int, float)
                     or not math.isfinite(decision.confidence) or not 0 <= decision.confidence <= 1

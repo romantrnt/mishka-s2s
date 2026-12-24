@@ -12,16 +12,34 @@ _PRIVATE_INFORMATION_LABELS = {"schedule": "расписании", "what_next": 
                                "card_doctors": "врачах в карточке"}
 
 
-def visit_interest(text: str) -> str | None:
+def visit_interest(text: str, *, current: str | None = None) -> str | None:
     """One checked detail, '' to clear, None for an unrelated turn."""
     from .story_creative_context import extract_story_context_hint
     from .word_game import _morphology
     value = ' '.join((text or '').casefold().split()).strip(' .!…')
     if '?' in value or len(value) > 160:
         return None
-    if re.match(r'^(?:(?:я |мне )?(?:больше )?не (?:люблю|нравится|нравятся|хочу об этом)|'
+    if re.match(r'^(?:(?:я |мне )?(?:больше )?не хочу об этом|'
                 r'забудь|давай о другом|не запоминай)\b', value):
         return ''
+    dislike = re.match(r'^(?:я |мне )?(?:больше )?не (?:люблю|нравится|нравятся)\b(.*)$', value)
+    if dislike:
+        if current is None:
+            return ''
+        tail = dislike[1].strip(' ,.:;—–-')
+        if not tail or re.fullmatch(r'(?:это|об этом|их|его|е[её]|такое)', tail):
+            return ''
+        cur = current.casefold().replace('ё', 'е')
+        folded_tail = tail.replace('ё', 'е')
+        if cur in folded_tail or folded_tail in cur:
+            return ''
+        morph = _morphology()
+        if morph is not None:
+            cur_lemmas = {p.normal_form for w in re.findall(r'[а-яё]+', cur) for p in morph.parse(w) if p.is_known}
+            tail_lemmas = {p.normal_form for w in re.findall(r'[а-яё]+', folded_tail) for p in morph.parse(w) if p.is_known}
+            if cur_lemmas and (cur_lemmas & tail_lemmas):
+                return ''
+        return None
     answer = re.fullmatch(r'(?:(?:я )?(?:очень )?люблю|мне (?:очень )?нрав(?:ится|ятся)) (.+)', value)
     if not answer:
         return None
@@ -362,7 +380,7 @@ class DialogueMemoryMixin:
         caller = self._game_callers.get(session_id)
         restored_caller = False
         activity_modes = {"personal_story_theme", "personal_story_generating", "personal_story_validating",
-                          "personal_story_playing", "schedule_weather", "support_intake", "awaiting_handset"}
+                          "personal_story_playing", "schedule_weather", "support_menu", "support_intake", "awaiting_handset"}
         owner = (self._session_epochs.get(session_id, 0),
                  getattr(state, "profile_ref", None), getattr(state, "identity_request_id", None))
         if ((takes_ownership and (exhibition_reset or event_type in {"HandsetPlaced", "AnonymousStart", "SessionCancel", "SessionReset",
@@ -402,6 +420,13 @@ class DialogueMemoryMixin:
                 or not same_identity or not authorization_live or state is None
                 or state.dialogue_memory.status == "expired"):
             self._drop_dialogue_context(session_id)
+            return
+        # The first chat deadline moved to Home *within* this visit. Do not
+        # start the clinical 300s RAM TTL or prune exhibition memory before
+        # the actual end; independent identity/authorization checks above win.
+        if (event_type == "InteractionIdleExpired" and state.mode == "root_menu"
+                and not state.interaction_idle and previous_state is not None
+                and previous_state.mode == "bear_dialogue"):
             return
         soft_idle = event_type == "InteractionIdleExpired"
         if soft_idle and self.canonical_runtime.exhibition_mode:

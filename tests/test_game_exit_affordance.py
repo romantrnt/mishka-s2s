@@ -42,15 +42,9 @@ async def test_game_exit_requires_hold_and_returns_to_game_menu(handset_up,slot)
             assert entry['reason']=='game_started'
             assert h.state.mode=='game_active' and h.state.handset=='down'
             assert h.sid not in h.app._active_audio
-        if not handset_up and slot in {4,5}:
-            assert h.state.game_engine_state.short_back_to_menu
-            assert (await h.press(7))['reason']=='game_exit_pending'
-            assert h.state.mode=='root_menu' and h.state.game_engine_state is None
-            assert h.sid not in h.app._active_audio
-            await h.start(slot,voice=False)
-        else:
-            assert (await h.press(7))['reason']=='game_exit_pending'
-        assert h.state.mode=='game_active'
+        assert not h.state.game_engine_state.short_back_to_menu
+        assert (await h.press(7))['reason'] == 'game_exit_pending'
+        assert h.state.mode == 'game_active'
         await h.send('ButtonPressed',{'button_id':7})
         h.state.game_engine_state = h.state.game_engine_state.__class__(
             **{**h.state.game_engine_state.__dict__, 'seven_exit_phase':'ready', 'seven_exit_step':7}

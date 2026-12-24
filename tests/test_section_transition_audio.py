@@ -82,9 +82,16 @@ async def test_catalogue_outcomes_never_trigger_automatic_narration_on_reentry(o
         await h.button(1)
         await h.release(1)
         assert h.state.active_audio_id == 'MENU_GAME'
+        original = dict(h.app._active_audio[h.sid])
         if outcome == 'skipped':
             await h.button(6)
             await h.release(6)
+            # Intentional interruption is an entry, but not proof that the
+            # child heard the entire numbered catalogue (the seen bit stays off).
+            assert h.state.scene_menu_answers['game_menu'] == 'skipped'
+            assert 'game_menu' in h.state.menu_entries
+            assert 'game_menu' not in h.state.scene_menu_seen
+            assert h.state.scene_menu_phase == 'ready' and h.state.active_audio_id is None
         else:
             await h.complete(failed=outcome == 'failed')
             if outcome != 'failed':
@@ -99,13 +106,32 @@ async def test_catalogue_outcomes_never_trigger_automatic_narration_on_reentry(o
         await h.release(7)
         await h.button(1)
         await h.release(1)
-        if outcome in {'failed', 'skipped'}:
+        if outcome == 'failed':
+            # Unlike a deliberate skip, an unheard/failed first render must
+            # still offer the full map on the next entry.
             assert h.state.active_audio_id == 'MENU_GAME'
+            assert h.state.scene_menu_phase == 'narrating'
+            assert h.render.texts.count(h.state.scene_menu_descriptor['spoken_text']) == count + 1
         else:
+            assert h.state.active_audio_id == 'SECTION_GAME'
+            assert h.state.scene_menu_phase == 'orienting'
+            assert h.render.texts[-1] == SECTION_TEXTS['SECTION_GAME']
+            current = dict(h.app._active_audio[h.sid])
+            # A late completion of the original full list cannot take over
+            # the short section owner or restore the skipped audio.
+            await h.send('AudioCompleted', {**original, 'response_id': original['content_id']})
+            assert h.app._active_audio[h.sid] == current
             assert h.state.active_audio_id == 'SECTION_GAME'
             await h.complete()
             assert h.render.texts.count(h.state.scene_menu_descriptor['spoken_text']) == count
             assert h.state.scene_menu_phase == 'ready' and h.state.active_audio_id is None
+            if outcome == 'skipped':
+                # Explicit help remains available; only automatic repetition
+                # was skipped. It owns a new lease and renders the full map.
+                await h.narrate()
+                assert h.state.active_audio_id == 'MENU_GAME'
+                assert h.app._active_audio[h.sid]['playback_lease'] != original['playback_lease']
+                assert h.render.texts.count(h.state.scene_menu_descriptor['spoken_text']) == count + 1
     finally:
         await h.close()
 

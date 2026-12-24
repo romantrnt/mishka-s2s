@@ -5,23 +5,26 @@
 <meta name="theme-color" content="#f5f6f5"><title>Телефон Мишки — оператор</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/console/console.css?v=20261219-status">
-<link rel="stylesheet" href="/console/operator.css?v=20261220-light">
+<link rel="stylesheet" href="/console/operator.css?v=20261222-clinical">
 <script src="/console/operator.js?v=20261220-light" defer></script>
-</head>
+<script defer src="/console/paper.js"></script>
+<link rel="stylesheet" href="/console/clinic.css"><script defer src="/console/clinic.js"></script>
+<link rel="stylesheet" href="/console/cad-v9.css"></head>
 <body class="operator-console">
 <header class="toolbar">
-  <div class="brand">
-    <a class="brand-link" href="/console/operator" aria-label="Наше Здоровье × ARCHIDIGITAL — Оператор">
-      <img class="brand-banner" src="/console/mishka-brand-banner.png" alt="Наше Здоровье × ARCHIDIGITAL" width="1158" height="124">
-    </a>
-  </div>
   <nav class="nav-tabs" aria-label="Разделы">
     <a class="nav-tab" href="/console/operator" aria-current="page">Оператор</a>
     <a class="nav-tab" href="/console">Телефон</a>
   </nav>
+  <div class="brand">
+    <a class="brand-link" href="/console/operator" aria-label="Наше Здоровье × ARCHIDIGITAL — Оператор">
+      <img class="brand-banner" src="/console/mishka-brand.svg" alt="Наше Здоровье × ARCHIDIGITAL" width="1158" height="124">
+    </a>
+  </div>
   <div class="toolbar-actions">
     <span id="operator-connection" class="status-chip offline" role="status">Подключение…</span>
     <button id="operator-refresh" class="tool-button" type="button">Обновить</button>
+    <span id="clinic-prefs"></span>
     <form class="logout-form" method="post" action="/stand/logout"><button type="submit">Выйти</button></form>
   </div>
 </header>
@@ -54,6 +57,8 @@
 
   <p id="operator-story-renewal" class="operator-error" hidden></p>
 
+  <div id="clinic-views"></div>
+  <div id="clinic-dialog"></div>
   <div class="operator-workspace">
     <section id="operator-journal-panel" class="panel operator-journal-panel" aria-labelledby="operator-journal-title">
       <div class="panel-heading">
@@ -71,14 +76,15 @@
         <button type="button" data-journal-filter="events" aria-pressed="false">События</button>
       </div>
       <p id="operator-journal-error" class="operator-journal-error" role="status" hidden></p>
-      <div id="operator-journal-content" hidden>
-        <p class="operator-note">События текущей сессии идут по времени, новые внизу. Текст ASR может содержать ошибки; завершение воспроизведения не подтверждает, что ребёнок услышал ответ.</p>
+      <div id="operator-journal-content" hidden><div class="stand-find"><input type="search" id="journal-find" placeholder="Найти в ленте" aria-label="Найти в текущей ленте" autocomplete="off" spellcheck="false"><output id="journal-find-status" aria-live="polite"></output></div>
+        <details class="operator-context-note"><summary>Как читать ленту</summary><p class="operator-note">Новые события внизу. Распознавание речи может ошибаться. Запись о воспроизведении не подтверждает, что ребёнок услышал ответ.</p></details>
         <ol id="operator-journal-feed" class="operator-feed operator-journal-feed" role="log" aria-label="События текущего сеанса" aria-live="off" tabindex="0"></ol>
         <p id="operator-journal-empty" class="operator-empty">События появятся, когда начнётся сессия.</p>
         <button id="operator-journal-latest" class="tool-button" type="button" hidden>К новым событиям</button>
       </div>
     </section>
 
+    <div class="operator-side">
     <aside id="operator-significant-panel" class="panel operator-significant-panel" aria-labelledby="operator-significant-title" data-empty="true">
       <div class="panel-heading">
         <div>
@@ -90,11 +96,9 @@
       <ol id="operator-significant-list" class="operator-significant-list"></ol>
       <p id="operator-significant-empty" class="operator-empty">Выделенных фраз в текущей сессии нет.</p>
     </aside>
-  </div>
-
   <details class="panel details-panel operator-diagnostics-disclosure">
     <summary>Компоненты и технические логи</summary>
-    <div class="details-panel-body operator-diagnostics-grid">
+    <div class="details-panel-body operator-diagnostics-grid"><h1 class="system-heading">Система</h1>
       <section class="panel operator-health" aria-labelledby="operator-health-title">
         <div class="panel-heading"><h2 id="operator-health-title">Состояние компонентов</h2></div>
         <dl id="operator-health"></dl>
@@ -123,8 +127,12 @@
       </section>
     </div>
   </details>
+    </div>
+  </div>
 
-  <footer class="operator-footer">Режим хранения журнала сессии указан в заголовке ленты. Последние 240 технических событий хранятся только в памяти процесса. Настройки устройства и площадки — в панели «Телефон». Геоданные: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a>.</footer>
+
+
+  <footer class="operator-footer">Последние 240 технических событий хранятся в памяти. Геоданные: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a>.</footer>
 </main>
 </body>
 </html>

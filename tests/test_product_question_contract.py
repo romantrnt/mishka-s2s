@@ -9,11 +9,18 @@ from app.foundation.canonical_contract import normalize_exhibition_age, normaliz
 def test_a_decline_is_not_a_name(text):
     assert normalize_exhibition_name(text) is None
 
-@pytest.mark.parametrize('text',['Мне не три года, а шесть','У меня два кота','Можно один вопрос','Раз два три','3 или 6','Мне 16','Мне 6 с половиной'])
+@pytest.mark.parametrize('text', [
+    'Мне не три года, а шесть', 'У меня два кота', 'Можно один вопрос', 'Раз два три', '3 или 6', 'Мне 16',
+    'Не 6 с половиной', 'Мне 6 с половиной или 7', 'У меня шесть с половиной игрушек', 'Мне 6 с половиной?',
+])
 def test_age_requires_one_direct_unambiguous_slot(text):
     assert normalize_exhibition_age(text) is None
 
-@pytest.mark.parametrize('text,age',[('мне семь лет',7),('6',6),('мне уже четыре',4),('две',2),('  Мне 5 лет. ',5)])
+@pytest.mark.parametrize('text,age', [
+    ('мне семь лет', 7), ('6', 6), ('мне уже четыре', 4), ('две', 2), ('  Мне 5 лет. ', 5),
+    ('Мне 6 с половиной', 6.5), ('Мне шесть с половиной', 6.5), ('Мне 6,5 лет', 6.5),
+    ('Мне 6.5 лет', 6.5), ('шесть с половиной лет мне', 6.5),
+])
 def test_direct_age_answers_still_work(text,age):
     assert normalize_exhibition_age(text)==age
 
@@ -129,3 +136,27 @@ async def test_onhook_help_allows_back_or_voice_after_optional_lift(tmp_path, ba
             await h.done()
             assert h.state.active_audio_id=='HELP_INTRO'
     finally:await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('route', ['typed', 'recognized_pcm'])
+@pytest.mark.parametrize('text', ['Мне 6 с половиной', 'Мне 6,5 лет'])
+async def test_fractional_age_accepts_one_answer_after_conflicting_age_without_changing_content_band(route, text):
+    from test_child_button_access import ChildHarness
+    from test_onboarding_voice_slots import age_entry, speech
+    h = ChildHarness()
+    try:
+        await age_entry(h)
+        ambiguous = await speech(h, route, 'Мне 6 с половиной или 7')
+        assert ambiguous['reason'] == 'exhibition_age_clarification_started'
+        assert h.state.mode == 'exhibition_age_selection' and h.state.reported_age is None
+        assert h.state.age_years is None and h.state.active_audio_id == 'AGE_CLARIFY'
+        await h.complete()
+        selected = await speech(h, route, text)
+        assert selected['reason'] == 'exhibition_age_selected', selected
+        assert h.state.mode == 'exhibition_age_complete' and h.state.reported_age == 6.5
+        assert h.state.age_years == 6 and h.state.age_band == '6-7'
+        assert h.state.active_audio_id == 'AGE_ACCEPTED'
+        assert 'reported_age' not in h.state.snapshot()
+    finally:
+        await h.close()

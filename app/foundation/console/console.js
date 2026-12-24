@@ -107,12 +107,16 @@ async function unlockAudio() {
       }
     });
   }
+  const wasReady = audioReady;
   if (audioContext.state === 'suspended') await audioContext.resume().catch(() => {});
   if (window.speechSynthesis) window.speechSynthesis.resume();
   audioReady = audioContext.state === 'running';
   if (audioReady && pendingPCM.length) {
     const queued = pendingPCM.splice(0, pendingPCM.length);
     for (const item of queued) enqueuePCM(item.message, item.generation);
+  }
+  if (!wasReady && audioReady && current && typeof speakCommands === 'function') {
+    speakCommands(current);
   }
   // Playback is started by render/speakCommands once; never replay the command list per PCM chunk.
   return audioContext;
@@ -179,11 +183,15 @@ function buttonGuide(state, observer = false) {
   };
   let heading = '', back = false;
   const backKey = (text='Назад') => { add(7,text); back = Boolean(labels[7]); };
-  // Before the first visit the canonical session doesn't exist yet. Require both
-  // snapshots and the exact handset/button state. All mismatches stay closed.
+  // Before the first visit and right after an exhibition hangup reset, the
+  // session stands idle with button 6 ready for silent entry. Require both
+  // snapshots and exact idle handset/button state; all mismatches stay closed.
+  const idleScene = Object.keys(scene).length === 0
+    || (scene.mode === 'idle' && scene.handset === 'down' && scene.silent_mode !== true
+        && scene.silent_hold_active !== true && !scene.pending_mode && !scene.support_alert);
   if (node === null && state.session.state === 'NONE' && state.session.handset_up === false
       && sim?.session?.node === null && sim.session.state === 'NONE' && sim.session.interaction_active === false
-      && sim.devices?.handset?.state === 'down' && Object.keys(scene).length === 0
+      && sim.devices?.handset?.state === 'down' && idleScene
       && Array.isArray(enabled) && enabled.length === 1 && enabled[0] === 6) {
     add(6,'Удерживать для тихого старта');
     return {labels, heading, stale:!labels[6]};
@@ -551,9 +559,23 @@ function recordLiveResult(value) {
   if (current) renderLiveDialogue(current);
 }
 
+// The live stream mixes browser Date.now() milliseconds and Unix seconds
+// from stand results, canonical events and pipeline metrics. Normalize current
+// Unix timestamps before both ordering and formatting; missing is not "now".
+function liveEpochMs(at) {
+  if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) return null;
+  const ms = at < 1e11 ? at * 1000 : at;
+  return ms <= 8.64e15 ? ms : null;
+}
+const liveClocks = new Map();
 function liveTime(at) {
-  const date = new Date(typeof at === 'number' ? at : Date.now());
-  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const ms = liveEpochMs(at);
+  if (ms === null) return '—';
+  const lang = ['ru', 'en', 'zh'].includes(document.documentElement?.lang) ? document.documentElement.lang : 'ru';
+  if (!liveClocks.has(lang)) liveClocks.set(lang, new Intl.DateTimeFormat(lang, {
+    timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+  }));
+  return liveClocks.get(lang).format(ms);
 }
 
 function audioRetryText(reason) {
@@ -634,14 +656,12 @@ function updateLiveMetrics(state, pipelineEvents) {
   $('live-tokens').textContent = `${count('token_received')} TOKENS`;
   $('live-llm').textContent = `LLM ${formatStage('llm')}`;
   $('live-tts').textContent = `TTS ${formatStage('silero_tts')}`;
-  const inputEnds = events.filter(item => (item.event === 'speech_end' || item.event === 'input_completed' || item.event === 'turn_started') && (item.at || item.timestamp));
-  const inputEnd = inputEnds.at(-1);
-  const firstToken = events.find(item => item.event === 'token_received' && (item.at || item.timestamp));
-  const inputAt = inputEnd && Number(inputEnd.at || inputEnd.timestamp);
-  const firstAudio = events.find(item => item.event === 'audio_ready' && (item.at || item.timestamp) && (!inputAt || Number(item.at || item.timestamp) >= inputAt));
-  const firstAt = inputAt || firstToken && Number(firstToken.at || firstToken.timestamp);
-  const audioAt = firstAudio && Number(firstAudio.at || firstAudio.timestamp);
-  $('live-ttfa').textContent = firstAt && audioAt ? `TTFA ${Math.max(0, Math.round((audioAt - firstAt) * (audioAt > 1e12 ? 1 : 1000)))} ms` : `TTFA ${count('audio_ready') ? 'ready' : '—'}`;
+  const timed = events.map(item => ({ event: item.event, at: liveEpochMs(item.at) ?? liveEpochMs(item.timestamp) }))
+    .filter(item => item.at !== null).sort((a, b) => a.at - b.at);
+  const inputEnd = timed.findLast(item => ['speech_end', 'input_completed', 'turn_started'].includes(item.event));
+  const firstAt = inputEnd?.at ?? timed.find(item => item.event === 'token_received')?.at;
+  const audioAt = firstAt == null ? null : timed.find(item => item.event === 'audio_ready' && item.at >= firstAt)?.at;
+  $('live-ttfa').textContent = firstAt != null && audioAt != null ? `TTFA ${Math.round(audioAt - firstAt)} ms` : `TTFA ${count('audio_ready') ? 'ready' : '—'}`;
   $('live-chunks').textContent = `${count('chunk_closed')} CHUNKS`;
   $('live-audio').textContent = `${count('audio_ready')} / ${count('playback_started')} AUDIO`;
   $('live-fallbacks').textContent = `${events.filter(item => String(item.event).includes('fallback')).length} FALLBACK`;
@@ -673,15 +693,9 @@ function renderLiveDialogue(state) {
   const pipeline = pipelineEntries(state.pipeline_metrics);
   updateLiveMetrics(state, pipeline);
   entries.push(...pipeline);
-  entries.forEach((item, index) => { item._renderOrder = index; });
-  entries.sort((a, b) => {
-    const atA = Number(a.at);
-    const atB = Number(b.at);
-    const timeA = Number.isFinite(atA) && atA > 0 ? atA : Number.MAX_SAFE_INTEGER;
-    const timeB = Number.isFinite(atB) && atB > 0 ? atB : Number.MAX_SAFE_INTEGER;
-    return timeA - timeB || a._renderOrder - b._renderOrder;
-  });
-  const visible = entries.slice(-70);
+  const visible = entries.map((item, index) => ({...item, _renderOrder: index, _timeMs: liveEpochMs(item.at)}))
+    .sort((a, b) => (a._timeMs ?? Infinity) - (b._timeMs ?? Infinity) || a._renderOrder - b._renderOrder)
+    .slice(-70);
   root.textContent = '';
   if (!visible.length) {
     const empty = document.createElement('div');
@@ -699,6 +713,7 @@ function renderLiveDialogue(state) {
     const meta = document.createElement('div'); meta.className = 'dialogue-meta'; meta.textContent = item.meta || 'LIVE';
     body.append(text, meta);
     const time = document.createElement('time'); time.className = 'dialogue-time'; time.textContent = liveTime(item.at);
+    if (item._timeMs !== null) time.dateTime = new Date(item._timeMs).toISOString();
     row.append(role, body, time);
     root.append(row);
   }
@@ -795,6 +810,7 @@ function connect() {
     if (current?.simulator) suppressPhoneAudio = true;
     interruptAudioForInput();
     clearDiagnosticKeyNames();
+    renderLightingElements(null);
     window.mishkaPhoneConnection?.(false);
     $("connection").textContent = document.hidden ? "Пауза" : "Нет связи";
     $("connection").classList.remove("online");
@@ -1404,17 +1420,23 @@ function elementKind(elementId) {
 
 function renderLightingElements(lighting) {
   const root = $('led-elements');
-  if (!root || !lighting) return;
-  root.replaceChildren();
-  for (const elementId of LIGHTING_ELEMENT_IDS) {
-    const on = lighting[elementId] === 1 || lighting[String(elementId)] === 1;
-    const cell = document.createElement('div');
-    const kind = elementKind(elementId);
-    cell.className = 'led-element ' + (on ? 'on' : 'off') + (kind.includes('emblem') ? ' emblem' : '');
-    cell.title = 'element_id ' + elementId + ' · ' + kind;
-    cell.innerHTML = '<span class="led-element-id">' + elementId + '</span><span class="led-element-kind">' + kind + '</span><span class="led-element-state">' + (on ? 'ON' : 'OFF') + '</span>';
-    root.append(cell);
+  if (!root) return;
+  const bits=LIGHTING_ELEMENT_IDS.map(id=>lighting?.[id]===0?0:lighting?.[id]===1?1:null);
+  const known=bits.every(value=>value!==null);
+  const signature=bits.map(value=>value===null?'?':String(value)).join('');
+  if(root._lightingSignature!==signature){
+    root._lightingSignature=signature;
+    root.replaceChildren();
+    for(const [index,elementId] of LIGHTING_ELEMENT_IDS.entries()){
+      const bit=bits[index],state=bit===null?'unknown':bit?'on':'off',kind=elementKind(elementId);
+      const cell=document.createElement('div');
+      cell.className='led-element '+state+(kind.includes('emblem')?' emblem':'');
+      cell.title='element_id '+elementId+' · '+kind;
+      cell.innerHTML='<span class="led-element-id">'+elementId+'</span><span class="led-element-kind">'+kind+'</span><span class="led-element-state">'+state.toUpperCase()+'</span>';
+      root.append(cell);
+    }
   }
+  if(!known){if($('wave-state'))$('wave-state').textContent='UNKNOWN';return;}
   const wave = current?.lighting_wave;
   const lightingEffect = current?.lighting_effects || {};
   const breathing = lightingEffect.effect === 'breathing';
@@ -1426,7 +1448,7 @@ function renderLightingElements(lighting) {
   const waveLabel = waveRunning
     ? 'WAVE ' + (Number(lightingEffect.wave_stage || 0) + 1) + '/' + (lightingEffect.last_frame?.wave_total_stages || 7)
     : waveHeld
-      ? 'WAVE HELD · ' + (heldElements.length === 14 ? 'DIGITS' : 'ALL')
+      ? 'WAVE HELD · ' + (heldElements.length === 7 ? 'DIGITS' : 'ALL')
       : LIGHTING_ELEMENT_IDS.every(id => lighting[id] === 0) ? 'LIGHTS OFF' : 'WAVE IDLE';
   if ($('wave-state')) {
     $('wave-state').textContent = wave?.active
@@ -1545,9 +1567,28 @@ function handleAudioStop(message) {
   checkpointPublicStoryTransfer(message.checkpoint_request);
   minimumPCMGeneration = Math.max(minimumPCMGeneration, Number(message.generation) || 0);
   failedPCMOwner = null;
+  const fadingRing = typeof invitationAudio !== 'undefined' ? invitationAudio : null;
+  if (fadingRing?.settleTimer) window.clearTimeout(fadingRing.settleTimer);
   invitationAudio = null;
   audioGeneration += 1; storySpeechGeneration += 1; pendingPCM.length = 0;
-  for (const source of activeSources) { try { source.stop(); } catch (_) {} }
+  let fadingSource = null;
+  if (fadingRing && fadingRing.gain && typeof current !== 'undefined' && current?.session?.handset_up) {
+    try {
+      fadingSource = fadingRing.source;
+      fadingSource.onended = null;
+      const now = fadingRing.context.currentTime;
+      fadingRing.gain.gain.cancelScheduledValues(now);
+      fadingRing.gain.gain.setValueAtTime(fadingRing.gain.gain.value, now);
+      fadingRing.gain.gain.linearRampToValueAtTime(0, now + 0.04);
+      fadingSource.stop(now + 0.045);
+    } catch (_) {
+      fadingSource = null;
+    }
+  }
+  for (const source of activeSources) {
+    if (source === fadingSource) continue;
+    try { source.stop(); } catch (_) {}
+  }
   activeSources.clear(); nextAudioTime = audioContext ? audioContext.currentTime : 0;
 }
 
@@ -1638,19 +1679,55 @@ async function playPhraseAsset(command, generation) {
   $('audio-state').textContent = 'AUDIO: PHRASE / WAV';
 }
 
-// Stop the existing decoded file at the end of the current strike. Use
-// AudioContext time, not wall-clock time since a button command or a fetch.
+// Stop the existing decoded file at the natural end of the current strike.
+// Mirrors RingOutput._compute_pickup_limit using AudioContext time, not wall clock.
 function finishInvitation(state) {
   const ring = invitationAudio;
   if (!ring || ring.generation !== storySpeechGeneration || ring.finishing
       || !ring.lease || state?.canonical_state?.finishing_ring !== ring.lease) return;
   const now = ring.context.currentTime;
-  const elapsed = now - ring.started;
-  // Tolerate sub-frame floating point noise. An exact 100 ms boundary
-  // must not depend on the rounding of (context.currentTime - started).
-  const active = ring.windows.find(([start, end]) => start + 1e-8 < elapsed && elapsed < end - 1e-8);
+  const elapsed = Math.max(0, now - ring.started);
+  const windows = Array.isArray(ring.windows) ? ring.windows : [];
+  const minPostLift = Number(ring.minPostLiftS) || 1.2;
+  const bufferDur = Number(ring.source?.buffer?.duration) || (windows.length ? windows.at(-1)[1] + 2.3 : elapsed);
+  let targetElapsed = elapsed;
+  let settleS = 0;
+  if (windows.length > 0) {
+    if (elapsed <= windows[0][0] + 1e-8) {
+      targetElapsed = Math.min(windows[0][1], bufferDur);
+    } else {
+      let matched = false;
+      for (let idx = 0; idx < windows.length; idx += 1) {
+        const [start, end] = windows[idx];
+        const nextAttack = idx + 1 < windows.length ? windows[idx + 1][0] : bufferDur;
+        if (start + 1e-8 < elapsed && elapsed < end - 1e-8) {
+          targetElapsed = Math.min(bufferDur, Math.max(end, Math.min(elapsed + minPostLift, nextAttack)));
+          matched = true;
+          break;
+        }
+        if (end - 1e-8 <= elapsed && elapsed <= nextAttack + 1e-8) {
+          targetElapsed = Math.min(elapsed + minPostLift, nextAttack);
+          settleS = Math.max(0, minPostLift - Math.max(0, targetElapsed - elapsed));
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) targetElapsed = Math.min(elapsed, bufferDur);
+    }
+  }
+  const stopAt = Math.max(now, ring.started + targetElapsed);
   ring.finishing = true;
-  ring.source.stop(active ? ring.started + active[1] : now);
+  ring.settleS = settleS;
+  if (ring.gain && stopAt > now + 0.01) {
+    try {
+      const fadeLen = Math.min(0.06, stopAt - now);
+      const fadeStart = Math.max(now, stopAt - fadeLen);
+      ring.gain.gain.cancelScheduledValues(now);
+      ring.gain.gain.setValueAtTime(ring.gain.gain.value, fadeStart);
+      ring.gain.gain.linearRampToValueAtTime(0, stopAt);
+    } catch (_) {}
+  }
+  ring.source.stop(stopAt);
 }
 
 async function playGenericAsset(command, generation) {
@@ -1664,24 +1741,49 @@ async function playGenericAsset(command, generation) {
   if (generation !== storySpeechGeneration) return;
   const source = context.createBufferSource();
   source.buffer = buffer;
-  source.connect(context.destination);
+  let gain = null;
+  if (assetId === 'RINGTONE' && typeof context.createGain === 'function') {
+    gain = context.createGain();
+    source.connect(gain);
+    gain.connect(context.destination);
+  } else {
+    source.connect(context.destination);
+  }
   let completed = false;
-  const complete = () => {
+  const finalize = () => {
     if (completed) return;
     completed = true;
-    if (invitationAudio?.source === source) invitationAudio = null;
+    if (invitationAudio?.source === source) {
+      if (invitationAudio.settleTimer) window.clearTimeout(invitationAudio.settleTimer);
+      invitationAudio = null;
+    }
     activeSources.delete(source);
     if (generation !== storySpeechGeneration) return;
     post('/stand/audio/lifecycle', {...audioIdentity(command), status: 'finished'}).catch(() => {});
     post('/stand/audio/completed', audioIdentity(command)).catch(() => {});
     $('audio-state').textContent = audioReady ? 'AUDIO: READY' : 'AUDIO: LOCKED';
   };
+  const complete = () => {
+    if (completed || (invitationAudio?.source === source && invitationAudio.settleTimer)) return;
+    const settleS = invitationAudio?.source === source ? Number(invitationAudio.settleS) || 0 : 0;
+    if (settleS > 0.01 && generation === storySpeechGeneration) {
+      invitationAudio.settleS = 0;
+      activeSources.delete(source);
+      invitationAudio.settleTimer = window.setTimeout(finalize, Math.round(settleS * 1000));
+      return;
+    }
+    finalize();
+  };
   if (assetId === 'RINGTONE') {
     const lease = command.payload.playback_lease;
     // The hook may already be up when unlock/fetch/decode resolves.
-    if (lease && current?.canonical_state?.finishing_ring === lease) { complete(); return; }
-    invitationAudio = {source, context, started: context.currentTime, generation, lease,
-      windows: command.payload.ring_windows || [], finishing: false};
+    // Check matching finishing_ring first so the server callback never deadlocks.
+    if (lease && current?.canonical_state?.finishing_ring === lease) { finalize(); return; }
+    if (typeof current !== 'undefined' && current?.session?.handset_up) return;
+    invitationAudio = {source, gain, context, started: context.currentTime, generation, lease,
+      windows: command.payload.ring_windows || [],
+      minPostLiftS: Number(command.payload.ring_min_post_lift_s) || 1.2,
+      finishing: false, settleS: 0, settleTimer: null};
   }
   activeSources.add(source);
   source.onended = complete;
@@ -1852,7 +1954,8 @@ function speakCommands(state) {
 
 function interactionGuide(state, media) {
   const phase = state?.session?.handset_up && state.canonical_state?.ring_phase;
-  if (phase === 'finishing' && ['awaiting_handset', 'schedule_weather'].includes(state.session.node)) {
+  if ((phase === 'finishing' || phase === 'joining') && ['awaiting_handset', 'schedule_weather'].includes(state.session.node)
+      && (state.session.node === 'awaiting_handset' || state.canonical_state?.pending_information_kind)) {
     const next = ({bear_dialogue:'начнём разговор', personal_story_topic:'придумаем сказку вместе',
       fixed_story_playing:'начнётся сказка', personal_story_generating:'начнётся сказка',
       support_menu:'откроется меню клиники'})[state.canonical_state.pending_mode]
@@ -1901,15 +2004,15 @@ function interactionGuide(state, media) {
     if (session?.node==='bear_dialogue' && session.handset_up && scene?.mode===session.node
         && scene.handset==='up' && !scene.support_alert && !scene.pending_game_offer
         && session.enabled_buttons?.length===1 && session.enabled_buttons[0]===7
-        && scene.expected_inputs?.includes('speech') && !scene.expected_inputs.includes('button_1')
-        && fx?.effect==='breathing') {
-      const fills=fx.breathing_elements;
-      if (fx.phase==='listening' && fills?.length===7
+        && scene.expected_inputs?.includes('speech') && !scene.expected_inputs.includes('button_1')) {
+      const fills=fx?.breathing_elements;
+      if (fx?.effect==='breathing' && fx.phase==='listening' && fills?.length===7
           && [1,3,6,9,10,13,14].every(id=>fills.includes(id))
           && state.audio_input?.stand_status?.state==='active'
           && ['idle','finished'].includes(state.audio_status))
         return ['Твоя очередь', 'Семь огоньков приглашают ответить. Говори в трубку.'];
-      if (['preparing','output'].includes(fx.phase) && fills?.length===1 && fills[0]===3) {
+      if (['steady','breathing'].includes(fx?.effect) && ['preparing','output'].includes(fx.phase)
+          && (fills?.length===1 && fills[0]===3 || fx.active_elements?.includes(3))) {
         if (state.audio_status==='playing') return ['Мишка говорит', 'Семь огоньков подскажут, когда отвечать.'];
         if (['idle','queued','preparing'].includes(state.audio_status))
           return ['Мишка готовит ответ', 'Сейчас подсвечена кнопка с медвежонком.'];
@@ -2550,6 +2653,7 @@ function interruptAudioForInput({preserveStoryCheckpoint = false, preservePCMFai
   audioGeneration += 1;
   if (!preservePCMFailure) { failedPCMOwner = null; clearPCMPlaybackError(); }
   storySpeechGeneration += 1;
+  if (typeof invitationAudio !== 'undefined' && invitationAudio?.settleTimer) window.clearTimeout(invitationAudio.settleTimer);
   invitationAudio = null;
   pendingPCM.length = 0;
   for (const source of activeSources) {

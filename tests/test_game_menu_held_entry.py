@@ -69,7 +69,8 @@ def test_legacy_simultaneous_game_requires_fresh_overlap_without_wrong_held_key(
 def test_inherited_playable_hold_is_not_a_fresh_gameplay_down(game):
     state = start(game, sequence=0, now=0., selection_button=2,
                   held_buttons=(1, 2, 3, 5, 6, 7))
-    assert state.held == (1, 2, 3)
+    # Reserved keys do not score, but are still physical holds for solo Back.
+    assert state.held == (1, 2, 3, 5, 6, 7)
     assert state.down_times == ()
     result = advance(state, edge='ButtonPressed', button=1, sequence=1, now=100.)
     assert result.status == 'held'
@@ -99,6 +100,11 @@ async def test_held_key_survives_game_exit_to_chooser_and_second_game_entry():
         await h.button(1); await h.release(1)
         assert (await h.button(6))['reason'] == 'scene_menu_skipped'
         await select_quiz(h)
+        assert (await h.button(7))['reason'] == 'game_held'
+        clock[0] += 6.
+        await h.release(6)
+        assert (await h.release(7))['reason'] == 'game_released'
+        assert h.state.mode == 'game_active'
         assert (await h.button(7))['reason'] == 'game_exit_pending'
         clock[0] += 6.
         assert (await h.release(7))['reason'] == 'game_exited_by_long_button'
@@ -106,6 +112,7 @@ async def test_held_key_survives_game_exit_to_chooser_and_second_game_entry():
         assert h.state.game_engine_state is None and h.state.scene_menu_phase == "orienting"
         assert h.app._active_audio[h.sid]["content_id"] == "SECTION_GAME"
         assert h.render.texts[-1] == "Ты в меню игр."
+        assert (await h.button(6))['reason'] == 'scene_menu_skipped'
         assert 6 in h.state.accepted_buttons_down
         await select_quiz(h)
         assert (await h.button(6))['reason'] != 'game_progress'

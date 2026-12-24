@@ -578,14 +578,22 @@ class UARTLEDController:
         self.exhibition_effects.set_targets(commands)
 
     def clear_all(self, transition_ms: int = 0) -> None:
+        self.exhibition_effects.end_pickup(restore=False)
         self.exhibition_effects.cancel_effects(clear=False)
         self.output.clear_all(transition_ms)
 
+    def set_steady(self, *, now: float | None = None, elements=(), base_elements=(), phase: str = "output",
+                   transition_ms: int = 180, follow_fill: bool = False):
+        return self.exhibition_effects.set_steady(
+            now=now, elements=elements, base_elements=base_elements, phase=phase,
+            transition_ms=transition_ms, follow_fill=follow_fill,
+        )
+
     def start_breathing(self, *, now: float | None = None, elements=None, base_elements=None, phase: str = "breathing", preserve_current: bool = False,
-                        phase_duration_ms: int = 1000, entry_rise_ms: int | None = None):
+                        phase_duration_ms: int = 1000, follow_fill: bool = True, entry_rise_ms: int | None = None):
         return self.exhibition_effects.start_breathing(
             now=now, elements=elements, base_elements=base_elements, phase=phase, preserve_current=preserve_current,
-            phase_duration_ms=phase_duration_ms, entry_rise_ms=entry_rise_ms,
+            phase_duration_ms=phase_duration_ms, follow_fill=follow_fill, entry_rise_ms=entry_rise_ms,
         )
 
     def start_wave(self, *, now: float | None = None, groups=None, follow_up_groups=None,
@@ -616,6 +624,9 @@ class UARTLEDController:
 
     def start_menu_transition(self, next_commands, *, direction: str = "enter", follow_fill: bool = True, stage_duration_ms: int = 50, now: float | None = None):
         return self.exhibition_effects.start_menu_transition(next_commands, direction=direction, follow_fill=follow_fill, stage_duration_ms=stage_duration_ms, now=now)
+
+    def start_age_confirmation(self, button_id: int, *, now: float | None = None):
+        return self.exhibition_effects.start_age_confirmation(button_id, now=now)
 
     def start_selection_ack(self, button_id: int, *, next_commands=(), now: float | None = None):
         return self.exhibition_effects.start_selection_ack(button_id, next_commands=next_commands, now=now)
@@ -999,6 +1010,7 @@ class HeadlessAudioOutput:
 class HardwareIntegrationStand:
     """One simulated installation connected to the real serial protocol boundary."""
     def __init__(self, settings: Settings | None = None, content_root: str | Path | None = None, monotonic_now=None, background_scheduler: bool = True):
+        self._stand_started_monotonic = time.monotonic()
         self._panel_snapshot_revision = 0
         self._panel_snapshot_lock = threading.Lock()
         self._panel_instance_id = secrets.token_hex(8)
@@ -1029,6 +1041,8 @@ class HardwareIntegrationStand:
         self._capture_stop_task = self._hid_loss_future = self._capture_hid_fault = None
         self._usb = None
         self._audio_bound = self._audio_cleanup_due = False
+        from .usb_host_recovery import HostAttachRecovery
+        self._usb_host = HostAttachRecovery()
         self._usb_attach_task = None
         self._admits_physical_users = None
         self._hid_generation = 0
@@ -1129,7 +1143,16 @@ class HardwareIntegrationStand:
                     require_initial_dark=bool(self._usb) and uses_dark_standby())
                 self._lighting_status = {"state": "available", "backend": "physical_serial_lighting"}
             except Exception as exc:
-                self.lighting_serial = None
+                # The port may already be open even when the light output
+                # factory fails. Retain the reference until its owner closes
+                # successfully so the hotplug/shutdown path can retry cleanup.
+                if self.lighting_serial is not None:
+                    try:
+                        self.lighting_serial.close()
+                    except Exception:
+                        pass
+                    else:
+                        self.lighting_serial = None
                 self._lighting_status = {"state": "unavailable", "backend": "physical_serial_lighting", "error_code": "lighting_unavailable", "exception_type": type(exc).__name__}
                 self._startup_diagnostics.append({"code": "lighting_unavailable", "component": "lighting"})
                 if not getattr(self.settings, "allow_degraded_hardware", False):
@@ -1239,10 +1262,23 @@ class HardwareIntegrationStand:
         return (sid, self.application._session_epochs.get(sid, 0), state.state_version,
                 self.application._profile_context_generations.get(sid, 0))
 
+    @staticmethod
+    def _is_dialogue_listening_scene(state) -> bool:
+        if state is None:
+            return False
+        if state.mode == "bear_dialogue":
+            return True
+        if (state.mode == "game_active" and state.active_game_id == "word_game"
+                and state.game_audio_stage in {"starting", "prompt", "playing"}):
+            return True
+        if state.mode == "support_intake" and is_information_dialogue(state.mode, state.safety_severity):
+            return True
+        return False
+
     def _defer_dialogue_listening(self, sid, state, phase):
         self._pending_listening = None
         if (phase != "listening" or self.hardware_mode != "physical" or sid != self.active_session_id
-                or state.mode != "bear_dialogue"
+                or not self._is_dialogue_listening_scene(state)
                 or state.safety_severity != "none" or state.pending_initiative or state.pending_game_offer):
             return False
         # A previous ring may finish after it has already queued the intro.
@@ -1257,7 +1293,7 @@ class HardwareIntegrationStand:
     async def _resume_listening_light(self, sid, guard):
         owner, self._pending_listening = self._pending_listening, None
         state = self.application.canonical_runtime.sessions.get(sid)
-        if (not state or state.mode != "bear_dialogue" or state.active_audio_id
+        if (not state or not self._is_dialogue_listening_scene(state) or state.active_audio_id
                 or state.safety_severity != "none" or state.pending_initiative or state.pending_game_offer
                 or self._listening_owner(sid, state) != owner or not guard()):
             return
@@ -2252,14 +2288,19 @@ class HardwareIntegrationStand:
                 return False
         self.lighting_serial = None
         self._lighting_fault = None
+        new_output = None
         try:
             light = usb.require("lighting") if usb else None
-            # A failed terminal dark write may leave part of a CSV line in
-            # the same controller. Carry only this framing bit, never an old
-            # target, and only across a verified rebind to the same endpoint.
-            resume = bool(usb and getattr(usb, "bound", {}).get("lighting") == light
-                          and old_output is not None and hasattr(old_output, "diagnostics")
-                          and old_output.diagnostics().get("framing_recovery_pending"))
+            # A failed write or RX disconnect may leave a partial CSV line in
+            # the MCU even after USB re-enumeration changes the Linux devnum.
+            # Carry only the boundary newline bit, never an old LED target.
+            old_diag = (old_output.diagnostics()
+                        if old_output is not None and hasattr(old_output, "diagnostics") else {})
+            resume = bool(
+                old_diag.get("framing_recovery_pending")
+                or old_diag.get("failed_batches", 0) > 0
+                or old_diag.get("read_failures", 0) > 0
+            )
             serial_adapter = SerialLightingAdapter(
                 device_path,
                 baudrate=self.settings.lighting_baudrate,
@@ -2267,6 +2308,9 @@ class HardwareIntegrationStand:
                 digit_mode=self.settings.lighting_digit_mode,
                 resume_incomplete_line=resume,
             )
+            # Own the candidate before opening; an exception must not leave an
+            # orphan descriptor or let another generation open behind it.
+            self.lighting_serial = serial_adapter
             if usb:
                 serial_adapter.verify_fd = lambda fd: usb.check_fd("lighting", light, fd)
             serial_adapter.open()
@@ -2279,7 +2323,6 @@ class HardwareIntegrationStand:
             new_output = PhysicalLightingOutput(
                 serial_adapter, auto_dark_recovery=True, on_fault=self._on_lighting_fault,
                 require_initial_dark=bool(usb) and uses_dark_standby())
-            self.lighting_serial = serial_adapter
             self.lighting_output = new_output
             if hasattr(self, "application") and hasattr(self.application, "led"):
                 self.application.led.output = new_output
@@ -2292,14 +2335,31 @@ class HardwareIntegrationStand:
             self._lighting_status = {"state": "available", "backend": "physical_serial_lighting"}
             if usb and not await self._settle_clinical_lighting(new_output):
                 return False
-            logger.info("physical lighting recovered via hotplug")
+            diag_after = serial_adapter.diagnostics()
+            logger.info(
+                "physical lighting recovered via hotplug framing_recovery=%s dtr_rts=%s sent=%s",
+                resume,
+                diag_after.get("dtr_rts_asserted"),
+                diag_after.get("sent_commands"),
+            )
             return True
         except Exception as exc:
-            self.lighting_serial = None
             self._lighting_status = {
                 "state": "unavailable", "backend": "physical_serial_lighting",
                 "error_code": "lighting_unavailable", "exception_type": type(exc).__name__,
             }
+            if new_output is not None:
+                # A writer may have accepted work already. Let the usual
+                # owner-fault path cancel and drain it; keep both references
+                # for the next recovery tick, never close its live fd here.
+                self._on_lighting_fault(new_output, {})
+            elif self.lighting_serial is not None:
+                try:
+                    await asyncio.to_thread(self.lighting_serial.close)
+                except Exception:
+                    pass
+                else:
+                    self.lighting_serial = None
             return False
 
     def _clinical_audio_live(self):
@@ -2426,7 +2486,10 @@ class HardwareIntegrationStand:
         usb = self._usb
         # A Windows attachment is not proof of a usable Linux endpoint.
         missing = [role for role in usb.roles if usb.inspect(role) is None]
+        hid_diag = _hid_diagnostics(self.input_adapter)
         hid_ok = (self.input_adapter is not None and self.input_adapter.is_ready()
+                  and hid_diag.get("physical_ready") is True
+                  and hid_diag.get("semantic_input_accepted") is True
                   and self._hid_status.get("state") == "active"
                   and self._capture_hid_fault is None and usb.live("hid"))
         if self.lighting_serial is not None and not usb.live("lighting"):
@@ -2442,16 +2505,8 @@ class HardwareIntegrationStand:
             self._audio_cleanup_due = True
         if self._audio_cleanup_due:
             await self._clinical_audio_loss()
-        if missing and os.getenv("WSL_DISTRO_NAME") and (
-                self._usb_attach_task is None or self._usb_attach_task.done()):
-            # A delayed usbipd response must not block the other role checks.
-            from .runtime_env import attach_wsl_usb
-            async def attach():
-                try:
-                    await asyncio.to_thread(attach_wsl_usb, best_effort=True)
-                except Exception:
-                    self.errors.append({"at": time.time(), "stage": "usb_attach", "error_code": "usb_attach_failed"})
-            self._usb_attach_task = asyncio.create_task(attach(), name="clinical-usb-attach")
+        self._usb_host.observe(usb, missing)
+        self._usb_attach_task = self._usb_host.task
         if self._closed:
             return
         lighting_ok = await self._recover_lighting_locked()
@@ -2552,14 +2607,21 @@ class HardwareIntegrationStand:
         pending_stop = getattr(self, "_capture_stop_task", None)
         if pending_stop is not None and not pending_stop.done():
             raise RuntimeError("audio capture cleanup is still pending")
+        usb = getattr(self, "_usb", None)
+        hid_diag = _hid_diagnostics(self.input_adapter)
+        # A successfully opened evdev fd can still have no verified level
+        # baseline. An already-running audio capture cannot certify the HID
+        # reader or suppress its retry on the next hardware monitor pass.
         if (self.input_adapter is not None and self.input_adapter.is_ready()
+                and hid_diag.get("physical_ready") is True
+                and hid_diag.get("semantic_input_accepted") is True
+                and (usb is None or usb.live("hid"))
                 and getattr(self, "_capture_hid_fault", None) is None
                 and getattr(self, "_headless_audio_task", None) is not None
                 and not self._headless_audio_task.done()
                 and getattr(self, "_headless_audio_status", {}).get("state") == "active"):
-            hid_diag = _hid_diagnostics(self.input_adapter); self._hid_status = {"state": "active", "generation": getattr(self, "_hid_generation", 0), "initial_level_sync": hid_diag.get("initial_level_sync"), "semantic_input_accepted": bool(hid_diag.get("semantic_input_accepted")), "physical_ready": bool(hid_diag.get("physical_ready"))}
+            self._hid_status = {"state": "active", "generation": getattr(self, "_hid_generation", 0), "initial_level_sync": hid_diag.get("initial_level_sync"), "semantic_input_accepted": bool(hid_diag.get("semantic_input_accepted")), "physical_ready": bool(hid_diag.get("physical_ready"))}
             return
-        usb = getattr(self, "_usb", None)
         if not getattr(self.settings, "hid_device", ""):
             self._input_start_error = {"exception_type": "RuntimeError", "detail": "MISHKA_HID_DEVICE is required in physical hardware mode"}
             self._hid_status = {"state": "device_unavailable", "generation": getattr(self, "_hid_generation", 0), "error_code": "hid_unavailable", **self._input_start_error}
@@ -2616,6 +2678,9 @@ class HardwareIntegrationStand:
         level_sync = hid_diag.get("initial_level_sync") or {}
         hid_state = "active" if hid_diag.get("physical_ready") else ("initial_level_unavailable" if level_sync.get("status") == "unavailable" else "degraded")
         self._hid_status = {"state": hid_state, "generation": generation, "initial_level_sync": level_sync, "semantic_input_accepted": bool(hid_diag.get("semantic_input_accepted")), "physical_ready": bool(hid_diag.get("physical_ready"))}
+        if hid_state != "active" or not hid_diag.get("semantic_input_accepted"):
+            self._startup_state = "degraded"
+            return
         self._start_headless_audio_capture()
         self._startup_state = "ready" if (not usb or self._clinical_audio_live()) and getattr(self, "_lighting_status", {"state": "available"}).get("state") == "available" and hid_diag.get("physical_ready") and getattr(self, "_headless_audio_status", {}).get("state") == "active" else "degraded"
 
@@ -2941,7 +3006,7 @@ class HardwareIntegrationStand:
             lease["status"] = "failed"
             app._active_audio.pop(handle.session_id, None)
         self._collect_events()
-        await self.hub.publish({"type": "stand_state", "state": self.panel_snapshot()})
+        await self._publish_panel_state()
         return True
 
     async def _play_browser_pcm_audio(self, handle, audio, binding, identity_binding, story_owner=None):
@@ -3065,14 +3130,19 @@ class HardwareIntegrationStand:
                 last_rate = chunk_audio.sample_rate
                 if stream_started is None:
                     stream_started = self.monotonic_now()
-                if callable(on_cue) and (first_frame or cue_buttons):
+                # Game streams use () for a real segment boundary that
+                # restores the full answer frame; None is PCM continuation.
+                # Other media keep the historical first/nonempty cue contract.
+                game_prompt = handle.response_id in {"GAME_PROMPT", "GAME_HINT"}
+                cue_due = cue_buttons is not None if game_prompt else (first_frame or bool(cue_buttons))
+                if callable(on_cue) and cue_due:
                     target_at = max(self.monotonic_now(), stream_started + queued_s)
                     stream_started = target_at - queued_s
                     async def _fire_cue(at_t, btns):
                         delay = at_t - self.monotonic_now()
                         if delay > 0:
                             await asyncio.sleep(delay)
-                        if current():
+                        if current() and transport_generation == self.playback._generation:
                             on_cue(btns)
                     cue_tasks.append(asyncio.create_task(_fire_cue(target_at, cue_buttons)))
                 for offset in range(0, len(chunk_audio.samples), 4096):
@@ -3206,7 +3276,8 @@ class HardwareIntegrationStand:
             play_stream = getattr(self.playback, "play_stream", None)
             if not callable(play_stream):
                 raise RuntimeError("private_pcm_stream_unsupported")
-            cues_by_idx: dict[int, tuple[int, ...]] = {}
+            cues_by_idx: dict[int, tuple[int, ...] | None] = {}
+            game_prompt = handle.response_id in {"GAME_PROMPT", "GAME_HINT"}
             sent_any = False
 
             async def audio_chunks():
@@ -3244,7 +3315,7 @@ class HardwareIntegrationStand:
                             return
                         chunk_audio, cue_buttons = item
                         pending = asyncio.create_task(checked_next())
-                        cues_by_idx[idx] = tuple(cue_buttons or ())
+                        cues_by_idx[idx] = None if cue_buttons is None else tuple(cue_buttons)
                         idx += 1
                         sent_any = True
                         yield replace(chunk_audio, token=handle.token, session_id=handle.session_id,
@@ -3267,9 +3338,10 @@ class HardwareIntegrationStand:
                 if idx == 0 and handle.response_id in {"GAME_PROMPT", "GAME_HINT"} and current():
                     self.application._game_audio_started(
                         handle.session_id, handle.playback_id, handle.playback_lease, handle.generation)
-                btns = cues_by_idx.pop(idx, ())
-                if not wait_for_write and callable(on_cue) and (idx == 0 or btns) and current():
-                    on_cue(btns)
+                btns = cues_by_idx.pop(idx, None)
+                cue_due = btns is not None if game_prompt else (idx == 0 or bool(btns))
+                if not wait_for_write and callable(on_cue) and cue_due and current():
+                    on_cue(btns if game_prompt else tuple(btns or ()))
 
             async with contextlib.aclosing(audio_chunks()) as chunks:
                 options = {"on_first_pcm_written": first_story_write} if wait_for_write else {}
@@ -3629,9 +3701,21 @@ class HardwareIntegrationStand:
                 and all(paused.get(key) == value for key, value in {
                     "content_id": response_id, "token": token, "generation": handle.generation,
                     "playback_id": handle.playback_id, "playback_lease": handle.playback_lease}.items()))
+        is_story = response_id in self.stories or response_id.startswith("placeholder:fixed_story:")
+        def pause_owned():
+            return bool(is_story and getattr(self, "_story_pause_requested", False) and checkpoint_current())
+        def remember_position(position, start_sample, total, rate):
+            # Report only the retained lease's position. No authority to play is implied.
+            if not start_sample <= position <= total:
+                raise RuntimeError("physical_asset_progress_invalid")
+            self._story_pause_requested = False
+            checkpoint_ms = int(position * 1000 / rate)
+            self.commands.append({"at": time.time(), "type": "story_audio_paused", "story_id": response_id, "offset_ms": checkpoint_ms})
+            self.application._mark_audio_effect_lifecycle(response_id, "paused", **HardwareIntegrationStand._playback_lifecycle_identity(handle))
+            return {"story_id": response_id, "offset_ms": checkpoint_ms}
         journal_handle = None
         try:
-            if not current():
+            if not current() and not pause_owned():
                 return
             path = Path(asset_id).expanduser()
             if not path.is_absolute():
@@ -3643,9 +3727,8 @@ class HardwareIntegrationStand:
                 )
                 path = next((candidate for candidate in candidates if candidate.is_file()), candidates[0])
             rendered = await self._offload_audio(path.read_bytes)
-            if not current():
+            if not current() and not pause_owned():
                 return
-            journal_handle = self._journal_playback_capture(handle, recorded=True, rendered=rendered)
             with wave.open(BytesIO(rendered), "rb") as source:
                 rate = source.getframerate()
                 channels = source.getnchannels()
@@ -3656,18 +3739,27 @@ class HardwareIntegrationStand:
             if (physical and response_id == "WELCOME_RING" and not offset_ms
                     and getattr(self.application.audio, "recorded_start_callback", False)
                     and self.settings.venue_context == "clinical"):
-                # Both a cold greeting and an unselected quiet menu use the
-                # same strike. Only the cold greeting owns an onboarding timer.
-                from .handset_ring import approved_welcome
+                # Cold greeting owns the full clinical onboarding intro budget.
+                # Quiet-to-handset transitions use one clean audible strike so
+                # the opening line starts right as the bell resonance decays.
+                from .handset_ring import STRIKE_END, approved_welcome, taper_pcm16_tail
                 if approved_welcome(rendered):
-                    raw_pcm = raw_pcm[:round(CLINICAL_INTRO_SECONDS * rate) * width]
-                    if self.application.canonical_runtime.sessions[session_id].mode == "voice_welcome":
+                    owner = self.application.canonical_runtime.sessions.get(session_id)
+                    if owner is not None and owner.mode == "voice_welcome":
+                        raw_pcm = raw_pcm[:round(CLINICAL_INTRO_SECONDS * rate) * width]
                         self.application._active_audio[session_id]["_clinical_intro"] = True
-            samples = tuple(value / 32768.0 for value in struct.unpack(
-                "<%dh" % (len(raw_pcm) // 2), raw_pcm
-            ))
-            is_story = response_id in self.stories or response_id.startswith("placeholder:fixed_story:")
-            start_sample = min(len(samples), max(0, int(int(offset_ms) * rate / 1000)))
+                    else:
+                        raw_pcm = taper_pcm16_tail(raw_pcm[:STRIKE_END * width], rate)
+            total = len(raw_pcm) // width
+            start_sample = min(total, max(0, int(int(offset_ms) * rate / 1000)))
+            if not current():
+                return remember_position(start_sample, start_sample, total, rate) if pause_owned() else None
+            samples = await self._decode_recorded_pcm(raw_pcm)
+            # A pause can retain only the start offset while decoding, before
+            # any native write. Hangup, replacement or a lost endpoint retains nothing.
+            if not current():
+                return remember_position(start_sample, start_sample, total, rate) if pause_owned() else None
+            journal_handle = self._journal_playback_capture(handle, recorded=True, rendered=rendered)
             self.playback.active_token = int(token)
             self.commands.append({
                 "at": time.time(), "type": "asset_audio_play", "response_id": response_id,
@@ -3692,13 +3784,14 @@ class HardwareIntegrationStand:
                     from .handset_ring import RingOutput, invitation_windows
                     def lifted():
                         owner = self.application.canonical_runtime.sessions.get(session_id)
-                        return not owner or owner.handset == "up"
+                        return bool(owner and owner.handset == "up" and owner.safety_severity == "none")
                     invitation = response_id == "RINGTONE"
                     self._ring_count = getattr(self, "_ring_count", 0) + 1
                     self._ring_epoch = (session_id, handle.generation)
                     self._ring_output = options["phone_ring"] = RingOutput(
                         index=self._ring_count, lifted=lifted if invitation else None,
-                        windows=invitation_windows(rendered) if invitation else ())
+                        windows=invitation_windows(rendered) if invitation else (),
+                        total_frames=len(samples))
                 if response_id == "PHRASE_008" and handle is not None:
                     journal_started = options.get("on_started")
                     def root_started():
@@ -3720,17 +3813,10 @@ class HardwareIntegrationStand:
                 await self.playback.play(audio)
             completed = (result.completed if isinstance(result, PCMPlaybackResult)
                          else bool(getattr(self.playback, "last_playback_completed", True)))
-            if (is_story and getattr(self, "_story_pause_requested", False)
-                    and checkpoint_current()):
-                self._story_pause_requested = False
+            if pause_owned():
                 position = (result.position_samples if isinstance(result, PCMPlaybackResult)
                             else int(getattr(self.playback, "position_samples", start_sample)))
-                if not start_sample <= position <= len(samples):
-                    raise RuntimeError("physical_asset_progress_invalid")
-                checkpoint_ms = int(position * 1000 / rate)
-                self.commands.append({"at": time.time(), "type": "story_audio_paused", "story_id": response_id, "offset_ms": checkpoint_ms})
-                self.application._mark_audio_effect_lifecycle(response_id, "paused", **HardwareIntegrationStand._playback_lifecycle_identity(handle))
-                return {"story_id": response_id, "offset_ms": checkpoint_ms}
+                return remember_position(position, start_sample, len(samples), rate)
             if not current():
                 return
             if not completed:
@@ -3823,9 +3909,14 @@ class HardwareIntegrationStand:
         if getattr(self, "_lighting_fault", None) is not None:
             return
         self._lighting_fault_generation = getattr(self, "_lighting_fault_generation", 0) + 1
+        diag = diagnostic if isinstance(diagnostic, dict) else {}
         fault = {"owner_generation": self._lighting_fault_generation,
-                 "output_generation": diagnostic.get("generation"),
-                 "stage": "physical_lighting_loss", "at_monotonic": time.monotonic()}
+                 "output_generation": diag.get("generation"),
+                 "stage": "physical_lighting_loss",
+                 "diagnostic_stage": diag.get("stage"),
+                 "cause_type": diag.get("cause_type"),
+                 "errno": diag.get("errno"),
+                 "at_monotonic": time.monotonic()}
         self._lighting_fault = fault
         loop = getattr(self, "_physical_loop", None) or getattr(self, "_lighting_owner_loop", None)
         if loop is None or loop.is_closed():
@@ -3865,7 +3956,15 @@ class HardwareIntegrationStand:
             # Losing light before the first visitor must not manufacture
             # an ACTIVE stop session that then prevents startup maintenance.
             # The hardware latch and audio cleanup apply in both cases.
-            if getattr(self, "_usb", None) and sid not in app.canonical_runtime.sessions:
+            session_active = sid in app.canonical_runtime.sessions
+            logger.warning(
+                "physical lighting fault latched stage=%s cause=%s errno=%s session_active=%s",
+                (fault.get("diagnostic_stage") or fault.get("stage")) if isinstance(fault, dict) else None,
+                fault.get("cause_type") if isinstance(fault, dict) else None,
+                fault.get("errno") if isinstance(fault, dict) else None,
+                session_active,
+            )
+            if getattr(self, "_usb", None) and not session_active:
                 return
             # A lighting-device failure is a generic hardware fault, not an
             # invented HID edge. This transition preserves any urgent incident.
@@ -4236,38 +4335,10 @@ class HardwareIntegrationStand:
                     self.application._session_epochs.get(event.session_id, 0),
                     self.application._profile_context_generations.get(event.session_id, 0))
                     if source == "physical_hid" and type(input_generation) is int else None)
-                if event.event_type == 'ButtonPressed':
-                    cur_state = self.application.canonical_runtime.sessions.get(event.session_id)
-                    btn_id = event.payload.get('button_id') if isinstance(event.payload, dict) else None
-                    # The sequence owns both the cues and the dark gaps (including
-                    # its lead-in). An optimistic fill here can reach the UART
-                    # before the game rejects the tap. Still dispatch both edges.
-                    engine = getattr(cur_state, "game_engine_state", None)
-                    showing_pattern = (engine is not None and engine.game_id == "repeat_pattern"
-                                       and engine.phase == "demonstrate")
-                    # Spoken games own their exact cue frames. A pre-emptive
-                    # fill can stick on a rejected choice or a pending arrow.
-                    spoken_game = (engine is not None and engine.game_id in {"quiz", "odd_one_out", "word_game"})
-                    runtime = self.application.canonical_runtime
-                    repeated_menu_entry = (physical_menu_scope is not None
-                        and runtime.physical_menu_repeat_guard_applies(cur_state, btn_id)
-                        and runtime.button_transition_debounced(cur_state, btn_id,
-                            self.application.monotonic_now(), physical_menu_scope=physical_menu_scope))
-                    if (cur_state is not None and cur_state.mode != 'safety_stop'
-                            and not showing_pattern and not spoken_game and not repeated_menu_entry
-                            and cur_state.safety_severity != 'urgent' and cur_state.handset == 'up'
-                            and isinstance(btn_id, int) and 1 <= btn_id <= 7
-                            # A generic button hint also exists on parked Home;
-                            # a Five the reducer will reject must not light up.
-                            and (btn_id != 5 or cur_state.five_available())
-                            and (f'button_{btn_id}' in cur_state.expected_inputs or 'button' in cur_state.expected_inputs)):
-                        try:
-                            from .lighting import BUTTON_FILL_ELEMENTS
-                            fill_el = BUTTON_FILL_ELEMENTS.get(btn_id)
-                            if fill_el is not None:
-                                self.application.led.set_element(fill_el, 1, transition_ms=0)
-                        except Exception:
-                            pass
+                # Only the canonical decision may publish game feedback. A
+                # generic "button" affordance is not answer admission: a key
+                # may be wrong, stale, staged, held, or a pending exit gesture.
+                # Accepted plays already start their owned success/ripple frame.
                 with self.application.canonical_runtime.button_input_scope(
                         f'physical:{getattr(self, "_hid_generation", 0)}:{source}',
                         physical_menu_scope=physical_menu_scope):
@@ -4324,12 +4395,18 @@ class HardwareIntegrationStand:
                 snap.get("handset") if isinstance(snap, dict) else None,
                 getattr(cur_s, "interaction_idle", None),
             )
-        await self.hub.publish({"type": "stand_state", "state": self.panel_snapshot()})
+        await self._publish_panel_state()
         return result
 
     async def _offload_uart(self, fn, *args):
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._uart_executor, fn, *args)
+
+    async def _decode_recorded_pcm(self, raw: bytes) -> memoryview:
+        # HID, light and conversation timers share the main event loop.
+        from .recorded_pcm import normalized_mono16
+        return await asyncio.get_running_loop().run_in_executor(
+            self._audio_executor, normalized_mono16, raw)
 
     async def _offload_audio(self, fn, *args):
         loop = asyncio.get_running_loop()
@@ -4361,7 +4438,7 @@ class HardwareIntegrationStand:
         if not path.is_absolute():
             path = Path(__file__).resolve().parents[2] / "content" / "audio" / path
         try:
-            return path.read_bytes()
+            return await self._offload_audio(path.read_bytes)
         except OSError:
             return None
 
@@ -4372,18 +4449,23 @@ class HardwareIntegrationStand:
             return None
         path = Path(__file__).resolve().parents[2] / "assets" / "sounds" / filename
         try:
-            data = path.read_bytes()
+            data = await self._offload_audio(path.read_bytes)
             if asset_id == "RINGTONE":
                 from .handset_ring import invitation_windows
                 if not invitation_windows(data):
                     return None
             elif self.settings.venue_context == "clinical":
-                from .handset_ring import approved_welcome
+                from .handset_ring import STRIKE_END, approved_welcome, taper_pcm16_tail
                 if approved_welcome(data):
+                    session = self.application.canonical_runtime.sessions.get(self.active_session_id)
                     target = BytesIO()
                     with wave.open(BytesIO(data), "rb") as src, wave.open(target, "wb") as dst:
                         dst.setparams(src.getparams())
-                        dst.writeframes(src.readframes(round(CLINICAL_INTRO_SECONDS * src.getframerate())))
+                        if session is not None and session.mode != "voice_welcome":
+                            raw = src.readframes(STRIKE_END)
+                            dst.writeframes(taper_pcm16_tail(raw, src.getframerate()))
+                        else:
+                            dst.writeframes(src.readframes(round(CLINICAL_INTRO_SECONDS * src.getframerate())))
                     return target.getvalue()
             return data
         except OSError:
@@ -4403,7 +4485,7 @@ class HardwareIntegrationStand:
         if not path.is_absolute():
             path = Path(__file__).resolve().parents[2] / path
         try:
-            return path.read_bytes()
+            return await self._offload_audio(path.read_bytes)
         except OSError:
             return None
 
@@ -4502,7 +4584,7 @@ class HardwareIntegrationStand:
                 raw_pcm = source.readframes(source.getnframes())
             if channels != 1 or width != 2 or not raw_pcm:
                 raise ValueError("story WAV must be mono PCM16")
-            samples = tuple(value / 32768.0 for value in struct.unpack("<%dh" % (len(raw_pcm) // 2), raw_pcm))
+            samples = await self._decode_recorded_pcm(raw_pcm)
             token = int(time.time() * 1000)
             self.playback.active_token = token
             self.commands.append({"at": time.time(), "type": "story_audio_play", "story_id": story_id, "samples": len(samples), "rate": rate, "token": token})
@@ -4646,6 +4728,14 @@ class HardwareIntegrationStand:
                 await asyncio.sleep(.001)
         self._drain_device_commands()
 
+    async def _publish_panel_state(self, **fields):
+        # The physical event loop must not query PortAudio or build/redact diagnostics
+        # for an empty room. A newly connected desktop gets its own fresh initial frame.
+        clients = getattr(self.hub, "clients", None)
+        if clients is not None and not clients:
+            return []
+        return await self.hub.publish({"type": "stand_state", "state": self.panel_snapshot(), **fields})
+
     async def _publish_canonical_state_update(self, _session_id: str, _result: dict[str, Any]) -> None:
         # Canonical timers and browser audio callbacks enter the application
         # without going through inject().  Flush their UART effects here so a
@@ -4654,12 +4744,12 @@ class HardwareIntegrationStand:
             await self._flush_device_commands(timeout=1.0)
             self._drain_device_commands()
         self._collect_events()
-        await self.hub.publish({"type": "stand_state", "state": self.panel_snapshot()})
+        await self._publish_panel_state()
 
     async def _publish_audio_completion(self, session_id: str, payload: dict[str, Any]) -> None:
         public = self._public_result(payload)
         self.results.append({"at":time.time(),"input":"audio_completion","result":public})
-        failures = await self.hub.publish({"type":"stand_state","state":self.panel_snapshot(),"audio_completion":public})
+        failures = await self._publish_panel_state(audio_completion=public)
         if failures:
             recorder = getattr(self.application, "_record_audio_completion_diagnostic", None)
             if callable(recorder):
@@ -4684,7 +4774,7 @@ class HardwareIntegrationStand:
             result = {"error": {"code": "internal_error", "message": "screen session action failed"}}
         self._drain_device_commands()
         self._collect_events()
-        await self.hub.publish({"type": "stand_state", "state": self.panel_snapshot()})
+        await self._publish_panel_state()
         return result
 
     async def inject(self, message_type: str, payload: dict[str,Any], session_id: str | None = None, *, wait_for_audio: bool = True, _ingress_guard=None, _button_input=None):
@@ -4799,7 +4889,7 @@ class HardwareIntegrationStand:
             self.latencies.append({"at":time.time(),"operation":message_type,"ms":round((time.perf_counter()-started)*1000,2)})
             if result is not None: self.results.append({"at":time.time(),"input":message_type,"result":self._public_result(result)})
             if not is_transport_error:
-                await self.hub.publish({"type":"stand_state","state":self.panel_snapshot()})
+                await self._publish_panel_state()
         return result
 
     async def inject_raw(self, raw: bytes):
@@ -4864,7 +4954,7 @@ class HardwareIntegrationStand:
             self._drain_device_commands()
         self._collect_events()
         self.latencies.append({"at":time.time(),"operation":"raw_uart","ms":round((time.perf_counter()-started)*1000,2)})
-        await self.hub.publish({"type":"stand_state","state":self.panel_snapshot()})
+        await self._publish_panel_state()
         return result
 
     async def _dispatch(self, frame: HardwareFrame, session_id: str | None = None, *, wait_for_audio: bool = True, _ingress_guard=None):
@@ -5099,8 +5189,7 @@ class HardwareIntegrationStand:
         # Background lighting transitions are canonical state changes too.
         # Publish them immediately so the WebPanel cannot remain stuck on the
         # first red wave stage or on the initial breathing phase.
-        if self.hub.clients:
-            await self.hub.publish({"type": "stand_state", "state": self.panel_snapshot()})
+        await self._publish_panel_state()
 
     async def reset(self, session_id: str | None = None):
         boundary = self.application._max_client_boundary
@@ -5160,7 +5249,7 @@ class HardwareIntegrationStand:
         if metrics is not None and hasattr(metrics, "metrics"):
             metrics.metrics.clear()
         self.adapter.send({"type":"audio_stop","payload":{"token":0}})
-        self._drain_device_commands(); await self.hub.publish({"type":"stand_state","state":self.panel_snapshot()}); return result
+        self._drain_device_commands(); await self._publish_panel_state(); return result
 
     def _enabled_buttons(self, session):
         """Derive affordances from the canonical mode, never from obsolete JSON."""
@@ -5246,11 +5335,7 @@ class HardwareIntegrationStand:
 
     async def _publish_lighting_wave_stage(self, stage_index: int, commands) -> None:
         self._lighting_wave = {'active': True, 'stage': stage_index + 1, 'total_stages': len(READINESS_WAVE_GROUPS), 'elements': [command.element_id for command in commands]}
-        await self.hub.publish({
-            "type": "stand_state",
-            "state": self.panel_snapshot(),
-            "lighting_wave": dict(self._lighting_wave),
-        })
+        await self._publish_panel_state(lighting_wave=dict(self._lighting_wave))
 
     def _complete_lighting_wave(self) -> None:
         self._lighting_wave = {'active': False, 'stage': len(READINESS_WAVE_GROUPS), 'total_stages': len(READINESS_WAVE_GROUPS), 'elements': []}
@@ -5426,7 +5511,8 @@ class HardwareIntegrationStand:
         if self.hardware_mode != "physical" or self._closed or self._physical_output_faulted():
             return False
         try:
-            if getattr(self, "_usb", None) and not (
+            usb = getattr(self, "_usb", None)
+            if usb and not (
                     self._usb.live("hid") and self._usb.live("lighting") and self._clinical_audio_live()
                     and self._capture_hid_fault is None and self.input_adapter.is_ready()):
                 return False
@@ -5434,12 +5520,15 @@ class HardwareIntegrationStand:
             return bool(
                 self._hid_status.get("state") == "active"
                 and hid.get("physical_ready")
+                and self._lighting_status.get("state") == "available"
                 and self.lighting_serial is not None
                 and (light := self._lighting_diagnostics()).get("ready")
                 and light.get("output_ready", True) and not light.get("initial_dark_pending")
-                and self.playback.readiness().get("ready")
-                and self.audio_input is not None
-                and self.audio_input.is_ready()
+                # The verified USB path above already checked this same live
+                # PortAudio output and capture. Do not query devices twice
+                # for one synchronous admission decision. No cross-call cache.
+                and (usb or (self.playback.readiness().get("ready")
+                             and self.audio_input is not None and self.audio_input.is_ready()))
                 and self._headless_audio_status.get("state") == "active"
             )
         except Exception:
@@ -5535,7 +5624,8 @@ class HardwareIntegrationStand:
             "mode": self.settings.runtime_mode,
             "canonical_state": mode,
             "handset": handset,
-            **({"usb_roles": dict(usb.status), "audio_input_ready": bool(self._audio_bound and capture_running and self.audio_input.is_ready() and usb.live("audio")),
+            **({"usb_roles": dict(usb.status), "usb_host_recovery": self._usb_host.snapshot(),
+                "audio_input_ready": bool(self._audio_bound and capture_running and self.audio_input.is_ready() and usb.live("audio")),
                 "audio_output_ready": bool(self._audio_bound and audio.get("ready") and usb.live("audio")),
                 "audio_fault": self._headless_audio_status.get("error_code")} if usb else {}),
             "audio": {"status": audio_state, "provider": audio.get("provider")},
@@ -5590,6 +5680,29 @@ class HardwareIntegrationStand:
             # Bounded and redacted, but lossless for every physical lighting ID.
             "physical_lighting": dict(self.lighting_output.snapshot()),
         }
+
+    def _current_host_output(self):
+        """A current owner's content reached the host writer; never proof of sound at the handset."""
+        native = self.playback
+        if not isinstance(native, SoundDevicePlaybackController):
+            return None
+        app, sid = self.application, self.active_session_id
+        state = app.canonical_runtime.sessions.get(sid)
+        if state is None or not state.interaction_open:
+            return None
+        lease = app._active_audio.get(sid)
+        if (lease and state.playback_lease and lease.get("playback_lease") == state.playback_lease
+                and lease.get("generation") == app._session_epochs.get(sid, 0)
+                and lease.get("content_id") == state.active_audio_id
+                and native.content_written_for(sid, lease.get("token"))):
+            return {"kind": "host_pcm_written", "status": "playing"}
+        queue = getattr(getattr(app, "bounded_s2s", None), "active_queues", {}).get(sid)
+        worker = getattr(queue, "worker", None)
+        if (state.audio_open and worker is not None and worker in self._headless_output_owners
+                and not worker.done() and not worker.cancelling()
+                and native.content_written_for(sid, queue.token, worker)):
+            return {"kind": "host_pcm_written", "status": "playing"}
+        return None
 
     def _panel_audio_status(self):
         """Follow the current playback across light, hook and button-only events."""
@@ -5665,14 +5778,15 @@ class HardwareIntegrationStand:
             list(getattr(self.application, "audio_runtime_diagnostics", ()))[-20:]
             if isinstance(item, dict)
         ]
-        audio_readiness["active_playback"] = next((item for item in reversed(audio_readiness["runtime_diagnostics"])
-                                                    if item.get("kind") == "audio_playback_started"), None)
+        # Dispatch history is not a live speaker. A completed or superseded
+        # recording must not keep an old item on screen during an idle visit.
+        audio_readiness["active_playback"] = self._current_host_output()
         audio_readiness["last_audio_error"] = next((item for item in reversed(audio_readiness["runtime_diagnostics"])
                                                     if item.get("kind") in {"audio_playback_failed", "audio_dispatch_failed", "recorded_phrase_unavailable"}), None)
         identity_status = self.application.identity_status() if hasattr(self.application, "identity_status") else {"identity_ready": False, "reader_ready": False}
         return {"identity": identity_status, "identity_ready": bool(identity_status.get("identity_ready")), "reader_ready": bool(identity_status.get("reader_ready")),
                 "transport":{"kind":"pty_uart_jsonl_crc32","slave_path":self.pty.slave_path,
-                             "protocol_version":"1","story_audio_mode":"silero_wav","hardware":self.adapter.health()},
+                             "protocol_version":"1","story_audio_mode":"catalog_wav","hardware":self.adapter.health()},
                 "session":{"session_id":self.active_session_id,"state":session.state.value if session else "NONE",
                            "node":session.current_node if session else None,"scenario":session.scenario_id if session else None,
                            "handset_up":session.handset_up if session else False,
@@ -5791,7 +5905,8 @@ class HardwareIntegrationStand:
                 result["pipeline"] = safe_pipeline
         stages = {"llm", "stt", "queue", "silero_tts", "rvc_v2", "playback",
                   "warmup_silero_vad", "warmup_faster_whisper", "warmup_llm",
-                  "warmup_silero", "warmup_rvc_v2"}
+                  "warmup_silero", "warmup_shtorm_ru", "warmup_vox555", "warmup_voxcpm765",
+                  "warmup_tts", "warmup_rvc_v2"}
         for key in stages:
             item = value.get(key)
             if isinstance(item, dict):
@@ -6090,8 +6205,9 @@ class HardwareIntegrationStand:
                 result["payload"] = {key: payload[key] for key in allowed if key in payload}
                 if (payload.get("response_id") == "RINGTONE" and payload.get("content_kind") == "asset"
                         and payload.get("asset_path") == "RINGTONE"):
-                    from .handset_ring import WINDOWS, RATE
+                    from .handset_ring import MIN_POST_LIFT_MS, WINDOWS, RATE
                     result["payload"]["ring_windows"] = [[start / RATE, end / RATE] for start, end in WINDOWS]
+                    result["payload"]["ring_min_post_lift_s"] = MIN_POST_LIFT_MS / 1000.0
             return result
 
         def result_item(item):
@@ -6325,10 +6441,13 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
     stand._admits_physical_users = api.state.lifecycle.admits_users
     from .runtime_settings_control import install_runtime_settings
     install_runtime_settings(api, stand)
+    from .manual_control import install_manual
+    install_manual(api,stand)
     if phone_client is not None:
         from .max_json import MaxJsonBoundary
         MaxJsonBoundary(stand.application, phone_client, session_id=stand.active_session_id,
                         admits_users=api.state.lifecycle.admits_users,
+                        observed_admission_denial_epoch=api.state.lifecycle.observed_admission_denial_epoch,
                         reader_endpoint=(lambda: stand._usb.inspect("rfid")) if stand._usb else None)
     from .remote_devices import install_remote_devices
     install_remote_devices(api, stand, scan_callback=simulator_scan,
@@ -6413,7 +6532,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         if (request.url.path.startswith("/stand/")
                 and request.url.path not in {
                     "/stand/reset", "/stand/state", "/stand/graph",
-                    "/stand/health", "/stand/diagnostics", "/stand/trace", "/stand/operator",
+                    "/stand/health", "/stand/diagnostics", "/stand/trace", "/stand/operator", "/stand/telemetry",
                     "/stand/operator/session-journal", "/stand/operator/public-menu-audio", "/stand/operator/settings", "/stand/operator/venue-context",
                     "/stand/simulator/state", "/stand/simulator/journal",
                     "/stand/simulator/action", "/stand/simulator/fault",
@@ -6430,16 +6549,13 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         operator_headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
                             "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
                             "Content-Security-Policy": "default-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"}
+        from .console_editions import CLASSIC_ASSETS, V12_PRIVATE_ASSETS, edition_document
         @api.get("/console/operator", include_in_schema=False)
         def operator_console(request: Request):
-            template = console_root / "operator.html"
-            if getattr(request.state, "operator_auth_mode", None) == "operator_view":
-                view = template.read_text(encoding="utf-8").replace(
-                    '<body class="operator-console">', '<body class="operator-console" data-operator-view="status">')
-                view = view.replace('action="/stand/logout"', 'action="/stand/operator-logout"').replace(
-                    '<a class="nav-tab" href="/console">Телефон</a>', '<span class="nav-tab">Только просмотр</span>')
-                return HTMLResponse(view, headers=operator_headers)
-            return FileResponse(template, headers=operator_headers)
+            return HTMLResponse(edition_document(console_root, operator=True,
+                viewer=getattr(request.state, "operator_auth_mode", None) == "operator_view",
+                edition=request.query_params.get("edition", "new"),
+                private_assets_allowed=bool(access_token and access_token.strip())), headers=operator_headers)
         @api.get("/console/operator.js", include_in_schema=False)
         def operator_js():
             return FileResponse(console_root/"operator.js", media_type="application/javascript", headers=operator_headers)
@@ -6453,7 +6569,10 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         def operator_css():
             return FileResponse(console_root/"operator.css", media_type="text/css", headers=operator_headers)
         @api.get("/console",include_in_schema=False)
-        def console(): return FileResponse(console_root/"index.html", headers={"Cache-Control": "no-store"})
+        def console(request: Request):
+            return HTMLResponse(edition_document(console_root, operator=False, viewer=False,
+                edition=request.query_params.get("edition", "new"),
+                private_assets_allowed=bool(access_token and access_token.strip())), headers={"Cache-Control": "no-store"})
         @api.get("/console/console.js",include_in_schema=False)
         def console_js(): return FileResponse(console_root/"console.js",media_type="application/javascript", headers={"Cache-Control": "no-store"})
         @api.get("/console/console.css",include_in_schema=False)
@@ -6465,11 +6584,20 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         # Exact build-owned assets only; never expose the console directory.
         def phone_asset_endpoint(name, content_type):
             def serve():
+                if name in V12_PRIVATE_ASSETS and not (access_token and access_token.strip()):
+                    return Response(status_code=401, headers={"Cache-Control": "no-store"})
+                if not (console_root/name).is_file():
+                    return Response(status_code=404, headers={"Cache-Control": "no-store"})
                 return FileResponse(console_root/name, media_type=content_type, headers={"Cache-Control": "no-store"})
             return serve
+        for asset_name, media_type in CLASSIC_ASSETS.items():
+            api.add_api_route("/console/classic/" + asset_name,
+                phone_asset_endpoint("classic/" + asset_name, media_type), methods=["GET"], include_in_schema=False)
         for asset_name, media_type in (
+            ("edition.js", "application/javascript"), ("edition.css", "text/css"),
+            ("legacy-i18n.js", "application/javascript"),
             ("phone.js", "application/javascript"), ("phone.css", "text/css"),
-            ("phone-model.js", "application/javascript"),
+            ("phone-model.js", "application/javascript"), ("cad-phone.js","application/javascript"), ("cad-v9.css","text/css"), ("device-studio-up.webp","image/webp"), ("device-studio-down.webp","image/webp"), ("paper.js", "application/javascript"), ("mishka-brand.svg", "image/svg+xml"), ("clinic.js", "application/javascript"), ("clinic.css", "text/css"), ("vendor/ibmplexsans-latin.woff2","font/woff2"), ("vendor/ibmplexsans-cyrillic.woff2","font/woff2"),
             ("vendor/three.module.min.js", "application/javascript"),
             ("vendor/three.core.min.js", "application/javascript"),
             ("vendor/LICENSE.three", "text/plain"),
@@ -6543,6 +6671,23 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
             headers['X-PCM-Stage'] = 'cache_pcm_before_playback_gain'
             return Response(body, media_type='audio/wav', headers=headers)
         return JSONResponse(body, headers=headers)
+    telemetry_cache = [None, None]
+    from .http_outcomes import CountHTTPFailures, HTTPFailures
+    http_failures = HTTPFailures()
+
+    @api.get("/stand/telemetry", include_in_schema=False)
+    async def engineering_telemetry():
+        # Legacy unconfigured read routes must not expose this engineering feed.
+        if mutation_policy != "token_required" or not access_token or not access_token.strip():
+            return JSONResponse({"error": {"code": "telemetry_auth_required"}}, status_code=503,
+                                headers={"Cache-Control": "no-store"})
+        from .desk_telemetry import projection
+        now = time.monotonic()
+        if telemetry_cache[0] is None or now - telemetry_cache[0] >= .20:
+            telemetry_cache[:] = [now, {**projection(stand, now=now),
+                                      "http_failures_since_boot": http_failures.snapshot()}]
+        return JSONResponse(telemetry_cache[1], headers={"Cache-Control": "no-store"})
+
     @api.get("/stand/health")
     def operational_health(): return stand.health_snapshot()
     @api.get("/stand/diagnostics")
@@ -6613,7 +6758,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         )
         if not projected:
             return {"response_id": response_id, "reason": "stale_audio_lifecycle"}
-        await stand.hub.publish({"type": "stand_state", "state": stand.panel_snapshot()})
+        await stand._publish_panel_state()
         return {"response_id": response_id, "audio_status": status}
     @api.post("/stand/audio/checkpoint")
     async def audio_checkpoint(payload: dict):
@@ -6630,7 +6775,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         if "target_generation" in payload:
             result = await app.accept_public_story_checkpoint(sid, payload)
             stand._collect_events()
-            await stand.hub.publish({"type": "stand_state", "state": stand.panel_snapshot()})
+            await stand._publish_panel_state()
             return result
         owner = app._paused_story_playback.get(sid)
         state = app.canonical_runtime.sessions.get(sid)
@@ -6697,7 +6842,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         if result.get("reason") == "story_checkpoint_updated" and app._paused_story_playback.get(sid) is owner:
             app._paused_story_playback.pop(sid, None)
         stand._collect_events()
-        await stand.hub.publish({"type": "stand_state", "state": stand.panel_snapshot()})
+        await stand._publish_panel_state()
         return result
     @api.post("/stand/audio/failed")
     async def audio_failed(payload: dict):
@@ -6738,7 +6883,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
                   str(payload.get("correlation_id") or f"browser-audio-failed:{playback_id}"))
         )
         stand._collect_events()
-        await stand.hub.publish({"type": "stand_state", "state": stand.panel_snapshot()})
+        await stand._publish_panel_state()
         return result
 
     @api.post("/stand/audio/completed")
@@ -6779,7 +6924,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
                   str(payload.get("correlation_id") or f"browser-audio-complete:{playback_id}"))
         )
         stand._collect_events()
-        await stand.hub.publish({"type": "stand_state", "state": stand.panel_snapshot()})
+        await stand._publish_panel_state()
         return result
     @api.post("/stand/handset")
     async def handset(payload:dict):
@@ -7155,4 +7300,5 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
                 # handset-down event and must never reset the exhibition session.
                 # Per-connection audio ingress tasks are cancelled above; the
                 # canonical session/effects remain owned by the runtime.
+    api.add_middleware(CountHTTPFailures, counts=http_failures)
     return api

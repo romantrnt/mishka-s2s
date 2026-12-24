@@ -189,7 +189,11 @@ async def test_page_two_owns_one_invitation_across_lift(tmp_path, card, slot, wi
                 await stale(h, first)
                 assert_owned(h, wanted, "fixed_story_playing", None)
                 await edge(0, False)
-                assert events[-1] == "fixed_story_started_after_handset"
+                assert events[-1] == "pickup_ring_before_deferred_action"
+                welcome = lease(h)
+                assert welcome["content_id"] == "WELCOME_RING" and h.state.pickup_ring_pending
+                assert (await h.done(welcome))["reason"] == "fixed_story_started_after_handset"
+                await stale(h, welcome)
             else:
                 await stale(h, dict(first, playback_id="different-playback"))
                 assert_owned(h, wanted, "fixed_story_playing", "RINGTONE")

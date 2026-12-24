@@ -132,6 +132,10 @@ class OperatorMonitor:
         with self._lock:
             self._append("error", {"component": enum(stage, COMPONENTS)}, "error")
 
+    def has_active_alerts(self) -> bool:
+        with self._lock:
+            return bool(self._alerts or self._notices)
+
     def reset(self, *, clear_alerts=True):
         self.state({"mode": "idle"})
         with self._lock:

@@ -119,7 +119,7 @@ def test_story_stop_word_game_and_game_exit_delay():
     assert navigation_intent("я не хочу больше сказку слушать", mode="fixed_story_playing") == "stop_story"
     assert next_letter("ветвь") == "в"
     st = GameState(game_id="catch_light", age_band="3-5", level=1)
-    assert _exit_recognition_s(st) == 0.0
+    assert _exit_recognition_s(st) == 0.50
 
 
 def test_weather_city_aliases_and_open_meteo_cache(tmp_path, monkeypatch):

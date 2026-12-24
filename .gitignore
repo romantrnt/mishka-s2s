@@ -50,3 +50,18 @@ vendor/rvc/
 
 # Local Max client bundle/state are private integration inputs.
 /vendor/max-client/
+
+# Private approved V12 display derivatives: delivered separately to the clinical stand.
+/app/foundation/console/cad-outline.json
+/app/foundation/console/cad-phone.js
+/app/foundation/console/clinic-login-device.svg
+/app/foundation/console/clinic.js
+/app/foundation/console/device-studio-down.webp
+/app/foundation/console/device-studio-up.webp
+/app/foundation/console/mishka-brand.svg
+/app/foundation/console/studio-registration.json
+
+# Private editable artwork inputs used to compile the protected display kit.
+/app/foundation/console/key-artwork.json
+/web/clinic/src/brand-paths.json
+/web/clinic/node_modules

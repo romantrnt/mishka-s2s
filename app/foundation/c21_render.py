@@ -43,10 +43,17 @@ _SURPRISE = re.compile(r'^([\s«„“"(\[]*)([Оо])-г\+о[!?.,…]+(?=$|[\s»
 
 def _solo_contour(text: str) -> str:
     text = _SURPRISE.sub(r"\1+\2г+о?", text, count=1)
-    # On very short vowel endings the exclamation contour adds an audible
-    # glide. These are whole, unquoted acknowledgements, not a punctuation
-    # rewrite of every short answer, name, game cue or excited sentence.
-    if re.fullmatch(r"(?:Аг\+?а|Д\+?а|Ой|Алл\+?о|Ур\+?а)!", text, re.I):
+    # On isolated short vowel-ending confirmations/acknowledgements, C21's
+    # exclamation contour adds a rising/question-like glide or stretched drone
+    # ("Точно!" -> "Точно?", "Отлично!"/"Хорошо!" -> 1.76 s stretch). Keep
+    # joyful praise ("Молодец!", "Получилось!", "Здорово!", "Правильно!",
+    # "Привет!") and multi-sentence turns untouched.
+    if re.fullmatch(
+        r"(?:Аг\+?а|Д\+?а|Ой|Алл\+?о|Ур\+?а|"
+        r"Т\+?очно|В\+?ерно|Отл\+?ично|Хорош\+?о|Кон\+?е[чш]но|Л\+?адно|Пон\+?ятно)!",
+        text,
+        re.I,
+    ):
         return text[:-1] + "."
     return text
 

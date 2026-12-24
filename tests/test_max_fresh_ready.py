@@ -460,34 +460,88 @@ async def test_actual_late_classifier_from_guest_cannot_enter_new_profile(h):
 
 
 @pytest.mark.asyncio
-async def test_resistant_stt_blocks_grant_until_drain_and_cannot_commit_old_text(h):
+@pytest.mark.parametrize("previous_card", [False, True])
+async def test_resistant_stt_blocks_grant_until_drain_and_cannot_commit_old_text(h, previous_card):
+    """The actual vendor job keeps capacity; revocable app admission does not.
+
+    The bounded ASR owner added a separate provider task. A verified fresh
+    identity may be accepted once its old *application* decoder is fenced,
+    even while the uncooperative provider is still executing. No old result
+    may reach the new owner's ordinary or safety path.
+    """
     from app.foundation.s2s import STTResult
+    from app.foundation.input_safety import InputSafetyDecision
     entered, release = asyncio.Event(), asyncio.Event()
+    cancellation_checks, classified, late_updates = [], [], []
+    old_text = 'Старыйтестовыйтекст. Мне трудно дышать.'
     class STT:
         async def transcribe(self, audio, cancelled):
+            cancellation_checks.append(cancelled)
             entered.set()
             while not release.is_set():
                 try: await release.wait()
                 except asyncio.CancelledError: pass
-            return STTResult('Старыйтестовыйтекст', .99, 0., False)
+            return STTResult(old_text, .99, 0., False)
+    class Classifier:
+        async def classify(self, text):
+            classified.append(text)
+            return InputSafetyDecision('urgent', 'synthetic')
+    if previous_card:
+        assert (await h.ready(name='Стараякарта'))['reason'] == 'profile_ready'
     await h.send('HandsetLifted')
-    h.app.s2s_audio.recognizer = STT()
+    pipeline = h.app.s2s_audio
+    pipeline.recognizer = STT()
+    h.app.safety_classifier = Classifier()
     h.app.audio_cleanup_timeout_seconds = .01
     samples = (.1,)*(512*12) + (0.,)*(512*8)
+    old_state, old_request = h.state, h.state.identity_request_id
+    old_epoch = h.app._session_epochs.get('software', 0)
     assert (await h.app.receive_audio_async('software',samples,100,wait_for_turn=False))['pending']
     await asyncio.wait_for(entered.wait(),1)
-    pending = tuple(h.app.s2s_audio.pending_tasks.values())
+    pending = tuple(pipeline.pending_tasks.values())
+    jobs = tuple(pipeline._recognizer_jobs)
+    assert len(pending) == len(jobs) == 1 and not jobs[0].done()
     try:
-        assert (await h.ready())['reason'] == 'profile_cleanup_failed'
-        assert h.state.profile_ref is None and h.client.patient() is not None
+        # Correct identity commit after real app cleanup, NOT fake provider
+        # cancellation/drain. The old task is separately bounded in capacity.
+        assert (await h.ready(name='Новаякарта'))['reason'] == 'profile_ready'
+        current = h.state
+        assert current is not old_state and current.identity_request_id != old_request
+        assert current.display_name == 'Новаякарта' and current.profile_ref
+        assert h.app._session_epochs['software'] > old_epoch
+        assert h.app._identity_scope_live('software')
+        assert not release.is_set() and not jobs[0].done()
+        assert all(task.done() for task in pending) and cancellation_checks[0]()
+        assert pipeline.native_worker_snapshot() == {
+            'active_jobs': 1, 'retired_jobs': 1, 'queued_jobs': 0, 'job_limit': 2}
+        assert h.app.resource_snapshot()['asr_async_owners']['retired_jobs'] == 1
+        assert h.client.patient() is not None
         assert await h.boundary.step() is None
-        snapshot = deepcopy(h.state.snapshot())
-        release.set(); await asyncio.gather(*pending,return_exceptions=True)
-        assert h.state.snapshot() == snapshot
-        assert not h.state.dialogue_memory.bounded_turns
-        assert (await h.ready())['reason'] == 'profile_ready'
+
+        # A late high-confidence urgent phrase must never be treated as
+        # this new visitor's speech, safety disclosure, or dialog history.
+        snapshot = deepcopy(current.snapshot())
+        memory = deepcopy(current.dialogue_memory.bounded_turns)
+        public_event = deepcopy(h.app.last_canonical_event)
+        profile = deepcopy(h.app._canonical_profiles['software'])
+        h.app.audio_update_hook = lambda *args: late_updates.append(args)
+        release.set()
+        await asyncio.gather(*pending, *jobs, return_exceptions=True)
+        await asyncio.sleep(0)
+        assert h.state is current and current.snapshot() == snapshot
+        assert current.dialogue_memory.bounded_turns == memory
+        assert h.app.last_canonical_event == public_event
+        assert h.app._canonical_profiles['software'] == profile
+        assert h.app._identity_scope_live('software')
+        assert not classified and not late_updates
+        assert old_text not in json.dumps([snapshot, memory, public_event, profile], ensure_ascii=False)
+        assert pipeline.native_worker_snapshot() == {
+            'active_jobs': 0, 'retired_jobs': 0, 'queued_jobs': 0, 'job_limit': 2}
+        assert (await h.ready(name='Следующаякарта'))['reason'] == 'profile_ready'
     finally:
-        release.set(); await asyncio.gather(*pending,return_exceptions=True)
+        release.set()
+        await asyncio.gather(*pending, *jobs, return_exceptions=True)
+        h.app.audio_update_hook = None
 
 
 @pytest.mark.asyncio

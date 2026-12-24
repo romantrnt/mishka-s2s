@@ -213,3 +213,55 @@ async def test_aggregate_pcm_ceiling_stops_synthesis_before_joining_oversize_sto
     e=engine(duration=160)
     assert await PersonalStoryService(e).render('лес','3-5',(),1,lambda:True) is None
     assert len(e.tts.calls)<e.tts.sentences
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('block_stage', [None, 'original', 'revised'])
+async def test_generated_story_interjection_is_rewritten_only_after_original_and_revised_semantics(block_stage):
+    from app.foundation.spoken_wording import GENERATED_STORY_WORDING_INSTRUCTION, uses_disallowed_interjection
+
+    raw_text=TEXT.replace('Зайчик нашёл семечко.', 'Ого, Зайчик нашёл семечко.', 1)
+    e=engine(text=raw_text)
+    original=e.llm.stream_story
+    validated=[]; delivered=[]; spoken=[]; saved=[]
+    async def titled(*args):
+        async for raw in original(*args):
+            candidate=json.loads(raw); candidate['title']='Ого, Цветок'
+            yield json.dumps(candidate,ensure_ascii=False)
+    async def validate(text):
+        stage='original' if uses_disallowed_interjection(text) else 'revised'
+        validated.append((stage,text))
+        assert not e.tts.calls and not delivered and not spoken
+        allowed=stage!=block_stage
+        return ValidationDecision('allow' if allowed else 'block',allowed,'fixture',.99,'test')
+    e.llm.stream_story=titled; e.response_validator.validate_story=validate
+    service=PersonalStoryService(e)
+    service.created_story_observer=lambda title,text:saved.append((title,text))
+    result=await service.render('лес','3-5',(),1,lambda:True,on_chunk=delivered.append,on_text=spoken.append)
+    assert GENERATED_STORY_WORDING_INSTRUCTION in e.llm.calls[0][0]['content']
+    stages=[stage for stage,_ in validated]
+    assert stages==(['original'] if block_stage=='original' else ['original','revised'])
+    if block_stage:
+        assert result is None and not e.tts.calls and not delivered and not spoken and not saved
+    else:
+        assert result is not None and delivered and spoken and saved
+        original_text, revised_text=(row[1] for row in validated)
+        assert 'Ого, Зайчик' in original_text and not uses_disallowed_interjection(revised_text)
+        assert 'Зайчик нашёл семечко.' in revised_text
+        assert 'старого пенька' in revised_text
+        assert all(not uses_disallowed_interjection(part) for part in e.tts.calls+spoken)
+        assert not uses_disallowed_interjection(' '.join(saved[0]))
+        assert 'старого пенька' in saved[0][1]
+
+
+@pytest.mark.asyncio
+async def test_generated_story_without_interjection_is_semantically_validated_once_and_untouched():
+    e=engine(); checked=[]
+    async def validate(text):
+        checked.append(text)
+        return ValidationDecision('allow',True,'fixture',.99,'test')
+    e.response_validator.validate_story=validate
+    result=await PersonalStoryService(e).render('лес','3-5',(),1,lambda:True)
+    assert result is not None
+    assert checked==['Цветок. '+TEXT]
+    assert ' '.join(e.tts.calls)==TEXT

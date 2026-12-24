@@ -73,22 +73,27 @@ async def test_real_request_uses_admitted_whole_visit_context_and_archives_actua
         await send('ButtonPressed', {'button_id': 7})
         await send('ButtonReleased', {'button_id': 7})
         await send('SpeechReceived', {}, 'Я люблю рыжих котов')
+        assert state.mode == 'bear_dialogue'
+        await send('ButtonPressed', {'button_id': 7})
+        await send('ButtonReleased', {'button_id': 7})
+        assert state.mode == 'root_menu'
         await send('ButtonPressed', {'button_id': 3})
         await send('ButtonReleased', {'button_id': 3})
+        assert state.mode == 'personal_story_theme'
         await send('SpeechReceived', {}, 'У меня дома живёт белый кролик')
         assert state.dialogue_memory.story_context_notes == ['рыжих котов', 'белый кролик']
         await send('SpeechReceived', {'_stt_untrusted': True}, 'Я люблю поезда')
         assert 'поезда' not in state.dialogue_memory.story_context_notes
-        await send('ButtonPressed', {'button_id': 6})
+        assert (await send('ButtonPressed', {'button_id': 6}))['reason'] == 'personal_story_topic_requested'
         await send('ButtonReleased', {'button_id': 6})
         question = dict(app._active_audio['story-ctx'])
         await send('AudioCompleted', {**question, 'response_id': question['content_id']})
         result = await send('SpeechReceived', {}, 'Белую сову')
         assert result['reason'] == 'personal_story_ready' and len(captured) == 1
         brief = json.loads(captured[0][0]['content'].split('Brief: ', 1)[1])
-        assert brief['topic_request'] == 'белую сову'
+        assert brief['topic_request'] == 'Белую сову'
         assert brief['session_context'] == ['рыжих котов', 'белый кролик']
-        assert brief['profile_hints'] == {'listener_name': 'Саша'}
+        assert brief['profile_hints'] == {'listener_name': 'Саша', 'interests': ['dinosaurs']}
         lease = dict(app._active_audio['story-ctx'])
         await send('AudioCompleted', {**lease, 'response_id': lease['content_id']})
         await send('AudioCompleted', {**lease, 'response_id': lease['content_id']})
@@ -97,8 +102,8 @@ async def test_real_request_uses_admitted_whole_visit_context_and_archives_actua
     records = [json.loads(line) for line in (tmp_path / 'created' / 'stories.jsonl').read_text().splitlines()]
     assert len(records) == 1 and records[0]['source'] == 'individual'
     assert records[0]['creative_inputs'] == {
-        'theme': {'bucket': 'forest', 'motifs': ['белую сову']},
-        'profile': {'age_band': '3-5', 'interests': []},
+        'theme': {'bucket': 'forest', 'motifs': ['Белую сову']},
+        'profile': {'age_band': '3-5', 'interests': ['dinosaurs']},
         'session': {'motifs': brief['session_context']},
     }
     assert 'Саша' not in json.dumps(records, ensure_ascii=False)

@@ -358,7 +358,27 @@ def _start_command_reader(cmd_queue, cancelled_requests, cancel_lock):
     thread.start()
 
 
+def _arm_parent_death_signal():
+    """Ensure the Linux kernel terminates this GPU worker if the parent stand dies."""
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        import ctypes
+        import signal
+        initial_ppid = os.getppid()
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        PR_SET_PDEATHSIG = 1
+        libc.prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
+        if os.getppid() != initial_ppid or os.getppid() <= 1:
+            raise SystemExit(0)
+    except SystemExit:
+        raise
+    except Exception:
+        pass
+
+
 def main():
+    _arm_parent_death_signal()
     # Keep even native-library writes to fd 1 out of the binary protocol.
     protocol = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())

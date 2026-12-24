@@ -102,7 +102,10 @@ async def send(app, kind, sequence, payload=None):
         payload or {}, f"software:{sequence}", app.monotonic_now()))
 
 
-def test_ready_json_to_real_effect_engine_handoff_lift_and_hangup():
+def test_ready_json_to_real_effect_engine_handoff_lift_and_hangup(monkeypatch):
+    from app.foundation.lighting import BUTTON_FILL_ELEMENTS, BUTTON_OUTPUT_ELEMENTS, INDICATOR_ELEMENTS
+    monkeypatch.setenv('MISHKA_VENUE_CONTEXT','clinical')
+
     async def run():
         app, clock, led, output = build_chain()
         client, boundary = attach_client(app)
@@ -114,13 +117,36 @@ def test_ready_json_to_real_effect_engine_handoff_lift_and_hangup():
             assert ready["canonical_state"]["mode"] == "profile_ready"
             assert client.calls[:4] == ["start", "poll", "patient", "poll"]
             generation = led.exhibition_effects.generation
-            for stage in range(1, 8):
-                clock.value = stage * 0.12
+            def lit():
+                assert set(output.snapshot())=={str(i) for i in LIGHTING_ELEMENT_IDS}
+                return {int(i) for i,value in output.snapshot().items() if value}
+
+            # Real accepted-RFID owner: one 55 ms fill per button, followed
+            # by the available controls. The compensation channels are not
+            # ordinary buttons and must not light as if all 18 were used.
+            assert led.exhibition_effects.wave_phase=='rfid_accepted'
+            for stage,button in enumerate(range(1,8)):
+                clock.value=stage*.055+.000001
                 led.advance_effects(clock())
+                assert lit()=={BUTTON_FILL_ELEMENTS[button]}
+                assert {command.transition_ms for command in output.batches[-1]}=={55}
+                assert led.exhibition_effects.generation==generation
+            controls={element for button in range(1,8) for element in BUTTON_OUTPUT_ELEMENTS[button]}
+            assert controls==set(BUTTON_FILL_ELEMENTS.values())|set(INDICATOR_ELEMENTS)
+            clock.value=.385001;led.advance_effects(clock())
+            assert lit()==controls and {command.transition_ms for command in output.batches[-1]}=={55}
+            clock.value=.440001;led.advance_effects(clock())
             assert led.effect_snapshot()["effect"] == "breathing"
+            assert led.exhibition_effects.breathing_phase=='rfid_standby'
             assert led.exhibition_effects.generation == generation
-            assert all(command.state == 1 for batch in output.batches[-2:] for command in batch)
-            assert [output.batches[-2][0].transition_ms, output.batches[-1][0].transition_ms] == [120, 1000]
+            assert lit()==controls and {command.transition_ms for command in output.batches[-1]}=={1600}
+            # Fill breathing never erases the available digits/emblems or
+            # illuminates unused compensation channels.
+            clock.value=2.041;led.advance_effects(clock())
+            assert lit()==set(INDICATOR_ELEMENTS)
+            assert {command.transition_ms for command in output.batches[-1]}=={1600}
+            clock.value=3.641;led.advance_effects(clock())
+            assert lit()==controls
             before = len(output.batches)
             lifted = await send(app, "HandsetLifted", 1)
             assert lifted["canonical_state"]["mode"] == "voice_welcome"
@@ -128,6 +154,9 @@ def test_ready_json_to_real_effect_engine_handoff_lift_and_hangup():
             assert sum(effect.get("pattern") == "handset_lift_wave" for effect in lifted["outputs"]) == 1
             assert all(any(command.state for command in batch) for batch in output.batches[before:])
             assert led.effect_snapshot()["effect"] == "wave"
+            assert led.exhibition_effects.generation>generation
+            assert lit()==set(BUTTON_OUTPUT_ELEMENTS[1])
+            assert app._active_audio['software']['content_id']=='WELCOME_RING'
             await send(app, "HandsetPlaced", 2)
             assert set(output.snapshot().values()) == {0}
             assert led.effect_snapshot()["effect"] == "idle"
@@ -135,6 +164,7 @@ def test_ready_json_to_real_effect_engine_handoff_lift_and_hangup():
             led.advance_effects(clock())
             assert set(output.snapshot().values()) == {0}
             assert not app._canonical_profiles
+            assert not app._active_audio.get('software')
             assert client.patient() is None and boundary.facts is None
         finally:
             await app.shutdown_identity()

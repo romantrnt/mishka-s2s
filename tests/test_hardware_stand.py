@@ -1,6 +1,8 @@
 import asyncio
 import base64
 import io
+import json
+from pathlib import Path
 import math
 import os
 import struct
@@ -251,12 +253,31 @@ def test_wav_decoder_is_ram_only_and_bounded():
 
 
 def test_stand_api_and_console_assets_are_registered():
-    api=create_stand_app(Settings(profile="mock", hardware_mode="fake")); stand=api.state.stand
+    api=create_stand_app(Settings(profile="mock", hardware_mode="fake", stand_access_token="")); stand=api.state.stand
     try:
         paths={route.path for route in api.routes}
         assert {"/console","/stand/state","/stand/graph","/stand/handset","/stand/button","/stand/button-released","/stand/button-hold","/stand/button-long-hold","/stand/text","/stand/raw","/stand/audio/wav","/stand/audio/pcm","/stand/ws"}<=paths
-        endpoint=next(route.endpoint for route in api.routes if route.path=="/console")
-        assert str(endpoint().path).endswith("console/index.html")
+        # Edition rendering now requires the actual request. Exercise the
+        # HTTP route, its public fallback, and the private-asset boundary
+        # without a running model or a hardware lifecycle.
+        endpoint=next(route for route in api.routes if route.path=="/console")
+        assert endpoint.dependant.request_param_name=="request"
+        client=TestClient(api)
+        default=client.get("/console")
+        classic=client.get("/console?edition=classic")
+        for doc in (default,classic):
+            assert doc.status_code==200
+            assert doc.headers["content-type"].startswith("text/html")
+            assert doc.headers["cache-control"]=="no-store"
+            assert "/console/classic/console.js" in doc.text
+        for doc in (default,classic):
+            assert 'id="console-edition-fallback"' in doc.text
+            assert 'id="console-edition-switch"' not in doc.text
+        js=client.get("/console/classic/console.js")
+        assert js.status_code==200 and "javascript" in js.headers["content-type"]
+        # The private, optional CAD/new edition must not become public just
+        # because the checkout contains its artwork or bundle.
+        assert client.get("/console/clinic.js").status_code==401
         ws_route=next(route for route in api.routes if route.path=="/stand/ws")
         assert ws_route.dependant.websocket_param_name=="websocket"
         wav_route=next(route for route in api.routes if route.path=="/stand/audio/wav")
@@ -293,7 +314,16 @@ def test_stand_ready_reports_validated_content_instead_of_external_placeholder()
         result=run(ready_route())
         assert result["content"]["contract"] == "canonical_product/v1"
         assert result["content"]["scenario_id"] == "canonical_product"
-        assert result["content"]["state_nodes"] == 51
+        # A historical count of 51 predated the clinical support chooser.
+        # Compare the public authored graph and the runtime graph exactly,
+        # not just a count that could conceal a missing or invented state.
+        from app.foundation.canonical_contract import canonical_state_nodes
+        source=Path(__file__).resolve().parents[1]/"content/scenarios/canonical_product_v1.json"
+        declared=set(json.loads(source.read_text(encoding="utf-8"))["states"])
+        assert "support_menu" in declared
+        assert declared==set(canonical_state_nodes())==set(stand.graph["nodes"])
+        assert result["content"]["state_nodes"]==len(declared)
+        assert result["content"]["langgraph_authorization"] is True
         assert result["content"]["ready"] is True
         assert result["ready"] is False
         assert result["lifecycle"]["state"] in {"BOOTING", "DEGRADED"}

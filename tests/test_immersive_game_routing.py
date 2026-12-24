@@ -380,13 +380,14 @@ def test_quiz_rules_spoken_once_and_third_miss_highlights_answer_without_autosco
     assert tuple(game_answer_buttons(r.state.game_engine_state)) == (ch.answer,)
     assert r.state.game_engine_state.round == 0
     r.done()
-    # Exit and re-enter quiz in the same session -> rules_intro is NOT repeated
+    # No correct round was accepted. A new attempt still needs the full
+    # instruction; prior access to the menu isn't confirmed gameplay.
     r.press(7); r.clock += 5.1; r.release(7)
     assert r.state.mode == 'game_menu'
     r.start(2)
     second_prompt = r.done()
     eff2 = next(e for e in second_prompt['effects'] if e['type'] == 'game_prompt')
-    assert eff2['rules_intro'] is None and eff2['exit_hint'] is None
+    assert eff2['rules_intro'] == eff1['rules_intro'] and eff2['exit_hint'] is None
 
 
 def test_quiz_never_dictates_options_and_blocks_early_tap_until_prompt_completes():

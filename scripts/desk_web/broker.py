@@ -1,0 +1,469 @@
+"""Private same-user engineering window. Stdlib HTTP, loopback only; no control methods."""
+from __future__ import annotations
+
+import argparse, contextlib, hmac, http.cookies, http.server, json, math, os, secrets, socket, stat, struct, subprocess, sys, tempfile, threading, time, urllib.parse
+from pathlib import Path
+try:
+    from .geometry import load_geometry
+    from .window_open import MARKER as WINDOW_MARKER, norm as win_norm
+except ImportError:
+    from geometry import load_geometry
+    from window_open import MARKER as WINDOW_MARKER, norm as win_norm
+
+HERE=Path(__file__).resolve().parent
+PORT=18136
+
+class Feed:
+    """Single worker, shared between painting clients; no URI contains stand credentials."""
+    def __init__(self, source, windows, host, service_log=None):
+        self.source,self.windows,self.host=source,windows,host
+        self.service_log=service_log
+        self.lock=threading.Lock();self.stop=threading.Event()
+        self.snapshot={};self.seen=0;self.thread=None;self.last_read=time.monotonic();self.parked=False
+    def start(self):
+        self.windows.start();self.thread=threading.Thread(target=self.run,daemon=True);self.thread.start()
+    def close(self):
+        self.stop.set();self.windows.close()
+    def run(self):
+        seq=0
+        while not self.stop.is_set():
+            try:
+                # The window may stay closed or hidden all night. Leave the kernel-level
+                # reopen listener alive but park WDDM/NVIDIA and HTTP collectors meanwhile.
+                if time.monotonic()-self.last_read>45:
+                    if not self.parked:self.windows.close();self.parked=True
+                    self.stop.wait(2);continue
+                if self.parked:
+                    self.windows=type(self.windows)();self.windows.start();self.parked=False
+                d,err=self.source.read();at=time.monotonic();hid,hs=self.windows.sample()
+                # Win collectors already filter interfaces and per-engine counters. Expire each source independently.
+                raw=hs[1] if hs and at-hs[0]<12 else None
+                if isinstance(raw,dict):
+                    host={k:raw.get(k) for k in ('cpu','used_mib','total_mib','net_known')}
+                    host['adapters']=[{k:a.get(k) for k in ('vendor','g3d','compute','copy','dedicated_mib','capacity_mib')} for a in raw.get('adapters',[])[:12] if isinstance(a,dict)]
+                    host['interfaces']=[{k:a.get(k) for k in ('id','up','rx_bps','tx_bps')} for a in raw.get('interfaces',[])[:32] if isinstance(a,dict)]
+                    for display,adapter in zip(host['adapters'],raw.get('adapters',[])):
+                        name=adapter.get('name')
+                        if isinstance(name,str) and all(ch.isascii() and ch.isprintable() for ch in name) and not any(ch in name for ch in '/\\:'):
+                            display['name']=name[:60]
+                else:host=None
+                # nvidia-smi total busy is not substitutable for the WDDM Compute engine.
+                self.host.read(at);import re
+                m=re.search(r'GPU [0-9]+ busy ([0-9]+)%', self.host.gpu_line)
+                seq+=1;res={'seq':seq,'now':time.time(),'data':d,'error':err,'host':host,'host_stamp':hid,'gpu_busy':int(m.group(1)) if m else None}
+                if self.service_log is not None:
+                    try:res['service_log']=self.service_log.poll()
+                    except Exception:res['service_log']={'state':'unavailable','rows':[]}
+                else:res['service_log']={'state':'not_installed','rows':[]}
+                with self.lock:self.snapshot=res;self.seen=time.monotonic()
+            except Exception:
+                with self.lock:self.snapshot={};self.seen=0
+            self.stop.wait(.55 if self.snapshot.get('data') else 2)
+    def read(self):
+        self.last_read=time.monotonic()
+        with self.lock:
+            if time.monotonic()-self.seen>6:return dict(now=time.time(),data=None,host=None,error='Feed offline',service_log={'state':'unavailable','rows':[]})
+            return self.snapshot
+
+class Receipt:
+    """In-memory acknowledgement of successful authenticated response writes."""
+    ROUTES={'/':'page','/device-geometry':'geometry','/snapshot':'snapshot'}
+
+    def __init__(self):
+        self.lock=threading.Lock();self.started=time.monotonic()
+        self.counts={k:0 for k in self.ROUTES.values()}
+        self.last={};self.data_seen=False;self.log_seen=False;self.log_rows=0
+        self.bootstrap_gets=0;self.follow_gets=0
+        self.client_state_seen=False;self.client_hidden=False;self.client_bootstrap=False
+
+    def delivered(self,path,snapshot=None,client_phase=None,client_visibility=None):
+        kind=self.ROUTES.get(path)
+        if kind is None:return
+        with self.lock:
+            self.counts[kind]+=1;self.last[kind]=time.monotonic()
+            if kind=='snapshot':
+                # Self-reported document visibility, never physical Windows foreground.
+                # Only a complete known pair is meaningful; never keep arbitrary headers.
+                self.client_state_seen=(client_phase in ('bootstrap','follow') and
+                                        client_visibility in ('hidden','visible'))
+                self.client_hidden=self.client_state_seen and client_visibility=='hidden'
+                self.client_bootstrap=self.client_state_seen and client_phase=='bootstrap'
+                if self.client_state_seen:
+                    if self.client_bootstrap:self.bootstrap_gets+=1
+                    else:self.follow_gets+=1
+                snapshot=snapshot if isinstance(snapshot,dict) else {}
+                data=snapshot.get('data')
+                self.data_seen=isinstance(data,dict) and type(data.get('schema')) is int and data['schema']==1
+                log=snapshot.get('service_log')
+                self.log_seen=False;self.log_rows=0
+                if isinstance(log,dict) and log.get('state') in ('live','catching_up'):
+                    stamp=log.get('observed_unix');rows=log.get('rows')
+                    if (type(stamp) in (float,int) and math.isfinite(stamp) and
+                            0<=time.time()-stamp<=10 and isinstance(rows,list) and len(rows)<=120):
+                        self.log_seen=True;self.log_rows=len(rows)
+
+    def status(self):
+        with self.lock:
+            now=time.monotonic()
+            out={'available':True,'broker_age_s':round(now-self.started,3)}
+            for kind,n in self.counts.items():
+                out[kind+'_gets']=n
+                out[kind+'_age_s']=round(now-self.last[kind],3) if kind in self.last else -1
+            out.update(snapshot_data_seen=self.data_seen,snapshot_service_log_seen=self.log_seen,
+                       snapshot_service_log_rows=self.log_rows,snapshot_bootstrap_gets=self.bootstrap_gets,
+                       snapshot_follow_gets=self.follow_gets,snapshot_client_state_seen=self.client_state_seen,
+                       snapshot_client_hidden=self.client_hidden,snapshot_client_bootstrap=self.client_bootstrap)
+            return out
+
+
+_CRED=struct.Struct('3i')
+_ACK_COUNTS={'page_gets','geometry_gets','snapshot_gets','snapshot_service_log_rows','snapshot_bootstrap_gets','snapshot_follow_gets'}
+_ACK_AGES={'broker_age_s','page_age_s','geometry_age_s','snapshot_age_s'}
+_ACK_FLAGS={'available','snapshot_data_seen','snapshot_service_log_seen','snapshot_client_state_seen','snapshot_client_hidden','snapshot_client_bootstrap'}
+
+
+def control_address(uid=None):
+    return '\0mishka-web-desk-'+str(os.getuid() if uid is None else uid)
+
+
+def _address_bytes(address):
+    return os.fsencode(address) if isinstance(address,str) else address
+
+
+def _reply_address_ok(peer,uid):
+    prefix=b'\0mishka-web-desk-status-'+str(uid).encode()+b'-'
+    peer=_address_bytes(peer)
+    return (isinstance(peer,bytes) and peer.startswith(prefix) and len(peer)==len(prefix)+32
+            and all(c in b'0123456789abcdef' for c in peer[len(prefix):]))
+
+
+def _same_uid(ancillary,flags,uid):
+    if flags & (socket.MSG_TRUNC|socket.MSG_CTRUNC):return False
+    creds=[_CRED.unpack(value) for level,typ,value in ancillary
+           if level==socket.SOL_SOCKET and typ==socket.SCM_CREDENTIALS and len(value)==_CRED.size]
+    return len(creds)==1 and creds[0][1]==uid
+
+
+def control_once(control,receipt,launch):
+    """Existing same-user datagram channel. STATUS can never call the launcher."""
+    msg,anc,flags,peer=control.recvmsg(16,socket.CMSG_SPACE(_CRED.size))
+    uid=os.getuid()
+    if not _same_uid(anc,flags,uid):return
+    if msg==b'open':
+        launch()
+    elif msg==b'status' and _reply_address_ok(peer,uid):
+        control.sendto(json.dumps(receipt.status(),allow_nan=False,separators=(',',':')).encode('ascii'),peer)
+
+
+def _validate_receipt(value):
+    # Even a same-user response is restricted to fixed numerical/boolean fields.
+    if not isinstance(value,dict) or set(value)!=_ACK_COUNTS|_ACK_AGES|_ACK_FLAGS:return False
+    return (all(type(value[k]) is bool for k in _ACK_FLAGS) and value['available']
+            and all(type(value[k]) is int and 0<=value[k]<2**53 for k in _ACK_COUNTS)
+            and all(type(value[k]) in (int,float) and math.isfinite(value[k]) and -1<=value[k]<2**53 for k in _ACK_AGES)
+            and value['snapshot_service_log_rows']<=120
+            and value['snapshot_bootstrap_gets']+value['snapshot_follow_gets']<=value['snapshot_gets']
+            and (value['snapshot_client_state_seen'] or
+                 not (value['snapshot_client_hidden'] or value['snapshot_client_bootstrap'])))
+
+
+def request_status(address=None,timeout=2):
+    """Read the existing observer. Never bind its service address or start it."""
+    unavailable={'available':False}
+    try:
+        uid=os.getuid();address=control_address(uid) if address is None else address
+        with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as response:
+            response.settimeout(timeout)
+            response.setsockopt(socket.SOL_SOCKET,socket.SO_PASSCRED,1)
+            response.bind('\0mishka-web-desk-status-'+str(uid)+'-'+secrets.token_hex(16))
+            response.sendto(b'status',address)
+            body,anc,flags,peer=response.recvmsg(4096,socket.CMSG_SPACE(_CRED.size))
+            if not _same_uid(anc,flags,uid) or _address_bytes(peer)!=_address_bytes(address):
+                return unavailable
+            result=json.loads(body)
+            return result if _validate_receipt(result) else unavailable
+    except (OSError,ValueError,TypeError,AttributeError,OverflowError):
+        return unavailable
+
+
+class Desk(http.server.ThreadingHTTPServer):
+    daemon_threads=True
+    allow_reuse_address=False
+    def __init__(self,feed,port=PORT):
+        self.geometry=load_geometry();self.feed=feed;self.key=secrets.token_urlsafe(32);self.ticket=None;self.until=0;self.lock=threading.Lock();self.receipt=Receipt()
+        self.window_epoch=secrets.token_hex(16);self.window_lock=threading.Lock()
+        super().__init__(('127.0.0.1',port),Handler)
+    def grant(self):
+        with self.lock:self.ticket=secrets.token_urlsafe(32);self.until=time.monotonic()+70;return self.ticket
+    def take(self,v):
+        with self.lock:
+            if not self.ticket or time.monotonic()>=self.until or not hmac.compare_digest(self.ticket,v):return False
+            self.ticket=None;self.until=0;return True
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    server_version='MishkaDesk'
+    def log_message(self,*a):pass
+    def safe_host(self):return self.headers.get('Host','')=='127.0.0.1:'+str(self.server.server_port)
+    def session(self):
+        c=http.cookies.SimpleCookie()
+        try:c.load(self.headers.get('Cookie',''))
+        except http.cookies.CookieError:return False
+        return 'desk_session' in c and hmac.compare_digest(c['desk_session'].value,self.server.key)
+    def out(self,status,body=b'',typ='text/plain; charset=utf-8',extra=None):
+        self.send_response(status);self.send_header('Content-Type',typ);self.send_header('Content-Length',str(len(body)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Referrer-Policy','no-referrer');self.send_header('X-Frame-Options','DENY')
+        self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'")
+        for k,v in (extra or {}).items():self.send_header(k,v)
+        self.end_headers();self.wfile.write(body)
+    def do_GET(self):
+        if not self.safe_host():self.out(403);return
+        if not self.session():self.out(401,b'Open the local Mishka Server Desk launcher.');return
+        if self.path=='/device-geometry':
+            if self.headers.get('Sec-Fetch-Site') not in (None,'same-origin','none'):self.out(403);return
+            if self.server.geometry is None:self.server.geometry=load_geometry()
+            if self.server.geometry is None:self.out(503,b'Private display kit unavailable');return
+            self.out(200,json.dumps(self.server.geometry,ensure_ascii=True,allow_nan=False,separators=(',',':')).encode(),'application/json');self.server.receipt.delivered('/device-geometry');return
+        if self.path=='/snapshot':
+            if self.headers.get('Sec-Fetch-Site') not in (None,'same-origin','none'):self.out(403);return
+            snapshot=self.server.feed.read()
+            self.out(200,json.dumps(snapshot,ensure_ascii=True,allow_nan=False,separators=(',',':')).encode(),'application/json')
+            phase=self.headers.get_all('X-Desk-Client-Phase',[])
+            visibility=self.headers.get_all('X-Desk-Client-Visibility',[])
+            self.server.receipt.delivered('/snapshot',snapshot,phase[0] if len(phase)==1 else None,
+                                          visibility[0] if len(visibility)==1 else None);return
+        files={'/':('index.html','text/html; charset=utf-8'),'/desk.css':('desk.css','text/css; charset=utf-8'),'/desk.js':('desk.js','application/javascript; charset=utf-8'),'/topology.js':('topology.js','application/javascript; charset=utf-8'),'/device.js':('device.js','application/javascript; charset=utf-8'),'/service-view.js':('service-view.js','application/javascript; charset=utf-8')}
+        item=files.get(self.path)
+        if not item:self.out(404);return
+        self.out(200,(HERE/item[0]).read_bytes(),item[1])
+        if self.path=='/':self.server.receipt.delivered('/')
+    def do_POST(self):
+        # The private local launch page navigates a POST. Stand credentials never enter the browser.
+        if self.path!='/unlock' or not self.safe_host() or self.headers.get('Origin') not in ('null',None):
+            self.out(403);return
+        try:size=int(self.headers.get('Content-Length','0'))
+        except ValueError:size=-1
+        if not 16<=size<=128 or self.headers.get('Content-Type','').split(';')[0]!='application/x-www-form-urlencoded':self.out(400);return
+        try:v=urllib.parse.parse_qs(self.rfile.read(size).decode('ascii'),strict_parsing=True).get('ticket',[''])[0]
+        except (ValueError,UnicodeError):v=''
+        if not self.server.take(v):self.out(403);return
+        # A 303 from a local file keeps Chromium's cross-site redirect chain and suppresses
+        # a freshly issued Strict cookie. A local landing document starts a same-origin GET.
+        self.out(200,b'<!doctype html><meta charset=utf-8><meta http-equiv=refresh content="0;url=/"><a href="/">Open monitor</a>',
+                 'text/html; charset=utf-8',{'Set-Cookie':'desk_session='+self.server.key+'; Path=/; HttpOnly; SameSite=Strict'})
+
+# The native helper is deliberately separate from the HTTP routes and from
+# the clinical Boot task. Native argv contains fixed source + nonsecret scope.
+def window_context():
+    cmd=Path('/mnt/c/Windows/System32/cmd.exe')
+    proc=subprocess.run([str(cmd),'/d','/c','echo %LOCALAPPDATA%'],cwd='/mnt/c',stdout=subprocess.PIPE,timeout=4,check=True)
+    loc=proc.stdout.decode('utf-8','replace').strip()
+    if not loc or not loc.lower().startswith('c:\\users\\'):raise RuntimeError('No interactive Windows user profile')
+    def convert(flag,p):
+        return subprocess.check_output(['wslpath',flag,str(p)],text=True,timeout=3).strip()
+    root=Path(convert('-u',loc))/'MishkaServerDesk'
+    dest=root/'launch';profile=root/'Browser'
+    if any(p.is_symlink() for p in (root,dest,profile)):raise RuntimeError('Observer directory is a link')
+    browsers=['/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe','/mnt/c/Program Files/Microsoft/Edge/Application/msedge.exe','/mnt/c/Program Files/Google/Chrome/Application/chrome.exe']
+    exe=next((x for x in browsers if Path(x).is_file()),None)
+    if not exe:raise RuntimeError('No Edge or Chrome app window available')
+    return root,dest,profile,convert('-w',exe),convert('-w',profile)
+
+
+def run_window_helper(req):
+    src=HERE/'window_open.py'
+    if src.is_symlink() or not src.is_file():raise RuntimeError('Native observer helper unavailable')
+    with src.open('rb') as f:raw=f.read(131073)
+    if len(raw)>131072 or not raw.startswith(b'"""Native, scoped browser app window lease'):
+        raise RuntimeError('Unexpected native observer source')
+    proc=subprocess.run(['/mnt/c/Windows/py.exe','-3','-I','-u','-',json.dumps(req,ensure_ascii=True,separators=(',',':'))],
+        input=raw,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,cwd='/mnt/c',timeout=14,check=True)
+    if len(proc.stdout)>8192:raise RuntimeError('Unexpected native observer receipt')
+    result=json.loads(proc.stdout.decode('utf-8-sig'))
+    if not isinstance(result,dict) or not isinstance(result.get('action'),str):raise RuntimeError('Invalid native observer receipt')
+    return result
+
+
+def lease_valid(lease,exe,profile):
+    if not isinstance(lease,dict) or set(lease)!={'marker','pid','creation','exe','profile','epoch','launched','confirmed'}:return False
+    if lease['marker']!=WINDOW_MARKER or not all(isinstance(lease[k],str) for k in ('exe','profile','epoch')):
+        return False
+    if win_norm(lease['exe'])!=win_norm(exe) or win_norm(lease['profile'])!=win_norm(profile) or not 1<=len(lease['epoch'])<=128:return False
+    if type(lease['confirmed']) is not bool or not all(type(lease[k]) is int and 0<=lease[k]<2**64 for k in ('pid','creation')):return False
+    # Zero pair is a persisted uncertainty marker, never a PID candidate.
+    if not ((0<lease['pid']<2**32 and lease['creation']>0) or (lease['pid']==lease['creation']==0 and not lease['confirmed'])):return False
+    return type(lease['launched']) in (int,float) and math.isfinite(lease['launched']) and lease['launched']>0
+
+
+def read_window_file(path,limit):
+    try:
+        # Fixed owner-local files only. Nonregular files/links are not receipts.
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+    except FileNotFoundError:return None
+    with os.fdopen(fd,'rb') as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):raise RuntimeError('Observer receipt is not a regular file')
+        raw=f.read(limit+1)
+    if len(raw)>limit:raise RuntimeError('Observer receipt is too large')
+    return raw
+
+
+def load_window_lease(root,exe,profile):
+    raw=read_window_file(root/'window-lease.json',4096)
+    if raw is None:return None
+    lease=json.loads(raw)
+    if not lease_valid(lease,exe,profile):raise RuntimeError('Observer lease is not recognized')
+    return lease
+
+
+def save_window_lease(root,lease,exe,profile):
+    if not lease_valid(lease,exe,profile):raise RuntimeError('Invalid observer scope receipt')
+    path=root/'window-lease.json'
+    if path.is_symlink():raise RuntimeError('Observer lease is a link')
+    fd,name=tempfile.mkstemp(prefix='.window-lease-',dir=root)
+    try:
+        with os.fdopen(fd,'w',encoding='utf-8') as f:
+            json.dump(lease,f,ensure_ascii=True,allow_nan=False,separators=(',',':'));f.flush();os.fsync(f.fileno())
+        os.replace(name,path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):Path(name).unlink()
+
+
+def prelease_proof(root,req):
+    """Optional one-time installation receipt, never supplied over HTTP."""
+    path=root/'prelease-proof.json'
+    raw=read_window_file(path,1024)
+    if raw is None:return None
+    p=json.loads(raw)
+    if not isinstance(p,dict) or set(p)!={'pid','creation','setup_before','setup_after'}:
+        raise RuntimeError('Unrecognized prelease proof')
+    if not all(type(p[k]) is int and 0<p[k]<limit for k,limit in (('pid',2**32),('creation',2**64))):
+        raise RuntimeError('Unrecognized prelease process')
+    if not all(type(p[k]) in (int,float) and math.isfinite(p[k]) for k in ('setup_before','setup_after')) or not 0<p['setup_after']-p['setup_before']<=900:
+        raise RuntimeError('Unrecognized setup interval')
+    # SSH may not see this HWND. Probe *inside this existing interactive broker*
+    # for the independently identified PID only, returning no titles or argv.
+    probe=run_window_helper(dict(req,**p,action='probe-adoption'))
+    hwnd=probe.get('hwnd')
+    if probe.get('action')!='identified' or type(hwnd) is not int or not 0<hwnd<2**64:
+        return None
+    outcome=run_window_helper(dict(req,**p,hwnd=hwnd,action='adopt'))
+    lease=outcome.get('lease')
+    if outcome.get('action')!='adopted' or not lease_valid(lease,req['exe'],req['profile']) or lease['pid']!=p['pid'] or lease['creation']!=p['creation'] or lease['epoch']!='prelease-adopted' or not lease['confirmed']:
+        return None
+    save_window_lease(root,lease,req['exe'],req['profile'])
+    # Lease persisted first. A failed cleanup does not permit another adoption.
+    with contextlib.suppress(OSError,RuntimeError):
+        if read_window_file(path,1024)==raw:path.unlink()
+    return lease
+
+
+def launch_windows(server):
+    # Every explicit show is serialized, including initial start. HTTP serving
+    # proceeds independently so Chromium can authenticate and render its title.
+    with server.window_lock:
+        root,dest,profile,exe,prof=window_context()
+        root.mkdir(parents=True,exist_ok=True)
+        lease=load_window_lease(root,exe,prof)
+        # A nonempty pre-lease Chromium profile is not proof of no open window.
+        # Adopt the exact previously recorded HWND once, not every Chrome PID.
+        req=dict(exe=exe,profile=prof,epoch=server.window_epoch)
+        if lease is None and profile.exists() and any(profile.iterdir()):
+            lease=prelease_proof(root,req)
+            if lease is None:return {'action':'untracked'}
+        decision=run_window_helper(dict(req,action='prepare',lease=lease))
+        action=decision['action']
+        if action!='launch':
+            if decision.get('lease') is not None:save_window_lease(root,decision['lease'],exe,prof)
+            return decision
+        dest.mkdir(exist_ok=True);profile.mkdir(exist_ok=True)
+        fd,name=tempfile.mkstemp(prefix='open-',suffix='.html',dir=dest)
+        def clean():
+            with contextlib.suppress(OSError):Path(name).unlink()
+        t=threading.Timer(75,clean);t.daemon=True;t.start()
+        with os.fdopen(fd,'w',encoding='utf-8') as f:
+            f.write('<meta name="referrer" content="no-referrer"><form method="post" action="http://127.0.0.1:%d/unlock"><input type="hidden" name="ticket" value="%s"><button>Open monitor</button></form><script>document.forms[0].submit()</script>'%(server.server_port,server.grant()))
+        path=subprocess.check_output(['wslpath','-w',name],text=True,timeout=3).strip()
+        uri='file:///'+urllib.parse.quote(path.replace('\\','/'),safe='/:')
+        # Reserve uncertainty before spawning: a crash/timeout must never
+        # cause the next explicit show to create another unproven app window.
+        reuse=decision.get('reuse')
+        pending=dict(marker=WINDOW_MARKER,pid=0,creation=0,exe=exe,profile=prof,epoch=server.window_epoch,launched=time.time(),confirmed=False)
+        if reuse is not None:
+            if not lease_valid(reuse,exe,prof):raise RuntimeError('Invalid prior observer receipt')
+            pending={**reuse,'confirmed':False}
+        save_window_lease(root,pending,exe,prof)
+        result=run_window_helper(dict(req,action='launch',uri=uri,reuse=reuse))
+        if result.get('lease') is not None:save_window_lease(root,result['lease'],exe,prof)
+        return result
+
+
+def adopt_windows_window(pid,creation,hwnd,before,after):
+    """Owner-only, explicit migration. No enumeration or UI action."""
+    with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as guard:
+        # Never race a current broker's persisted lease or a live show.
+        guard.bind(control_address())
+        root,_,_,exe,prof=window_context()
+        if load_window_lease(root,exe,prof) is not None:raise RuntimeError('Observer already has a lease')
+        result=run_window_helper(dict(action='adopt',exe=exe,profile=prof,epoch='prelease-adopted',
+            pid=pid,creation=creation,hwnd=hwnd,setup_before=before,setup_after=after))
+        if result['action']!='adopted' or result.get('lease') is None:return False
+        save_window_lease(root,result['lease'],exe,prof)
+        return True
+
+
+def primary_or_signal():
+    # Per-user kernel namespace, independent of HTTP. Trigger relaunch without distributing a web credential.
+    if not hasattr(socket,'AF_UNIX'):raise RuntimeError('Start from WSL')
+    s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM);addr=control_address()
+    s.setsockopt(socket.SOL_SOCKET,socket.SO_PASSCRED,1)
+    try:s.bind(addr);s.settimeout(1);return s
+    except OSError as e:
+        import errno
+        if e.errno!=errno.EADDRINUSE:raise
+        s.sendto(b'open',addr);s.close();return None
+
+def main(argv=None):
+    parser=argparse.ArgumentParser(description=__doc__)
+    mode=parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--installed',action='store_true')
+    mode.add_argument('--status',action='store_true',help='Read fixed same-user delivery counts from an already running observer')
+    mode.add_argument('--adopt-window',nargs=5,metavar=('PID','FILETIME','HWND','SETUP_BEFORE','SETUP_AFTER'),help='One-time exact pre-lease observer adoption; broker must be stopped')
+    args=parser.parse_args(argv)
+    if args.adopt_window:
+        try:
+            a=args.adopt_window
+            ok=adopt_windows_window(int(a[0]),int(a[1]),int(a[2]),float(a[3]),float(a[4]))
+        except (OSError,ValueError,TypeError,RuntimeError,subprocess.SubprocessError):ok=False
+        print('adopted' if ok else 'not adopted')
+        return 0 if ok else 2
+    if args.status:
+        result=request_status()
+        print(json.dumps(result,allow_nan=False))
+        return 0 if result['available'] else 2
+    control=primary_or_signal()
+    if control is None:return
+    sys.path.insert(0,str(HERE.parents[1]));from scripts.stand_desk import Source, Host, WindowsHost
+    from deploy.clinical.boot import profile
+    token=profile()['STAND_ACCESS_TOKEN']
+    try:
+        from scripts.desk_service_log import ServiceLog
+        log=ServiceLog.installed()
+    except (ImportError,OSError,RuntimeError,ValueError):
+        log=None
+    feed=Feed(Source(18025,token),WindowsHost(),Host(True),log);srv=Desk(feed)
+    open_gate=threading.Lock()
+    def listen():
+        while not feed.stop.is_set():
+            try:control_once(control,srv.receipt,schedule_open)
+            except (TimeoutError,OSError,RuntimeError,subprocess.SubprocessError):pass
+    def open_window():
+        try:launch_windows(srv)
+        except (OSError,ValueError,TypeError,RuntimeError,subprocess.SubprocessError):pass
+        finally:open_gate.release()
+    def schedule_open():
+        if open_gate.acquire(blocking=False):threading.Thread(target=open_window,daemon=True).start()
+    feed.start()
+    try:
+        schedule_open()
+        threading.Thread(target=listen,daemon=True).start()
+        srv.serve_forever()
+    finally:feed.close();srv.server_close();control.close()
+if __name__=='__main__':raise SystemExit(main())

@@ -71,6 +71,7 @@ class DeviceInput {
 
 function mountPhone() {
   const $=id=>document.getElementById(id);
+  document.getElementById("phone-stage")?.addEventListener?.("mishka-view",e=>model?.setView?.(e.detail));
   const modes={
     idle:'Ожидание',profile_ready:'Готов к началу',menu_ready:'Меню готово',root_menu:'Главное меню',
     game_menu:'Выбор игры',game_active:'Игра',fixed_story_menu:'Выбор записанной сказки',fixed_story_playing:'Записанная сказка',
@@ -173,7 +174,7 @@ function mountPhone() {
       ? bridge.currentLightPair?.(state) || [] : [];
     const gameExit=Boolean(guide && !guide.stale && scene?.mode==='game_active'
       && ['play','hold'].includes(scene.game_seven_action));
-    model?.update(simulator,pressed,typeof state!=='undefined'?state?.lighting_effects:null);
+    const fresh=typeof state!=='undefined'&&state&&connected()&&bridge.media().inputReady;stage._clinicFrame={silentMode:fresh&&typeof scene?.silent_mode==='boolean'?scene.silent_mode:null,lights:!fresh?null:(simulator?.devices?.lighting??state?.physical_lighting??state?.lighting??null),handset:!fresh?'unknown':(simulator?.devices?.handset?.state??(typeof state?.session?.handset_up==='boolean'?(state.session.handset_up?'up':'down'):'unknown'))};stage.dispatchEvent(new Event('clinic-device'));model?.update(simulator,pressed,typeof state!=='undefined'?state?.lighting_effects:null);
     for(const [id,key] of keys) {
       const canonical=simulator?.devices?.buttons?.find(item=>item.id===id);
       const down=pressed.has(id)||Boolean(canonical?.pressed);
@@ -430,7 +431,8 @@ function mountPhone() {
       $('phone-connection').dataset.live=String(live&&usbConnected);
       $('phone-connection').dataset.state=!live?'offline':usbConnected?'active':'disconnected';
       $('phone-connection').textContent=!live?(connected()?'Синхронизация…':'Нет связи'):health?.phone_connected==null?'Ожидаем состояние USB':usbConnected?'Телефон подключён':'Телефон не готов';
-      const finishing=handsetUp && state.canonical_state?.ring_phase==='finishing';
+      const finishing=handsetUp && (state.canonical_state?.ring_phase==='finishing'
+        || (state.canonical_state?.ring_phase==='joining' && state.session?.node==='awaiting_handset'));
       if($('phone-mode-badge')) $('phone-mode-badge').textContent=live
         ? finishing?'Звонок заканчивается':'Режим: '+modeLabel(state.session?.node) : 'Режим неизвестен';
       if($('phone-handset-badge')) $('phone-handset-badge').textContent=!live||state.session?.handset_up==null?'Трубка: нет данных':handsetUp?'Трубка поднята':'Трубка положена';
@@ -442,7 +444,7 @@ function mountPhone() {
       $('phone-tools-intro').textContent='Наблюдение за физическим устройством. Виртуальные кнопки, RFID и журнал симулятора здесь недоступны.';
       $('phone-render-notice').textContent='Показаны команды подсветки. Фактический свет и слышимость проверяются на устройстве.';
       for(const button of Object.values(sessionButtons))if(button){button.hidden=true;button.disabled=true;}
-      for(const id of ['phone-handset','phone-reset','phone-microphone','phone-sound','phone-input-disconnect','phone-input-reconnect','phone-text','phone-wav','phone-refresh-journal'])$(id).disabled=true;
+      for(const id of ['phone-handset','phone-reset','reset','phone-microphone','phone-sound','phone-input-disconnect','phone-input-reconnect','phone-text','phone-wav','phone-refresh-journal'])if($(id))$(id).disabled=true;
       $('phone-prompt').textContent=!live?'Нет свежих данных.':finishing?'Трубка поднята. Звонок заканчивается.':'Текст личных ответов скрыт. Режим: '+modeLabel(state.session?.node);
       renderMechanical();renderMedia();if(tools.open)diagnostics();return;
     }
@@ -456,12 +458,15 @@ function mountPhone() {
     $('phone-connection').dataset.state=!live?'offline':(admitted&&media.inputReady&&simulator?.admission?.connected)?'active':'disconnected';
     $('phone-connection').textContent=media.authBlocked?'Доступ отклонён · обновите страницу':media.reloadRequired?'Сервис перезапущен · обновите страницу':!live?'Нет связи · переподключение…':!media.inputReady||!simulator?'Ожидание актуального состояния…':!admitted?'Сценарий ещё не готов':!simulator.admission.connected?'Виртуальный ввод отключён':'Симулятор подключён';
     const current=live&&media.inputReady&&simulator&&!media.reloadRequired;
-    const finishing=up && state?.canonical_state?.ring_phase==='finishing';
+    const finishing=up && (state?.canonical_state?.ring_phase==='finishing'
+      || (state?.canonical_state?.ring_phase==='joining' && (simulator?.session?.node||state?.session?.node)==='awaiting_handset'));
     if($('phone-mode-badge')) $('phone-mode-badge').textContent=current?finishing?'Звонок заканчивается':'Режим: '+modeLabel(simulator?.session?.node||state?.session?.node):'Режим неизвестен';
     if($('phone-handset-badge')) $('phone-handset-badge').textContent=!current||!simulator.devices?.handset?.state?'Трубка: нет данных':up?'Трубка поднята':'Трубка положена';
     if($('phone-open-tools')) $('phone-open-tools').textContent='Инструменты';
     renderAvailability(false,live,health);
-    $('phone-context').textContent=simulator?.devices?.rfid?.synthetic?'Симулятор устройства · синтетическое RFID · звук через браузер':'Симулятор устройства · звук через браузер';
+    $('phone-context').textContent=simulator?.devices?.rfid?.synthetic
+      ?'РЕЖИМ СИМУЛЯТОРА (не физический телефон) · синтетическое RFID · звук через браузер'
+      :'РЕЖИМ СИМУЛЯТОРА (не физический телефон) · звук через браузер';
     const handsetLabel=up?'Положить трубку':'Поднять трубку';
     $('phone-handset').textContent=handsetPending==='up'?'Положить трубку':handsetPending==='down'?'Ожидание телефона…':handsetLabel;
     $('phone-handset').disabled=handsetPending==='down'||!simulator||(!up&&handsetPending!=='up'&&!canMutate());
@@ -493,7 +498,7 @@ function mountPhone() {
   function update(value) {
     if(!value?.simulator){
       if(!value?.session||!bridge.acceptSnapshot(value,state))return;
-      if(!state||simulator){cleanup();rendererGeneration++;model?.destroy();model=null;stage.dataset.renderer='observer';for(const key of keys.values())for(const property of ['left','top','width','height'])key.style.removeProperty(property);}
+      if(!state||simulator){cleanup();rendererGeneration++;model?.destroy();model=null;stage.dataset.renderer=$('clinic-camera')?'fixed':'observer';for(const key of keys.values())for(const property of ['left','top','width','height'])key.style.removeProperty(property);}
       state=value;simulator=null;render();return;
     }
     if(!bridge.acceptSnapshot(value,state))return;
@@ -577,7 +582,7 @@ function mountPhone() {
     if(event.defaultPrevented||event.repeat||tools.open||['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)||document.activeElement?.isContentEditable)return;
     const id=Number(event.key);
     if(keys.has(id)){event.preventDefault();input.press(id,event.code);}
-    else if(event.code==='Space'&&document.activeElement?.tagName!=='BUTTON'){event.preventDefault();handset();}
+    else if(event.code==='Space'&&!['BUTTON','SUMMARY','A'].includes(document.activeElement?.tagName)){event.preventDefault();handset();}
   });
   window.addEventListener('keyup',event=>{const id=Number(event.key);if(input.active.has(id)){event.preventDefault();input.release(id,false,event.code);}});
   window.addEventListener('blur',()=>input.cancel());
@@ -613,7 +618,7 @@ function mountPhone() {
     rendererGeneration++;
     const failed=model;model=null;
     failed?.destroy();
-    stage.dataset.renderer='flat';
+    stage.dataset.renderer=$('clinic-camera')?'fixed':'flat';
     for(const key of keys.values())for(const property of ['left','top','width','height'])key.style.removeProperty(property);
     $('phone-render-notice').textContent=message;
     renderMechanical();
@@ -621,7 +626,7 @@ function mountPhone() {
   async function threeView() {
     const generation=++rendererGeneration;
     try {
-      if(state&&!simulator)return;
+      if($('clinic-camera')){stage.dataset.renderer='fixed';return;}if(state&&!simulator)return;
       const {createPhoneModel}=await import('./phone-model.js?v=3-fill-channel-fix');
       if(generation!==rendererGeneration||stopped)return;
       model=createPhoneModel(stage,{press:id=>input.press(id,'model'),release:(id,cancel)=>input.release(id,cancel,'model'),handset,project:(id,x,y,w,ratio)=>{const key=keys.get(id);key.style.left=`${x*100}%`;key.style.top=`${y*100}%`;key.style.width=`${w*stage.clientWidth}px`;key.style.height=`${w*stage.clientWidth*ratio}px`;},onFailure:message=>flatView(message,generation)});

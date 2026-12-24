@@ -10,19 +10,45 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.foundation.handset_ring import RingOutput, WINDOWS
+from app.foundation.handset_ring import (
+    ATTACK,
+    MIN_POST_LIFT_FRAMES,
+    RATE,
+    RingOutput,
+    STRIDE,
+    STRIKE_END,
+    WINDOWS,
+)
 from app.foundation.stand import HeadlessAudioOutput, _HeadlessTurnTakingPlaybackController
 from test_pickup_owner_page_two import lease, phone
 
 
 @pytest.mark.parametrize("i", range(4))
 def test_no_admission_after_pickup_between_strikes(i):
-    start = 186588 * i + 4410
-    end = 186588 * i + 176400
-    for cursor, through in ((start - 1, start - 1), (start, start), (start + 1, end),
-                            (end - 1, end), (end, end), (end + 1, end + 1)):
+    start = STRIDE * i + ATTACK
+    end = STRIDE * i + STRIKE_END
+    next_attack = STRIDE * (i + 1) + ATTACK if i + 1 < 4 else 776160
+    # Pre-attack of Strike 0 plays Strike 0 cleanly; mid-strike finishes STRIKE_END;
+    # late decay and inter-strike gaps settle MIN_POST_LIFT_FRAMES capped before next_attack.
+    cases = (
+        [(start - 1, end), (start, end)] if i == 0
+        else [(start - 1, start), (start, start)]
+    ) + [
+        (start + 1, end),
+        (end - 1, min(end - 1 + MIN_POST_LIFT_FRAMES, next_attack)),
+        (end, min(end + MIN_POST_LIFT_FRAMES, next_attack)),
+        (end + 1, min(end + 1 + MIN_POST_LIFT_FRAMES, next_attack)),
+    ]
+    for cursor, through in cases:
         output = RingOutput(index=1, lifted=lambda: True, windows=WINDOWS)
-        assert output.next_size(cursor, 500000) == through - cursor
+        # Drain in 25 ms I/O chunks up to limit.
+        pos = cursor
+        while True:
+            step = output.next_size(pos, 500000)
+            if step == 0:
+                break
+            pos += step
+        assert pos == through
         assert output.next_size(through, 500000) == 0
     waiting = RingOutput(index=2, lifted=lambda: False, windows=WINDOWS)
     for boundary in (start, end):
@@ -123,54 +149,86 @@ def connect(h, monkeypatch, stop_at):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route,stop_at,expected,mode", [
-    ((6,), 1, 1102, "bear_dialogue"),
-    ((6,), 4410, 4410, "bear_dialogue"),
-    ((6,), 4411, 176400, "bear_dialogue"),
-    ((2, 1), 48000, 176400, "fixed_story_playing"),
-    ((4,), 176400, 176400, "support_menu"),
-    ((3, 6), 12500, 176400, "personal_story_theme"),
-    ((3, 1), 12500, 176400, "personal_story_playing"),
-    ((6,), 178000, None, "bear_dialogue"),
-    ((7, 2), 186588 + 4410, 186588 + 4410, "schedule_weather"),
-    ((6,), 186588 + 4500, 186588 + 176400, "bear_dialogue"),
-    ((6,), 3 * 186588 + 7000, 3 * 186588 + 176400, "bear_dialogue"),
+    ((6,), 1, STRIKE_END, "bear_dialogue"),
+    ((6,), ATTACK, STRIKE_END, "bear_dialogue"),
+    ((6,), ATTACK + 1, STRIKE_END, "bear_dialogue"),
+    ((2, 1), 48000, STRIKE_END, "fixed_story_playing"),
+    ((4,), STRIKE_END, None, "support_menu"),
+    ((3, 6), 12500, STRIKE_END, "personal_story_theme"),
+    ((3, 1), 12500, STRIKE_END, "personal_story_playing"),
+    ((6,), 140000, STRIDE + ATTACK, "bear_dialogue"),
+    ((7, 2), STRIDE + ATTACK, STRIDE + ATTACK, "schedule_weather"),
+    ((6,), STRIDE + ATTACK + 90, STRIDE + STRIKE_END, "bear_dialogue"),
+    ((6,), 3 * STRIDE + 7000, 3 * STRIDE + STRIKE_END, "bear_dialogue"),
 ])
 async def test_selected_action_finishes_only_inflight_pcm(tmp_path, monkeypatch, route, stop_at, expected, mode):
     async with phone(tmp_path, card=len(route) > 1, stream=False) as (h, tap, edge, advance, events):
         if route[0] == 3:
             install_story_fixture(h)
+        # For the earliest strike, deliberately hold the producer before
+        # opening PCM. This ensures queued -> playing happens *between*
+        # the two snapshots rather than depending on executor scheduling.
+        admit_pcm = asyncio.Event()
+        if route == (6,) and stop_at == 1:
+            play_asset = h.stand._play_asset_audio
+            async def delayed_asset(*args, **kwargs):
+                await admit_pcm.wait()
+                return await play_asset(*args, **kwargs)
+            monkeypatch.setattr(h.stand, "_play_asset_audio", delayed_asset)
+        else:
+            admit_pcm.set()
         speaker, tasks, wire = connect(h, monkeypatch, stop_at)
+        owner_fields = ("content_id", "token", "playback_id", "playback_lease", "generation", "timeout_s")
+        def owner(value):
+            return tuple(value[key] for key in owner_fields)
         try:
             for button in route:
                 await tap(button)
                 await advance(.32)
             ring = lease(h)
             assert ring["content_id"] == "RINGTONE"
+            assert ring["status"] in {"queued", "playing"}
+            if route == (6,) and stop_at == 1:
+                assert ring["status"] == "queued"
+            admit_pcm.set()
             assert await asyncio.to_thread(speaker.reached.wait, 2), (h.state.mode, events, tasks)
             cursor = speaker.total
             await edge(0, False)
-            assert lease(h) == ring and h.state.pickup_ring_pending
+            current = lease(h)
+            assert owner(current) == owner(ring) and h.state.pickup_ring_pending
+            assert current["status"] == "playing"
             projected = h.stand.panel_snapshot()["canonical_state"]
             assert projected["ring_phase"] == "finishing" and "finishing_ring" not in projected
-            assert wire.snapshot() == {14, 13}
+            # Unified 7-button handset_lift_wave -> warm full-panel wave_hold.
+            assert wire.snapshot() == {14, 15}
             await advance(.12)
-            assert wire.snapshot() == {10, 9}
-            await advance(.12)
-            assert wire.snapshot() == {6, 3, 4, 5}
-            await advance(.12)
-            assert not h.app.led.exhibition_effects.pickup_active
+            assert wire.snapshot() == {12, 13}
+            await advance(.74)
+            assert wire.snapshot() == set(range(18))
+            assert owner(lease(h)) == owner(ring)
+            assert lease(h)["status"] == "playing"
+            assert speaker.total == cursor and len(speaker.starts) == 1
+            assert not speaker.aborted and not speaker.drained
         finally:
+            admit_pcm.set()
             speaker.release.set()
         await asyncio.wait_for(asyncio.gather(*tasks), 5)
         assert len(tasks) == len(speaker.starts) == speaker.drained == 1 and not speaker.aborted
-        assert speaker.total == (cursor if expected is None else expected)
+        stats = h.stand.panel_snapshot()["ring_output"]
+        want_frames = cursor + MIN_POST_LIFT_FRAMES if expected is None else expected
+        assert stats["frames"] == want_frames
+        assert speaker.total == want_frames + stats["settle_frames"]
         assert h.state.mode == mode and not h.state.pickup_ring_pending
         assert h.state.active_audio_id not in ("RINGTONE", "WELCOME_RING")
+        successor = lease(h)
+        if successor:
+            assert successor["content_id"] not in ("RINGTONE", "WELCOME_RING")
+            assert successor["playback_id"] != ring["playback_id"]
+            assert successor["playback_lease"] != ring["playback_lease"]
         if route == (3, 6):
             assert h.state.active_audio_id == "PERSONAL_STORY_TOPIC"
-        stats = h.stand.panel_snapshot()["ring_output"]
         assert stats["kind"] == "invitation" and stats["index"] == 1
-        assert stats["frames"] == speaker.total and stats["lift_frame"] == cursor
+        assert stats["lift_frame"] == cursor
         assert stats["finished_ms"] >= stats["first_write_ms"]
         await edge(0, True)
         assert "ring_output" not in h.stand.panel_snapshot()
@@ -225,7 +283,7 @@ async def test_unselected_menu_starts_wave_and_one_ring_together(tmp_path, monke
         finally:
             speaker.release.set()
         await asyncio.wait_for(asyncio.gather(*tasks), 5)
-        assert len(speaker.starts) == speaker.drained == 1 and speaker.total == 176400
+        assert len(speaker.starts) == speaker.drained == 1 and speaker.total == STRIKE_END
         assert h.state.mode == mode and not h.state.pickup_ring_pending
         assert lease(h).get("content_id") == expected
         if game:
@@ -238,7 +296,7 @@ async def test_unselected_menu_starts_wave_and_one_ring_together(tmp_path, monke
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("slot", [1, 6])
-async def test_late_lift_enters_original_story_without_new_sound_or_wait(tmp_path, monkeypatch, slot):
+async def test_late_lift_plays_one_crisp_welcome_strike_then_enters_original_story(tmp_path, monkeypatch, slot):
     async with phone(tmp_path, stream=False) as (h, tap, edge, advance, events):
         backend = install_story_fixture(h)
         speaker, tasks, wire = connect(h, monkeypatch, 999999)
@@ -248,9 +306,15 @@ async def test_late_lift_enters_original_story_without_new_sound_or_wait(tmp_pat
         await asyncio.wait_for(asyncio.gather(*tasks), 5)
         assert speaker.total == 776160 and not lease(h) and not backend.llm.calls
         assert h.state.mode == "awaiting_handset" and not h.state.pickup_ring_pending
+        tasks.clear()
         await edge(0, False)
-        assert wire.snapshot() == {13, 14}
-        assert not h.state.pickup_ring_pending and len(tasks) == len(speaker.starts) == 1
+        assert wire.snapshot() == {14, 15}
+        assert h.state.pickup_ring_pending and lease(h)["content_id"] == "WELCOME_RING"
+        assert len(tasks) == 1
+        await asyncio.wait_for(asyncio.gather(*tasks), 5)
+        assert len(speaker.starts) == 2 and speaker.drained == 2
+        assert speaker.total == 776160 + STRIKE_END
+        assert not h.state.pickup_ring_pending
         assert h.state.active_audio_id == ("PERSONAL_STORY_TOPIC" if slot == 6 else "PERSONAL_STORY")
         # Catalogue selection is local. "Own" starts listening; only
         # a subsequent accepted topic may ask the model for a story.
@@ -260,7 +324,7 @@ async def test_late_lift_enters_original_story_without_new_sound_or_wait(tmp_pat
         else:
             assert h.state.mode == "personal_story_playing"
         await advance(.37)
-        assert not h.app.led.exhibition_effects.pickup_active
+        assert h.stand.panel_snapshot()["lighting_effects"]["effect"] != "wave_hold"
         await edge(0, True)
         assert not lease(h) and not wire.snapshot()
 
@@ -273,7 +337,7 @@ async def test_fast_hangup_revokes_inflight_ring_light_and_selection(tmp_path, m
             await tap(6)
             assert await asyncio.to_thread(speaker.reached.wait, 2)
             await edge(0, False)
-            assert lease(h)["content_id"] == "RINGTONE" and wire.snapshot() == {13, 14}
+            assert lease(h)["content_id"] == "RINGTONE" and wire.snapshot() == {14, 15}
             await edge(0, True)
             assert not lease(h) and not wire.snapshot()
         finally:
@@ -304,7 +368,7 @@ async def test_simulator_transmits_measured_windows_and_exact_lease(tmp_path):
         payload, = [cmd["payload"] for cmd in panel["commands"] if cmd.get("type") == "audio_play"
                     and cmd.get("payload", {}).get("response_id") == "RINGTONE"]
         assert payload["asset_path"] == "RINGTONE"
-        assert payload["ring_windows"] == [[(186588*i+4410)/44100, (186588*i+176400)/44100] for i in range(4)]
+        assert payload["ring_windows"] == [[(STRIDE*i+ATTACK)/RATE, (STRIDE*i+STRIKE_END)/RATE] for i in range(4)]
         assert "finishing_ring" not in panel["canonical_state"]
         await edge(0, False)
         state = h.stand.panel_snapshot()["canonical_state"]

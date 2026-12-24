@@ -70,6 +70,14 @@
     row.error.hidden = !message;
     row.input.setAttribute('aria-invalid',message ? 'true' : 'false');
   }
+  // The text filter and the category are independent projections of these rows.
+  // Reveal invalid controls before moving focus; keep unrelated filters and drafts.
+  function revealInvalid(keys) {
+    const first = keys.map(key => rows.get(key)).find(row => row && !row.input.disabled);
+    if (!first) return;
+    $('operator-settings-fields').dispatchEvent?.(new Event('clinic-reveal-invalid'));
+    if (!document.body?.dataset?.clinicPhone || document.body.dataset.clinicPhone === 'params') first.input.focus();
+  }
   function rowState(p) {
     const row = rows.get(p.key);
     const parsed = drafts.has(p.key) ? read(p,drafts.get(p.key)) : {value:p.value};
@@ -79,8 +87,8 @@
     else if (modified) row.state.textContent = 'Не сохранено';
     else if (p.status === 'applied' && equal(p.value,p.applied_value)) row.state.textContent = 'Применено';
     else if (p.status === 'unsupported') row.state.textContent = 'Недоступно';
-    else if (modes[p.apply_mode]) row.state.textContent = 'Сохранено · ' + modes[p.apply_mode].toLocaleLowerCase('ru-RU');
-    else row.state.textContent = 'Сохранено · применение не подтверждено';
+    else row.state.textContent = 'Сохранено';
+    row.root.dataset.clinicMode = p.apply_mode || '';
     row.state.dataset.state = !editable(p) ? 'unsupported' : modified ? 'draft' : p.status === 'applied' && equal(p.value,p.applied_value) ? 'applied' : 'pending';
   }
   function schedulePendingRefresh() {
@@ -120,10 +128,12 @@
       const group = String(p.group || 'Прочее');
       if (!sections.has(group)) {
         const fieldset=node('fieldset',undefined,'operator-settings-group'), legend=node('legend',groups[group] || group);
+        fieldset.dataset.clinicGroupKey=group;
         fieldset.append(legend);fields.append(fieldset);sections.set(group,fieldset);
       }
       const id='operator-setting-' + index;
       const root=node('div',undefined,'operator-setting'), details=node('div',undefined,'operator-setting-details');
+      if(!editable(p)){root.tabIndex=0;root.setAttribute('aria-label',String(p.label||'Настройка'))}root.dataset.clinicKey=p.key;root._clinicParam={label:p.label,description:p.description,reason:p.reason||'',applies:modes[p.apply_mode]||'',value:p.value,applied:p.applied_value,min:p.min,max:p.max,step:p.step,preset:p.default,unit:p.unit,supported:editable(p)};
       const label=node('label',String(p.label || 'Настройка'));label.htmlFor=id;
       const description=node('p',String(p.description || ''),'operator-setting-description');description.id=id+'-description';
       const limits=[];
@@ -132,7 +142,7 @@
       if (Number.isFinite(p.step)) limits.push('шаг ' + format(p,p.step));
       limits.push('по умолчанию: ' + format(p,p.default));
       if (editable(p) && modes[p.apply_mode]) limits.push('применение: ' + modes[p.apply_mode].toLocaleLowerCase('ru-RU'));
-      const hint=node('p',limits.join(' · '),'operator-setting-hint');hint.id=id+'-hint';
+      const hint=node('p',limits.join('\n'),'operator-setting-hint');hint.id=id+'-hint';
       const reason = !supportedTypes.has(p.type) ? 'Этот тип настройки не поддерживается текущей версией панели.' : p.supported === false ? String(p.reason || 'Изменение не поддерживается текущим устройством.') : '';
       const unavailable=node('p',reason,'operator-setting-reason');unavailable.id=id+'-reason';unavailable.hidden=!reason;
       details.append(label,description,hint,unavailable);
@@ -151,9 +161,12 @@
       input.addEventListener(p.type === 'bool' || p.type === 'enum' ? 'change' : 'input',() => {
         const raw=p.type === 'bool'?input.checked:input.value, parsed=read(p,raw);
         if(!parsed.error && equal(parsed.value,p.value))drafts.delete(p.key);else drafts.set(p.key,raw);
-        fieldError(p.key,'');rowState(p);controls();
+        fieldError(p.key,'');
+        if(p.key==='tts.max_chunk_chars' || p.key==='tts.first_chunk_chars') fieldError('tts.first_chunk_chars','');
+        rowState(p);controls();
       });
-      control.append(input,state,applied,error);root.append(details,control);sections.get(group).append(root);
+      const timing=node('span',editable(p)?modes[p.apply_mode]||'Неизвестно':'Недоступно','setting-timing');
+      control.append(input,timing,state,applied,error);root.append(details,control);sections.get(group).append(root);
       rows.set(p.key,{root,input,state,error});rowState(p);
     }
     $('operator-settings-form').hidden=false;
@@ -200,7 +213,7 @@
       }
       snapshot=data;available=true;
       const keys=new Set(data.parameters.map(p=>p.key));for(const key of drafts.keys())if(!keys.has(key))drafts.delete(key);
-      render();$('operator-settings-status').textContent=conflict?'Есть конфликт версий; выберите значения ниже.':'Настройки загружены. Время применения указано у каждого параметра.';
+      render();$('operator-settings-status').textContent=conflict?'Есть конфликт версий; выберите значения ниже.':'';
     }catch(error){failure(error);}finally{busy=false;controls();}
   }
   async function save(event) {
@@ -208,11 +221,14 @@
     if(busy || !available || conflict || !snapshot)return;
     setError('');for(const key of rows.keys())fieldError(key,'');
     const {result,errors}=changes();
-    if(Object.keys(errors).length){for(const [key,message]of Object.entries(errors))fieldError(key,message);setError('Проверьте выделенные значения. Изменения не отправлены.');rows.get(Object.keys(errors)[0]).input.focus();return;}
+    if(Object.keys(errors).length){for(const [key,message]of Object.entries(errors))fieldError(key,message);setError('Проверьте выделенные значения. Изменения не отправлены.');revealInvalid(Object.keys(errors));return;}
     if(!Object.keys(result).length)return;
+    let invalidKeys=[];
     busy=true;controls();$('operator-settings-status').textContent='Сохранение настроек…';
     try{snapshot=await request('PATCH',{revision:snapshot.revision,changes:result});drafts.clear();available=true;conflict=false;freshConflict=false;render();$('operator-settings-status').textContent='Сохранено. Статус применения указан у каждого параметра.';}
-    catch(error){failure(error);}finally{busy=false;controls();}
+    catch(error){failure(error);if(error.status===422)invalidKeys=Object.keys(error.fields||{});}
+    finally{busy=false;controls();}
+    revealInvalid(invalidKeys);
   }
   $('operator-settings-refresh').addEventListener('click',()=>load());
   $('operator-settings-discard').addEventListener('click',()=>load(true));
@@ -221,5 +237,8 @@
   $('operator-settings-form').addEventListener('submit',save);
   window.addEventListener('beforeunload',event=>{if(dirty()){event.preventDefault();event.returnValue='';}});
   window.addEventListener('pagehide',()=>{clearTimeout(pendingTimer);controller?.abort();});
+  if(typeof document!=='undefined' && typeof document.addEventListener==='function'){
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden)schedulePendingRefresh();});
+  }
   load();
 })();

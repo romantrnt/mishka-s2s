@@ -117,3 +117,101 @@ async def test_voice_interrupt_in_schedule_weather_keeps_unseen_until_completed(
         assert 'schedule_weather' not in h.state.scene_menu_seen
     finally:
         await h.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('trigger', ['press', 'terminal'])
+async def test_heard_catalogue_replay_revokes_old_audio_and_requires_new_mapping(tmp_path, trigger):
+    """A replay may own a different verified numbered map, despite seen memory."""
+    from app.foundation.canonical_services import BUTTON_ELEMENTS
+    from app.foundation.lighting import FakeLightingOutput
+    from app.foundation.stand import UARTLEDController
+    from test_fixed_story_menu_stream_receipt import catalogue
+
+    h = Harness('3-5')
+    h.app.canonical_runtime.stories = catalogue(tmp_path)
+    output = FakeLightingOutput()
+    h.app.led = UARTLEDController(None, output=output, background_scheduler=False)
+    h.app.audio.menu_cues_supported = h.app.audio.private_pcm_stream_supported = True
+    streams = []
+    h.app.audio.play_pcm_stream_owned = lambda handle, stream, *, on_cue: streams.append((handle, stream, on_cue))
+    try:
+        # A real first menu visit, then the explicit repeat request on a heard
+        # catalogue. No fabricated scene/menu stage or playback owner.
+        await h.button(2); await h.release(2)
+        assert h.state.active_audio_id == 'MENU_FIXED_STORY'
+        await h.complete(); await h.complete()
+        await h.send('SpeechReceived', text='Нет')
+        assert h.state.scene_menu_phase == 'ready' and 'fixed_story_menu' in h.state.scene_menu_seen
+        await h.narrate()
+        assert h.state.scene_menu_phase == 'narrating'
+        old_lease = dict(h.app._active_audio[h.sid])
+        _, _, old_cue = streams[-1]
+        old_id = h.state.scene_menu_descriptor['items'][0]['id']
+        old_cue((1,))
+        assert {int(k) for k,v in output.snapshot().items() if v} == set(BUTTON_ELEMENTS[1])
+
+        # Simulate the actual catalogue becoming unavailable (synthetic files).
+        h.app.canonical_runtime.stories.stories[old_id]['availability'] = 'unavailable'
+        fresh_id = h.app.canonical_runtime._menu_page(h.state).items[0].id
+        assert fresh_id != old_id
+        if trigger == 'press':
+            result = await h.button(1); await h.release(1)
+        else:
+            result = await h.complete()
+        assert h.state.mode == 'fixed_story_menu'
+        assert h.state.scene_menu_descriptor['items'][0]['id'] == fresh_id
+        assert not any(e.get('type') == 'play_fixed_story' for e in result['outputs'])
+        assert h.state.scene_menu_refresh_required and h.state.scene_menu_phase == 'narrating'
+        assert h.app._active_audio[h.sid]['playback_id'] != old_lease['playback_id']
+        assert 'fixed_story_menu' in h.state.scene_menu_seen
+
+        # A stale segment/terminal must not steal the new visual or audio owner.
+        current = dict(h.app._active_audio[h.sid])
+        frame = output.snapshot()
+        old_cue((2,))
+        assert output.snapshot() == frame
+        await h.send('AudioCompleted', {**old_lease, 'response_id':old_lease['content_id']})
+        assert h.app._active_audio[h.sid] == current
+        await h.button(1); await h.release(1)
+        assert h.state.mode == 'fixed_story_menu' and h.state.scene_menu_refresh_required
+        # A failed replacement is not permission to interpret old slot numbers.
+        await h.complete(failed=True)
+        assert h.state.scene_menu_refresh_required
+        await h.button(1); await h.release(1)
+        assert h.state.mode == 'fixed_story_menu' and h.state.scene_menu_phase == 'narrating'
+        await h.complete()
+        assert not h.state.scene_menu_refresh_required
+        await h.button(1); await h.release(1)
+        assert h.state.mode == 'fixed_story_playing' and h.state.active_story_id == fresh_id
+    finally:
+        for _, stream, _ in streams:
+            await stream.aclose()
+        await h.close()
+
+
+@pytest.mark.asyncio
+async def test_explicit_replay_after_map_change_cannot_accept_previous_number_early(tmp_path):
+    from test_fixed_story_menu_stream_receipt import catalogue
+    h = Harness('3-5')
+    h.app.canonical_runtime.stories = catalogue(tmp_path)
+    try:
+        await h.button(2); await h.release(2)
+        await h.complete(); await h.complete()
+        await h.send('SpeechReceived', text='Нет')
+        assert h.state.scene_menu_phase == 'ready' and 'fixed_story_menu' in h.state.scene_menu_seen
+        old_id = h.state.scene_menu_descriptor['items'][0]['id']
+        h.app.canonical_runtime.stories.stories[old_id]['availability'] = 'unavailable'
+        fresh_id = h.app.canonical_runtime._menu_page(h.state).items[0].id
+        assert fresh_id != old_id
+        await h.narrate()
+        assert h.state.active_audio_id == 'MENU_FIXED_STORY'
+        assert h.state.scene_menu_refresh_required
+        await h.button(1); await h.release(1)
+        assert h.state.mode == 'fixed_story_menu'
+        await h.complete()
+        assert not h.state.scene_menu_refresh_required
+        await h.button(1); await h.release(1)
+        assert h.state.mode == 'fixed_story_playing' and h.state.active_story_id == fresh_id
+    finally:
+        await h.close()

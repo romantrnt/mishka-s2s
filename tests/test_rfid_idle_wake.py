@@ -7,7 +7,7 @@ import pytest_asyncio
 
 from test_max_fresh_ready import Harness
 from test_rfid_active_visit import activity_guest
-from app.foundation.lighting import BUTTON_FILL_ELEMENTS, COMPENSATION_ELEMENTS
+from app.foundation.lighting import BUTTON_FILL_ELEMENTS
 
 
 @pytest_asyncio.fixture
@@ -22,12 +22,8 @@ async def visit():
         h.led.cancel_effects(clear=True)
 
 
-async def parked_guest(h, *, down=False):
-    if down:
-        result = await h.app.session_action("software", "start", ownership_guard=lambda: True)
-        assert result["reason"] == "panel_silent_session_started"
-    else:
-        await activity_guest(h, "root_menu")
+async def parked_guest(h):
+    await activity_guest(h, "root_menu")
     owner = h.app._engagement_owners["software"]
     h.clock.value = owner["deadline"]
     result = await h.app.expire_engagement_sessions()
@@ -39,10 +35,9 @@ async def parked_guest(h, *, down=False):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("down", [False, True])
-async def test_accepted_card_wakes_a_parked_guest_with_a_new_120_second_deadline(visit, down):
+async def test_accepted_card_wakes_a_parked_guest_with_a_new_120_second_deadline(visit):
     h = visit
-    expired = await parked_guest(h, down=down)
+    expired = await parked_guest(h)
     state = h.state
     now = h.clock()
     h.client.ready(first_name="Карточноеимя")
@@ -50,15 +45,11 @@ async def test_accepted_card_wakes_a_parked_guest_with_a_new_120_second_deadline
     assert result["reason"] == "profile_adopted"
     assert h.state is state and not state.interaction_idle and state.mode == "root_menu"
     assert state.display_name == "Карточноеимя" and state.identity_ready_deadline is None
-    assert state.handset == ("down" if down else "up")
-    if down:
-        expected = set(BUTTON_FILL_ELEMENTS.values()) | set(COMPENSATION_ELEMENTS.values())
-        assert {int(k) for k, v in h.led.output.snapshot().items() if v} == expected
-    else:
-        assert all(h.led.output.snapshot()[str(element)] for element in BUTTON_FILL_ELEMENTS.values())
+    assert state.handset == "up"
+    assert all(h.led.output.snapshot()[str(element)] for element in BUTTON_FILL_ELEMENTS.values())
     assert all(f"button_{button}" in state.expected_inputs for button in range(1, 8))
-    assert ("speech" in state.expected_inputs) is not down
-    assert any(effect["type"] == "capture_open" for effect in result["outputs"]) is not down
+    assert "speech" in state.expected_inputs
+    assert any(effect["type"] == "capture_open" for effect in result["outputs"])
     assert not h.app._active_audio  # A card scan does not inject an extra greeting or menu speech.
     assert h.app._identity_scope_live("software", "personalize")
     owner = h.app._engagement_owners.get("software")
@@ -74,6 +65,26 @@ async def test_accepted_card_wakes_a_parked_guest_with_a_new_120_second_deadline
     assert await h.app.expire_engagement_sessions()
     assert state.interaction_idle and "software" not in h.app._engagement_owners
     assert not h.app._active_audio and not any(h.led.output.snapshot().values())
+
+
+@pytest.mark.asyncio
+async def test_card_after_finished_quiet_guest_enters_fresh_profile_ready(visit):
+    h=visit
+    assert (await h.app.session_action("software", "start", ownership_guard=lambda: True))["reason"] == "panel_silent_session_started"
+    expired=h.app._engagement_owners["software"]
+    h.clock.value=expired["deadline"]
+    assert (await h.app.expire_engagement_sessions())[0]["reason"] == "interaction_idle"
+    assert h.state.mode == "idle" and not h.state.interaction_open and not h.state.silent_mode
+    assert "software" not in h.app._engagement_owners and not any(h.led.output.snapshot().values())
+    h.client.ready(first_name="Карточноеимя")
+    result=await h.boundary.step()
+    assert result["reason"] == "profile_ready"
+    assert h.state.mode == "profile_ready" and h.state.handset == "down"
+    assert h.state.display_name == "Карточноеимя" and h.state.identity_ready_deadline is not None
+    assert not h.state.interaction_open and not h.app._active_audio
+    assert h.app._identity_scope_live("software", "personalize")
+    assert "software" not in h.app._engagement_owners
+    assert not h.app._engagement_due("software", expired["nonce"])
 
 
 @pytest.mark.asyncio

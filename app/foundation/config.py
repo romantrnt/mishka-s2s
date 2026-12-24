@@ -127,6 +127,14 @@ def _float(name: str, default: float) -> float:
     return result
 
 
+
+def tts_evidence_key(settings: object) -> str:
+    """Bounded public name of the configured synthesizer; VAD has its own identity."""
+    name = getattr(settings, "tts_provider", "silero")
+    return name if isinstance(name, str) and name in {"silero", "shtorm_ru", "vox555", "voxcpm765"} else "tts"
+
+
+
 @dataclass(frozen=True)
 class Settings:
     """Single typed boundary for canonical and explicit local/mock profiles."""

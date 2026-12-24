@@ -101,6 +101,7 @@ _HERE = r"(?:(?:сейчас|здесь|тут|сегодня|сюда) )?"
 _SCHOOL = r"в (?:школу|садик|детский сад)"
 _ATTEND = r"(?:(?:еще|пока|уже) )?(?:не )?"
 _COMPANY = rf"с {_TOGETHER}(?: и {_TOGETHER})?"
+_COMPANION_NAME = rf"(?:\s+(?!(?:меня|зовут|имя|зови|а|и|но|мне|мы|я|тут|здесь|сейчас|сегодня|помоги|нужна|приш[её]л|пришла|пришли)\b){_NAME_TOKEN})?"
 _WITH_COMPANION = re.compile(
     rf"(?:{_HERE}я {_HERE}(?:(?:пришел|пришла|приехала?) )?{_COMPANY}|"
     rf"{_HERE}мы {_HERE}(?:(?:пришли|приехали) {_COMPANY}|{_COMPANY}(?: (?:пришли|приехали))?)|"
@@ -117,7 +118,7 @@ _VISITOR_CONTEXT = re.compile(
 _ARRIVAL_SITE = r"(?:сюда|в (?:эту )?(?:клинику|поликлинику|больницу|кабинет)|к врачу)"
 _ARRIVAL_PLACE = r"(?:тут|здесь|в (?:этой )?(?:клинике|поликлинике|больнице|кабинете))"
 _ARRIVAL_FIRST_PERSON = r"(?:я (?:(?:сегодня|только что) )?(?:пришел|пришла|приехала?)|мы (?:(?:сегодня|только что) )?(?:пришли|приехали))"
-_ARRIVAL_COMPANY = rf"(?:вместе )?{_COMPANY}"
+_ARRIVAL_COMPANY = rf"(?:вместе )?с {_TOGETHER}{_COMPANION_NAME}(?: и {_TOGETHER}{_COMPANION_NAME})?"
 _AT_FIRST_VISIT = r"(?:впервые|(?:в )?первый раз)"
 _OWN_AGE_FRAGMENT = rf"мне (?:уже )?{_AGE_WORD}(?: с половиной)?(?: год(?:а|ик(?:а|ов)?)?| лет)?"
 _OWN_ARRIVAL = re.compile(
@@ -126,6 +127,7 @@ _OWN_ARRIVAL = re.compile(
     rf"{_ARRIVAL_COMPANY} (?:(?:я (?:сюда |сегодня )?(?:пришел|пришла|приехала?))|"
     rf"(?:мы (?:сюда |сегодня )?(?:пришли|приехали)))(?: {_ARRIVAL_SITE})?|"
     rf"(?:я|мы) {_ARRIVAL_PLACE} {_ARRIVAL_COMPANY}|"
+    rf"(?:я|мы) {_ARRIVAL_COMPANY}|"
     rf"(?:я|мы) {_AT_FIRST_VISIT} {_ARRIVAL_PLACE}(?: {_ARRIVAL_COMPANY})?|"
     rf"(?:я|мы) {_ARRIVAL_PLACE} {_AT_FIRST_VISIT}(?: {_ARRIVAL_COMPANY})?)"
     rf"(?: {_OWN_AGE_FRAGMENT})?"
@@ -604,7 +606,7 @@ def focused_name_reply(value: str, *, for_identity: bool = True) -> str | None:
             return ""
         cue = cues[1]
         repaired = True
-    tail = text[cue.end():].strip(" ,;:—–")
+    tail = text[cue.end():].strip(" ,.;:…—–-")
     oppose = re.fullmatch(rf"не\s+{_NAME_TOKEN}[\s,]+а\s+(.+)", tail, re.I)
     if oppose:
         tail = oppose[1]
@@ -615,7 +617,7 @@ def focused_name_reply(value: str, *, for_identity: bool = True) -> str | None:
     separator = r"[,;:]?\s+" if for_identity else r"\s+"
     correction = r"нет[ ,]+точнее|точнее|вернее|то есть"
     if for_identity:
-        correction = r"(?:(?:ой|ну)[ ,]+)?(?:нет[ ,]+)?(?:точнее|вернее|то есть)"
+        correction = r"(?:(?:ой|ну)[ ,]+нет(?:[ ,]+(?:точнее|вернее|то есть))?|(?:(?:ой|ну)[ ,]+)?(?:нет[ ,]+)?(?:точнее|вернее|то есть))"
     marker = re.match(rf"{_NAME_TOKEN}{opening}(?:{correction}|но (?:можно |лучше )?просто)\b", tail, re.I)
     if marker:
         age = rf"(?:[ ,;]+{_OWN_AGE_FRAGMENT})?" if for_identity else ""

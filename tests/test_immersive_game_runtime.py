@@ -17,11 +17,12 @@ from app.foundation.s2s import AudioChunk, CachedTTSProvider, SoundDevicePlaybac
 
 
 class GameRuntime:
-    def __init__(self, band="4-5"):
+    def __init__(self, band="4-5", *, runtime_mode="exhibition"):
         self.clock = [10.]
-        self.app, *_ = build_application(settings=Settings(profile="mock"),
+        self.app, *_ = build_application(settings=Settings(profile="mock", runtime_mode=runtime_mode),
             monotonic_now=lambda:self.clock[0], background_scheduler=False)
-        self.state = CanonicalState("game-runtime", mode="root_menu", handset="up", age_band=band)
+        # The PCM fixtures below say «трактор»; exercise a real reproducible Т opening.
+        self.state = CanonicalState("game-runtime", mode="root_menu", handset="up", age_band=band, word_deck_seed=2)
         self.state.age_years = {"1-3":2, "4-5":4, "6-7":6}[band]
         self.state.age_band_source = "exhibition_button"
         self.state.age_policy = policy_for_band(band, source="exhibition_button").as_dict()
@@ -81,13 +82,13 @@ async def test_odd_original_list_is_real_pcm_and_one_terminal_opens_answers():
         handle, audio = await h.start(4)
         assert handle.response_id == "GAME_PROMPT" and audio.samples
         assert h.state.game_audio_stage == "prompt"
-        assert "Что из этого лишнее?" in texts[-1]
-        assert texts[-1].endswith("А если захочешь выйти, удерживай стрелочку, пока не загорятся все кнопки.")
-        assert all(c in texts[-1] for c in
+        spoken = " ".join(texts)
+        assert "Что из этого лишнее?" in spoken
+        assert spoken.endswith("А если захочешь выйти, удерживай стрелочку, пока не загорятся все кнопки.")
+        assert all(c in spoken for c in
             ("Красный:", "Оранжевый:", "Жёлтый:", "Зелёный:", "Голубой:"))
         cue_owner = h.app._game_prompt_cues[h.state.session_id]
-        assert len(cue_owner[3]) == 8
-        assert [buttons for _,buttons in cue_owner[3] if buttons] == [(1,), (2,), (3,), (4,), (5,)]
+        assert [buttons for _,buttons in cue_owner[3]] == [(), (1,), (2,), (3,), (4,), (5,), ()]
         await h.complete()
         assert h.state.game_audio_stage == "playing"
         assert h.state.active_audio_id is None
@@ -511,4 +512,76 @@ async def test_pcm_exit_utterance_keeps_application_phase_owner_across_ripple():
             await asyncio.gather(pending, return_exceptions=True)
         stand.application = original_app
         await stand.aclose()
+        await h.close()
+
+
+@pytest.mark.asyncio
+async def test_assembled_question_cues_follow_unequal_pcm_durations_not_text_lengths():
+    """Fallback TTS blocks with different speaking rates own exact cue boundaries."""
+    from app.foundation.game_engine import current_challenge, game_answer_buttons
+
+    h = GameRuntime("1-3")
+    h.app._schedule_game_prompt_prewarm = lambda *_: None
+    synth_lengths = []
+    converted_lengths = []
+    class UnevenVoice:
+        async def synthesize(self, text, token, cancelled):
+            # Neither speech duration nor its converted duration is proportional
+            # to the number of characters. This intentionally separates them.
+            n = 480 + 160 * (len(synth_lengths) ** 2)
+            synth_lengths.append(n)
+            return AudioChunk((.125,) * n, 24000, token)
+        async def convert_private(self, audio, cancelled):
+            n = len(audio.samples) + 60 * (len(converted_lengths) + 1)
+            converted_lengths.append(n)
+            return replace(audio, samples=(.125,) * n)
+    try:
+        # Keep setup speech out of the measured fallback renderer.
+        await h.key(1)
+        for _ in range(8):
+            if h.state.scene_menu_phase == "ready":
+                break
+            if h.app._active_audio.get(h.state.session_id):
+                await h.complete()
+            elif h.state.scene_menu_phase == "repeat_listen":
+                await h.send("SpeechReceived", text="нет")
+        assert h.state.scene_menu_phase == "ready"
+        await h.key(4)
+        assert h.state.active_audio_id == "PHRASE_020"
+        h.app.bounded_s2s.tts = h.app.bounded_s2s.voice = UnevenVoice()
+        await h.complete()
+        handle, audio = h.pcm[-1]
+        assert handle.response_id == "GAME_PROMPT"
+        sid = h.state.session_id
+        owner = h.app._game_prompt_cues[sid]
+        options = game_answer_buttons(h.state.game_engine_state)
+        display = current_challenge(h.state.game_engine_state).display
+        expected_buttons = [(), *((button,) for button in options), ()]
+        assert len(synth_lengths) == len(converted_lengths) == len(expected_buttons)
+        at = 0
+        for (offset, buttons), expected, samples in zip(owner[3], expected_buttons, converted_lengths):
+            assert (offset, buttons) == (at / 24000, expected)
+            at += samples + 3360
+        assert len(audio.samples) == at
+
+        # Playback-start and the final question both show the full admitted
+        # options. Individual options are not left lit under the final prompt.
+        first = {e for e,_ in game_light_commands(options, display)}
+        observed = []
+        apply = h.app.led.set_elements
+        def frame(commands):
+            observed.append({c.element_id for c in commands if c.state})
+            apply(commands)
+        h.app.led.set_elements = frame
+        h.app._game_audio_started(sid, handle.playback_id, handle.playback_lease, handle.generation)
+        task = h.app._game_cue_tasks[sid]
+        await asyncio.sleep(0)
+        assert observed == [first]
+        h.clock[0] += 10
+        await asyncio.wait_for(task, 2)
+        assert observed == [first, *({e for e,_ in game_light_commands((button,), display)}
+                                   for button in options), first]
+        await h.complete()
+        assert h.state.game_audio_stage == "playing"
+    finally:
         await h.close()

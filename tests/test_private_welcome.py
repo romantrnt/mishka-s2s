@@ -216,7 +216,10 @@ def test_answer_admission_and_safety_priority(kind):
         try:
             await start(h);await deadline(h);await h.complete()
             if kind=='outage':
-                async def classify(text):return InputSafetyDecision('none','input_safety_timeout',False)
+                observed=[]
+                async def classify(text, *, wellbeing_question, mode, stt_untrusted, intonation=None, support_choice=None):
+                    observed.append((text,wellbeing_question,mode,stt_untrusted))
+                    return InputSafetyDecision('none','input_safety_timeout',False)
                 h.app.safety_classifier.classify=classify
             if kind=='forged':
                 h.sequence+=1
@@ -227,6 +230,9 @@ def test_answer_admission_and_safety_priority(kind):
                 assert h.state.mode=='safety_stop'
             else:
                 assert h.state.mode=='exhibition_menu_tutorial_prompt'
+            if kind=='outage':
+                assert observed==[('Хорошо',None,'exhibition_menu_tutorial_prompt',False)]
+                assert any(row.get('code')=='input_safety_timeout' for row in h.app.audio_runtime_diagnostics)
             assert h.state.mood_result is None
         finally:await h.close()
     asyncio.run(run())

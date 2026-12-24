@@ -1,6 +1,7 @@
 """WSL bootstrap uses a fake usbipd CLI; never changes real USB attachments."""
 import json
 from pathlib import Path
+import shlex
 import socket
 import subprocess
 import sys
@@ -103,10 +104,14 @@ def install_cli(root, env, devices):
     executable = root / "fake Windows Tools/usbipd.exe"
     executable.parent.mkdir()
     calls = root / "usb-calls.jsonl"
-    executable.write_text(f"#!{sys.executable}\n"
+    helper = root / "fake Windows Tools/usbipd_helper.py"
+    helper.write_text(
         "import json,sys\nfrom pathlib import Path\n"
         f"with Path({str(calls)!r}).open('a') as output:output.write(json.dumps(sys.argv[1:])+'\\n')\n"
-        f"if sys.argv[1:]==['state']:print({json.dumps({'Devices': devices})!r})\n")
+        f"if sys.argv[1:]==['state']:print({json.dumps({'Devices': devices})!r})\n"
+    )
+    # Use a POSIX sh wrapper so spaces in sys.executable (e.g. "Mishka Clinical") never break shebang parsing.
+    executable.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(helper))} \"$@\"\n")
     executable.chmod(0o700)
     env["PATH"] = str(executable.parent) + ":" + env.get("PATH", "")
     env["WSL_DISTRO_NAME"] = "Current-Test-Distro"

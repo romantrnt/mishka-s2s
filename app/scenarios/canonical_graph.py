@@ -12,7 +12,7 @@ from typing import Any, Mapping, TypedDict
 
 from langgraph.graph import END, StateGraph
 
-from app.foundation.canonical_contract import STATE_NAMES, is_information_dialogue
+from app.foundation.canonical_contract import STATE_NAMES, QUIET_EXPIRABLE_MENU_MODES, is_information_dialogue
 from app.foundation.game_engine import IMMERSIVE_GAME_SPECS
 
 
@@ -156,6 +156,9 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
             return True
         if current == 'exhibition_age_prompt' and target == 'exhibition_age_complete':
             return True
+        if (intent == 'verified_age_name_correction' and current == 'exhibition_age_prompt'
+                and target == 'exhibition_name_capture'):
+            return True
         if (current == 'exhibition_menu_repeat_prompt' and
                 (intent, target) in {('yes', 'exhibition_menu_replay_buttons'), ('no', 'menu_ready')}):
             return True
@@ -251,7 +254,8 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
     if event_type == "ButtonPressed" and current == "personal_story_playing" and target == "story_pause_announcement":
         return True
     if event_type == "InteractionIdleExpired":
-        return target == "root_menu"
+        return (target == "root_menu" or (target == "idle" and safety_level == "none"
+            and intent == "quiet_menu_expired" and current in QUIET_EXPIRABLE_MENU_MODES))
     if event_type == "ClientRfidScanStarted":
         return current in {"idle", "profile_ready"} and target == current
     if event_type == "ClientRfidScanRejected":

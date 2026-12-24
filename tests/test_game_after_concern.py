@@ -142,6 +142,9 @@ async def test_pickup_inside_quiet_second_game_keeps_target_then_back(tmp_path, 
         assert h.state.game_engine_state.round == before.round + 1
         assert h.state.game_engine_state.run_id == before.run_id
         await tap(7)
+        assert h.state.mode == "game_active"
+        await advance(.12)
+        await tap(7, 1.6)
         assert h.state.mode == "game_menu" and h.state.active_game_id is None
         assert h.state.dialogue_memory.last_game["game_id"] == "catch_light"
         assert h.state.dialogue_memory.last_game["completed_rounds"] == 1

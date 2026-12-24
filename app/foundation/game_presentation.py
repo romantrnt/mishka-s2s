@@ -13,7 +13,7 @@ import wave
 from .domain import PlaybackHandle
 from .lighting import BUTTON_DIGIT_ELEMENTS, BUTTON_FILL_ELEMENTS, LIGHTING_ELEMENT_IDS, PICTOGRAM_ELEMENTS, LightingCommand
 from .private_welcome import valid_pcm
-from .word_game import INTRO_WORDS, INTRO_CHAIN
+from .word_game import INTRO_WORDS, INTRO_CHAIN, INTRO_WORD_RULES, INTRO_CHAIN_RULES, OPENING_CUE
 
 GAME_PCM_IDS = frozenset({"GAME_PROMPT", "GAME_HINT"})
 _GAME_CONTENT_VERSION = "game_v2"
@@ -22,7 +22,11 @@ _GAME_CACHE_MAX_BYTES = 48 * 1024 * 1024
 _COLOR_LABELS = {1:"Красный", 2:"Оранжевый", 3:"Жёлтый", 4:"Зелёный", 5:"Голубой", 6:"Синий", 7:"Фиолетовый"}
 _DIGIT_LABELS = {1:"Один", 2:"Два", 3:"Три", 4:"Четыре", 5:"Пять", 6:"Шесть", 7:"Семь"}
 _ORDINAL_LABELS = {1:"Первый", 2:"Второй", 3:"Третий", 4:"Четвёртый", 5:"Пятый", 6:"Шестой", 7:"Седьмой"}
-_NUMERIC_WORDS = {"один": 1, "одно": 1, "одна": 1, "два": 2, "две": 2, "три": 3, "четыре": 4, "пять": 5, "шесть": 6, "семь": 7}
+_NUMERIC_WORDS = {
+    "один": 1, "одно": 1, "одна": 1, "два": 2, "две": 2, "три": 3, "четыре": 4,
+    "пять": 5, "шесть": 6, "семь": 7, "восемь": 8, "десять": 10,
+    "двенадцать": 12, "двадцать": 20, "тридцать": 30,
+}
 STATIC_GAME_PHRASES = (
     "Молодец!",
     "Получилось!",
@@ -34,7 +38,9 @@ STATIC_GAME_PHRASES = (
     "Посмотри на огонёк — попробуй нажать эту кнопку!",
     "Нажимай кнопки и смотри, как расходится свет.",
     "Посмотри на огоньки. Потом повтори их порядок.",
-    INTRO_WORDS, INTRO_CHAIN,
+    INTRO_WORD_RULES, INTRO_CHAIN_RULES,
+    "А если захочешь выйти, удерживай стрелочку, пока не загорятся все кнопки.",
+    OPENING_CUE, INTRO_WORDS, INTRO_CHAIN,
     "Чтобы выйти, удерживай стрелочку, пока не загорятся все кнопки.",
     "Чтобы выйти, удерживай стрелочку.",
 )
@@ -119,6 +125,16 @@ class GamePresentationMixin:
                              None if fb_id == "GAME_PRAISE" else fb_id))
         if rules_intro:
             segments.append((rules_intro, (), None))
+        # The authored Words opening is rules -> exit instruction -> explicit
+        # turn handoff. Keep the final word + required letter as one semantic
+        # segment, including in the streaming renderer and its prewarm plan.
+        exit_hint = effect.get("exit_hint")
+        opening = effect.get("word_opening_parts")
+        if (effect.get("game_id") == "word_game" and exit_hint and opening
+                and prompt == " ".join(opening)):
+            intro_rules, handoff = opening
+            segments.extend(((intro_rules, (), None), (exit_hint, (), None), (handoff, (), None)))
+            prompt = exit_hint = None
         if prompt:
             buttons = tuple(effect.get("answer_buttons") or ()) if effect.get("game_id") == "quiz" else ()
             segments.append((prompt, buttons, effect.get("phrase_asset_id")))
@@ -137,8 +153,8 @@ class GamePresentationMixin:
                     segments.append((phrase, (button,), None))
             segments.append(("Что из этого лишнее?" if effect.get("game_id") == "odd_one_out"
                              else "Нажми свой ответ.", (), None))
-        if effect.get("exit_hint"):
-            segments.append((effect["exit_hint"], (), None))
+        if exit_hint:
+            segments.append((exit_hint, (), None))
         return segments
 
     def _load_game_asset(self, phrase_id, token):
@@ -252,8 +268,10 @@ class GamePresentationMixin:
                         failure_reason = "validation_blocked"
                         return None
 
-            # Load recorded assets individually; batch consecutive TTS-only segments
-            # to avoid N sequential TTS round-trips while preserving proportional cues.
+            # Batch adjacent TTS-only text only when its visual cue is the
+            # same. A character-count split is not an audio timestamp: different
+            # options may be spoken at very different rates or include pauses.
+            # Distinct cues keep real PCM block boundaries on the fallback path.
             prepared = []
             pending_tts = []
 
@@ -281,17 +299,7 @@ class GamePresentationMixin:
                 if not valid_pcm(audio):
                     failure_reason = "invalid_tts_pcm"
                     return False
-                if len(pending_tts) == 1:
-                    prepared.append((audio, pending_tts[0][1], False, ()))
-                else:
-                    total_chars = max(1, sum(len(item[0]) for item in pending_tts))
-                    dur_s = len(audio.samples) / audio.sample_rate
-                    sub_cues = []
-                    pos = 0
-                    for seg_text, seg_buttons in pending_tts:
-                        sub_cues.append(((pos / total_chars) * dur_s, seg_buttons))
-                        pos += len(seg_text)
-                    prepared.append((audio, (), False, tuple(sub_cues)))
+                prepared.append((audio, pending_tts[0][1], False))
                 pending_tts.clear()
                 return True
 
@@ -309,27 +317,20 @@ class GamePresentationMixin:
                     if not valid_pcm(audio):
                         failure_reason = "invalid_recorded_pcm"
                         return None
-                    prepared.append((audio, buttons, True, ()))
+                    prepared.append((audio, buttons, True))
                 else:
+                    if pending_tts and pending_tts[-1][1] != buttons and not await flush_tts():
+                        return None
                     pending_tts.append((text, buttons))
             if not await flush_tts():
                 return None
 
             stage, failure_reason = "baseline_assembly", "baseline_unavailable"
             base_assembled = await self._assemble_game_audio(
-                [(audio, buttons) for audio, buttons, _, _ in prepared], token, current)
+                [(audio, buttons) for audio, buttons, _ in prepared], token, current)
             if base_assembled is None:
                 return None
-            # Expand proportional sub_cues for batched TTS blocks.
-            base_audio, base_cues = base_assembled
-            expanded_cues = []
-            for (cue_offset, cue_buttons), (_, _, _, sub_cues) in zip(base_cues, prepared):
-                if sub_cues:
-                    for sub_off, sub_btns in sub_cues:
-                        expanded_cues.append((cue_offset + sub_off, sub_btns))
-                else:
-                    expanded_cues.append((cue_offset, cue_buttons))
-            baseline["audio"] = (base_audio, tuple(expanded_cues))
+            baseline["audio"] = base_assembled
             if not current() or not callable(convert):
                 return baseline.get("audio")
             readiness = getattr(voice, "readiness", None)
@@ -339,7 +340,7 @@ class GamePresentationMixin:
             enhancement_deadline = asyncio.get_running_loop().time() + min(
                 getattr(self.audio, "owned_voice_timeout_s", 1.5), engine.config.max_turn_seconds)
             try:
-                for audio, buttons, recorded, _ in prepared:
+                for audio, buttons, recorded in prepared:
                     if recorded:
                         enhanced.append((audio, buttons))
                         continue
@@ -358,15 +359,7 @@ class GamePresentationMixin:
                 enh_assembled = await self._assemble_game_audio(enhanced, token, current)
                 if enh_assembled is None:
                     return None
-                enh_audio, enh_cues = enh_assembled
-                enh_expanded = []
-                for (cue_offset, cue_buttons), (_, _, _, sub_cues) in zip(enh_cues, prepared):
-                    if sub_cues:
-                        for sub_off, sub_btns in sub_cues:
-                            enh_expanded.append((cue_offset + sub_off, sub_btns))
-                    else:
-                        enh_expanded.append((cue_offset, cue_buttons))
-                return (enh_audio, tuple(enh_expanded))
+                return enh_assembled
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -473,11 +466,18 @@ class GamePresentationMixin:
                         await asyncio.sleep(max(.001, started + offset - self.monotonic_now()))
                     if not current():
                         return
-                    target_cmds = game_light_frame(buttons, owner[4])
+                    state.game_prompt_audible = True
+                    if state.active_game_id in {"word_game", "repeat_pattern"}:
+                        continue
+                    # Match streaming semantics: an empty boundary describes
+                    # the default answer frame, not an all-dark command.
+                    from .game_engine import game_answer_buttons
+                    target = buttons if buttons else game_answer_buttons(state.game_engine_state)
+                    target_cmds = game_light_frame(target, owner[4])
                     effects_engine = getattr(self.led, "exhibition_effects", None)
                     if (getattr(effects_engine, "effect", None) == "wave"
-                            and getattr(effects_engine, "wave_phase", None) == "game_success"
-                            and not (buttons and state.active_game_id == "quiz")):
+                            and getattr(effects_engine, "wave_phase", None) in {"game_success", "game_ripple"}
+                            and not (buttons and state.active_game_id in {"quiz", "odd_one_out"})):
                         effects_engine._wave_final_commands = target_cmds
                     else:
                         cancel = getattr(self.led, "cancel_effects", None)
@@ -792,12 +792,14 @@ class GamePresentationMixin:
             if not current() or not _prompt_owns_lights(eng):
                 return
             st.game_prompt_audible = True
+            if effect.get("game_id") in {"word_game", "repeat_pattern"} or buttons is None:
+                return
             target = buttons if buttons else default_buttons
             target_cmds = game_light_frame(target, display)
             effects_engine = getattr(self.led, "exhibition_effects", None)
             if (getattr(effects_engine, "effect", None) == "wave"
-                    and getattr(effects_engine, "wave_phase", None) == "game_success"
-                    and not (buttons and effect.get("game_id") == "quiz")):
+                    and getattr(effects_engine, "wave_phase", None) in {"game_success", "game_ripple"}
+                    and not (buttons and effect.get("game_id") in {"quiz", "odd_one_out"})):
                 effects_engine._wave_final_commands = target_cmds
             else:
                 cancel = getattr(self.led, "cancel_effects", None)
@@ -847,19 +849,19 @@ class GamePresentationMixin:
                                     raise RuntimeError("incomplete_game_prompt_stream")
                                 if first_sub and chunk.samples:
                                     vals = list(chunk.samples)
-                                    # Trim leading dead silence / resampler edge blip and apply a 10ms fade-in.
+                                    # Trim only dead silence without clipping soft voiceless stops/fricatives (т/п/х).
                                     onset = 0
-                                    while onset < len(vals) and abs(vals[onset]) < 0.004:
+                                    while onset < len(vals) and abs(vals[onset]) < 0.0015:
                                         onset += 1
-                                    lead = max(0, onset - int(chunk.sample_rate * 0.015))
+                                    lead = max(0, onset - int(chunk.sample_rate * 0.025))
                                     if lead > 0 and lead < len(vals):
                                         vals = vals[lead:]
-                                    fade = min(len(vals), int(chunk.sample_rate * 0.010))
+                                    fade = min(len(vals), int(chunk.sample_rate * 0.008))
                                     for fi in range(fade):
                                         vals[fi] *= fi / max(1, fade)
                                     chunk = replace(chunk, samples=tuple(vals))
                                 collected_samples.extend(chunk.samples)
-                                yield replace(chunk, token=token, session_id=session_id, generation_id=handle.generation), (buttons if first_sub else ())
+                                yield replace(chunk, token=token, session_id=session_id, generation_id=handle.generation), (buttons if first_sub else None)
                                 first_sub = False
                             break
                         except ExperimentalVoiceUnavailable as exc:
@@ -872,8 +874,8 @@ class GamePresentationMixin:
                             return
                         raise RuntimeError("empty_game_prompt_segment")
                     if current():
-                        tail = (0.,) * int(24000 * 0.05)
-                        yield AudioChunk(tail, 24000, token, session_id, handle.generation), ()
+                        tail = (0.,) * int(24000 * 0.11)
+                        yield AudioChunk(tail, 24000, token, session_id, handle.generation), None
                         collected_samples.extend(tail)
                         self._put_cached_game_chunk(text, AudioChunk(tuple(collected_samples), 24000, 0))
                     continue

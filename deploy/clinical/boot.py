@@ -13,6 +13,7 @@ import urllib.request
 ENTRY = Path(os.path.abspath(__file__))
 ROOT = ENTRY.parents[2]
 PORT = 18025
+ALLOWED_CHECKOUT_NAMES = ("mishka-clinical", "ag-mishka")
 
 
 def _check_checkout():
@@ -20,9 +21,9 @@ def _check_checkout():
     uid = os.geteuid()
     try:
         home = Path(pwd.getpwuid(uid).pw_dir)
-        expected = home / "mishka-clinical"
+        allowed = {home / name for name in ALLOWED_CHECKOUT_NAMES}
         if (not home.is_absolute() or home == home.parent
-                or ROOT != expected or ENTRY != expected / "deploy/clinical/boot.py"
+                or ROOT not in allowed or ENTRY != ROOT / "deploy/clinical/boot.py"
                 or ENTRY.resolve(strict=True) != ENTRY):
             raise RuntimeError("clinical_checkout_mismatch")
         for path, kind in ((home, stat.S_ISDIR), (ROOT, stat.S_ISDIR), (ENTRY, stat.S_ISREG)):
@@ -68,12 +69,14 @@ def owner(proc,root):
 
 
 def exclusive():
-    roots = [ROOT,ROOT.parent/"mishka",ROOT.parent/"mishka-expo"]
+    roots = {ROOT, ROOT.parent / "mishka-clinical", ROOT.parent / "ag-mishka",
+             ROOT.parent / "mishka", ROOT.parent / "mishka-expo"}
     for proc in Path("/proc").glob("[0-9]*"):
         try:
-            if ((proc/"cwd").resolve(strict=True) in roots and
-                    any(arg.endswith((b"run_stand.py", b"/guard.py", b"/start.sh"))
-                        for arg in (proc/"cmdline").read_bytes().split(b"\0"))):
+            cmdline = (proc/"cmdline").read_bytes().split(b"\0")
+            if ((proc/"cwd").resolve(strict=True) in roots and (
+                    any(arg.endswith((b"run_stand.py", b"/guard.py", b"/start.sh")) for arg in cmdline)
+                    or any(b"run_stand.py" in arg for arg in cmdline))):
                 raise RuntimeError("existing_stand_or_guard")
         except OSError:
             continue
@@ -302,7 +305,9 @@ def main():
     os.umask(0o077)
     # A non-interactive scheduled WSL action has no console. Keep only
     # the current attempt inside the private runtime directory.
-    log = ROOT / "runtime" / "clinical-boot.log"
+    runtime_dir = ROOT / "runtime"
+    runtime_dir.mkdir(mode=0o700, exist_ok=True)
+    log = runtime_dir / "clinical-boot.log"
     fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     for target in (1, 2):
         os.dup2(fd, target)
@@ -316,7 +321,7 @@ if __name__=="__main__":
         sys.exit(main())
     except Exception as exc:
         # Never echo exception messages, HTTP bodies, paths or tokens.
-        codes = {"clinical_profile_mismatch", "max_dependency_missing", "existing_stand_or_guard",
-                 "clinical_listener_not_proven", "owner_changed"}
+        codes = {"clinical_checkout_mismatch", "clinical_profile_mismatch", "max_dependency_missing",
+                 "existing_stand_or_guard", "clinical_listener_not_proven", "owner_changed"}
         print("Clinical check failed", str(exc) if str(exc) in codes else type(exc).__name__, file=sys.stderr)
         sys.exit(2)

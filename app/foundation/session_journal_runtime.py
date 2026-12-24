@@ -6,6 +6,7 @@ import contextlib
 from collections import deque
 from datetime import datetime, timezone
 import math
+import re
 import uuid
 
 from .session_journal import SessionJournal
@@ -52,7 +53,8 @@ class SessionJournalMixin:
 
     def _journal_queue(self, visit, event):
         journal = self._dialogue_journal
-        reserved = {**event, "at": datetime.now(timezone.utc).isoformat(timespec="milliseconds")}
+        reserved = {**event, "at": datetime.now(timezone.utc).isoformat(timespec="microseconds")}
+        visit["_journal_stamp"] = reserved["at"]
         if journal.mode == "session":
             return journal.append_event(visit["id"], reserved)
         characters = sum(len(value) for value in reserved.values() if type(value) is str)
@@ -99,7 +101,10 @@ class SessionJournalMixin:
             visit = self._journal_visit(session_id) if create else self._journal_visits.get(session_id)
         if visit is None or visit["closed"] or self._journal_visits.get(session_id) is not visit:
             return False
-        return self._journal_queue(visit, event)
+        accepted = self._journal_queue(visit, event)
+        if accepted and event.get("kind") == "input" and event.get("source") in {"voice", "text"}:
+            visit["_last_utterance"] = (visit["_journal_stamp"], event.get("text"))
+        return accepted
 
     def _journal_snapshot(self, session_id):
         journal = self._dialogue_journal
@@ -113,7 +118,55 @@ class SessionJournalMixin:
         if visit["overflow"]:
             from .session_journal import _ERRORS
             snapshot["error"] = {"code": "overflow", "message": _ERRORS["overflow"]}
+        # Optional, opt-in, current-visit, memory-only projection; no patient/registry names.
+        # Match BOTH anchors against records actually returned by storage. File mode can lag.
+        if self._journal_visits.get(session_id) is visit and not visit["closed"] and not snapshot["error"]:
+            records = snapshot.get("events", [])
+            index = {}
+            for row in records:
+                key = (row["kind"], row["at"])
+                index[key] = row if key not in index else None  # ambiguous clock: do not attribute
+            annotations = []
+            for stamp, reason, name, uttered_at in visit.get("_name_receipts", ()):
+                row = index.get(("decision", stamp))
+                if not row or row.get("accepted") is not True or row.get("reason") != reason:
+                    continue
+                rec = {"after": row["sequence"], "name": name}
+                source = index.get(("input", uttered_at))
+                if name and source and source["sequence"] < row["sequence"] and source.get("source") in {"voice", "text"}:
+                    text = source.get("text") or ""
+                    found = list(re.finditer(r"(?<![\w-])"+re.escape(name)+r"(?![\w-])", text, re.I))
+                    if len(found) == 1:
+                        rec.update(input=source["sequence"], literal=found[0][0])
+                annotations.append(rec)
+            if annotations:
+                snapshot["addressing"] = {"visit_id": visit["id"], "changes": annotations}
         return snapshot
+
+    @staticmethod
+    def _journal_name_receipt(visit, kind, current, previous, decision, text):
+        # Source of truth is what canonical onboarding actually stored for this guest,
+        # not ASR confidence, a profile on a card, a guessed name or an assistant reply.
+        def guest(st):
+            n = getattr(st, "display_name", None)
+            if (getattr(st, "profile_status", None) == "anonymous" and getattr(st, "onboarding_name_collected", False)
+                    and isinstance(n, str) and 1 <= len(n) <= 64
+                    and all(c.isalpha() or c in "-’' " for c in n) and any(c.isalpha() for c in n)):
+                return n
+            return None
+        before, now = guest(previous), guest(current)
+        last = visit.pop("_last_utterance", None) if kind == "SpeechReceived" else None
+        source = last[0] if last and isinstance(text, str) and last[1] == text else None
+        if decision == "exhibition_name_confirmation_started":
+            visit["_candidate_source"] = (getattr(current, "pending_name", None), source)
+        if now == before: return
+        if now and decision not in {"exhibition_age_question_started", "exhibition_name_corrected"}: return
+        candidate = visit.pop("_candidate_source", None)
+        if now and candidate and candidate[0] == now and getattr(previous, "pending_name", None) == now:
+            source = candidate[1]
+        previous_receipts = visit.get("_name_receipts", ())
+        if now is None and (not previous_receipts or previous_receipts[-1][2] is None): return
+        visit["_name_receipts"] = (*previous_receipts, (visit["_journal_stamp"], decision, now, source))
 
     def _end_journal_visit(self, session_id):
         visit = self._journal_visits.get(session_id)
@@ -249,7 +302,9 @@ class SessionJournalMixin:
         decision_event = {"kind": "decision", "accepted": bool(accepted),
             "action": kind, "reason": decision,
             "from_mode": getattr(previous, "mode", "idle"), "to_mode": getattr(current, "mode", "idle")}
-        if decision == "exhibition_age_selected":
+        if decision == "dialogue_idle_menu":
+            decision_event["label"] = "Возврат в главное меню после минуты тишины"
+        elif decision == "exhibition_age_selected":
             decision_event["label"] = "Возраст выбран"
         elif kind == "SpeechReceived" and decision in {
             "exhibition_age_unrecognized", "exhibition_age_button_hint",
@@ -265,7 +320,8 @@ class SessionJournalMixin:
                 "input_safety_retry": "требуется повтор",
             }
             decision_event["label"] = f"Команда не принята: {reject_labels[decision]}"
-        self._journal_emit(sid, decision_event, visit=visit)
+        if self._journal_emit(sid, decision_event, visit=visit) and accepted and not ending:
+            self._journal_name_receipt(visit, kind, current, previous, decision, text)
         self._journal_game_transition(sid, previous, current, event, decision, effects, text, visit)
         if kind == "AudioFailed":
             self._journal_emit(sid, {"kind": "error", "code": "audio_failed", "stage": "playback",

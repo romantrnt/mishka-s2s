@@ -22,17 +22,20 @@ def test_self_story_prompt_has_four_part_subject_contract_without_listener_ident
         ('avoid_parent_assumptions', 'avoid_body_assumptions'),
         custom_topic='меня и динозавров и инопланетян',
         profile_hints={'display_name': 'Рома', 'age_years': age,
-            'grammatical_gender': 'masculine', 'interests': ['forest'],
+            'grammatical_gender': 'masculine', 'interests': ['forest', 'PRIVATE_INTEREST'],
             'address': 'PRIVATE_PROFILE_MARKER'})
     prompt = messages[0]['content']
     brief = json.loads(prompt.split('Brief: ', 1)[1])
     assert brief['topic_request'] == 'меня и динозавров и инопланетян'
     assert brief['required_subjects'] == ['динозавров', 'инопланетян']
-    assert brief['profile_hints'] == {'age_years': age, 'grammatical_gender': 'masculine'}
+    # Approved interest tags can enrich a requested story. The listener's
+    # name, other card data and any raw tag text must stay out of it.
+    assert brief['profile_hints'] == {'age_years': age, 'grammatical_gender': 'masculine',
+                                      'interests': ['forest']}
     assert brief['content_constraints'] == ['avoid_parent_assumptions', 'avoid_body_assumptions']
     assert brief['age_band'] == band
     all_text = ' '.join(message['content'] for message in messages)
-    assert 'Рома' not in all_text and 'PRIVATE_PROFILE_MARKER' not in all_text
+    assert all(value not in all_text for value in ('Рома', 'PRIVATE_PROFILE_MARKER', 'PRIVATE_INTEREST'))
     for section in ('setting', 'problem', 'attempt', 'resolution'):
         assert section in prompt
     assert [message['role'] for message in messages] == ['system', 'user']
