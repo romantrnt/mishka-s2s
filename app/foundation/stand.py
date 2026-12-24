@@ -3702,9 +3702,10 @@ class HardwareIntegrationStand:
                         self.application._active_audio[session_id]["_clinical_intro"] = True
                     else:
                         raw_pcm = taper_pcm16_tail(raw_pcm[:STRIKE_END * width], rate)
-            samples = tuple(value / 32768.0 for value in struct.unpack(
-                "<%dh" % (len(raw_pcm) // 2), raw_pcm
-            ))
+            samples = await self._decode_recorded_pcm(raw_pcm)
+            # A hangup, reset or new playback lease wins while a long asset is decoded.
+            if not current():
+                return
             is_story = response_id in self.stories or response_id.startswith("placeholder:fixed_story:")
             start_sample = min(len(samples), max(0, int(int(offset_ms) * rate / 1000)))
             self.playback.active_token = int(token)
@@ -4356,6 +4357,12 @@ class HardwareIntegrationStand:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._uart_executor, fn, *args)
 
+    async def _decode_recorded_pcm(self, raw: bytes) -> memoryview:
+        # HID, light and conversation timers share the main event loop.
+        from .recorded_pcm import normalized_mono16
+        return await asyncio.get_running_loop().run_in_executor(
+            self._audio_executor, normalized_mono16, raw)
+
     async def _offload_audio(self, fn, *args):
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._audio_executor, fn, *args)
@@ -4386,7 +4393,7 @@ class HardwareIntegrationStand:
         if not path.is_absolute():
             path = Path(__file__).resolve().parents[2] / "content" / "audio" / path
         try:
-            return path.read_bytes()
+            return await self._offload_audio(path.read_bytes)
         except OSError:
             return None
 
@@ -4397,7 +4404,7 @@ class HardwareIntegrationStand:
             return None
         path = Path(__file__).resolve().parents[2] / "assets" / "sounds" / filename
         try:
-            data = path.read_bytes()
+            data = await self._offload_audio(path.read_bytes)
             if asset_id == "RINGTONE":
                 from .handset_ring import invitation_windows
                 if not invitation_windows(data):
@@ -4433,7 +4440,7 @@ class HardwareIntegrationStand:
         if not path.is_absolute():
             path = Path(__file__).resolve().parents[2] / path
         try:
-            return path.read_bytes()
+            return await self._offload_audio(path.read_bytes)
         except OSError:
             return None
 
@@ -4532,7 +4539,7 @@ class HardwareIntegrationStand:
                 raw_pcm = source.readframes(source.getnframes())
             if channels != 1 or width != 2 or not raw_pcm:
                 raise ValueError("story WAV must be mono PCM16")
-            samples = tuple(value / 32768.0 for value in struct.unpack("<%dh" % (len(raw_pcm) // 2), raw_pcm))
+            samples = await self._decode_recorded_pcm(raw_pcm)
             token = int(time.time() * 1000)
             self.playback.active_token = token
             self.commands.append({"at": time.time(), "type": "story_audio_play", "story_id": story_id, "samples": len(samples), "rate": rate, "token": token})

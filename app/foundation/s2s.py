@@ -285,7 +285,8 @@ class PCMPlaybackResult:
 
 @dataclass(frozen=True)
 class AudioChunk:
-    samples: tuple[float, ...]
+    # Model audio retains strict validation; recorded PCM may use an immutable float32 view.
+    samples: tuple[float, ...] | memoryview
     sample_rate: int
     token: int
     session_id: str | None = None
