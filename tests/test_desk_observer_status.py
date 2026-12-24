@@ -1,4 +1,6 @@
 """Loopback HTTP and same-user abstract socket only, no stand or browser."""
+import errno
+from pathlib import Path
 import http.client
 import json
 import os
@@ -124,6 +126,13 @@ def test_kernel_does_not_allow_unprivileged_sender_to_forge_uid():
     address="\0mishka-status-cred-test-"+secrets.token_hex(16)
     with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as receiver, socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as sender:
         receiver.bind(address);receiver.settimeout(.2);receiver.setsockopt(socket.SOL_SOCKET,socket.SO_PASSCRED,1)
-        with pytest.raises(PermissionError):
+        with pytest.raises(OSError) as exc:
             sender.sendmsg([b"status"],[(socket.SOL_SOCKET,socket.SCM_CREDENTIALS,struct.pack("3i",os.getpid(),os.getuid()+1,os.getgid()))],0,address)
+        # In a one-UID user namespace Linux rejects an unmapped UID as EINVAL.
+        # In a host namespace a mapped but unauthorized UID is EPERM.
+        if exc.value.errno == errno.EINVAL:
+            mapping = [tuple(map(int, row.split())) for row in Path("/proc/self/uid_map").read_text().splitlines()]
+            assert not any(start <= os.getuid()+1 < start+count for start, _, count in mapping)
+        else:
+            assert exc.value.errno == errno.EPERM
         with pytest.raises(TimeoutError):receiver.recvmsg(16,socket.CMSG_SPACE(12))
