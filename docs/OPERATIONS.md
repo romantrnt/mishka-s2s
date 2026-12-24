@@ -1,5 +1,22 @@
 # MISHKA operations
 
+## AG workstation
+
+The Windows task `MISHKA-Clinical-Boot` starts the service from the AG directory in WSL even when no one is logged in. Do not start a second server in another window. On the provisioned machine, check the installed task, not just this repository:
+
+```powershell
+$task = Get-ScheduledTask -TaskName MISHKA-Clinical-Boot
+$task.State
+$task.Actions | Select-Object Execute, Arguments
+```
+
+The expected action invokes `/home/server/ag-mishka/deploy/clinical/boot.py run`. If the task is **Ready** and you want to start it, run `Start-ScheduledTask -TaskName MISHKA-Clinical-Boot`. Leave a **Running** task alone. Open the workstation at `http://127.0.0.1:18024/console` on the configured Windows host; the service inside WSL uses port 18025.
+
+For release verification, record the **remote branch**, **installed worktree SHA**, **actual listener PID and start time**, **task target**, and **served web build** separately. A web-only update can change the Git SHA without restarting Python. `/ready` and `/stand/health` confirm service readiness; they do not prove that the loudspeaker is audible or that a specific LED is lit. Use a supervised hardware check for those claims. Never copy private session files, the site profile or CAD assets to a public report.
+
+The older instructions below describe an earlier installation or the separate rollback branch, not the current AG task.
+
+
 ## Clinical branch
 
 Use the [Clinical runbook and acceptance matrix](clinical-baseline-ru.md) for

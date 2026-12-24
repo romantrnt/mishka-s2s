@@ -44,7 +44,10 @@ python3 -m http.server 4173 --bind 127.0.0.1
 
 Open the [local model](http://127.0.0.1:4173/docs/phone/).
 
-## Clinical status
+## Current workstation
+Development runs on `ag-mishka`. The separate `mishka-clinical` checkout is the rollback baseline. On the provisioned Windows stand, **MISHKA-Clinical-Boot** owns the server; the panel does not. [Verify the running version](docs/OPERATIONS.md#ag-workstation).
+
+## Earlier mishka-clinical build
 
 The [phase 2 candidate](docs/clinical-product-ru.md) on `mishka-clinical` builds on `c4587ba`. It updates guest introductions, conversation topics, help priority, silent story controls and console status. The [listening kit](docs/clinical-voice-quality.md) uses the existing VoxCPM RU / C21 voice. The [Clinical matrix and instructions](docs/clinical-baseline-ru.md) and [eleven test groups](tests/clinical-baseline.txt) cover guest and card entry, speech, controls, lighting, activities and help with simulated hardware and services.
 
