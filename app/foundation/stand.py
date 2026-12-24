@@ -5629,6 +5629,29 @@ class HardwareIntegrationStand:
             "physical_lighting": dict(self.lighting_output.snapshot()),
         }
 
+    def _current_host_output(self):
+        """A current owner's content reached the host writer; never proof of sound at the handset."""
+        native = self.playback
+        if not isinstance(native, SoundDevicePlaybackController):
+            return None
+        app, sid = self.application, self.active_session_id
+        state = app.canonical_runtime.sessions.get(sid)
+        if state is None or not state.interaction_open:
+            return None
+        lease = app._active_audio.get(sid)
+        if (lease and state.playback_lease and lease.get("playback_lease") == state.playback_lease
+                and lease.get("generation") == app._session_epochs.get(sid, 0)
+                and lease.get("content_id") == state.active_audio_id
+                and native.content_written_for(sid, lease.get("token"))):
+            return {"kind": "host_pcm_written", "status": "playing"}
+        queue = getattr(getattr(app, "bounded_s2s", None), "active_queues", {}).get(sid)
+        worker = getattr(queue, "worker", None)
+        if (state.audio_open and worker is not None and worker in self._headless_output_owners
+                and not worker.done() and not worker.cancelling()
+                and native.content_written_for(sid, queue.token, worker)):
+            return {"kind": "host_pcm_written", "status": "playing"}
+        return None
+
     def _panel_audio_status(self):
         """Follow the current playback across light, hook and button-only events."""
         app = self.application
@@ -5703,14 +5726,15 @@ class HardwareIntegrationStand:
             list(getattr(self.application, "audio_runtime_diagnostics", ()))[-20:]
             if isinstance(item, dict)
         ]
-        audio_readiness["active_playback"] = next((item for item in reversed(audio_readiness["runtime_diagnostics"])
-                                                    if item.get("kind") == "audio_playback_started"), None)
+        # Dispatch history is not a live speaker. A completed or superseded
+        # recording must not keep an old item on screen during an idle visit.
+        audio_readiness["active_playback"] = self._current_host_output()
         audio_readiness["last_audio_error"] = next((item for item in reversed(audio_readiness["runtime_diagnostics"])
                                                     if item.get("kind") in {"audio_playback_failed", "audio_dispatch_failed", "recorded_phrase_unavailable"}), None)
         identity_status = self.application.identity_status() if hasattr(self.application, "identity_status") else {"identity_ready": False, "reader_ready": False}
         return {"identity": identity_status, "identity_ready": bool(identity_status.get("identity_ready")), "reader_ready": bool(identity_status.get("reader_ready")),
                 "transport":{"kind":"pty_uart_jsonl_crc32","slave_path":self.pty.slave_path,
-                             "protocol_version":"1","story_audio_mode":"silero_wav","hardware":self.adapter.health()},
+                             "protocol_version":"1","story_audio_mode":"catalog_wav","hardware":self.adapter.health()},
                 "session":{"session_id":self.active_session_id,"state":session.state.value if session else "NONE",
                            "node":session.current_node if session else None,"scenario":session.scenario_id if session else None,
                            "handset_up":session.handset_up if session else False,
