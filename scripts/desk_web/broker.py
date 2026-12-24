@@ -1,12 +1,14 @@
 """Private same-user engineering window. Stdlib HTTP, loopback only; no control methods."""
 from __future__ import annotations
 
-import argparse, contextlib, hmac, http.cookies, http.server, json, math, os, secrets, socket, struct, subprocess, sys, tempfile, threading, time, urllib.parse
+import argparse, contextlib, hmac, http.cookies, http.server, json, math, os, secrets, socket, stat, struct, subprocess, sys, tempfile, threading, time, urllib.parse
 from pathlib import Path
 try:
     from .geometry import load_geometry
+    from .window_open import MARKER as WINDOW_MARKER, norm as win_norm
 except ImportError:
     from geometry import load_geometry
+    from window_open import MARKER as WINDOW_MARKER, norm as win_norm
 
 HERE=Path(__file__).resolve().parent
 PORT=18136
@@ -189,6 +191,7 @@ class Desk(http.server.ThreadingHTTPServer):
     allow_reuse_address=False
     def __init__(self,feed,port=PORT):
         self.geometry=load_geometry();self.feed=feed;self.key=secrets.token_urlsafe(32);self.ticket=None;self.until=0;self.lock=threading.Lock();self.receipt=Receipt()
+        self.window_epoch=secrets.token_hex(16);self.window_lock=threading.Lock()
         super().__init__(('127.0.0.1',port),Handler)
     def grant(self):
         with self.lock:self.ticket=secrets.token_urlsafe(32);self.until=time.monotonic()+70;return self.ticket
@@ -247,27 +250,164 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.out(200,b'<!doctype html><meta charset=utf-8><meta http-equiv=refresh content="0;url=/"><a href="/">Open monitor</a>',
                  'text/html; charset=utf-8',{'Set-Cookie':'desk_session='+self.server.key+'; Path=/; HttpOnly; SameSite=Strict'})
 
-def launch_windows(server):
-    # WSL process writes a temporary ticket page into the owner's LocalAppData; only the random file path goes in argv.
-    sys32=Path('/mnt/c/Windows/System32'); cmd=sys32/'cmd.exe'
-    p=subprocess.run([str(cmd),'/d','/c','echo %LOCALAPPDATA%'],cwd='/mnt/c',stdout=subprocess.PIPE,timeout=4,check=True)
-    loc=p.stdout.decode('utf-8','replace').strip()
+# The native helper is deliberately separate from the HTTP routes and from
+# the clinical Boot task. Native argv contains fixed source + nonsecret scope.
+def window_context():
+    cmd=Path('/mnt/c/Windows/System32/cmd.exe')
+    proc=subprocess.run([str(cmd),'/d','/c','echo %LOCALAPPDATA%'],cwd='/mnt/c',stdout=subprocess.PIPE,timeout=4,check=True)
+    loc=proc.stdout.decode('utf-8','replace').strip()
     if not loc or not loc.lower().startswith('c:\\users\\'):raise RuntimeError('No interactive Windows user profile')
-    dest=Path(subprocess.check_output(['wslpath','-u',loc],text=True,timeout=3).strip())/'MishkaServerDesk'/'launch'
-    dest.mkdir(parents=True,exist_ok=True)
-    profile=dest.parent/'Browser';profile.mkdir(exist_ok=True)
+    def convert(flag,p):
+        return subprocess.check_output(['wslpath',flag,str(p)],text=True,timeout=3).strip()
+    root=Path(convert('-u',loc))/'MishkaServerDesk'
+    dest=root/'launch';profile=root/'Browser'
+    if any(p.is_symlink() for p in (root,dest,profile)):raise RuntimeError('Observer directory is a link')
     browsers=['/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe','/mnt/c/Program Files/Microsoft/Edge/Application/msedge.exe','/mnt/c/Program Files/Google/Chrome/Application/chrome.exe']
     exe=next((x for x in browsers if Path(x).is_file()),None)
     if not exe:raise RuntimeError('No Edge or Chrome app window available')
-    fd,name=tempfile.mkstemp(prefix='open-',suffix='.html',dir=dest)
-    with os.fdopen(fd,'w',encoding='utf-8') as f:f.write('<meta name="referrer" content="no-referrer"><form method="post" action="http://127.0.0.1:%d/unlock"><input type="hidden" name="ticket" value="%s"><button>Open monitor</button></form><script>document.forms[0].submit()</script>'%(server.server_port,server.grant()))
-    path=subprocess.check_output(['wslpath','-w',name],text=True,timeout=3).strip()
-    prof=subprocess.check_output(['wslpath','-w',str(profile)],text=True,timeout=3).strip()
-    from urllib.parse import quote
-    uri='file:///'+quote(path.replace('\\','/'),safe='/:' );subprocess.Popen([exe,'--user-data-dir='+prof,'--app='+uri,'--start-fullscreen','--no-first-run'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
-    def clean():
-        with contextlib.suppress(OSError):Path(name).unlink()
-    t=threading.Timer(75,clean);t.daemon=True;t.start()
+    return root,dest,profile,convert('-w',exe),convert('-w',profile)
+
+
+def run_window_helper(req):
+    src=HERE/'window_open.py'
+    if src.is_symlink() or not src.is_file():raise RuntimeError('Native observer helper unavailable')
+    with src.open('rb') as f:raw=f.read(131073)
+    if len(raw)>131072 or not raw.startswith(b'"""Native, scoped browser app window lease'):
+        raise RuntimeError('Unexpected native observer source')
+    proc=subprocess.run(['/mnt/c/Windows/py.exe','-3','-I','-u','-',json.dumps(req,ensure_ascii=True,separators=(',',':'))],
+        input=raw,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,cwd='/mnt/c',timeout=14,check=True)
+    if len(proc.stdout)>8192:raise RuntimeError('Unexpected native observer receipt')
+    result=json.loads(proc.stdout.decode('utf-8-sig'))
+    if not isinstance(result,dict) or not isinstance(result.get('action'),str):raise RuntimeError('Invalid native observer receipt')
+    return result
+
+
+def lease_valid(lease,exe,profile):
+    if not isinstance(lease,dict) or set(lease)!={'marker','pid','creation','exe','profile','epoch','launched','confirmed'}:return False
+    if lease['marker']!=WINDOW_MARKER or not all(isinstance(lease[k],str) for k in ('exe','profile','epoch')):
+        return False
+    if win_norm(lease['exe'])!=win_norm(exe) or win_norm(lease['profile'])!=win_norm(profile) or not 1<=len(lease['epoch'])<=128:return False
+    if type(lease['confirmed']) is not bool or not all(type(lease[k]) is int and 0<=lease[k]<2**64 for k in ('pid','creation')):return False
+    # Zero pair is a persisted uncertainty marker, never a PID candidate.
+    if not ((0<lease['pid']<2**32 and lease['creation']>0) or (lease['pid']==lease['creation']==0 and not lease['confirmed'])):return False
+    return type(lease['launched']) in (int,float) and math.isfinite(lease['launched']) and lease['launched']>0
+
+
+def read_window_file(path,limit):
+    try:
+        # Fixed owner-local files only. Nonregular files/links are not receipts.
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+    except FileNotFoundError:return None
+    with os.fdopen(fd,'rb') as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):raise RuntimeError('Observer receipt is not a regular file')
+        raw=f.read(limit+1)
+    if len(raw)>limit:raise RuntimeError('Observer receipt is too large')
+    return raw
+
+
+def load_window_lease(root,exe,profile):
+    raw=read_window_file(root/'window-lease.json',4096)
+    if raw is None:return None
+    lease=json.loads(raw)
+    if not lease_valid(lease,exe,profile):raise RuntimeError('Observer lease is not recognized')
+    return lease
+
+
+def save_window_lease(root,lease,exe,profile):
+    if not lease_valid(lease,exe,profile):raise RuntimeError('Invalid observer scope receipt')
+    path=root/'window-lease.json'
+    if path.is_symlink():raise RuntimeError('Observer lease is a link')
+    fd,name=tempfile.mkstemp(prefix='.window-lease-',dir=root)
+    try:
+        with os.fdopen(fd,'w',encoding='utf-8') as f:
+            json.dump(lease,f,ensure_ascii=True,allow_nan=False,separators=(',',':'));f.flush();os.fsync(f.fileno())
+        os.replace(name,path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):Path(name).unlink()
+
+
+def prelease_proof(root,req):
+    """Optional one-time installation receipt, never supplied over HTTP."""
+    path=root/'prelease-proof.json'
+    raw=read_window_file(path,1024)
+    if raw is None:return None
+    p=json.loads(raw)
+    if not isinstance(p,dict) or set(p)!={'pid','creation','setup_before','setup_after'}:
+        raise RuntimeError('Unrecognized prelease proof')
+    if not all(type(p[k]) is int and 0<p[k]<limit for k,limit in (('pid',2**32),('creation',2**64))):
+        raise RuntimeError('Unrecognized prelease process')
+    if not all(type(p[k]) in (int,float) and math.isfinite(p[k]) for k in ('setup_before','setup_after')) or not 0<p['setup_after']-p['setup_before']<=900:
+        raise RuntimeError('Unrecognized setup interval')
+    # SSH may not see this HWND. Probe *inside this existing interactive broker*
+    # for the independently identified PID only, returning no titles or argv.
+    probe=run_window_helper(dict(req,**p,action='probe-adoption'))
+    hwnd=probe.get('hwnd')
+    if probe.get('action')!='identified' or type(hwnd) is not int or not 0<hwnd<2**64:
+        return None
+    outcome=run_window_helper(dict(req,**p,hwnd=hwnd,action='adopt'))
+    lease=outcome.get('lease')
+    if outcome.get('action')!='adopted' or not lease_valid(lease,req['exe'],req['profile']) or lease['pid']!=p['pid'] or lease['creation']!=p['creation'] or lease['epoch']!='prelease-adopted' or not lease['confirmed']:
+        return None
+    save_window_lease(root,lease,req['exe'],req['profile'])
+    # Lease persisted first. A failed cleanup does not permit another adoption.
+    with contextlib.suppress(OSError,RuntimeError):
+        if read_window_file(path,1024)==raw:path.unlink()
+    return lease
+
+
+def launch_windows(server):
+    # Every explicit show is serialized, including initial start. HTTP serving
+    # proceeds independently so Chromium can authenticate and render its title.
+    with server.window_lock:
+        root,dest,profile,exe,prof=window_context()
+        root.mkdir(parents=True,exist_ok=True)
+        lease=load_window_lease(root,exe,prof)
+        # A nonempty pre-lease Chromium profile is not proof of no open window.
+        # Adopt the exact previously recorded HWND once, not every Chrome PID.
+        req=dict(exe=exe,profile=prof,epoch=server.window_epoch)
+        if lease is None and profile.exists() and any(profile.iterdir()):
+            lease=prelease_proof(root,req)
+            if lease is None:return {'action':'untracked'}
+        decision=run_window_helper(dict(req,action='prepare',lease=lease))
+        action=decision['action']
+        if action!='launch':
+            if decision.get('lease') is not None:save_window_lease(root,decision['lease'],exe,prof)
+            return decision
+        dest.mkdir(exist_ok=True);profile.mkdir(exist_ok=True)
+        fd,name=tempfile.mkstemp(prefix='open-',suffix='.html',dir=dest)
+        def clean():
+            with contextlib.suppress(OSError):Path(name).unlink()
+        t=threading.Timer(75,clean);t.daemon=True;t.start()
+        with os.fdopen(fd,'w',encoding='utf-8') as f:
+            f.write('<meta name="referrer" content="no-referrer"><form method="post" action="http://127.0.0.1:%d/unlock"><input type="hidden" name="ticket" value="%s"><button>Open monitor</button></form><script>document.forms[0].submit()</script>'%(server.server_port,server.grant()))
+        path=subprocess.check_output(['wslpath','-w',name],text=True,timeout=3).strip()
+        uri='file:///'+urllib.parse.quote(path.replace('\\','/'),safe='/:')
+        # Reserve uncertainty before spawning: a crash/timeout must never
+        # cause the next explicit show to create another unproven app window.
+        reuse=decision.get('reuse')
+        pending=dict(marker=WINDOW_MARKER,pid=0,creation=0,exe=exe,profile=prof,epoch=server.window_epoch,launched=time.time(),confirmed=False)
+        if reuse is not None:
+            if not lease_valid(reuse,exe,prof):raise RuntimeError('Invalid prior observer receipt')
+            pending={**reuse,'confirmed':False}
+        save_window_lease(root,pending,exe,prof)
+        result=run_window_helper(dict(req,action='launch',uri=uri,reuse=reuse))
+        if result.get('lease') is not None:save_window_lease(root,result['lease'],exe,prof)
+        return result
+
+
+def adopt_windows_window(pid,creation,hwnd,before,after):
+    """Owner-only, explicit migration. No enumeration or UI action."""
+    with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as guard:
+        # Never race a current broker's persisted lease or a live show.
+        guard.bind(control_address())
+        root,_,_,exe,prof=window_context()
+        if load_window_lease(root,exe,prof) is not None:raise RuntimeError('Observer already has a lease')
+        result=run_window_helper(dict(action='adopt',exe=exe,profile=prof,epoch='prelease-adopted',
+            pid=pid,creation=creation,hwnd=hwnd,setup_before=before,setup_after=after))
+        if result['action']!='adopted' or result.get('lease') is None:return False
+        save_window_lease(root,result['lease'],exe,prof)
+        return True
+
 
 def primary_or_signal():
     # Per-user kernel namespace, independent of HTTP. Trigger relaunch without distributing a web credential.
@@ -285,7 +425,15 @@ def main(argv=None):
     mode=parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--installed',action='store_true')
     mode.add_argument('--status',action='store_true',help='Read fixed same-user delivery counts from an already running observer')
+    mode.add_argument('--adopt-window',nargs=5,metavar=('PID','FILETIME','HWND','SETUP_BEFORE','SETUP_AFTER'),help='One-time exact pre-lease observer adoption; broker must be stopped')
     args=parser.parse_args(argv)
+    if args.adopt_window:
+        try:
+            a=args.adopt_window
+            ok=adopt_windows_window(int(a[0]),int(a[1]),int(a[2]),float(a[3]),float(a[4]))
+        except (OSError,ValueError,TypeError,RuntimeError,subprocess.SubprocessError):ok=False
+        print('adopted' if ok else 'not adopted')
+        return 0 if ok else 2
     if args.status:
         result=request_status()
         print(json.dumps(result,allow_nan=False))
@@ -301,11 +449,21 @@ def main(argv=None):
     except (ImportError,OSError,RuntimeError,ValueError):
         log=None
     feed=Feed(Source(18025,token),WindowsHost(),Host(True),log);srv=Desk(feed)
+    open_gate=threading.Lock()
     def listen():
         while not feed.stop.is_set():
-            try:control_once(control,srv.receipt,lambda:launch_windows(srv))
+            try:control_once(control,srv.receipt,schedule_open)
             except (TimeoutError,OSError,RuntimeError,subprocess.SubprocessError):pass
+    def open_window():
+        try:launch_windows(srv)
+        except (OSError,ValueError,TypeError,RuntimeError,subprocess.SubprocessError):pass
+        finally:open_gate.release()
+    def schedule_open():
+        if open_gate.acquire(blocking=False):threading.Thread(target=open_window,daemon=True).start()
     feed.start()
-    try:launch_windows(srv);threading.Thread(target=listen,daemon=True).start();srv.serve_forever()
+    try:
+        schedule_open()
+        threading.Thread(target=listen,daemon=True).start()
+        srv.serve_forever()
     finally:feed.close();srv.server_close();control.close()
 if __name__=='__main__':raise SystemExit(main())
