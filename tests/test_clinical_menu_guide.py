@@ -152,10 +152,26 @@ async def test_real_controller():
   job=asyncio.create_task(say(h,s,A))
   try:
    await asyncio.wait_for(h.render.entered.wait(),5)
-   for i in range(26):
-    h.clock[0]+=.1
+   origin=h.clock[0]
+   selected={str(BUTTON_FILL_ELEMENTS[6])}
+   speaking={str(ch) for ch in BUTTON_FILL_ELEMENTS.values()}
+   owner=h.state.playback_lease
+   before=h.app.led.effect_snapshot()
+   assert before['phase']=='age_confirmation'
+   assert set(snap(h,s)['lit'])==selected
+   played=len(h.played)
+   # Check both sides of the actual acknowledgment boundary and then
+   # the rest of the blocked render. Every frame has exactly the intended
+   # fills, and the menu handoff cannot race ahead of this audio lease.
+   for elapsed in (.1,.2,.3,.4,.47,.48,*[i/10 for i in range(5,27)]):
+    h.clock[0]=origin+elapsed
     led.advance_effects(h.clock[0])
-    assert snap(h,s)['lit']==[str(BUTTON_FILL_ELEMENTS[6])],snap(h,s)
+    current=snap(h,s)
+    assert set(current['lit'])==(selected if elapsed<.48 else speaking),current
+    assert current['mode']=='exhibition_age_complete' and current['age']==6
+    assert current['audio']=='AGE_ACCEPTED' and h.state.playback_lease==owner
+    assert not current['gate'] and len(h.played)==played and not job.done()
+    assert h.app.led.effect_snapshot()['generation']==before['generation']
   finally:
    h.render.block.set()
    await job
