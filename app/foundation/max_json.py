@@ -182,13 +182,20 @@ class MaxJsonBoundary:
         self._deferred_event = None
         self._last_accepted_fingerprint = None
         self._schedule_scan_seen = False
+        # A transient admission denial is not a vendor session termination.
+        # The public FIFO has no capture timestamp or per-card clear. After an
+        # observed closed episode, drain ambiguous queued source events until
+        # an admitted empty observation; then require an actual new scan start.
+        self._admission_rearm_pending = False
+        self._fresh_scan_required = False
         application._max_client_boundary = self
 
     def can_offer_schedule_scan(self, session_id):
         # A suggestion only, never profile or schedule authority. Keep no scan details.
         return (session_id == self.session_id and self._started and not self._closed
                 and self._healthy and self._reader_ready and not self._schedule_scan_seen
-                and self._deferred_event is None and self.app.identity_status()["reader_ready"])
+                and self._deferred_event is None and not self._admission_rearm_pending
+                and self.app.identity_status()["reader_ready"])
 
     def clear_client(self):
         self.generation += 1
@@ -212,6 +219,19 @@ class MaxJsonBoundary:
         except Exception:
             return False
 
+    def _revoke_denied_admission(self, generation, *, rearm=True):
+        """Revoke our exact receipt; Max alone owns its queued/in-flight scans."""
+        if self._closed or generation != self.generation:
+            return False
+        self.generation += 1
+        self.facts = None
+        self._deferred_event = None
+        self._last_accepted_fingerprint = None
+        self._fresh_scan_required = True
+        if rearm:
+            self._admission_rearm_pending = True
+        return True
+
     def _ready_current(self, generation, ready_event, *, retry_pending=True):
         if self._reader_endpoint and (self._reader_owner is None or self._reader_endpoint() != self._reader_owner):
             return False
@@ -221,11 +241,9 @@ class MaxJsonBoundary:
         if self._closed or generation != self.generation:
             return False
         if not admitted:
-            # The exact current source generation has been proved above.
-            # Denied admission revokes the source's retained card and any
-            # in-flight resolution at this synchronous gate; a stale callback
-            # returns above and cannot clear a newer user's source authority.
-            self.clear_client()
+            self._revoke_denied_admission(generation)
+            return False
+        if self._admission_rearm_pending or self._fresh_scan_required:
             return False
         # Same serialized poll owner; the supplied Max bridge has an 8-event
         # nonblocking queue. A producer can refill it, so retain a bounded retry.
@@ -314,6 +332,10 @@ class MaxJsonBoundary:
                      or current.identity_request_id in {prior_request, captured_request}))
                 or (captured_request and current is not None and current.identity_request_id == captured_request))
         try:
+            # For rearm, the source must actually be observed empty while
+            # admitted, not merely empty before observing readiness recovery.
+            rearm_generation = self.generation if self._admission_rearm_pending else None
+            admitted_before_poll = rearm_generation is not None and self._users_admitted()
             # Follow Max's public ordering: poll first, patient only on ready.
             event, self._deferred_event = self._deferred_event, None
             if event is None:
@@ -342,16 +364,51 @@ class MaxJsonBoundary:
                     self._reader_ready = self._healthy = False
                     return {"reason": "reader_unavailable"}
             if event is None:
+                if self._admission_rearm_pending:
+                    current = self.app.canonical_runtime.sessions.get(self.session_id)
+                    # A synchronous scope denial may have invalidated the
+                    # receipt before its app-owned private RAM was retired.
+                    if current is not None and current.identity_request_id is not None:
+                        await self._clear_context(expected_request_id=current.identity_request_id)
+                        return {"reason": "runtime_unavailable"}
+                    admitted = self._users_admitted()
+                    if (admitted_before_poll and admitted and not self._closed
+                            and rearm_generation == self.generation):
+                        # No await between the current gate/empty FIFO proof
+                        # and rearming. A delayed ready without a new start
+                        # still cannot be used after this boundary.
+                        self._admission_rearm_pending = False
                 return None
             self._observe_metadata(event)
-            if event.get("kind") == "clear":
-                reason = event.get("reason_code")
+            kind = event.get("kind")
+            reason = event.get("reason_code") if kind == "clear" else None
+            if kind == "clear":
                 if reason not in {"scan_started", "session_expired", "no_personalization"}:
                     self._reader_ready = False
                 if reason == "no_personalization":
                     self._healthy = True
                 elif reason not in {"scan_started", "session_expired"}:
                     self._healthy = False
+            if kind in {"clear", "patient_ready"}:
+                observed_generation = self.generation
+                admitted = self._users_admitted()
+                if self._closed or observed_generation != self.generation:
+                    return {"reason": "stale_client_generation"}
+                ambiguous = self._admission_rearm_pending
+                unproven_ready = kind == "patient_ready" and self._fresh_scan_required
+                if not admitted or ambiguous or unproven_ready:
+                    # Do not call patient() or clear(): the vendor queue may
+                    # contain an unrelated newer scan. A previously observed
+                    # denial must not be reinterpreted as a fresh grant.
+                    self._revoke_denied_admission(observed_generation, rearm=not admitted or ambiguous)
+                    if kind == "clear":
+                        await self._clear_context(reason_code=reason)
+                    else:
+                        await self._clear_context()
+                    return {"reason": "runtime_unavailable" if not admitted or ambiguous else "fresh_scan_required"}
+                if kind == "clear" and reason == "scan_started":
+                    self._fresh_scan_required = False
+            if kind == "clear":
                 self.generation += 1
                 scan_generation = self.generation
                 current = self.app.canonical_runtime.sessions.get(self.session_id)
@@ -363,16 +420,19 @@ class MaxJsonBoundary:
                         return {"reason": "stale_client_generation"}
                     current = self.app.canonical_runtime.sessions.get(self.session_id)
                     if (current is None or (current.mode == "idle" and current.handset == "down" and not current.silent_hold_active)):
-                        return await self.app._receive_canonical_event(
+                        result = await self.app._receive_canonical_event(
                             self.app._identity_event(self.session_id, "ClientRfidScanStarted", {"scan_generation": scan_generation}),
                             identity_event_authorized=True,
                         )
+                        if result.get("reason") == "runtime_unavailable":
+                            self._revoke_denied_admission(scan_generation)
+                        return result
                     return cleared
                 self._last_accepted_fingerprint = None
                 clear_res = await self._clear_context(reason_code=reason)
                 if self._closed or scan_generation != self.generation:
                     return {"reason": "stale_client_generation"}
-                if reason in {"no_personalization", "invalid_response", "api_error", "bridge_error", "rejected"}:
+                if not self._fresh_scan_required and reason in {"no_personalization", "invalid_response", "api_error", "bridge_error", "rejected"}:
                     current = self.app.canonical_runtime.sessions.get(self.session_id)
                     if (current is None or (current.mode == "idle" and current.handset == "down" and not current.silent_hold_active)):
                         await self.app._receive_canonical_event(
@@ -384,18 +444,6 @@ class MaxJsonBoundary:
                 if event.get("kind") == "reader_state" and event.get("state") in {"connected", "ready"}:
                     self._healthy = True
                 return {"reason": "client_metadata"}
-            ready_generation = self.generation
-            admitted = self._users_admitted()
-            if self._closed or ready_generation != self.generation:
-                return {"reason": "stale_client_generation"}
-            if not admitted:
-                # poll() has already installed this source card. Deny/clear
-                # synchronously before any await or future source admission.
-                # This is an intentional admission-stop transaction, not a
-                # stale per-card cleanup after a newer scan.
-                self.clear_client()
-                await self._clear_context()
-                return {"reason": "runtime_unavailable"}
             # A fresh validated card proves capture and API completed, but never
             # changes the explicitly synthetic data-source designation.
             self._reader_ready = True

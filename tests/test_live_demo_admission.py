@@ -3,6 +3,9 @@
 No device, audio, production model or TLS acceptance is simulated as evidence.
 """
 from dataclasses import replace
+from collections import deque
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
@@ -19,15 +22,49 @@ HEADERS = {"x-stand-token": TOKEN}
 
 
 class Client:
-    event = None
-    clears = 0
+    """Model the public vendor lifecycle, including global clear semantics."""
+    def __init__(self):
+        self.event = None
+        self.clears = 0
+        self.pending = deque()
+        self.loaded = None
+        self.allow_patient = False
+        self.reads = 0
+
     def start(self): return True
     def poll(self):
-        event, self.event = self.event, None
+        if self.event is not None:
+            event, self.event = self.event, None
+            return event
+        if not self.pending:
+            return None
+        event, card = self.pending.popleft()
+        self.loaded = card
         return event
-    def patient(self): raise AssertionError("unavailable runtime read patient")
-    def clear(self): self.clears += 1
+    def patient(self):
+        self.reads += 1
+        if not self.allow_patient:
+            raise AssertionError("unavailable runtime read patient")
+        return deepcopy(self.loaded)
+    def clear(self):
+        self.clears += 1
+        self.event = self.loaded = None
+        self.pending.clear()
     def close(self): return True
+
+    def scan(self, name, source):
+        until = (datetime.now(timezone.utc) + timedelta(seconds=90)).isoformat()
+        if source == "expo_phone":
+            card = {"contract_version": "expo.phone.v1", "valid_until": until,
+                    "patient_profile": {"name": name, "age_years": 6, "sex": "unknown", "schedule": []}}
+        else:
+            card = {"schema_version": 1, "identity": {"first_name": name},
+                    "birth": {"age_years": 6, "birth_data_state": "complete"},
+                    "record": {"state": "active"}, "rfid": {"state": "active", "valid_until": until},
+                    "visit": {"status": "open"}, "acquaintance": {"kind": "first"},
+                    "adaptation": {"wheelchair_access": False, "participation_mode": "standing"}}
+        self.pending.extend([({"kind": "clear", "reason_code": "scan_started"}, None),
+                             ({"kind": "patient_ready"}, card)])
 
 
 @pytest_asyncio.fixture(params=["local_demo", "expo_phone"])
@@ -113,6 +150,53 @@ async def test_loss_recloses_hid_json_and_http_without_waiting_for_health_poll(r
     assert (await stand.inject_physical({"type": "SpacePressed"})).get("reason") != "runtime_unavailable"
     status[dependency] = True
     assert api.state.lifecycle.admits_users()
+
+
+@pytest.mark.asyncio
+async def test_rearm_discards_ambiguous_source_fifo_without_erasing_vendor_and_accepts_fresh_scan(rig):
+    api, stand, client, status = rig
+    app = stand.application
+    boundary = app._max_client_boundary
+    status["lighting"] = False
+    source = stand.settings.max_client_source
+    client.scan("Старыйтест", source)
+    assert (await boundary.step())["reason"] == "runtime_unavailable"
+    denied_generation = boundary.generation
+    status["lighting"] = True
+    assert api.state.lifecycle.admits_users()
+    # The source FIFO has no capture timestamps; this queued scan is not
+    # proven newer than the denied episode's empty-queue rearm.
+    client.scan("Очереднойтест", source)
+    for _ in range(10):
+        result = await boundary.step()
+        if result is None:
+            break
+        assert result["reason"] != "profile_ready"
+    else:
+        raise AssertionError("source FIFO did not drain")
+    assert client.clears == client.reads == 0
+    assert client.loaded is not None
+    assert not app._canonical_profiles and not app._identity_requests and boundary.facts is None
+    assert not boundary._admission_rearm_pending and boundary._fresh_scan_required
+    # A new ready without an observed fresh start is still ineligible.
+    client.pending.append(({"kind": "patient_ready"}, client.loaded))
+    assert (await boundary.step())["reason"] == "fresh_scan_required"
+    assert client.clears == client.reads == 0
+    assert not app._canonical_profiles
+    client.scan("Свежийтест", source)
+    client.allow_patient = True
+    assert (await boundary.step())["reason"] == "rfid_scan_started"
+    assert (await boundary.step())["reason"] == "profile_ready"
+    state = app.canonical_runtime.sessions[boundary.session_id]
+    assert state.profile_ref and app._identity_scope_live(boundary.session_id)
+    current_generation = boundary.generation
+    status["lighting"] = False
+    # The earlier denied generation has no authority over this new card.
+    assert not boundary._ready_current(denied_generation, {"kind": "patient_ready"})
+    assert client.clears == 0 and client.loaded is not None
+    assert boundary.generation == current_generation
+    status["lighting"] = True
+    assert app._identity_scope_live(boundary.session_id)
 
 
 @pytest.mark.asyncio

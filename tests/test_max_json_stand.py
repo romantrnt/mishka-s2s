@@ -160,13 +160,19 @@ class StandJsonTest(unittest.TestCase):
     def test_default_mock_admission_blocks_profile_and_closes_client(self):
         api, phone, capture = self.create()
         boundary = api.state.stand.application._max_client_boundary
+        patient = phone.patient
+        reads = []
+        phone.patient = lambda: (reads.append(True), patient())[1]
         with TestClient(api) as http:
             http.portal.call(capture.scan, "demo-1")
             http.portal.call(asyncio.sleep, .2)
             self.assertEqual(http.get("/ready").status_code, 503)
             self.assertFalse(api.state.stand.application._canonical_profiles)
-            self.assertIsNone(phone.patient())
+            self.assertFalse(api.state.stand.application._identity_requests)
+            self.assertFalse(reads)  # No MISHKA copy of a denied card.
+            self.assertIsNotNone(patient())  # Only synthetic vendor retention.
         self.assertTrue(boundary._close_succeeded)
+        self.assertIsNone(patient())  # Explicit close still clears source.
 
 
 if __name__ == "__main__":

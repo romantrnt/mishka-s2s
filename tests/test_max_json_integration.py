@@ -527,21 +527,28 @@ class RealJsonIntegration(unittest.IsolatedAsyncioTestCase):
                 await draining
             self.app._cancel_audio_completions = original
 
-    async def test_denied_source_ready_is_cleared_and_next_admitted_scan_is_fresh(self):
+    async def test_denied_ready_retires_app_owner_and_next_rearmed_scan_is_fresh(self):
         admitted = False
         self.boundary.admits_users = lambda: admitted
+        reads = []
+        patient = self.client.patient
+        self.client.patient = lambda: (reads.append(True), patient())[1]
         results = await self.scan("demo-1")
         self.assertIn("runtime_unavailable", [item["reason"] for item in results])
-        self.assertIsNone(self.client.patient())
+        self.assertFalse(reads)  # MISHKA never reads a denied vendor card.
+        self.assertIsNotNone(patient())  # Synthetic vendor-owned retention only.
+        self.assertFalse(self.app._canonical_profiles)
+        self.assertFalse(self.app._identity_requests)
         self.assertIsNone(self.boundary.facts)
         self.assertNotIn(self.boundary.session_id, self.app.canonical_runtime.sessions)
         admitted = True
+        self.assertIsNone(await self.boundary.step())  # verified open + empty
         results = await self.scan("demo-2")
         self.assertIn("profile_ready", [item["reason"] for item in results])
         self.assertTrue(self.app._identity_scope_live(self.boundary.session_id))
         self.assertIsNotNone(self.client.patient())
 
-    async def test_admission_loss_between_ready_and_awaited_cleanup_clears_source(self):
+    async def test_admission_loss_between_ready_and_awaited_cleanup_revokes_app_owner(self):
         admitted = True
         self.boundary.admits_users = lambda: admitted
         original = self.app._cleanup_session_resources
@@ -561,15 +568,19 @@ class RealJsonIntegration(unittest.IsolatedAsyncioTestCase):
             admitted = False
             release.set()
             await asyncio.wait_for(pending, 2)
-            self.assertIsNone(self.client.patient())
+            # Source owns its retained card; the app's grant is revoked.
+            self.assertIsNotNone(self.client.patient())
             self.assertIsNone(self.boundary.facts)
             self.assertFalse(self.app._canonical_profiles)
+            self.assertFalse(self.app._identity_requests)
+            self.assertFalse(self.app._identity_scope_live(self.boundary.session_id))
         finally:
             release.set()
             if pending is not None:
                 await pending
             self.app._cleanup_session_resources = original
         admitted = True
+        self.assertIsNone(await self.boundary.step())  # verified open + empty
         results = await self.scan("demo-2")
         self.assertIn("profile_ready", [item["reason"] for item in results])
         self.assertIsNotNone(self.client.patient())
@@ -600,6 +611,147 @@ class RealJsonIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.boundary.generation, generation)
         self.boundary.admits_users = lambda: True
         self.assertTrue(self.app._identity_scope_live(self.boundary.session_id))
+
+    async def test_closed_backlog_cannot_reauthorize_without_fresh_scan(self):
+        admitted = False
+        self.boundary.admits_users = lambda: admitted
+        await self.capture.scan("demo-1")
+        await self.capture.scan("demo-2")
+        results = await self.drain()
+        self.assertIn("runtime_unavailable", [x["reason"] for x in results])
+        self.assertFalse(self.app._canonical_profiles)
+        self.assertFalse(self.app._identity_requests)
+        self.assertIsNone(self.boundary.facts)
+        admitted = True
+        self.assertIsNone(await self.boundary.step())
+        self.assertFalse(self.app._canonical_profiles)
+        fresh = await self.scan("demo-1")
+        self.assertIn("profile_ready", [x["reason"] for x in fresh])
+        self.assertTrue(self.app._identity_scope_live(self.boundary.session_id))
+
+    async def test_denied_scan_start_resolution_queued_before_reopen_cannot_grant(self):
+        admitted = False
+        self.boundary.admits_users = lambda: admitted
+        await self.capture.scan("demo-1")
+        result = await self.boundary.step()
+        self.assertEqual(result["reason"], "runtime_unavailable")
+        self.assertFalse(self.app._canonical_profiles)
+        admitted = True
+        results = await self.drain()
+        self.assertNotIn("profile_ready", [x["reason"] for x in results])
+        self.assertFalse(self.app._canonical_profiles)
+        self.assertIsNone(self.boundary.facts)
+        self.assertIsNone(await self.boundary.step())
+        fresh = await self.scan("demo-2")
+        self.assertIn("profile_ready", [x["reason"] for x in fresh])
+        self.assertTrue(self.app._identity_scope_live(self.boundary.session_id))
+
+    async def test_ambiguous_recovery_scan_is_retained_by_vendor_and_next_rearmed_scan_is_accepted(self):
+        admitted = False
+        self.boundary.admits_users = lambda: admitted
+        original = self.boundary._clear_context
+        clear = self.client.clear
+        calls = []
+        self.client.clear = lambda: (calls.append(True), clear())[1]
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def gated_clear(*args, **kwargs):
+            if not kwargs and not admitted:
+                entered.set()
+                await release.wait()
+            return await original(*args, **kwargs)
+        self.boundary._clear_context = gated_clear
+        own = None
+        try:
+            await self.capture.scan("demo-1")
+            own = asyncio.create_task(self.drain())
+            await asyncio.wait_for(entered.wait(), 2)
+            denied_generation = self.boundary.generation
+            admitted = True
+            self.assertTrue(self.boundary._users_admitted())
+            await self.capture.scan("demo-2")
+            release.set()
+            result = await asyncio.wait_for(own, 2)
+            # Public FIFO cannot distinguish a scan queued during old cleanup
+            # before or after gate reopened. No automatic vendor clear, but no
+            # app authorization until the observer itself proves rearm.
+            self.assertNotIn("profile_ready", [x["reason"] for x in result])
+            self.assertFalse(self.app._canonical_profiles)
+            self.assertFalse(self.app._identity_requests)
+            self.assertIsNone(self.boundary.facts)
+            self.assertFalse(calls)
+            self.assertIsNotNone(self.client.patient())
+            self.assertFalse(self.boundary._admission_rearm_pending)
+            self.assertTrue(self.boundary._fresh_scan_required)
+            self.assertIsNone(await self.boundary.step())
+            fresh_result = await self.scan("demo-1")
+            self.assertIn("profile_ready", [x["reason"] for x in fresh_result])
+            fresh = self.state()
+            fresh_generation = self.boundary.generation
+            facts = self.boundary.facts
+            self.assertTrue(self.app._identity_scope_live(self.boundary.session_id))
+            self.assertIsNotNone(self.client.patient())
+            admitted = False
+            self.assertFalse(self.boundary._ready_current(denied_generation, {"kind":"patient_ready"}))
+            for k in ("ClientRfidScanStarted","ClientRfidScanRejected"):
+                result = await self.app._receive_canonical_event(self.app._identity_event(
+                    self.boundary.session_id,k,{"scan_generation":denied_generation,
+                    "reason_code":"no_personalization"}),identity_event_authorized=True)
+                self.assertEqual(result["reason"],"stale_client_generation")
+            self.assertIs(self.state(),fresh)
+            self.assertIs(self.boundary.facts,facts)
+            self.assertEqual(self.boundary.generation,fresh_generation)
+            self.assertIsNotNone(self.client.patient())
+            admitted = True
+            self.assertTrue(self.app._identity_scope_live(self.boundary.session_id))
+        finally:
+            release.set()
+            if own is not None:
+                await own
+            self.boundary._clear_context = original
+            self.client.clear = clear
+
+
+    async def test_unobserved_scan_during_closed_cleanup_cannot_grant_after_recovery(self):
+        admitted = False
+        self.boundary.admits_users = lambda: admitted
+        original = self.boundary._clear_context
+        clear = self.client.clear
+        calls = []
+        self.client.clear = lambda: (calls.append(True), clear())[1]
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def gated_clear(*args, **kwargs):
+            if not kwargs and not admitted:
+                entered.set()
+                await release.wait()
+            return await original(*args, **kwargs)
+        self.boundary._clear_context = gated_clear
+        own = None
+        try:
+            await self.capture.scan("demo-1")
+            own = asyncio.create_task(self.drain())
+            await asyncio.wait_for(entered.wait(), 2)
+            # Same public FIFO as a post-recovery scan, but actual fixture
+            # capture begins and finishes before the recovery check.
+            await self.capture.scan("demo-2")
+            self.assertFalse(self.boundary._users_admitted())
+            admitted = True
+            release.set()
+            result = await asyncio.wait_for(own, 2)
+            self.assertNotIn("profile_ready", [x["reason"] for x in result])
+            self.assertFalse(self.app._canonical_profiles)
+            self.assertFalse(self.app._identity_requests)
+            self.assertIsNone(self.boundary.facts)
+            self.assertFalse(calls)
+            self.assertIsNotNone(self.client.patient())
+            self.assertIsNone(await self.boundary.step())
+            fresh = await self.scan("demo-1")
+            self.assertIn("profile_ready", [x["reason"] for x in fresh])
+        finally:
+            release.set()
+            if own is not None:
+                await own
+            self.boundary._clear_context = original
+            self.client.clear = clear
 
     async def test_actual_urgent_reset_clears_card_and_finishes_local_stop(self):
         await self.scan("demo-1")
