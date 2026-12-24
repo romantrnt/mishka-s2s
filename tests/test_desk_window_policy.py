@@ -264,3 +264,44 @@ def test_forged_installation_proof_extra_fields_are_rejected_without_native_quer
     file.write_text(json.dumps(dict(pid=42,creation=BIRTH,setup_before=NOW-110,setup_after=NOW-90,hwnd=101)))
     monkeypatch.setattr(b,'run_window_helper',lambda req:pytest.fail("unexpected native query"))
     with pytest.raises(RuntimeError):b.prelease_proof(tmp_path,{k:request()[k] for k in ('exe','profile','epoch')})
+
+def test_real_normalized_bare_argv0_requires_verified_native_image_birth_and_sid():
+    """WSL interop's observed Edge argv[0] is the literal 'msedge.exe'."""
+    win=object.__new__(m.Windows)
+    win.self_sid=b'verified-owner'
+    win.identity_handle=lambda h:(BIRTH,EXE)
+    win.token_sid=lambda h:b'verified-owner'
+    native_args=argv()
+    native_args[0]='msedge.exe'
+    win.argv_for_handle=lambda h:native_args
+    assert win.scope_handle(1,BIRTH,EXE,PROFILE)
+    native_args[0]='MSEDGE.EXE'
+    assert win.scope_handle(1,BIRTH,EXE,PROFILE)
+    for wrong in ('chrome.exe','msedge','./msedge.exe',r'.\msedge.exe',r'Elsewhere\msedge.exe',r'C:\Other\msedge.exe','msedge.exe:extra'):
+        native_args[0]=wrong
+        assert not win.scope_handle(1,BIRTH,EXE,PROFILE)
+    native_args[0]='msedge.exe'
+    assert not win.scope_handle(1,BIRTH+1,EXE,PROFILE)
+    win.identity_handle=lambda h:(BIRTH,r'C:\Other\msedge.exe')
+    assert not win.scope_handle(1,BIRTH,EXE,PROFILE)
+    win.identity_handle=lambda h:(BIRTH,EXE)
+    win.token_sid=lambda h:b'different-owner'
+    assert not win.scope_handle(1,BIRTH,EXE,PROFILE)
+
+def test_bare_alias_is_not_accepted_without_native_proof_or_for_other_browser():
+    edge=argv();edge[0]='msedge.exe'
+    assert not m.matches_app_arguments(edge,EXE,PROFILE)
+    assert m.matches_app_arguments(edge,EXE,PROFILE,verified_image=True)
+    chrome_exe=r'C:\Program Files\Google\Chrome\Application\chrome.exe'
+    chrome=[chrome_exe,'--user-data-dir='+PROFILE,'--app='+URI]
+    assert m.matches_app_arguments(chrome,chrome_exe,PROFILE)
+    chrome[0]='chrome.exe'
+    assert m.matches_app_arguments(chrome,chrome_exe,PROFILE,verified_image=True)
+    assert not m.matches_app_arguments(chrome,EXE,PROFILE,verified_image=True)
+    chrome[0]='msedge.exe'
+    assert not m.matches_app_arguments(chrome,chrome_exe,PROFILE,verified_image=True)
+    edge[1]='--user-data-dir=C:\\Other'
+    assert not m.matches_app_arguments(edge,EXE,PROFILE,verified_image=True)
+    edge[1]='--user-data-dir='+PROFILE
+    edge[2]='--app=https://example.test/'
+    assert not m.matches_app_arguments(edge,EXE,PROFILE,verified_image=True)

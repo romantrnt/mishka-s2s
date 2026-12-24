@@ -54,9 +54,15 @@ def authorized_uri(uri,profile):
         return False
 
 
-def matches_app_arguments(args,exe,profile):
+def matches_app_arguments(args,exe,profile,*,verified_image=False):
     if not isinstance(args,list) or not args or not all(isinstance(a,str) for a in args):return False
-    if norm(args[0])!=norm(exe):return False
+    if norm(args[0])!=norm(exe):
+        # WSL interop can supply literal "msedge.exe" instead of an absolute
+        # argv[0]. This is only an alias for an already proven native image:
+        # exact leaf, no path syntax, no other browser or relative directory.
+        leaf=ntpath.basename(exe).casefold()
+        if not (verified_image and leaf in {"msedge.exe","chrome.exe"} and args[0].casefold()==leaf):
+            return False
     def select(flag):
         values=[]
         for arg in args[1:]:
@@ -277,7 +283,7 @@ class Windows:
         info=self.identity_handle(h)
         if not info or info[0]!=creation or norm(info[1])!=norm(exe):return False
         if self.self_sid is None or self.token_sid(h)!=self.self_sid:return False
-        return matches_app_arguments(self.argv_for_handle(h),exe,profile)
+        return matches_app_arguments(self.argv_for_handle(h),exe,profile,verified_image=True)
 
     def scope(self,pid,creation,exe,profile):
         h=self.k.OpenProcess(0x1000,False,pid)
