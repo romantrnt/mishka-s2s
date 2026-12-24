@@ -5,6 +5,7 @@ const assert=require('node:assert/strict'), fs=require('node:fs/promises'), path
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright-core');
 const root=path.resolve(process.env.CLINIC_UI_ROOT||path.join(__dirname,'../app/foundation/console')), origin='http://clinic.invalid';
 const initial=Date.UTC(2026,0,1); let visit='fixture-A', patches=0;
+let mode='bear_dialogue',monitorHandset='down',pickupHint;
 let manual={online:false,writable:false,speech:false,channels:null,handset:'unknown'};
 const events=[
   {kind:'lifecycle',state:'started'},
@@ -28,7 +29,7 @@ async function run(){
       const u=new URL(r.request().url()),p=u.pathname;
       if(u.origin!==origin) return r.abort();
       if(p==='/stand/operator/session-journal')return r.fulfill({json:{mode:'session',visit_id:visit,events}});
-      if(p==='/stand/operator')return r.fulfill({json:{cursor:0,stream:'fixture',items:[],alert:null,mode:'bear_dialogue',health:{runtime:'READY',status:'ok',hardware_mode:'physical',phone_connected:true,handset:'down',hid:'active',audio:'ready',lighting:'available',lit_channels:0},sampled_at:Date.now()/1000}});
+      if(p==='/stand/operator')return r.fulfill({json:{cursor:0,stream:'fixture',items:[],alert:null,mode,health:{runtime:'READY',status:'ok',hardware_mode:'physical',phone_connected:true,handset:monitorHandset,hid:'active',audio:'ready',lighting:'available',lit_channels:0,...(pickupHint?{pickup_hint:pickupHint}:{})},sampled_at:Date.now()/1000}});
       if(p==='/stand/operator/settings'){
         if(r.request().method()==='PATCH'){
           patches++;return r.fulfill({status:422,json:{error:{message:'Значение не принято.',fields:{volume:'Ошибка проверки на сервере.'}}}});
@@ -143,10 +144,23 @@ async function run(){
     await pg.evaluate(()=>window.dispatchEvent(new Event('review-update')));
     await pg.waitForFunction(()=>document.querySelector('.instrument-plate [data-channel="4"]')?.dataset.state==='on');
     assert.equal(await meter('Задано каналов').textContent(),'1 из 18','aggregate 0 cannot contradict one illuminated channel on this diagram');
-    assert.equal(await meter('Трубка').textContent(),'Поднята','aggregate down cannot contradict handset pose from the current diagram');
+    assert.equal(await meter('Трубка').textContent(),'Положена','position agrees with the fresh page-level handset status');
+    assert.equal(await diagram.getAttribute('data-handset'),'down','diagram and page status share the same position');
+    assert.match(await pg.locator('#operator-handset-state').textContent(),/положена/i);
     manual={...manual,channels:[1]};await pg.evaluate(()=>window.dispatchEvent(new Event('review-update')));
     await pg.waitForFunction(()=>document.querySelector('.instrument-plate .key-map')?.dataset.coverage==='partial');
     assert.equal(await meter('Задано каналов').textContent(),'—','partial diagram cannot claim old aggregate total');
+    // A logical manual pose must not erase the physical reseat/lift instruction.
+    mode='idle';pickupHint='reseat_handset';
+    for(const [label,hint] of [['Проверьте контакт',pickupHint],['Ожидание снятия',undefined]]){
+      pickupHint=hint;await pg.locator('#operator-refresh').click();
+      await pg.waitForFunction(label=>[...document.querySelectorAll('.instrument-readings dt')].find(e=>e.textContent==='Трубка')?.nextElementSibling?.textContent===label,label);
+      assert.equal(await diagram.getAttribute('data-handset'),'down');
+      assert.match(await pg.locator('#operator-handset-state').textContent(),/положите трубку|положите её/i);
+    }
+    monitorHandset='unknown';mode='bear_dialogue';await pg.locator('#operator-refresh').click();
+    await pg.waitForFunction(()=>document.querySelector('.instrument-plate .key-map')?.dataset.handset==='up');
+    assert.equal(await meter('Трубка').textContent(),'Поднята','fresh manual status is a fallback when the health sample has no position');
     if(screenshotDir)await pg.screenshot({path:path.join(screenshotDir,'dialog-synthetic.png'),animations:'disabled'});
     console.log('PASS: journal category+query counts, live recount, signal source focus, compatible filters, visit isolation; local and HTTP 422 field reveal, keyboard focus, draft preservation.');
   }finally{await browser.close()}
