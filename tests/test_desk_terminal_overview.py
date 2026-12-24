@@ -114,3 +114,14 @@ def test_overview_has_no_decorative_green_data_ink():
         # and connected statuses may use green. Alert colors remain meaningful.
         if any(label in line for label in ("ASR ","LLM ","IN  ","RAM ","CPU ","VRAM")) and "bound" not in line:
             assert not any(c!=" " and style=="good" for c,style in line.pairs), str(line)
+
+
+def test_quantity_colors_match_semantics_without_claiming_liveness():
+    from scripts.desk_terminal import COLORS
+    frame=view(fixture(),4,160,44,now=9.1)
+    styles={style for _,row in frame for ch,style in row.pairs if ch!=' '}
+    assert {'cpu','ram','gpu','vram','rx','tx','audio','asr','llm','tts','pcm','hid','led'} <= styles
+    assert len({COLORS[k] for k in ('cpu','ram','gpu','vram','rx','tx','audio','asr','tts','pcm','hid','led')})==12
+    assert all(COLORS[k]!=COLORS['good'] for k in ('cpu','ram','gpu','vram','rx','tx','audio','led'))
+    stale=view(fixture(),4,160,44,now=20)
+    assert 'STALE' in paint(stale,False) and 'KEY 6' not in paint(stale,False)

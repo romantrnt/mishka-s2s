@@ -10,8 +10,12 @@ import time
 UNKNOWN = '—'
 COLORS = {'base':'38;5;252','quiet':'38;5;246','rule':'38;5;240','heading':'1;38;5;253',
           'good':'38;5;114','lit':'1;38;5;255','graph':'38;5;250','alert':'1;38;5;203','warn':'38;5;222',
-          'strong':'1;38;5;255','dim':'38;5;244','asr':'38;5;250','llm':'38;5;255',
-          'tts':'38;5;248','pcm':'38;5;245','play':'38;5;252'}
+          'strong':'1;38;5;255','dim':'38;5;244',
+          # Same category semantics as the visual observer (256-color fallbacks).
+          'cpu':'38;5;81','ram':'38;5;150','gpu':'38;5;141','vram':'38;5;176',
+          'rx':'38;5;75','tx':'38;5;179','asr':'38;5;80','llm':'38;5;141',
+          'tts':'38;5;175','pcm':'38;5;111','play':'38;5;111',
+          'audio':'38;5;115','ref':'38;5;251','hid':'38;5;180','led':'38;5;151'}
 STAGES = (('asr','ASR','asr'), ('llm','LLM','llm'), ('tts','TTS','tts'),
           ('pcm','PCM','pcm'), ('play','OUT','play'))
 ROLE_NAMES = ('hid','audio','lighting','rfid')
@@ -159,25 +163,25 @@ def _compact_host(g,x,y,w,h,history,host,now):
     gpu.sort(key=lambda i:(i.get('vendor')!=0x10de,-(i.get('capacity_mib') or 0)))
     nics=[n for n in d.get('interfaces',[]) if type(n.get('id')) is int]
     links=[n for n in nics if n.get('up') is True]
-    def usage(y,label,val,total,formatted):
-        g.put(a,y,label,'quiet',10)
+    def usage(y,label,val,total,formatted,category):
+        g.put(a,y,label,category,10)
         right=rw-11
         if right>21:
             n=max(1,right-len(formatted)-2)
             v=val/total if finite(val) and finite(total) and total>0 else None
-            g.bar(a+10,y,n,v)
-        g.put(a+rw-len(formatted),y,formatted,'strong',rw)
-    usage(y+2,'CPU',cpu,100,q(cpu,'%'))
+            g.bar(a+10,y,n,v,category)
+        g.put(a+rw-len(formatted),y,formatted,'strong' if finite(val) else 'dim',rw)
+    usage(y+2,'CPU',cpu,100,q(cpu,'%'),'cpu')
     ram_text=(f'{ram/1024:.1f}/{cap/1024:.1f} GiB' if ramok else UNKNOWN)
-    usage(y+3,'RAM',ram,cap,ram_text)
+    usage(y+3,'RAM',ram,cap,ram_text,'ram')
     current=gpu[0] if gpu else {}
     if current:
         model=safe(current.get('name') or 'GPU').replace('NVIDIA GeForce ','').replace(' NVIDIA','')
         used,total=current.get('dedicated_mib'),current.get('capacity_mib')
         mem=(f'{used/1024:.1f}/{total/1024:.1f} GiB' if finite(used) and finite(total) and total>0 else UNKNOWN)
-        g.row(a,y+4,rw,model,mem,'strong')
+        g.row(a,y+4,rw,model,mem,'vram' if mem!=UNKNOWN else 'dim')
         if h>=7:
-            g.put(a,y+5,'3D '+q(current.get('g3d'),'%')+'   CUDA '+q(current.get('compute'),'%')+'   COPY '+q(current.get('copy'),'%'),'base',rw)
+            g.put(a,y+5,'3D '+q(current.get('g3d'),'%')+'   CUDA '+q(current.get('compute'),'%')+'   COPY '+q(current.get('copy'),'%'),'gpu',rw)
     else:
         g.put(a,y+4,'GPU counters unavailable','dim',rw)
     if h>=13 and gpu and not wide:
@@ -186,7 +190,7 @@ def _compact_host(g,x,y,w,h,history,host,now):
         for j,key in enumerate(('g3d','compute','copy','dedicated_mib')):
             cap=current.get('capacity_mib') if key=='dedicated_mib' else 100
             g.put(a,y+6+j,{'g3d':'3D','compute':'CUDA','copy':'COPY','dedicated_mib':'VRAM'}[key],'quiet',6)
-            g.put(a+6,y+6+j,series(history.graphs.get((safe(current.get('id')),key),()),line,cap if finite(cap) and cap>0 else 1),'graph' if cap else 'dim',line)
+            g.put(a+6,y+6+j,series(history.graphs.get((safe(current.get('id')),key),()),line,cap if finite(cap) and cap>0 else 1),('vram' if key=='dedicated_mib' else 'gpu') if cap else 'dim',line)
         secondary=gpu[1:]
         if secondary and h>=15:
             other=secondary[0]
@@ -201,22 +205,22 @@ def _compact_host(g,x,y,w,h,history,host,now):
             nh=[history.graphs.get((str(n['id']),k),()) for k in ('rx_bps','tx_bps')]
             peak=max((v for a in nh for v in a if finite(v)),default=1) or 1
             half=max(2,(rw-11)//2)
-            g.put(a,y+h-1,'RX '+series(nh[0],half,peak),'asr',half+3)
-            g.put(a+half+4,y+h-1,'TX '+series(nh[1],half,peak),'play',half+3)
+            g.put(a,y+h-1,'RX '+series(nh[0],half,peak),'rx',half+3)
+            g.put(a+half+4,y+h-1,'TX '+series(nh[1],half,peak),'tx',half+3)
     else:
         g.put(a,y+h-2,'NET '+('no link' if nics else 'unknown'),'warn' if nics else 'dim',rw)
     if wide:
         px=a+rw+2; pw=entire-rw-2
         for yy in range(y+2,y+h-1): g.put(px-1,yy,'│','rule',1)
-        g.put(px,y+2,'CPU   0–100%', 'heading', pw)
-        scope(g,px,y+3,pw,2,history.graphs.get(('host','cpu'),()),100)
-        g.put(px,y+5,'RAM', 'heading', pw)
-        scope(g,px,y+6,pw,2,history.graphs.get(('host','ram'),()),cap if finite(cap) and cap>0 else 1)
+        g.put(px,y+2,'CPU   0–100%', 'cpu', pw)
+        scope(g,px,y+3,pw,2,history.graphs.get(('host','cpu'),()),100,'cpu')
+        g.put(px,y+5,'RAM', 'ram', pw)
+        scope(g,px,y+6,pw,2,history.graphs.get(('host','ram'),()),cap if finite(cap) and cap>0 else 1,'ram')
         if current:
             aid=safe(current.get('id'))
-            g.put(px,y+8,'VRAM', 'heading', pw)
+            g.put(px,y+8,'VRAM', 'vram', pw)
             total=current.get('capacity_mib')
-            scope(g,px,y+9,pw,min(2,h-10),history.graphs.get((aid,'dedicated_mib'),()),total if finite(total) and total>0 else 1)
+            scope(g,px,y+9,pw,min(2,h-10),history.graphs.get((aid,'dedicated_mib'),()),total if finite(total) and total>0 else 1,'vram')
         if h>=13 and len(gpu)>1:
             extra=gpu[1]
             g.put(a,y+7,nice(extra.get('name')),'heading',rw)
@@ -226,7 +230,7 @@ def _compact_host(g,x,y,w,h,history,host,now):
         if current and h>=14:
             for i,k in enumerate(('g3d','compute','copy')):
                 g.put(px,y+11+i,('3D','CUDA','COPY')[i],'quiet',6)
-                g.put(px+6,y+11+i,series(history.graphs.get((safe(current.get('id')),k),()),pw-6,100),'graph',pw-6)
+                g.put(px+6,y+11+i,series(history.graphs.get((safe(current.get('id')),k),()),pw-6,100),'gpu',pw-6)
 
 
 def _device(g,x,y,w,h,d):
@@ -247,7 +251,7 @@ def _device(g,x,y,w,h,d):
         elif detected=='present' and bind is False: status,cl='△ unbound','warn'
         elif detected is None: status,cl='? unknown','dim'
         else: status,cl=nice(detected),'warn'
-        g.put(a,y+1+i,r.upper(),'quiet',9)
+        g.put(a,y+1+i,r.upper(),{'hid':'hid','audio':'audio','lighting':'led','rfid':'hid'}[r],9)
         g.put(a+10,y+1+i,status,cl,max(0,rolew-10))
     lev=hid.get('pressed')
     pressed=' '.join(str(v) for v in lev if type(v) is int and 1<=v<=7) or 'none' if isinstance(lev,list) else UNKNOWN
@@ -265,7 +269,7 @@ def _device(g,x,y,w,h,d):
     known=sum(v in (0,1) for v in cells)
     on=sum(v==1 for v in cells)
     def led_cl(v):
-        return ('lit' if v==1 else 'quiet') if bound else 'warn' if v==1 else 'dim'
+        return ('led' if v==1 else 'quiet') if bound else 'warn' if v==1 else 'dim'
     if paw:
         ox=x+w-18
         # The receiver and the paw are spatial mnemonics, not invented hardware reads.
@@ -291,7 +295,7 @@ def _device(g,x,y,w,h,d):
     if h>=16:
         if rw>=36:
             g.put(a,y+12,'D digit  F fill  B bear  W weather  C comp.','quiet',rw)
-        g.bar(a,y+13,max(1,rw-13),on/18 if known==18 else None,'graph' if bound else 'warn')
+        g.bar(a,y+13,max(1,rw-13),on/18 if known==18 else None,'led' if bound else 'warn')
         g.put(a+max(0,rw-12),y+13,q(on)+' on cmd' if known==18 else 'Unknown','quiet',12)
     if h>=20:
         g.marker(x,y+15,w,'INPUT & OUTPUT')
@@ -338,7 +342,7 @@ def _voice(g,x,y,w,h,d,history):
             count=q(sum(v))
         else:
             chart='·'*bars;count=UNKNOWN
-        g.put(a,eventrow+i,label,'quiet',5)
+        g.put(a,eventrow+i,label,cl,5)
         for j,ch in enumerate(chart):
             g.put(a+5+j,eventrow+i,ch,cl if ch not in ('·','?') else 'rule' if ch=='·' else 'dim',1)
         g.put(a+rw-len(count),eventrow+i,count,'strong' if valid else 'dim',rw)
@@ -346,18 +350,18 @@ def _voice(g,x,y,w,h,d,history):
     g.marker(x,metery,w,'AUDIO', 'dBFS')
     use=rw>=55 and h-(metery-y)>=6
     mw=min(25,rw//2) if use else max(4,rw-15)
-    for i,(key,label) in enumerate((('rms','IN'),('clean_rms','AEC'),('ref_rms','REF'))):
+    for i,(key,label,category) in enumerate((('rms','IN','audio'),('clean_rms','AEC','asr'),('ref_rms','REF','ref'))):
         v=db(cap.get(key));frac=(72+v)/72 if v is not None else None
         row=metery+1+i
-        g.put(a,row,label,'quiet',4)
-        g.bar(a+4,row,mw,frac)
+        g.put(a,row,label,category,4)
+        g.bar(a+4,row,mw,frac,category)
         g.put(a+5+mw,row, f'{v:6.1f}' if v is not None else '   —  ','strong' if v is not None else 'dim',7)
     if use:
         plotx=a+mw+15; plotw=x+w-1-plotx
         if plotw>=8:
             g.put(plotx,metery+1,'INPUT RMS     0 dBFS','quiet',plotw)
             ph=min(6,y+h-2-(metery+2))
-            scope(g,plotx,metery+2,plotw,ph,history.samples if d else (),1,'graph')
+            scope(g,plotx,metery+2,plotw,ph,history.samples if d else (),1,'audio')
             g.put(plotx,metery+2+ph,'−72 dBFS             NOW','quiet',plotw)
     if metery+4<y+h:
         g.put(a,metery+4,f'{q(p.get("gen_tok_s")," tok/s",1)}   TASK {q(tasks.get("active_tasks"))}   QUEUE {q(tasks.get("queued_chunks"))}','base',rw if not use else mw+12)
@@ -491,7 +495,7 @@ def overview(history,cols,rows,host,now,paused=False):
     status='● '+state
     statusstyle='warn' if paused or stale else 'good' if live else 'alert'
     clock=dt.datetime.now().strftime('%H:%M:%S')
-    g.put(0,0,'MISHKA  Server monitor','strong',width)
+    g.put(0,0,'MISHKA  Engineering','strong',width)
     g.put(width-len(clock),0,clock,'quiet',len(clock))
     if width>=38:
         g.put(width-len(clock)-len(status)-3,0,status,statusstyle,len(status))
