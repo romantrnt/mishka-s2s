@@ -93,3 +93,23 @@ def test_pipeline_metrics_drops_late_markers_from_superseded_generation():
     superseded = [item for item in snapshot["voice_turns"] if item["correlation_id"] == "corr-old"]
     assert superseded and superseded[-1]["outcome"] == "superseded"
 
+
+
+@pytest.mark.asyncio
+async def test_superseded_canonical_decoder_does_not_replace_new_trace_on_model_start():
+    from test_bear_dialogue_failure_recovery import context, engine
+    from app.foundation.s2s import MockLLMProvider, _CanonicalVoiceTraceKey
+    ctx=context()
+    e=engine(MockLLMProvider(['<say>В лесу живут белки.</say>']))
+    stale=_CanonicalVoiceTraceKey("earlier")
+    successor=_CanonicalVoiceTraceKey("later")
+    e.metrics.begin_voice_turn(ctx.session_id, str(stale), generation_id=stale)
+    current=e.metrics.begin_voice_turn(ctx.session_id, str(successor), generation_id=successor)
+    try:
+        # Lifecycle admission is decided elsewhere. Even if an older allowed
+        # operation runs, its measurements never replace the newer endpoint.
+        await e.run_text_turn("Кто живёт в лесу?",ctx,trace_generation_id=stale)
+        assert e.metrics.active_voice_turns[ctx.session_id] is current
+        assert not current.timestamps and not current.stage_durations_ms
+    finally:
+        await e.cancel_session(ctx.session_id)

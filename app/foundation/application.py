@@ -2350,7 +2350,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                        identity_profile: dict[str, Any] | None = None,
                                        identity_current=None,
                                        _speech_ingress_guard=None, _speech_lifecycle_guard=None,
-                                       _speech_interrupt_owner=None,
+                                       _speech_trace_key=None, _speech_interrupt_owner=None,
                                        _stt_busy_authorized: bool = False,
                                        _initiative_offer=None, _initiative_execution=None,
                                        _weather_scope: str | None = None, _weather_origin_current=None,
@@ -2397,6 +2397,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 identity_current=identity_current,
                 _speech_ingress_guard=_speech_ingress_guard,
                 _speech_lifecycle_guard=_speech_lifecycle_guard,
+                _speech_trace_key=_speech_trace_key,
                 _speech_interrupt_owner=_speech_interrupt_owner,
                 _stt_busy_authorized=_stt_busy_authorized,
                 _initiative_offer=_initiative_offer, _initiative_execution=_initiative_execution,
@@ -2440,7 +2441,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                              identity_profile: dict[str, Any] | None = None,
                                              identity_current=None,
                                              _speech_ingress_guard=None, _speech_lifecycle_guard=None,
-                                       _speech_interrupt_owner=None,
+                                       _speech_trace_key=None, _speech_interrupt_owner=None,
                                              _stt_busy_authorized: bool = False,
                                              _initiative_offer=None, _initiative_execution=None,
                                              _weather_scope: str | None = None,
@@ -2661,6 +2662,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 # while its mandatory safety decision is still pending.
                 self._game_speech_checks[asyncio.current_task()] = game_check_owner
                 self._sync_game_timer(event.session_id)
+            speech_metrics = getattr(self.bounded_s2s, 'metrics', None)
+            if _speech_trace_key is not None and speech_metrics is not None:
+                speech_metrics.mark_voice(event.session_id, 'input_safety_start', generation_id=_speech_trace_key)
             safety_started = self.monotonic_now()
             # A delayed reassurance still answers its captured question for
             # safety classification; it cannot authorize a new question's intent.
@@ -2686,6 +2690,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             else:
                 safety = (await self.safety_classifier.classify(text, wellbeing_question=wellbeing_question)
                           if reassurance else await self.safety_classifier.classify(text))
+            if _speech_trace_key is not None and speech_metrics is not None:
+                speech_metrics.mark_voice(event.session_id, 'input_safety_end', generation_id=_speech_trace_key)
             # Retain fixed outcome codes, never a transcript, name, text hash,
             # model response or exception message. Keep diagnostics independent
             # of the latest canonical event projection.
@@ -5345,6 +5351,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                     options["output_observer"] = observe_chat_output
                                 elif journal_observer is not None:
                                     options["output_observer"] = journal_observer
+                                if _speech_trace_key is not None:
+                                    from .s2s import BoundedConversationEngine
+                                    if getattr(self.bounded_s2s.run_text_turn, "__func__", None) is BoundedConversationEngine.run_text_turn:
+                                        options["trace_generation_id"] = _speech_trace_key
                                 turn = await self.bounded_s2s.run_text_turn(transient_text or "", turn_context, **options)
                         finally:
                             if lighting_owner is not None and self._support_lighting_owners.get(event.session_id) is lighting_owner:
@@ -6281,7 +6291,17 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         result.update(reason="audio_retry", audio_status="stt_busy", pending=False, barge_in=barge_in)
         return result
 
+    def _finish_canonical_voice_trace(self, session_id, key, outcome):
+        if key is not None:
+            from .s2s import _CanonicalVoiceTraceKey
+            metrics = getattr(self.bounded_s2s, 'metrics', None)
+            if isinstance(key, _CanonicalVoiceTraceKey) and metrics is not None:
+                metrics.mark_voice(session_id, 'turn_complete', generation_id=key)
+                metrics.finish_voice_turn(session_id, outcome, generation_id=key, clear_playback=False)
+
     async def _complete_canonical_audio_turn(self, session_id: str, sequence: int, pending: asyncio.Task[Any], epoch: int, correlation_id: str, *, _ingress_guard=None, _game_audio_wait=None, _disposition=None) -> None:
+        trace_key = getattr(pending, '_canonical_voice_trace_key', None)
+        trace_outcome = 'cancelled'
         def disposition_ready():
             if _disposition is not None and not _disposition.done():
                 _disposition.set_result(None)
@@ -6377,11 +6397,14 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 audio_result.stt.text,
                 _speech_ingress_guard=_ingress_guard,
                 _speech_lifecycle_guard=getattr(_ingress_guard, "lifecycle_current", _ingress_guard),
+                _speech_trace_key=trace_key,
             )
+            trace_outcome = 'completed' if payload.get("reason") not in {"stale_session_generation", "stale_sequence"} else 'cancelled'
             disposition_ready()
             if payload.get("reason") != "stale_session_generation" and self._session_epochs.get(session_id, 0) == epoch:
                 await self._invoke_audio_update_hook(session_id, payload, generation=epoch, correlation_id=correlation_id)
         finally:
+            self._finish_canonical_voice_trace(session_id, trace_key, trace_outcome)
             disposition_ready()
             self._finish_game_audio_wait(_game_audio_wait)
 
@@ -6687,7 +6710,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     float(getattr(audio_result.stt, "confidence", 0.0) or 0.0),
                     getattr(active, "mode", None),
                 )
-                result = await self._receive_canonical_event(Event("SpeechReceived", session_id, sequence, self.now(), "uart_audio", {"length": len(audio_result.stt.text), "_chat_partial_audio": bool(audio_result.turn and audio_result.turn.fallback_reason == "audio_too_long"), "_stt_untrusted": self._untrusted_stt(audio_result), "_name_confident": (not self._untrusted_stt(audio_result) and audio_result.stt.confidence >= 0.75)}, f"{session.correlation_id}:audio:{sequence}"), audio_result.stt.text, _speech_ingress_guard=_ingress_guard, _speech_lifecycle_guard=getattr(_ingress_guard, "lifecycle_current", _ingress_guard))
+                trace_key = getattr(audio_result, 'trace_key', None)
+                trace_outcome = 'cancelled'
+                try:
+                    result = await self._receive_canonical_event(Event("SpeechReceived", session_id, sequence, self.now(), "uart_audio", {"length": len(audio_result.stt.text), "_chat_partial_audio": bool(audio_result.turn and audio_result.turn.fallback_reason == "audio_too_long"), "_stt_untrusted": self._untrusted_stt(audio_result), "_name_confident": (not self._untrusted_stt(audio_result) and audio_result.stt.confidence >= 0.75)}, f"{session.correlation_id}:audio:{sequence}"), audio_result.stt.text, _speech_ingress_guard=_ingress_guard, _speech_lifecycle_guard=getattr(_ingress_guard, "lifecycle_current", _ingress_guard), _speech_trace_key=trace_key)
+                    trace_outcome = 'completed' if result.get("reason") not in {"stale_session_generation", "stale_sequence"} else 'cancelled'
+                finally:
+                    self._finish_canonical_voice_trace(session_id, trace_key, trace_outcome)
                 result["audio_status"] = audio_result.ingress_status; result["pending"] = False; result["barge_in"] = audio_result.barge_in
                 return result
             if (_ingress_guard is not None and not _ingress_guard()

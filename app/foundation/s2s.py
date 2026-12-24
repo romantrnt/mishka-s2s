@@ -425,11 +425,13 @@ class PipelineMetrics:
         outcome: str,
         *,
         generation_id: object | None = None,
+        clear_playback: bool = True,
     ) -> dict[str, Any] | None:
         trace = self.active_voice_turns.get(session_id)
         if trace is None or not self._owns_generation(trace, generation_id):
             return None
-        self.mark_playback_finish(session_id)
+        if clear_playback:
+            self.mark_playback_finish(session_id)
         self.active_voice_turns.pop(session_id, None)
         trace.outcome = outcome
         report = trace.report()
@@ -908,6 +910,7 @@ class AudioIngressPipeline:
         self._vad_pending: list[float] = []
         self._pre_roll: deque[float] = deque(maxlen=max(0, int(config.sample_rate * config.vad_preroll_ms / 1000)))
         self._speech_samples = 0
+        self._last_onset_monotonic = None
         # Confirmation counts voiced PCM; endpoint keeps its speech-span policy.
         self._voiced_samples = 0
         self._silence_samples = 0
@@ -981,6 +984,7 @@ class AudioIngressPipeline:
                     self._pre_roll.extend(samples)
                 return "collecting", None
             self.active=True; self.buffer.clear(); self.silence_ms=0
+            self._last_onset_monotonic = time.monotonic()
             # Keep onset context in the PCM, but count speech from this frame.
             self._speech_samples = len(samples)
             self._voiced_samples = len(samples)
@@ -4236,6 +4240,10 @@ class TurnResult:
     initiative_offer: DialogueInitiative | None = field(default=None, repr=False, compare=False)
 
 
+class _CanonicalVoiceTraceKey(str):
+    """Private, one-endpoint observability owner; never an admission credential."""
+
+
 @dataclass(frozen=True)
 class AudioTurnResult:
     ingress_status: str
@@ -4247,6 +4255,7 @@ class AudioTurnResult:
     # off-process; it is only a RAM-local handoff between ingress and the
     # application completion callback.
     pending: asyncio.Task["AudioTurnResult"] | None = None
+    trace_key: _CanonicalVoiceTraceKey | None = field(default=None, repr=False)
 
 
 class LocalS2SPipeline:
@@ -4266,8 +4275,9 @@ class LocalS2SPipeline:
         self._native_chat_tail_queued: dict[str, asyncio.Task[AudioTurnResult]] = {}
         self.pending_started_at: dict[str, float] = {}
 
-    async def _recognize_turn(self, session_id: str, audio: AudioChunk, context: ConversationContext, generation: int, status: str, barge_in: bool, turn_handler=None) -> AudioTurnResult:
+    async def _recognize_turn(self, session_id: str, audio: AudioChunk, context: ConversationContext, generation: int, status: str, barge_in: bool, turn_handler=None, trace_key=None) -> AudioTurnResult:
         """Run the expensive part after VAD has released the ingress loop."""
+        metric_generation = trace_key if trace_key is not None else generation
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.config.stt_timeout_s
 
@@ -4286,6 +4296,7 @@ class LocalS2SPipeline:
             remaining = deadline - loop.time()
             if remaining <= 0:
                 raise TimeoutError
+            self.conversation.metrics.mark_voice(session_id, "stt_request", generation_id=metric_generation)
             result = await asyncio.wait_for(self.recognizer.transcribe(audio, cancelled), remaining)
             # A provider can swallow timeout cancellation, or return after
             # blocking the loop past the timer. Such text owns no downstream
@@ -4293,36 +4304,36 @@ class LocalS2SPipeline:
             if loop.time() >= deadline:
                 raise TimeoutError
             self.conversation.metrics.observe("stt",started)
-            self.conversation.metrics.observe_voice_stage(session_id, "stt", started, generation_id=generation)
-            self.conversation.metrics.mark_voice(session_id, "stt_result", generation_id=generation)
+            self.conversation.metrics.observe_voice_stage(session_id, "stt", started, generation_id=metric_generation)
+            self.conversation.metrics.mark_voice(session_id, "stt_result", generation_id=metric_generation)
         except asyncio.CancelledError:
             raise
         except SpeechRecognizerBusyError:
             self.conversation.metrics.observe("stt",started,False)
-            self.conversation.metrics.observe_voice_stage(session_id, "stt", started, False, generation_id=generation)
-            self.conversation.metrics.finish_voice_turn(session_id, "stt_busy", generation_id=generation)
+            self.conversation.metrics.observe_voice_stage(session_id, "stt", started, False, generation_id=metric_generation)
+            self.conversation.metrics.finish_voice_turn(session_id, "stt_busy", generation_id=metric_generation, clear_playback=trace_key is None)
             return AudioTurnResult("stt_busy", turn=TurnResult((), (), True, "stt_busy"), barge_in=barge_in)
         except (TimeoutError, RuntimeError, ValueError, OSError, IndexError):
             self.conversation.metrics.observe("stt",started,False)
-            self.conversation.metrics.observe_voice_stage(session_id, "stt", started, False, generation_id=generation)
-            self.conversation.metrics.finish_voice_turn(session_id, "stt_failure", generation_id=generation)
+            self.conversation.metrics.observe_voice_stage(session_id, "stt", started, False, generation_id=metric_generation)
+            self.conversation.metrics.finish_voice_turn(session_id, "stt_failure", generation_id=metric_generation, clear_playback=trace_key is None)
             return AudioTurnResult("stt_failure", turn=TurnResult((), (), True, "stt_failure"), barge_in=barge_in)
         from .stt_artifacts import is_subtitle_hallucination
         if is_subtitle_hallucination(result.text):
             result = STTResult("", 0.0, result.latency_ms, True, result.metadata)
         if status == "dialogue_partial":
-            self.conversation.metrics.finish_voice_turn(session_id, "audio_too_long", generation_id=generation)
+            self.conversation.metrics.finish_voice_turn(session_id, "audio_too_long", generation_id=metric_generation, clear_playback=trace_key is None)
             return AudioTurnResult("stt_unknown", stt=replace(result, unknown=True),
                 turn=TurnResult((), (), True, "audio_too_long"), barge_in=barge_in)
         if result.unknown or result.confidence < self.config.stt_confidence_threshold or not result.text.strip():
-            self.conversation.metrics.finish_voice_turn(session_id, "stt_low_confidence", generation_id=generation)
+            self.conversation.metrics.finish_voice_turn(session_id, "stt_low_confidence", generation_id=metric_generation, clear_playback=trace_key is None)
             return AudioTurnResult("stt_unknown", stt=result, turn=TurnResult((), (), True, "stt_low_confidence"), barge_in=barge_in)
         self.conversation.metrics.event("input_completed", source="audio", stt_ms=round(result.latency_ms, 2))
         if turn_handler is None:
-            turn = await self.conversation.run_text_turn(result.text, context, trace_generation_id=generation)
+            turn = await self.conversation.run_text_turn(result.text, context, trace_generation_id=metric_generation)
         else:
             turn = await turn_handler(result.text, generation)
-        return AudioTurnResult(status, stt=result, turn=turn, barge_in=barge_in)
+        return AudioTurnResult(status, stt=result, turn=turn, barge_in=barge_in, trace_key=trace_key)
 
     def _remember_pending(self, session_id: str, task: asyncio.Task[AudioTurnResult]) -> None:
         self.pending_tasks[session_id] = task
@@ -4337,8 +4348,10 @@ class LocalS2SPipeline:
 
     async def feed_audio(self, session_id: str, samples: tuple[float, ...], context: ConversationContext, *, wait_for_turn: bool = True, turn_handler=None, _speech_started=None, _on_ingress_end=None, playback_active: bool = False, expo_voice_policy: str | None = None, _background_predecessors=(), _native_chat_floor=False, _native_chat_capture_current=None, _on_queued_decode=None) -> AudioTurnResult:
         generation = self.generations.get(session_id, 0)
-        self.conversation.metrics.begin_voice_turn(session_id, generation_id=generation)
-        self.conversation.metrics.mark_voice(session_id, "ingress", generation_id=generation)
+        canonical_trace = turn_handler is not None and context.scenario_id == "canonical_product"
+        if not canonical_trace:
+            self.conversation.metrics.begin_voice_turn(session_id, generation_id=generation)
+            self.conversation.metrics.mark_voice(session_id, "ingress", generation_id=generation)
         pipeline = self.ingress.setdefault(session_id, AudioIngressPipeline(self.vad, self.config))
         cut_before = pipeline._dialogue_cut
         native_chat = bool(_native_chat_floor and expo_voice_policy == "chat"
@@ -4348,7 +4361,8 @@ class LocalS2SPipeline:
         try:
             status, audio = pipeline.feed(samples, generation, playback_active=playback_active, expo_voice_policy=expo_voice_policy,
                 dialogue_floor=native_chat)
-            self.conversation.metrics.observe_voice_stage(session_id, "vad", vad_started, generation_id=generation)
+            if not canonical_trace:
+                self.conversation.metrics.observe_voice_stage(session_id, "vad", vad_started, generation_id=generation)
         except (RuntimeError, ValueError):
             # A provider-specific VAD error must not tear down the browser
             # WebSocket or leak a TorchScript traceback into the console.
@@ -4372,8 +4386,9 @@ class LocalS2SPipeline:
             generation = self.generations.get(session_id, 0)
             if audio is not None:
                 audio = AudioChunk(audio.samples, audio.sample_rate, generation)
-            self.conversation.metrics.begin_voice_turn(session_id, generation_id=generation)
-            self.conversation.metrics.mark_voice(session_id, "ingress", generation_id=generation)
+            if not canonical_trace:
+                self.conversation.metrics.begin_voice_turn(session_id, generation_id=generation)
+                self.conversation.metrics.mark_voice(session_id, "ingress", generation_id=generation)
         if status in {"collecting", "too_short"}:
             if status == "too_short":
                 pipeline._dialogue_cut = False
@@ -4390,9 +4405,24 @@ class LocalS2SPipeline:
             pipeline._dialogue_cut = status == "max_duration"
             if continued or pipeline._dialogue_cut:
                 status = "dialogue_partial"
+        def record_endpoint():
+            if not canonical_trace:
+                self.conversation.metrics.mark_voice(session_id, "vad_decision", generation_id=generation)
+                return None
+            key = _CanonicalVoiceTraceKey(uuid.uuid4().hex)
+            trace = self.conversation.metrics.begin_voice_turn(session_id, str(key), generation_id=key)
+            # Do not fill the history with traces from idle microphone frames.
+            # 'ingress' is now the first VAD onset on the canonical path.
+            onset = pipeline._last_onset_monotonic
+            trace.mark("ingress", at=onset)
+            trace.mark("vad_decision")
+            self.conversation.metrics.observe_voice_stage(session_id, "vad", vad_started, generation_id=key)
+            return key
+
         if status == "max_duration" or audio is None:
-            self.conversation.metrics.mark_voice(session_id, "vad_decision", generation_id=generation)
-            self.conversation.metrics.finish_voice_turn(session_id, "audio_too_long", generation_id=generation)
+            key = record_endpoint()
+            self.conversation.metrics.finish_voice_turn(session_id, "audio_too_long", generation_id=key or generation,
+                                                        clear_playback=key is None)
             return AudioTurnResult(status, turn=TurnResult((), (), True, "audio_too_long"),barge_in=barge_in)
         predecessors = ()
         queue = self._background_queued
@@ -4413,7 +4443,7 @@ class LocalS2SPipeline:
         # before STT prevents TTFA from being understated by measuring from
         # ``input_completed`` (which is emitted only after recognition).
         self.conversation.metrics.event("speech_end", source="audio", samples=len(audio.samples))
-        self.conversation.metrics.mark_voice(session_id, "vad_decision", generation_id=generation)
+        trace_key = record_endpoint()
         if predecessors:
             safety_ready = asyncio.Event()
 
@@ -4446,7 +4476,7 @@ class LocalS2SPipeline:
                 if _on_queued_decode is not None:
                     _on_queued_decode()
                 return await self._recognize_turn(session_id, audio, context, decode_generation,
-                                                  status, barge_in, turn_handler)
+                                                  status, barge_in, turn_handler, trace_key=trace_key)
 
             task = asyncio.create_task(decode_after_previous(), name=f"s2s-q-{session_id}")
             task._safety_review_ready = safety_ready
@@ -4457,8 +4487,10 @@ class LocalS2SPipeline:
             task.add_done_callback(forget_queued)
         else:
             task = asyncio.create_task(self._recognize_turn(session_id, audio, context, generation,
-                                       status, barge_in, turn_handler), name=f"s2s-turn-{session_id}")
+                                       status, barge_in, turn_handler, trace_key=trace_key), name=f"s2s-turn-{session_id}")
             self._remember_pending(session_id, task)
+        if trace_key is not None:
+            task._canonical_voice_trace_key = trace_key
         if _on_ingress_end is not None:
             _on_ingress_end()
         if not wait_for_turn:
@@ -4979,7 +5011,12 @@ class BoundedConversationEngine:
         token=self.cancel.start(context.session_id)
         if trace_generation_id is None:
             trace_generation_id = token
-        trace_correlation_id = self.metrics.begin_voice_turn(context.session_id, generation_id=trace_generation_id).correlation_id
+        # A queued/deferred canonical utterance can be superseded before the
+        # model route runs. Its stale markers must never replace a newer trace.
+        if isinstance(trace_generation_id, _CanonicalVoiceTraceKey):
+            trace_correlation_id = str(trace_generation_id)
+        else:
+            trace_correlation_id = self.metrics.begin_voice_turn(context.session_id, generation_id=trace_generation_id).correlation_id
         self.metrics.mark_voice(context.session_id, "llm_request", generation_id=trace_generation_id)
         turn_tts = self.tts
         # Conversation audio is private, including guest answers. Never retain it

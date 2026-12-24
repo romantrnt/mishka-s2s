@@ -435,3 +435,44 @@ async def test_half_duplex_fallback_worker_does_not_open_capture_during_real_out
 async def test_one_word_topic_continues_only_known_public_non_echo(word, prompt, allowed):
     from app.foundation.voice_controls import resumed_public_chat_reply
     assert resumed_public_chat_reply(word, prompt) is allowed
+
+
+async def test_native_endpoint_and_llm_share_one_real_technical_trace():
+    import json
+    from app.foundation.s2s import MockLLMProvider
+    async with opened(output=False) as (h, stand):
+        # Exercise the actual canonical model route, not a deterministic reply.
+        h.app.bounded_s2s.llm = MockLLMProvider(['<say>В лесу живут белки.</say>'])
+        metrics = h.app.bounded_s2s.metrics
+        calls, reasons = recognize(h, 'Расскажи о лесе.')
+        traces_before = len(metrics.completed_voice_turns)
+        active_before = metrics.active_voice_turns.get(h.sid)
+        for _ in range(8):
+            await frames(stand, 0., 10)
+        assert not calls and len(metrics.completed_voice_turns) == traces_before
+        assert metrics.active_voice_turns.get(h.sid) is active_before
+        await speech(stand, 12)
+        await silence(h, stand)
+        assert reasons == ['dialogue_turn']
+        d = [row for row in metrics.completed_voice_turns
+             if row['durations_ms']['vad_to_stt_result_ms'] is not None
+             and row['durations_ms']['dispatch_to_first_token_ms'] is not None]
+        assert len(d) == 1
+        assert d[0]['outcome'] == 'completed'
+        stages = d[0]['durations_ms']
+        assert abs(stages['vad_to_stt_request_ms'] + stages['stt_request_to_result_ms']
+                   - stages['vad_to_stt_result_ms']) <= .02
+        assert 0 <= stages['input_safety_ms'] <= stages['stt_to_llm_request_ms']
+        assert 'Расскажи' not in json.dumps(d,ensure_ascii=False)
+        previous=d[0]
+        # The decoder generation can be the same across two sequential turns.
+        # Neither idle frames nor that stable hardware epoch defines a turn.
+        _, second = recognize(h, 'Где живут белки?')
+        await speech(stand, 12)
+        await silence(h, stand)
+        assert second == ['dialogue_turn']
+        d = [row for row in metrics.completed_voice_turns
+             if row['durations_ms']['vad_to_stt_result_ms'] is not None
+             and row['durations_ms']['dispatch_to_first_token_ms'] is not None]
+        assert len(d) == 2 and d[0] == previous
+        assert d[1]['correlation_id'] != d[0]['correlation_id']
