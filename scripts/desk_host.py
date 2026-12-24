@@ -1,0 +1,99 @@
+"""Optional persistent, read-only Windows telemetry relay for a WSL terminal."""
+import contextlib
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import threading
+import time
+
+SHELL="/mnt/c/Windows/py.exe"
+
+
+class WindowsHost:
+    def __init__(self):
+        self.lock=threading.Lock()
+        self.closed=threading.Event()
+        self.latest=None
+        self.proc=None
+        self.n=0
+
+    def start(self):
+        if not os.access(SHELL, os.X_OK): return
+        threading.Thread(target=self._run,daemon=True).start()
+
+    def _run(self):
+        try:
+            src=Path(__file__).resolve().parents[1]/"deploy/clinical/desk_windows.py"
+            winpath=subprocess.check_output(["wslpath","-w",str(src)],timeout=2,text=True).strip()
+        except (OSError,ValueError,subprocess.SubprocessError): return
+        while not self.closed.is_set():
+            try:
+                cmd=[SHELL,"-3","-u",winpath,"collect"]
+                with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL) as p:
+                    with self.lock:
+                        self.proc=p
+                    if self.closed.is_set(): p.terminate(); return
+                    for line in p.stdout:
+                        if self.closed.is_set(): break
+                        if len(line)>32768: continue
+                        try:
+                            d=json.loads(line.decode("utf-8-sig"))
+                            if isinstance(d,dict) and d.get("v")==1:
+                                with self.lock:
+                                    self.latest=(time.monotonic(), d)
+                                    self.n+=1
+                        except (ValueError,TypeError,UnicodeError): pass
+            except (OSError,subprocess.SubprocessError): pass
+            finally:
+                with self.lock: self.proc=None
+            self.closed.wait(8)
+
+    def sample(self):
+        with self.lock: return self.n,self.latest
+
+    def close(self):
+        self.closed.set()
+        with self.lock: p=self.proc
+        if p and p.poll() is None:
+            with contextlib.suppress(OSError): p.terminate()
+
+
+def win_lines(d, now, histories, width, spark, qty):
+    rows=[("title"," Host instruments"),("rule","WINDOWS   /   WDDM engine occupancy, physical adapters")]
+    if not d or now-d[0]>12:
+        return rows+[("warn","  No fresh Windows counters."),("dim","  Run on the stand through Windows Terminal / WSL interop.")]
+    sample=d[1]
+    rows.append(("metric",f"  CPU {qty(sample.get('cpu'),'%')}    RAM {qty(sample.get('used_mib'),' MiB')} / {qty(sample.get('total_mib'),' MiB')}"))
+    rows.append(("dim", "  CPU "+spark(histories.get(("host","cpu"),()),min(24,width//4),100)+
+                 "  RAM "+spark(histories.get(("host","ram"),()),min(24,width//4),max(1,sample.get("total_mib") or 1))))
+    for adapter in sample.get("adapters",[]):
+        aid=str(adapter.get("id",""))
+        if not all(c in "0123456789abcdefABCDEF:x_" for c in aid): continue
+        model=str(adapter.get("name") or aid)
+        model="".join(ch for ch in model if ch.isascii() and ch.isprintable())[:45]
+        rows.append(("rule", f"GPU   {model}    dedicated {qty(adapter.get('dedicated_mib'),' MiB')} / {qty(adapter.get('capacity_mib'),' MiB')}"))
+        for k,label in (("g3d","3D"),("compute","Compute/CUDA"),("copy","Copy")):
+            seq=histories.get((aid,k),())
+            valid=[v for v in seq if type(v) in (float,int) and math.isfinite(v)]
+            high=max(valid) if valid else None
+            rows.append(("meter",f"  {label:<13}{qty(adapter.get(k),'%'):>5}  {spark(seq,min(38,max(4,width-43)),100)}    peak {qty(high,'%')}"))
+    if not sample.get("adapters"):
+        rows.append(("dim","  No WDDM engine rows. Missing counters do not mean 0% load."))
+    rows.append(("rule","NETWORK   /   physical Windows interfaces"))
+    interfaces=sample.get("interfaces",[])
+    for nic in sorted(interfaces,key=lambda n:not n.get("up")):
+        if type(nic.get("id")) is not int: continue
+        def rate(key):
+            v=nic.get(key)
+            return qty(v/1024 if type(v) in (int,float) else None," KiB/s",1)
+        rows.append(("body",f"  IF {nic['id']:<4} {'link up' if nic.get('up') else 'link down':<10}  RX {rate('rx_bps'):>12}   TX {rate('tx_bps'):>12}"))
+        sr=histories.get((str(nic["id"]),"rx_bps"),())
+        st=histories.get((str(nic["id"]),"tx_bps"),())
+        peak=max((v for v in (*sr,*st) if type(v) in (float,int)), default=0)
+        if peak: rows.append(("dim",f"  RX {spark(sr,min(16,width//5),peak)}   TX {spark(st,min(16,width//5),peak)}   scale {peak/1024:.0f} KiB/s"))
+    if not sample.get("interfaces"):
+        rows.append(("dim", "  No physical interfaces." if sample.get("net_known") else "  Adapter counters unavailable."))
+    rows.append(("dim",f"  Windows sample {max(0,now-d[0]):.1f}s ago. Link up is not Internet reachability."))
+    return rows

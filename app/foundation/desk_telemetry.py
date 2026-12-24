@@ -1,0 +1,147 @@
+"""Small fixed-schema projection for the engineering terminal. No session content or probes."""
+from __future__ import annotations
+
+import math
+import time
+from collections import Counter
+
+ROLES = ("hid", "audio", "lighting", "rfid")
+USB = {"present", "missing_or_unapproved", "ambiguous", "interface_mismatch", "card_missing",
+       "input_missing", "output_missing", "endpoint_unavailable"}
+BOUNDARIES = ("ingress", "vad_decision", "stt_result", "llm_request", "llm_first_token",
+              "tts_request", "first_audio_chunk", "playback_start", "turn_complete")
+# Do not treat ingress→VAD as processing latency: this interval can span idle visits.
+INTERVALS = {"asr": ("vad_decision", "stt_result"),
+             "ttft": ("llm_request", "llm_first_token"), "ttfa": ("tts_request", "first_audio_chunk"),
+             "host_play": ("first_audio_chunk", "playback_start"),
+             }
+OPTIONAL_INTERVALS = {"dispatch": ("llm_request","llm_dispatch"),
+                      "token": ("llm_dispatch","llm_first_token"),
+                      "terminal": ("llm_first_token","llm_clean_terminal"),
+                      "validation": ("spoken_validation_start","spoken_validation_end")}
+LANES = {"input_completed":"asr","token_received":"llm","tts_started":"tts","audio_ready":"pcm",
+         "playback_started":"play","playback_finished":"play"}
+EVENTS = frozenset("""speech_end input_completed turn_started token_received tts_started audio_ready
+playback_started playback_finished audio_cancelled audio_dropped audio_generation_failed
+validation_error validation_failure vad_failure barge_in provider_busy""".split())
+
+
+def number(value):
+    return value if type(value) in (int, float) and math.isfinite(value) and value >= 0 else None
+
+
+def enum(value, choices):
+    return value if isinstance(value, str) and value in choices else None
+
+
+def subset(obj, keys):
+    return {k: number(obj.get(k)) for k in keys}
+
+
+def age(stamp, now):
+    stamp = number(stamp)
+    return round(now - stamp, 3) if stamp is not None and stamp <= now else None
+
+
+def stages(stamps, intervals=INTERVALS):
+    out = {}
+    for key, (a, b) in intervals.items():
+        start, end = number(stamps.get(a)), number(stamps.get(b))
+        out[key] = round((end-start)*1000, 2) if None not in (start, end) and end >= start else None
+    return out
+
+
+def projection(stand, *, now=None, wall=None):
+    """Call on the application loop. No model initialization, hardware I/O or session reports."""
+    now = time.monotonic() if now is None else now
+    wall = time.time() if wall is None else wall
+    app = stand.application
+    sid = stand.active_session_id
+    engine = getattr(app, "bounded_s2s", None)
+    metrics = getattr(engine, "metrics", None)
+    active = getattr(metrics, "active_voice_turns", {})
+    archive = getattr(metrics, "completed_voice_turns", ())
+    trace = active.get(sid)
+    last = archive[-1] if archive else {}
+    stamps = dict(getattr(trace, "timestamps", {})) if trace is not None else last.get("timestamps_monotonic", {})
+    created = getattr(trace, "created_unix", None) if trace is not None else last.get("created_unix")
+    edge = max(((number(stamps.get(k)), k) for k in BOUNDARIES if number(stamps.get(k)) is not None),
+               default=(None, None), key=lambda x: x[0])
+    provider = getattr(engine, "llm", None)
+    if type(provider).__name__ == "RetryingLLMProvider":
+        provider = provider.delegate
+    stats = getattr(provider, "last_stats", {}) or {}
+    n, ns = number(stats.get("eval_count")), number(stats.get("eval_duration"))
+    rate = round(n * 1e9 / ns, 2) if n is not None and ns else None
+    events = tuple(getattr(metrics, "events", ()))[-512:]
+    events = [(item["event"], age(item.get("at"), wall)) for item in events if
+              isinstance(item, dict) and enum(item.get("event"), EVENTS)]
+    # Bounded heatmap, 40 half-second buckets. These are actual events, not fake particles.
+    lanes = {g:[0]*40 for g in ("asr","llm","tts","pcm","play")} if metrics is not None else {}
+    for ev,delay in events:
+        if ev in LANES and delay is not None and 0 <= delay < 20:
+            lanes[LANES[ev]][39-int(delay*2)] += 1
+    resources = engine.resource_snapshot() if callable(getattr(engine, "resource_snapshot", None)) else {}
+    state = getattr(app, "last_canonical_state", {}) or {}
+    detected = getattr(getattr(stand, "_usb", None), "status", {})
+    bindings = getattr(getattr(stand, "_usb", None), "bound", {})
+    inp = stand._input_diagnostics() if stand.hardware_mode == "physical" else {}
+    hid_live = (stand.hardware_mode != "physical" or (
+        inp.get("physical_ready") is True and (not detected or detected.get("hid") == "present")))
+    writer = getattr(stand.lighting_output, "diagnostics", None)
+    lamp = writer() if callable(writer) else {}  # writer counters only, no serial probing
+    outcome = getattr(trace, "outcome", None) if trace is not None else last.get("outcome")
+    outcome = enum(outcome, {"pending","superseded","completed","cancelled","failed","stt_busy","stt_failure",
+                    "stt_low_confidence","audio_too_long","vad_failure","tts_queue_overflow",
+                    "unsupported_activity_offer","provider_or_validation_failure"})
+    timings = stages(stamps)
+    desired = stand.lighting_output.snapshot()
+    mic = getattr(stand, "audio_input", None)
+    # No PortAudio queries: scalar heartbeat is published by the existing callback.
+    beat_age = age(getattr(mic, "_heartbeat", None), now)
+    echo = getattr(stand, "native_echo", None)
+    ec = echo.diagnostics() if echo is not None else {}
+    mic_fresh = beat_age is not None and beat_age < 2 and getattr(stand, "_audio_bound", False) and (not detected or detected.get("audio") == "present")
+    fresh_ec = mic_fresh and ec.get("ready") is True
+    ingress = getattr(getattr(app, "s2s_audio", None), "ingress", {}).get(sid)
+    at, rms = getattr(ingress, "last_meter", (None, None))
+    meter_age = age(at, now)
+    use_vad = mic_fresh and meter_age is not None and meter_age < .75 and stand.hardware_mode == "physical"
+    host_recovery = {}
+    usb_helper = getattr(getattr(stand, "_usb_host", None), "snapshot", None)
+    if getattr(stand, "_usb", None) is not None and callable(usb_helper):
+        v = usb_helper()
+        if isinstance(v, dict):
+            role_states = v.get("roles") if isinstance(v.get("roles"),dict) else {}
+            host_recovery = {"state": enum(v.get("state"), {"inactive","idle","checking","retry"}),
+                    "attempt": number(v.get("attempt")), "retry_in_s": number(v.get("retry_in_s")),
+                    "roles": {r: enum(role_states.get(r), {"waiting","attached","already_attached","missing",
+                                               "ambiguous","not_shared","host_error"}) for r in ROLES}}
+    return {
+        "schema": 1, "sampled_unix": wall, "runtime": enum(stand.hardware_mode, {"physical","simulator","fake","mock","webpanel"}),
+        "boot": enum(getattr(stand, "_startup_state", None), {"ready","degraded","starting","stopped","running","active"}),
+        "mode": enum(state.get("mode"), stand.graph.get("nodes", ())),
+        "handset": enum(state.get("handset"), {"up","down"}) if hid_live else None,
+        "usb": {r: {"observed": enum(detected.get(r), USB),
+                    "bound": (r in bindings and detected[r] == "present") if r in detected else None} for r in ROLES},
+        "usb_host_recovery": host_recovery,
+        "hid": {"status": inp.get("status"), "pressed": inp.get("pressed_buttons") if hid_live else None,
+                **subset(inp, ("events","raw_presses","raw_releases","errors","suppressed_duplicates","read_batches"))},
+        "led": [int(desired[str(i)]) if type(desired.get(str(i))) is int and desired[str(i)] in (0,1)
+                else None for i in range(18)],
+        "writer": {**subset(lamp, ("generation","pending_batches","written_batches","dropped_batches","failed_batches")),
+                   "ready": lamp.get("output_ready") if type(lamp.get("output_ready")) is bool else None},
+        "capture": {"heartbeat_s": beat_age, "frames": number(getattr(mic,"_frames",None)),
+                    "rms": number(ec.get("input_rms")) if fresh_ec else (number(rms) if use_vad else None),
+                    "source": "AEC input" if fresh_ec else ("VAD ingress" if use_vad else None),
+                    "clean_rms": number(ec.get("output_rms")) if fresh_ec else None,
+                    "ref_rms": number(ec.get("reference_rms")) if fresh_ec else None,
+                    "drops": number(getattr(stand, "_headless_audio_dropped", None))},
+        "pipeline": {"trace": "active" if trace is not None else ("last" if last else None),
+                     "trace_age_s": age(created, wall), "edge": edge[1], "edge_age_s": age(edge[0], now),
+                     "times_ms": timings, "optional_ms": stages(stamps, OPTIONAL_INTERVALS), "activity": lanes, "outcome": outcome,
+                     "observed_pairs": sum(v is not None for v in timings.values()), "expected_pairs": len(INTERVALS), "gen_tok_s": rate, "gen_tokens": n,
+                     "tasks": subset(resources, ("active_tasks","queued_chunks","queued_bytes","active_audio_bytes")),
+                     "events_window": len(events), "events_evicted": number(getattr(metrics, "event_evicted", None)),
+                     "counts": dict(Counter(k for k, _ in events)), "tail": events[-10:]},
+    }

@@ -6447,7 +6447,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         if (request.url.path.startswith("/stand/")
                 and request.url.path not in {
                     "/stand/reset", "/stand/state", "/stand/graph",
-                    "/stand/health", "/stand/diagnostics", "/stand/trace", "/stand/operator",
+                    "/stand/health", "/stand/diagnostics", "/stand/trace", "/stand/operator", "/stand/telemetry",
                     "/stand/operator/session-journal", "/stand/operator/public-menu-audio", "/stand/operator/settings", "/stand/operator/venue-context",
                     "/stand/simulator/state", "/stand/simulator/journal",
                     "/stand/simulator/action", "/stand/simulator/fault",
@@ -6586,6 +6586,20 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
             headers['X-PCM-Stage'] = 'cache_pcm_before_playback_gain'
             return Response(body, media_type='audio/wav', headers=headers)
         return JSONResponse(body, headers=headers)
+    telemetry_cache = [None, None]
+
+    @api.get("/stand/telemetry", include_in_schema=False)
+    async def engineering_telemetry():
+        # Legacy unconfigured read routes must not expose this engineering feed.
+        if mutation_policy != "token_required" or not access_token or not access_token.strip():
+            return JSONResponse({"error": {"code": "telemetry_auth_required"}}, status_code=503,
+                                headers={"Cache-Control": "no-store"})
+        from .desk_telemetry import projection
+        now = time.monotonic()
+        if telemetry_cache[0] is None or now - telemetry_cache[0] >= .20:
+            telemetry_cache[:] = [now, projection(stand, now=now)]
+        return JSONResponse(telemetry_cache[1], headers={"Cache-Control": "no-store"})
+
     @api.get("/stand/health")
     def operational_health(): return stand.health_snapshot()
     @api.get("/stand/diagnostics")

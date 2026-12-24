@@ -950,6 +950,8 @@ class AudioIngressPipeline:
     def _feed_frame(self, samples: tuple[float, ...], token: int, *, playback_active: bool = False, expo_voice_policy: str | None = None, dialogue_floor: bool = False) -> tuple[str, AudioChunk | None]:
         frame_ms=len(samples)*1000/self.config.sample_rate; probability=self.vad.speech_probability(samples, self.config.sample_rate)
         frame_rms = math.sqrt(sum(x * x for x in samples) / len(samples)) if samples else 0.0
+        # Reuse VAD's RMS. Do not retain, copy or replay speech for the engineering meter.
+        self.last_meter = (time.monotonic(), frame_rms)
         # Higher Silero probability floors are stricter. Preserve installed
         # minimums, gain and quiet-chat behaviour. Voices may still reach ASR.
         playback_active = playback_active and expo_voice_policy != "background"
