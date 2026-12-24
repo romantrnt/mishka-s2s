@@ -523,6 +523,11 @@ class ExhibitionLightingEngine:
         if not self.pickup_active:
             self.output.set_elements(commands)
             return
+        if not from_effect:
+            commands = tuple(commands)
+            if commands:
+                # A direct command is also a destination change during pickup.
+                self._pickup_saved_breathing = None
         self._pickup_target.update((c.element_id, c) for c in commands)
         if self._pickup_preserve:
             self._show_pickup()
@@ -624,6 +629,12 @@ class ExhibitionLightingEngine:
         self.breathing_phase = "breathing"
         self._profile_ready = False
         self._profile_stage_at = None
+        if self.pickup_active:
+            # The overlay may finish after a game has advanced or speech has
+            # taken over. Restore the live destination, not the pre-lift pair.
+            # Static destinations do not otherwise schedule their own ticks.
+            self._pickup_saved_breathing = None
+            self._schedule(self.generation)
         return self.generation
 
     def watch_breathing_element(self, element_id: int, available) -> None:
@@ -909,6 +920,7 @@ class ExhibitionLightingEngine:
         self._profile_ready = False
         self._profile_stage_at = None
         if self.pickup_active:
+            self._pickup_saved_breathing = None
             self._schedule(self.generation)
         if clear:
             self.output.clear_all()
