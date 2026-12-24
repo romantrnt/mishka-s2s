@@ -318,6 +318,9 @@ async def test_exact_cap_followed_by_quiet_asks_once_without_dispatching_partial
     ("Мне нравятся динозавры", "dialogue_turn"),
     ("У меня дома есть кот", "dialogue_turn"),
     ("На ракете", "dialogue_turn"),
+    ("Кот", "dialogue_turn"),
+    ("Космос", "dialogue_turn"),
+    ("Динозавр", "dialogue_turn"),
     ("echo", "chat_overlap_ignored"),
     ("Мама сказала: «Поговорим про машины?»", "chat_overlap_ignored"),
     ("Семён Геннадьевич, вы меня слышите?", "chat_overlap_ignored"),
@@ -413,3 +416,22 @@ async def test_half_duplex_fallback_worker_does_not_open_capture_during_real_out
             await asyncio.sleep(0)
             await settled(stand)
         assert not calls and not reasons and h.state.active_audio_id == "DIALOGUE_INTRO"
+
+
+@pytest.mark.parametrize('word,prompt,allowed', [
+    ('Кот', 'Что тебе интересно?', True),
+    ('Машинки', 'О чём поговорим?', True),
+    ('Динозавр', 'Что ты любишь?', True),
+    ('Кот', 'Кот! Что хочешь узнать?', False),
+    ('Кота', 'Кот! Что хочешь узнать?', False),
+    ('Космос', 'Космос! Что хочешь узнать?', False),
+    ('Угу', 'О чём поговорим?', False),
+    ('Егор', 'Что тебе нравится?', False),
+    ('Игры', 'Что тебе нравится?', False),
+    ('Сказка', 'Что тебе нравится?', False),
+    ('Света', 'Что тебе нравится?', False),
+    ('«кот»', 'Что тебе нравится?', False),
+])
+async def test_one_word_topic_continues_only_known_public_non_echo(word, prompt, allowed):
+    from app.foundation.voice_controls import resumed_public_chat_reply
+    assert resumed_public_chat_reply(word, prompt) is allowed

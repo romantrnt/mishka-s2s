@@ -4735,11 +4735,15 @@ class BoundedConversationEngine:
         text = self.normalizer.normalize(text)
         if not text or len(text) > getattr(self, '_authored_speech_max_chars', self.config.max_response_chars):
             return TurnResult((), (), True, "provider_or_validation_failure")
-        # The manual operator supplies the exact ordinary-chat owner it saw
-        # before validation. An intervening voice turn or alert wins.
+        # The manual operator supplies the ordinary-chat generation it saw
+        # before validation. Let a same-generation task retire between awaits,
+        # but never preempt a successor generation or a different task/queue.
         if ownership_guard is not None:
-            if not ownership_guard() or self._capture_cancel_scope(session_id) != expected_scope:
+            from .audio_interruption import retired_audio_scope
+            observed = self._capture_cancel_scope(session_id)
+            if not ownership_guard() or not retired_audio_scope(expected_scope, observed):
                 raise asyncio.CancelledError(_AUDIO_OWNER_CANCELLED)
+            expected_scope = observed
             await self.cancel_session(session_id, ownership_guard=ownership_guard, _scope=expected_scope)
             task, old_queue, generation = self._capture_cancel_scope(session_id)
             if (not ownership_guard() or generation != (expected_scope[2] or 0) + 1

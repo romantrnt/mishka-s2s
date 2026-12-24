@@ -18,6 +18,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from .lighting import LightingCommand
+from .audio_interruption import retired_audio_scope
 from .runtime_settings_control import _origin, _unique_object
 from .validation import MockMiniLLMValidator
 from .s2s import InputNormalizer
@@ -409,13 +410,18 @@ class ManualOwner:
             if not decision.allowed or decision.blocked: raise Refusal(422,'speech_not_approved')
         except TimeoutError: raise Refusal(503,'validation_unavailable')
         validated_at=time.monotonic()
-        if not current() or engine._capture_cancel_scope(sid)!=initial_scope:raise Refusal(409,'state_changed')
+        after=engine._capture_cancel_scope(sid)
+        # A previous response may naturally retire while this command undergoes
+        # validation. Same visit and generation, no successor: accept it
+        # without requiring the operator to find a tiny window of silence.
+        if not current() or not retired_audio_scope(initial_scope,after):raise Refusal(409,'state_changed')
+        initial_scope=after
         if self.worker and not self.worker.done():
             self.worker.cancel()
             await asyncio.gather(self.worker,return_exceptions=True)
             if not current():raise Refusal(409,'state_changed')
             after=engine._capture_cancel_scope(sid)
-            if after[2]!=initial_scope[2] or (after[0] is not None and after[0] is not initial_scope[0]) or (after[1] is not None and after[1] is not initial_scope[1]):
+            if not retired_audio_scope(initial_scope,after):
                 raise Refusal(409,'state_changed')
             initial_scope=after
         receipt={'request_id':request_id,'status':'generating','reason':'',
@@ -452,10 +458,11 @@ class ManualOwner:
                     if handle is not None:a._journal_audio_state(handle,'completed' if receipt['host_pcm_completed'] else 'failed')
                 elif handle is not None:a._journal_audio_state(handle,phase)
             try:
-                if not current() or engine._capture_cancel_scope(sid)!=initial_scope:
+                available=engine._capture_cancel_scope(sid)
+                if not current() or not retired_audio_scope(initial_scope,available):
                     mark('interrupted','state_changed');return
                 task=asyncio.create_task(engine.speak_text(sid,text,output_observer=observe,
-                    ownership_guard=current, expected_scope=initial_scope))
+                    ownership_guard=current, expected_scope=available))
                 # Bounded by the actual configured synthesis/playback deadlines as well.
                 async with asyncio.timeout(max(35., float(getattr(getattr(engine,'config',None),'playback_timeout_s',35.))+5.)):
                     while not task.done():

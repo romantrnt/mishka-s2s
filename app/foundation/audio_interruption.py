@@ -61,3 +61,10 @@ class SpeechInterruption:
             return (phase[6:8] in (self.successor[6:8], (None, None))
                     and phase[:6] + phase[8:] == self.successor[:6] + self.successor[8:])
         return phase == self.successor
+
+
+def retired_audio_scope(original, observed):
+    """The same generation may lose a retired queue/task, never gain one."""
+    return bool(original is not None and observed[2] == original[2]
+                and all(new is None or new is old
+                        for old, new in zip(original[:2], observed[:2])))

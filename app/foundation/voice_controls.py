@@ -370,6 +370,18 @@ def resumed_public_chat_reply(text, finished_prompt):
         return False
     if len(words) >= 3 and any(prompt[i:i+len(words)] == words for i in range(len(prompt))):
         return False
+    # A young child often answers with just a noun, e.g. «Машинки!».
+    # The caller already proved this voice continued beyond the exact natural
+    # terminal of an owned, public prompt. Admit a reviewed public subject as
+    # speech, not a provisional command. A word from that very prompt (including
+    # its recognized inflection) must still be rejected as possible echo.
+    if len(words) == 1 and words[0] == value:
+        from .public_chat_topics import PUBLIC_NOUNS
+        label = _public_subject(value)
+        subjects = PUBLIC_NOUNS | {'космос', 'океан', 'машины', 'машинки', 'звери', 'животные'}
+        if label in subjects and label not in {'игры', 'сказки', 'истории', 'помощь'}:
+            prompt_labels = {_public_subject(word) for word in prompt}
+            return value not in prompt and label not in prompt_labels
     # Only a reply-shaped choice or self-authored topic can bridge a
     # prompt seam. The subject is open vocabulary; a formally addressed
     # conversation nearby does not turn into an answer even without morphology.

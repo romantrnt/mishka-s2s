@@ -481,3 +481,63 @@ async def test_manual_native_speech_owns_visit_not_its_led_frame(monkeypatch,int
             assert 'listening' in phases and writes and any((w != 0).any() for w in writes)
     finally:
         owner.detach(False);out.close();adapter.close()
+
+
+@pytest.mark.asyncio
+async def test_manual_validation_may_finish_after_the_same_chat_pcm_naturally_retires():
+    from app.foundation.s2s import (BoundedConversationEngine, ConversationContext,
+        MockLLMProvider, MockTTSProvider, MockPlaybackController, RVCProvider)
+    from app.foundation.config import Settings
+    started, release = asyncio.Event(), asyncio.Event()
+    delivered = []
+
+    class Playback(MockPlaybackController):
+        async def play(self, audio):
+            await super().play(audio)
+            delivered.append(audio.token)
+            if not started.is_set():
+                started.set()
+                await release.wait()
+
+    playback = Playback()
+    engine = BoundedConversationEngine(MockLLMProvider(['<say>В лесу растёт дерево.</say>']),
+        MockTTSProvider(), RVCProvider(), playback,
+        settings=Settings(profile='mock',voice_conversion='off'),allow_quick_replies=False)
+    owner, node, _, log = make()
+    owner.stand.application.bounded_s2s = engine
+    context = ConversationContext('x','canonical_product','bear_dialogue',('__all__',),(),5,120,2)
+    turn = asyncio.create_task(engine.run_text_turn('Расскажи о лесе.',context))
+    try:
+        await asyncio.wait_for(started.wait(),3)
+        generation = engine._capture_cancel_scope('x')[2]
+        engine.response_validator.mini = object()
+        async def approved(text):
+            release.set()
+            await turn
+            assert engine._capture_cancel_scope('x') == (None,None,generation)
+            return N(allowed=True,blocked=False)
+        engine.response_validator.validate = approved
+        owner.snapshot()
+        await owner.speak(owner.context(),'Добрый день!')
+        await asyncio.wait_for(owner.worker,3)
+        assert ('operator','Добрый день!') in log and len(delivered)==2
+        assert delivered[0] != delivered[1]
+    finally:
+        release.set()
+        if owner.worker and not owner.worker.done(): owner.worker.cancel()
+        if not turn.done(): turn.cancel()
+        await asyncio.gather(turn,*([owner.worker] if owner.worker else []),return_exceptions=True)
+        await engine.cancel_session('x')
+
+
+def test_audio_scope_rebase_can_only_lose_same_owned_objects():
+    from app.foundation.audio_interruption import retired_audio_scope
+    task, queue = object(), object()
+    original = (task,queue,5)
+    assert retired_audio_scope(original,(None,None,5))
+    assert retired_audio_scope(original,(task,None,5))
+    assert retired_audio_scope(original,(task,queue,5))
+    assert not retired_audio_scope(original,(None,None,6))
+    assert not retired_audio_scope(original,(object(),None,5))
+    assert not retired_audio_scope(original,(None,object(),5))
+    assert not retired_audio_scope((None,None,5),original)

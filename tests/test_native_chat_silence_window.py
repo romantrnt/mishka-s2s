@@ -104,7 +104,13 @@ async def test_real_key_and_quiet_preserve_existing_hints_without_nag_loop(tmp_p
         assert h.state.active_audio_id == HINT and len(spoken) == count + 2
         await h.done()
         await tick(55)
-        assert not h.state.active_audio_id and len(spoken) == count + 2
+        assert h.state.mode == 'root_menu' and h.state.active_audio_id == 'SECTION_ROOT'
+        assert len(spoken) == count + 2  # Home title cached from initial menu; no new hint.
+        await h.done()
+        await tick(59.5)
+        assert not h.state.interaction_idle
+        await tick(.6)
+        assert h.state.interaction_idle and len(spoken) == count + 2
         assert not calls and h.state.support_alert_kind is None
 
 
@@ -304,11 +310,17 @@ async def test_native_reader_recovery_can_resume_but_does_not_extend_idle(tmp_pa
             await frames(stand, 0., 18)
         await tick(.25)
         assert not calls
-        assert before_restore is None
         if past_deadline:
-            assert len(spoken) == count and h.state.interaction_idle
+            assert before_restore == 'SECTION_ROOT' and h.state.mode == 'root_menu'
+            assert len(spoken) == count and not h.state.interaction_idle
             assert not h.app._engagement_owners.get(SID, {}).get("dialogue_hint")
+            await h.done()
+            await tick(59)
+            assert not h.state.interaction_idle
+            await tick(1)
+            assert h.state.interaction_idle and len(spoken) == count
         else:
+            assert before_restore is None
             assert len(spoken) == count + 1 and h.state.active_audio_id == HINT
 
 

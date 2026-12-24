@@ -146,6 +146,12 @@ async def test_pending_drain_cannot_reopen_after_navigation_or_hard_owner_revoca
         assert getattr(st, "_headless_dialogue_drain", None) is None
         if boundary == "idle-deadline":
             await tick(.25)
+            assert h.state.mode == 'root_menu' and not h.state.interaction_idle
+            assert h.state.active_audio_id == 'SECTION_ROOT' and HINT not in hint_pcm
+            await h.done()
+            await tick(59.5)
+            assert not h.state.interaction_idle
+            await tick(.6)
             assert h.state.interaction_idle and HINT not in hint_pcm
 
 
