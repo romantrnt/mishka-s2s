@@ -83,6 +83,22 @@ async def test_native_hint_keeps_exact_answer_prefix_across_owned_terminal(bound
                     transcript = 'Меня зовут Рома' if boundary == 'interrupt' else 'Нажми любую кнопку'
                     return STTResult(transcript, .94, 0.)
             h.app.s2s_audio.recognizer = NameRecognizer()
+        # A settled headless ingress queue is NOT the recognition receipt:
+        # inject_pcm(wait_for_turn=False) owns a separately scheduled decoder
+        # and recognizer. Hold that actual provider until the test observes
+        # the admitted canonical completion without depending on CPU speed.
+        entered, release = asyncio.Event(), asyncio.Event()
+        recognizer = h.app.s2s_audio.recognizer
+        original_transcribe = recognizer.transcribe
+
+        async def hold_provider(audio, cancelled):
+            assert not cancelled()
+            entered.set()
+            await release.wait()
+            assert not cancelled()
+            return await original_transcribe(audio, cancelled)
+
+        recognizer.transcribe = hold_provider
         if boundary == 'queued_completion':
             for _ in range(prefix_frames):
                 stand._enqueue_headless_audio_frame(np.full(512, .125, np.float32), owner)
@@ -106,6 +122,17 @@ async def test_native_hint_keeps_exact_answer_prefix_across_owned_terminal(bound
                 await settled(stand)
             await frames(stand, .25, 12)
             await frames(stand, 0., 18)
+            canonical_owner, = h.app._audio_completions[h.sid]
+            await asyncio.wait_for(entered.wait(), 5.)
+            assert not recognized and not canonical_owner.done()
+            assert h.sid in h.app.s2s_audio.pending_tasks
+            assert len(h.app.s2s_audio._recognizer_jobs) == 1
+            release.set()
+            # Observing the exact admitted task leaves actual ASR deadlines
+            # untouched and never cancels its owner at a fixture watchdog.
+            done, _ = await asyncio.wait({canonical_owner}, timeout=5.)
+            assert canonical_owner in done, 'admitted native name completion did not settle'
+            await canonical_owner
             assert len(recognized) == 1
             expected = np.asarray([.125] * (prefix_frames * 512) + [.25] * 6144, dtype='<f4')
             actual = np.asarray(recognized[0][:len(expected)], dtype='<f4')
@@ -133,6 +160,7 @@ async def test_native_hint_keeps_exact_answer_prefix_across_owned_terminal(bound
             else:
                 assert h.state.display_name is None and h.state.pending_name is None
         finally:
+            release.set()
             if worker:
                 worker.cancel()
                 await asyncio.gather(worker, return_exceptions=True)
