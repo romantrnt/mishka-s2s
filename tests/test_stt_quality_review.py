@@ -106,3 +106,31 @@ def test_actual_recognizer_low_decode_is_safety_only_in_both_paths(wait, text, u
         finally:
             await app._cleanup_session_resources("audit")
     asyncio.run(run())
+
+
+@pytest.mark.asyncio
+async def test_prosody_extraction_shares_native_worker_not_main_event_loop(monkeypatch):
+    import threading
+    import time
+    from app.foundation import speech_intonation
+    instance=recognizer([SimpleNamespace(text="Привет", no_speech_prob=.05, avg_logprob=-.01)])
+    loop_thread=threading.get_ident()
+    loop=asyncio.get_running_loop()
+    entered=asyncio.Event()
+    extraction_thread=[]
+    active_counts=[]
+    def slow_analyzer(samples,rate):
+        extraction_thread.append(threading.get_ident())
+        loop.call_soon_threadsafe(entered.set)
+        time.sleep(.08)
+        return speech_intonation.SpeechIntonation("question", .85, 2.)
+    monkeypatch.setattr(speech_intonation,"analyze_speech_intonation",slow_analyzer)
+    task=asyncio.create_task(instance.transcribe(AudioChunk((.1,)*16000,16000,1), lambda:False))
+    await asyncio.wait_for(entered.wait(),1)
+    while not task.done():
+        active_counts.append(instance.native_worker_snapshot()["active_jobs"])
+        await asyncio.sleep(.005)
+    result=await task
+    assert extraction_thread and extraction_thread[0]!=loop_thread
+    assert len(active_counts)>=3 and 1 in active_counts  # loop remained responsive; job still owns its slot
+    assert result.metadata["intonation"]=="question" and result.metadata["intonation_confidence"]==.85

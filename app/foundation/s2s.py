@@ -1139,6 +1139,12 @@ class FasterWhisperRecognizer:
             raise RuntimeError("faster-whisper model unavailable") from exc
         started=time.perf_counter()
         def run():
+            from .speech_intonation import analyze_speech_intonation
+            def completed(text, confidence):
+                # The identical terminal prosody algorithm has significant CPU
+                # cost on a long utterance. Keep it in the already-admitted
+                # native recognition job, never in the HID/LED asyncio loop.
+                return text, confidence, analyze_speech_intonation(audio.samples, audio.sample_rate)
             # faster-whisper treats a Python list as a filename/file-like
             # input and sends it through decode_audio().  The browser/STT
             # boundary is an in-memory float32 PCM stream, so make that
@@ -1178,7 +1184,7 @@ class FasterWhisperRecognizer:
             values=list(segments); text=" ".join(x.text.strip() for x in values).strip()
             from .stt_artifacts import is_subtitle_hallucination
             if is_subtitle_hallucination(text):
-                return "", 0.0
+                return completed("", 0.0)
             confidence=0.0
             if values:
                 no_speech=[getattr(x,"no_speech_prob",None) for x in values]
@@ -1192,9 +1198,9 @@ class FasterWhisperRecognizer:
                     # merely because speech is present. Invalid/missing metadata
                     # fails closed, but text remains available for safety-only use.
                     confidence=min(1.0-sum(no_speech)/len(values), math.exp(sum(logprobs)/len(values)))
-            return text, confidence
+            return completed(text, confidence)
         try:
-            text,confidence=await asyncio.wait_for(self._run_native(run), self.config.stt_timeout_s)
+            text,confidence,intonation=await asyncio.wait_for(self._run_native(run), self.config.stt_timeout_s)
         except asyncio.CancelledError:
             raise
         except SpeechRecognizerBusyError:
@@ -1206,8 +1212,6 @@ class FasterWhisperRecognizer:
             )
             raise RuntimeError("faster-whisper transcription failed") from exc
         if cancelled(): raise asyncio.CancelledError
-        from .speech_intonation import analyze_speech_intonation
-        intonation = analyze_speech_intonation(audio.samples, audio.sample_rate)
         return STTResult(
             text, confidence, (time.perf_counter()-started)*1000, not text or confidence < .45,
             metadata={"intonation": intonation.label, "intonation_confidence": intonation.confidence},
