@@ -82,7 +82,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class Source:
-    def __init__(self, port, token):
+    def __init__(self, port, token, *, scope=None):
+        self.scope = scope
         self.url = f"http://127.0.0.1:{port}/stand/telemetry"
         self.token = token
         self.client = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
@@ -99,6 +100,9 @@ class Source:
             data = json.loads(raw)
             if not isinstance(data, dict) or data.get("schema") != 1:
                 return None, "incompatible feed"
+            actual_scope=data.pop("checkout_scope",None)
+            if self.scope is not None and actual_scope!=self.scope:
+                return None, "stand checkout mismatch"
             for k in ("pipeline","capture","hid","writer","usb"):
                 if not isinstance(data.get(k), dict):
                     return None, "incomplete feed"
@@ -383,20 +387,21 @@ def main(argv=None):
             import errno
             if exc.errno==errno.EADDRINUSE: return 0
             raise
-    token=os.environ.get("STAND_ACCESS_TOKEN","")
+    token=os.environ.get("STAND_ACCESS_TOKEN","");scope=None
     if args.installed:
         # Never pass credentials in an argument, URL or debug message.
         sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
         try:
             from deploy.clinical.boot import profile
-            token=profile()["STAND_ACCESS_TOKEN"]
+            from app.foundation.desk_scope import checkout_scope
+            token=profile()["STAND_ACCESS_TOKEN"];scope=checkout_scope()
         except (ImportError,RuntimeError,ValueError,KeyError,OSError):
-            cmd.exit(2,"Installed AG profile unavailable. Use a protected loopback tunnel or run as the stand user.\n")
+            cmd.exit(2,"Installed stand profile unavailable. Use a protected loopback tunnel or run as the stand user.\n")
     if not token:
         if not sys.stdin.isatty(): cmd.exit(2,"No terminal for credential prompt.\n")
         token=getpass.getpass("Stand credential (hidden): ")
     if not token: cmd.exit(2,"Missing credential.\n")
-    source=Source(args.port,token)
+    source=Source(args.port,token,scope=scope)
     h, page, host=History(),PAGES.index(args.view.capitalize()),Host(args.gpu or args.installed)
     service=ServiceLog.installed() if args.installed else ServiceLog()
     once=args.once or not(sys.stdin.isatty() and sys.stdout.isatty())

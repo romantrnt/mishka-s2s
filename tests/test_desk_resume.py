@@ -75,3 +75,21 @@ def test_source_repeated_snapshot_expires_without_marking_it_live(monkeypatch):
     assert source.read()==(None,'source sample stale')
     data['sampled_unix']=38.
     assert source.read()[0] is not None
+
+
+def test_source_rejects_other_checkout_and_legacy_when_installed(monkeypatch):
+    from scripts import stand_desk
+    from app.foundation.desk_scope import checkout_scope
+    import io
+    a=checkout_scope('/home/server/ag-mishka');c=checkout_scope('/home/server/mishka-clinical')
+    assert a!=c and len(c)==32 and '/home' not in c
+    data={name:{} for name in ('pipeline','capture','hid','writer','usb')}
+    data.update(schema=1,sampled_unix=30.,checkout_scope=a)
+    source=stand_desk.Source(18025,'same-fixture-token',scope=c)
+    remote=stand_desk.Source(18025,'same-fixture-token')
+    source.client=remote.client=N(open=lambda *a,**k:io.BytesIO(json.dumps(data).encode()))
+    assert source.read()==(None,'stand checkout mismatch')
+    assert remote.read()[0] is not None
+    data.pop('checkout_scope');assert source.read()==(None,'stand checkout mismatch')
+    data['checkout_scope']=c;out,err=source.read()
+    assert err is None and out is not None and 'checkout_scope' not in out

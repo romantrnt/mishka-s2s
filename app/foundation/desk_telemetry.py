@@ -5,6 +5,9 @@ import math
 import time
 from collections import Counter
 from .desk_routes import routes
+from .desk_scope import checkout_scope
+
+CHECKOUT_SCOPE = checkout_scope()
 
 ROLES = ("hid", "audio", "lighting", "rfid")
 USB = {"present", "missing_or_unapproved", "ambiguous", "interface_mismatch", "card_missing",
@@ -211,7 +214,7 @@ def projection(stand, *, now=None, wall=None):
                     "roles": {r: enum(role_states.get(r), {"waiting","attached","already_attached","missing",
                                                "ambiguous","not_shared","host_error"}) for r in ROLES}}
     return {
-        "schema": 1, "sampled_unix": wall,
+        "schema": 1, "sampled_unix": wall, "checkout_scope": CHECKOUT_SCOPE,
         "uptime_s": age(getattr(stand, "_stand_started_monotonic", None), now),
         "playback_stream": native_stream(getattr(stand, "playback", None), now), "runtime": enum(stand.hardware_mode, {"physical","simulator","fake","mock","webpanel"}),
         "boot": enum(getattr(stand, "_startup_state", None), {"ready","degraded","starting","stopped","running","active"}),

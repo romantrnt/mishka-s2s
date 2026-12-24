@@ -97,11 +97,12 @@ def test_wrong_kernel_uid_and_untrusted_reply_address_are_rejected_without_reply
         def recvmsg(self,*args):return self.args
         def sendto(self,*args):calls.append(args)
     receipt=b.Receipt()
-    cases=[Fake(b"status",[other]),Fake(b"open",[other]),Fake(b"status",[good],socket.MSG_CTRUNC),
-           Fake(b"status",[good],p=b"/tmp/untrusted"),Fake(b"status",[]),Fake(b"status",[good,other])]
-    for case in cases:b.control_once(case,receipt,lambda:calls.append("opened"))
+    status=b._control_packet('status',b.ROOT_SCOPE);open_=b._control_packet('open',b.ROOT_SCOPE);retire=b._control_packet('retire',b.ROOT_SCOPE)
+    cases=[Fake(status,[other]),Fake(open_,[other]),Fake(retire,[other]),Fake(status,[good],socket.MSG_CTRUNC),
+           Fake(status,[good],p=b"/tmp/untrusted"),Fake(status,[]),Fake(status,[good,other]),Fake(b"open",[good]),Fake(b"status",[good])]
+    for case in cases:b.control_once(case,receipt,lambda:calls.append("opened"),begin_retire=lambda:calls.append('retire'),shutdown=lambda:calls.append('shutdown'))
     assert not calls
-    b.control_once(Fake(b"status",[good]),receipt,lambda:calls.append("opened"))
+    b.control_once(Fake(status,[good]),receipt,lambda:calls.append("opened"))
     assert len(calls)==1 and b._validate_receipt(json.loads(calls[0][0]))
 
 
@@ -180,3 +181,49 @@ def test_visibility_receipt_only_updates_on_completed_authenticated_snapshot():
             assert not b._validate_receipt({**report,'snapshot_follow_gets':100})
             assert not b._validate_receipt({**report,'snapshot_client_hidden':True})
         finally:s.shutdown()
+
+
+@pytest.mark.skipif(not hasattr(socket,"SO_PASSCRED"),reason="Linux/WSL kernel credentials")
+def test_scoped_observer_never_opens_or_retires_other_checkout():
+    name="\0mishka-scope-test-"+secrets.token_hex(16)
+    ag=b.checkout_scope('/home/server/ag-mishka');cl=b.checkout_scope('/home/server/mishka-clinical')
+    calls=[];receipt=b.Receipt();stopped=threading.Event()
+    def launch():calls.append('opened');return True
+    def begin():calls.append('retiring');return True
+    def halt():calls.append('shutdown');stopped.set()
+    control=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM)
+    control.setsockopt(socket.SOL_SOCKET,socket.SO_PASSCRED,1);control.bind(name);control.settimeout(.2)
+    def serve():
+        with control:
+            while not stopped.is_set():
+                try:b.control_once(control,receipt,launch,scope=ag,begin_retire=begin,shutdown=halt)
+                except TimeoutError:pass
+    t=threading.Thread(target=serve);t.start()
+    try:
+        assert b.request_status(name,scope=cl)=={'available':False}
+        assert not b.request_action('open',cl,name)
+        assert not b.request_action('retire',cl,name)
+        assert calls==[] and not stopped.is_set()
+        assert b.request_status(name,scope=ag)['available']
+        assert b.request_action('open',ag,name) and calls==['opened']
+        assert b.request_retirement(ag,name,timeout=3)
+        t.join(3)
+        assert calls==['opened','retiring','shutdown'] and not t.is_alive()
+    finally:stopped.set();t.join(3)
+
+
+def test_legacy_observer_is_never_signalled_by_scoped_launcher(monkeypatch):
+    # No real fixed address: all operations use a private synthetic socket.
+    name="\0mishka-legacy-scope-test-"+secrets.token_hex(16)
+    monkeypatch.setattr(b,'control_address',lambda uid=None:name)
+    calls=[]
+    with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as receiver:
+        receiver.bind(name);receiver.settimeout(4)
+        def loop():
+            msg,_=receiver.recvfrom(128);calls.append(msg)
+            # Old control implementation recognizes only the exact bare open.
+        t=threading.Thread(target=loop);t.start()
+        with pytest.raises(RuntimeError,match='scope mismatch or legacy'):
+            b.primary_or_signal()
+        t.join(4)
+        assert calls==[b._control_packet('open',b.ROOT_SCOPE)] and calls[0]!=b'open'

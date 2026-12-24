@@ -1,4 +1,4 @@
-"""Read-only, same-user tail of installed AG's combined service stdout/stderr.
+"""Read-only, same-user tail of this installed checkout's combined service stdout/stderr.
 
 Never distribute a raw line. Only fixed producer templates and individually
 typed, allowlisted fields can leave this observer. No HTTP or audio-loop work.
@@ -191,14 +191,15 @@ class ServiceLog:
 
     @classmethod
     def installed(cls):
-        # No caller-supplied path, no HOME override, no sibling Clinical.
+        # No caller-supplied path, HOME override or sibling log; follow this
+        # exact installed source, regardless of which approved checkout owns it.
         try:
             import pwd
             root=Path(__file__).absolute().parents[1]
-            expected=Path(pwd.getpwuid(os.geteuid()).pw_dir)/"ag-mishka"
-            if root!=expected or not expected.is_absolute():
+            home=Path(pwd.getpwuid(os.geteuid()).pw_dir)
+            if not home.is_absolute() or home==home.parent or root not in {home/"mishka-clinical",home/"ag-mishka"}:
                 return cls()
-            return cls(expected)
+            return cls(root)
         except (AttributeError,ImportError,KeyError,OSError,ValueError):
             return cls()
 

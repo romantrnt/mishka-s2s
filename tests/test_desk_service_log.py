@@ -126,3 +126,21 @@ def test_truncate_during_read_discards_mixed_snapshot(tmp_path,monkeypatch):
     next_=r.poll()
     assert next_["state"]=="live"
     assert [row["message"] for row in next_["rows"]]==["Shutting down"]
+
+
+def test_installed_service_reader_uses_its_own_exact_checkout(monkeypatch,tmp_path):
+    import pwd
+    from types import SimpleNamespace
+    from scripts import desk_service_log as mod
+    home=tmp_path/'home';home.mkdir(mode=0o700)
+    for root_name,line in [('ag-mishka',b'INFO: Shutting down\n'),('mishka-clinical',b'INFO: Application startup complete.\n')]:
+        root=home/root_name;root.mkdir(mode=0o700);(root/'runtime').mkdir(mode=0o700)
+        log=root/'runtime'/FILENAME;log.write_bytes(line);log.chmod(0o600)
+        (root/'scripts').mkdir(mode=0o700)
+    monkeypatch.setattr(pwd,'getpwuid',lambda uid:SimpleNamespace(pw_dir=str(home)))
+    for root_name,expected in [('ag-mishka','Shutting down'),('mishka-clinical','Application startup complete.')]:
+        monkeypatch.setattr(mod,'__file__',str(home/root_name/'scripts'/'desk_service_log.py'))
+        rows=mod.ServiceLog.installed().poll()['rows']
+        assert len(rows)==1 and rows[0]['message']==expected
+    monkeypatch.setattr(mod,'__file__',str(tmp_path/'other'/'scripts'/'desk_service_log.py'))
+    assert mod.ServiceLog.installed().poll()['state']=='not_installed'

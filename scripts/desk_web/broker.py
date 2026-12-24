@@ -11,6 +11,10 @@ except ImportError:
     from window_open import MARKER as WINDOW_MARKER, norm as win_norm
 
 HERE=Path(__file__).resolve().parent
+ROOT=HERE.parents[1]
+sys.path.insert(0,str(ROOT))
+from app.foundation.desk_scope import checkout_scope
+ROOT_SCOPE=checkout_scope(ROOT)
 PORT=18136
 
 class Feed:
@@ -160,15 +164,40 @@ def _same_uid(ancillary,flags,uid):
     return len(creds)==1 and creds[0][1]==uid
 
 
-def control_once(control,receipt,launch):
-    """Existing same-user datagram channel. STATUS can never call the launcher."""
-    msg,anc,flags,peer=control.recvmsg(16,socket.CMSG_SPACE(_CRED.size))
+def _control_packet(action,scope):
+    if action not in ('status','open','retire') or not isinstance(scope,str) or len(scope)!=32 or any(c not in '0123456789abcdef' for c in scope):
+        raise ValueError('invalid observer scope')
+    return ('v2:'+scope+':'+action).encode('ascii')
+
+
+def control_once(control,receipt,launch,*,scope=ROOT_SCOPE,begin_retire=None,shutdown=None):
+    """Fixed same-user observer channel. Scope is not a secret or a credential.
+
+    Old/unscoped commands cannot open or retire a new observer. All actions
+    require an authenticated local sender, exact scope and a bounded reply.
+    """
+    msg,anc,flags,peer=control.recvmsg(64,socket.CMSG_SPACE(_CRED.size))
     uid=os.getuid()
-    if not _same_uid(anc,flags,uid):return
-    if msg==b'open':
-        launch()
-    elif msg==b'status' and _reply_address_ok(peer,uid):
-        control.sendto(json.dumps(receipt.status(),allow_nan=False,separators=(',',':')).encode('ascii'),peer)
+    if not _same_uid(anc,flags,uid) or not _reply_address_ok(peer,uid):return
+    try:prefix,claimed,action=msg.decode('ascii').split(':')
+    except (ValueError,UnicodeError):return
+    try:packet=_control_packet(action,claimed)
+    except ValueError:return
+    if prefix!='v2' or msg!=packet:return
+    matched=hmac.compare_digest(claimed,scope)
+    retiring=False
+    if action=='status':
+        result=receipt.status() if matched else {'available':False}
+    elif action=='open':
+        result={'accepted':bool(matched and launch())}
+    else:
+        retiring=bool(matched and begin_retire is not None and shutdown is not None and begin_retire())
+        result={'accepted':retiring}
+    try:control.sendto(json.dumps(result,allow_nan=False,separators=(',',':')).encode('ascii'),peer)
+    finally:
+        # Once the exact owner accepted retirement, complete it even if the
+        # local caller exits before reading the acknowledgement.
+        if retiring:shutdown()
 
 
 def _validate_receipt(value):
@@ -183,23 +212,49 @@ def _validate_receipt(value):
                  not (value['snapshot_client_hidden'] or value['snapshot_client_bootstrap'])))
 
 
-def request_status(address=None,timeout=2):
-    """Read the existing observer. Never bind its service address or start it."""
-    unavailable={'available':False}
+def _request_control(action,scope,address=None,timeout=2):
     try:
         uid=os.getuid();address=control_address(uid) if address is None else address
         with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as response:
             response.settimeout(timeout)
             response.setsockopt(socket.SOL_SOCKET,socket.SO_PASSCRED,1)
             response.bind('\0mishka-web-desk-status-'+str(uid)+'-'+secrets.token_hex(16))
-            response.sendto(b'status',address)
+            response.sendto(_control_packet(action,scope),address)
             body,anc,flags,peer=response.recvmsg(4096,socket.CMSG_SPACE(_CRED.size))
-            if not _same_uid(anc,flags,uid) or _address_bytes(peer)!=_address_bytes(address):
-                return unavailable
-            result=json.loads(body)
-            return result if _validate_receipt(result) else unavailable
-    except (OSError,ValueError,TypeError,AttributeError,OverflowError):
-        return unavailable
+            if not _same_uid(anc,flags,uid) or _address_bytes(peer)!=_address_bytes(address):return None
+            return json.loads(body)
+    except (OSError,ValueError,TypeError,AttributeError,OverflowError):return None
+
+
+def request_status(address=None,timeout=2,scope=ROOT_SCOPE):
+    """Read only this exact installed observer; never bind its service address."""
+    result=_request_control('status',scope,address,timeout)
+    return result if _validate_receipt(result) else {'available':False}
+
+
+def request_action(action,scope=ROOT_SCOPE,address=None,timeout=2):
+    if action not in ('open','retire'):return False
+    value=_request_control(action,scope,address,timeout)
+    return isinstance(value,dict) and set(value)=={'accepted'} and value['accepted'] is True
+
+
+def request_retirement(scope=ROOT_SCOPE,address=None,timeout=12):
+    """Gracefully retire the acknowledged scoped broker, then prove release.
+
+    No PID enumeration, process signal, browser close, or stand control. A
+    legacy, foreign or already absent observer is never guessed or killed.
+    """
+    address=control_address() if address is None else address
+    if not request_action('retire',scope,address):return False
+    end=time.monotonic()+timeout
+    while time.monotonic()<end:
+        with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as guard:
+            try:guard.bind(address);return True
+            except OSError as e:
+                import errno
+                if e.errno!=errno.EADDRINUSE:return False
+        time.sleep(.1)
+    return False
 
 
 class Desk(http.server.ThreadingHTTPServer):
@@ -425,7 +480,7 @@ def adopt_windows_window(pid,creation,hwnd,before,after):
         return True
 
 
-def primary_or_signal():
+def primary_or_signal(scope=ROOT_SCOPE):
     # Per-user kernel namespace, independent of HTTP. Trigger relaunch without distributing a web credential.
     if not hasattr(socket,'AF_UNIX'):raise RuntimeError('Start from WSL')
     s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM);addr=control_address()
@@ -433,14 +488,17 @@ def primary_or_signal():
     try:s.bind(addr);s.settimeout(1);return s
     except OSError as e:
         import errno
+        s.close()
         if e.errno!=errno.EADDRINUSE:raise
-        s.sendto(b'open',addr);s.close();return None
+        if not request_action('open',scope,addr):raise RuntimeError('Observer scope mismatch or legacy broker; retire the exact old observer first')
+        return None
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     mode=parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--installed',action='store_true')
-    mode.add_argument('--status',action='store_true',help='Read fixed same-user delivery counts from an already running observer')
+    mode.add_argument('--status',action='store_true',help='Read fixed delivery counts from this exact installed observer')
+    mode.add_argument('--retire',action='store_true',help='Explicitly retire only this installed observer (not the clinical server)')
     mode.add_argument('--adopt-window',nargs=5,metavar=('PID','FILETIME','HWND','SETUP_BEFORE','SETUP_AFTER'),help='One-time exact pre-lease observer adoption; broker must be stopped')
     args=parser.parse_args(argv)
     if args.adopt_window:
@@ -454,9 +512,16 @@ def main(argv=None):
         result=request_status()
         print(json.dumps(result,allow_nan=False))
         return 0 if result['available'] else 2
-    control=primary_or_signal()
-    if control is None:return
-    sys.path.insert(0,str(HERE.parents[1]));from scripts.stand_desk import Source, Host, WindowsHost
+    if args.retire:
+        ok=request_retirement()
+        print('retired' if ok else 'retirement not confirmed')
+        return 0 if ok else 2
+    try:control=primary_or_signal()
+    except (OSError,RuntimeError):
+        print('Observer unavailable: existing broker scope mismatch or legacy protocol',file=sys.stderr)
+        return 2
+    if control is None:return 0
+    from scripts.stand_desk import Source, Host, WindowsHost
     from deploy.clinical.boot import profile
     token=profile()['STAND_ACCESS_TOKEN']
     try:
@@ -464,22 +529,39 @@ def main(argv=None):
         log=ServiceLog.installed()
     except (ImportError,OSError,RuntimeError,ValueError):
         log=None
-    feed=Feed(Source(18025,token),WindowsHost(),Host(True),log);srv=Desk(feed)
-    open_gate=threading.Lock()
+    feed=Feed(Source(18025,token,scope=ROOT_SCOPE),WindowsHost(),Host(True),log);srv=Desk(feed)
+    open_gate=threading.Lock();retiring=threading.Event()
     def listen():
         while not feed.stop.is_set():
-            try:control_once(control,srv.receipt,schedule_open)
+            try:control_once(control,srv.receipt,schedule_open,begin_retire=begin_retire,shutdown=srv.shutdown)
             except (TimeoutError,OSError,RuntimeError,subprocess.SubprocessError):pass
     def open_window():
         try:launch_windows(srv)
         except (OSError,ValueError,TypeError,RuntimeError,subprocess.SubprocessError):pass
         finally:open_gate.release()
     def schedule_open():
-        if open_gate.acquire(blocking=False):threading.Thread(target=open_window,daemon=True).start()
+        if retiring.is_set():return False
+        if open_gate.acquire(blocking=False):
+            if retiring.is_set():open_gate.release();return False
+            threading.Thread(target=open_window,daemon=True).start()
+        return True
+    def begin_retire():
+        # Do not interrupt a native window/lease transaction in progress.
+        # An authorized caller may retry after it finishes.
+        if retiring.is_set() or not open_gate.acquire(blocking=False):return False
+        retiring.set()
+        return True
     feed.start()
     try:
         schedule_open()
         threading.Thread(target=listen,daemon=True).start()
         srv.serve_forever()
-    finally:feed.close();srv.server_close();control.close()
+    finally:
+        feed.close();srv.server_close()
+        # Let our own read-only workers unwind before the shared observer
+        # control address becomes available to another checkout.
+        if feed.thread is not None:feed.thread.join(4)
+        t=feed.windows.thread
+        if t is not None:t.join(5)
+        control.close()
 if __name__=='__main__':raise SystemExit(main())
