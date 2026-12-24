@@ -870,3 +870,27 @@ def test_shtorm_ru_route_accepts_optional_adapter_and_sends_plus_stress_without_
         manifest.write_text(json.dumps({"schema_version": 1, "routes": {"shtorm_ru": spec}}))
         with pytest.raises(voice.ExperimentalVoiceUnavailable):
             voice.create_experimental_tts_provider("shtorm_ru", manifest)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["deadline", "revoked"])
+async def test_worker_guard_rechecks_authority_when_reply_completes(reason):
+    # Exercise the actual subprocess boundary's generic wait helper without
+    # starting a worker or generating sound.
+    from types import SimpleNamespace
+    import time
+    provider = SimpleNamespace(_closed=False)
+    current = True
+
+    async def reply():
+        nonlocal current
+        if reason == "deadline":
+            time.sleep(.045)
+        else:
+            current = False
+        return "late protocol receipt"
+
+    expected = TimeoutError if reason == "deadline" else asyncio.CancelledError
+    with pytest.raises(expected):
+        await voice.ExperimentalTTSProvider._guard(
+            provider, reply(), lambda: not current, .02 if reason == "deadline" else .25)

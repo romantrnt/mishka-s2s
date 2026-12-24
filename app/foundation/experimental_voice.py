@@ -400,6 +400,13 @@ class ExperimentalTTSProvider:
                     raise TimeoutError
                 done, _ = await asyncio.wait({task}, timeout=min(.025, remaining))
                 if done:
+                    # The reply and deadline/revocation may become ready in
+                    # the same event-loop iteration. Recheck before accepting
+                    # the worker's result, even if its own task finished.
+                    if cancelled() or self._closed:
+                        raise asyncio.CancelledError
+                    if asyncio.get_running_loop().time() >= end:
+                        raise TimeoutError
                     return task.result()
         except asyncio.CancelledError:
             interrupted = True
