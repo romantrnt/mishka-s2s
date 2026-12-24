@@ -182,3 +182,33 @@ def test_native_show_and_terminal_target_only_clinical(tmp_path,monkeypatch):
     m.show();m.terminal()
     assert calls[0][-2:]==["/home/server/mishka-clinical/scripts/desk_web/broker.py","--installed"]
     assert calls[1][-3:]==["/home/server/mishka-clinical/scripts/stand_desk.py","--installed","--single"]
+
+def test_native_xml_transport_and_omitted_default_require_exact_limited_receipt(tmp_path,monkeypatch):
+    user,virtual,windows,calls=prepare(tmp_path,monkeypatch)
+    exe=windows/"pyw.exe";dest=user/".mishka-server-desk"/"desk_windows.py";legacy=virtual/"MishkaServerDesk"/"desk_windows.py"
+    sid="S-1-5-21-19";xml=m.task_xml(sid,exe,m.watcher_args(exe,dest))
+    # Real schtasks emits bytes declaring UTF-16, but without a BOM and UTF-8 transport.
+    assert m.owned_task(xml.encode("utf-8"),{sid},exe,dest,legacy)
+    missing=xml.replace("<RunLevel>LeastPrivilege</RunLevel>","")
+    raw=missing.encode("utf-8")
+    assert not m.owned_task(raw,{sid},exe,dest,legacy)
+    assert m.owned_task(raw,{sid},exe,dest,legacy,native_limited_default=True)
+    for nope in (xml.replace("LeastPrivilege","HighestAvailable"),missing.replace(sid,"S-1-5-21-999"),missing.replace("</Principal>","<GroupId>foreign</GroupId></Principal>")):
+        assert not m.owned_task(nope,{sid},exe,dest,legacy,native_limited_default=True)
+    def run(command,**kwargs):
+        calls.append(command)
+        return SimpleNamespace(returncode=0,stdout=raw if "/Query" in command else b"")
+    monkeypatch.setattr(m.subprocess,"run",run)
+    monkeypatch.setattr(m,"_native_limited_task_xml",lambda:None)
+    with pytest.raises(SystemExit,match="Cannot verify current limited"):
+        m.install()
+    assert [a[1] for a in calls]==["/Query"] and not dest.exists()
+    calls.clear()
+    monkeypatch.setattr(m,"_native_limited_task_xml",lambda:missing.replace(sid,"S-1-5-21-999"))
+    with pytest.raises(SystemExit,match="Cannot verify current limited"):
+        m.install()
+    assert [a[1] for a in calls]==["/Query"] and not dest.exists()
+    calls.clear()
+    monkeypatch.setattr(m,"_native_limited_task_xml",lambda:missing)
+    m.install()
+    assert [a[1] for a in calls]==["/Query","/End","/Run"] and dest.is_file()

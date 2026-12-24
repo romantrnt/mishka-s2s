@@ -1,6 +1,7 @@
 """MISHKA engineering desk: Windows-native PDH / IP Helper instruments and optional logon companion.
 
-Standard Python for Windows. No PowerShell scripts, execution-policy changes or WMI polling.
+Standard Python for Windows. No execution-policy changes or WMI polling.
+A fixed read-only native task query is used only to verify an omitted default privilege.
 """
 from __future__ import annotations
 
@@ -368,22 +369,53 @@ def task_xml(user,exe,args):
         '<Actions Context="Author"><Exec><Command>{e}</Command><Arguments>{a}</Arguments></Exec></Actions></Task>').format(
             desc=escape(DESCRIPTION),u=escape(user),e=escape(str(exe)),a=escape(args))
 
-def owned_task(raw,users,exe,dest,legacy):
+def _task_xml_text(raw):
+    """schtasks /XML may emit UTF-8 bytes with the XML UTF-16 declaration.
+    Decode the transport before parsing; any malformed/oversize input remains denied.
+    """
+    if isinstance(raw,bytes):
+        if len(raw)>128*1024:raise ValueError("observer XML too large")
+        raw=raw.decode("utf-16" if raw[:2] in (b"\xff\xfe",b"\xfe\xff") else "utf-8-sig")
+    if not isinstance(raw,str) or len(raw)>128*1024:raise ValueError("observer XML invalid")
+    return raw
+
+
+def _native_limited_task_xml():
+    """Only on a missing XML RunLevel, prove actual scheduler privilege and exact scope."""
+    import base64
+    ps=r"""$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
+$t=Get-ScheduledTask -TaskName 'MISHKA-Server-Desk'
+if($t.Principal.RunLevel -ne 'Limited' -or $t.Principal.LogonType -ne 'Interactive' -or $t.Actions.Count -ne 1){exit 2}
+[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
+[Console]::Write((Export-ScheduledTask -TaskName $t.TaskName))"""
+    exe=Path(os.environ["WINDIR"])/"System32/WindowsPowerShell/v1.0/powershell.exe"
+    try:
+        result=subprocess.run([str(exe),"-NoProfile","-NonInteractive","-EncodedCommand",
+            base64.b64encode(ps.encode("utf-16-le")).decode("ascii")],capture_output=True,timeout=8)
+        return _task_xml_text(result.stdout) if result.returncode==0 else None
+    except (OSError,ValueError,TypeError,UnicodeError,subprocess.SubprocessError):
+        return None
+
+
+def owned_task(raw,users,exe,dest,legacy,*,native_limited_default=False):
     """Fail closed; only our exact logon companion, old or new, may be replaced."""
     try:
-        root=ET.fromstring(raw);actions=root.find(".//{*}Actions");triggers=root.find(".//{*}Triggers");principals=root.find(".//{*}Principals")
+        root=ET.fromstring(_task_xml_text(raw));actions=root.find(".//{*}Actions");triggers=root.find(".//{*}Triggers");principals=root.find(".//{*}Principals")
         if root.findtext(".//{*}Description")!=DESCRIPTION or any(x is None or len(x)!=1 for x in (actions,triggers,principals)):return False
         action,trigger,principal=list(actions)[0],list(triggers)[0],list(principals)[0]
         if action.tag.split('}')[-1]!="Exec" or trigger.tag.split('}')[-1]!="LogonTrigger" or principal.tag.split('}')[-1]!="Principal":return False
         names={str(u).casefold() for u in users if u}
-        return (principal.findtext('{*}LogonType')=="InteractiveToken" and principal.findtext('{*}RunLevel')=="LeastPrivilege"
+        levels=principal.findall('{*}RunLevel')
+        limited=(len(levels)==1 and levels[0].text=="LeastPrivilege") or (not levels and native_limited_default is True)
+        return (principal.findtext('{*}LogonType')=="InteractiveToken" and limited
+                and principal.find('{*}GroupId') is None and principal.find('{*}RequiredPrivileges') is None
                 and principal.findtext('{*}UserId','').casefold() in names
                 and trigger.findtext('{*}UserId','').casefold() in names
                 and trigger.findtext('{*}Enabled','true').lower()=="true"
                 and actions.get("Context",principal.get("id"))==principal.get("id")
                 and ntpath.normcase(ntpath.normpath(action.findtext('{*}Command','')))==ntpath.normcase(ntpath.normpath(str(exe)))
                 and action.findtext('{*}Arguments') in {watcher_args(exe,dest),watcher_args(exe,legacy)})
-    except (ET.ParseError,TypeError,ValueError,AttributeError):
+    except (ET.ParseError,TypeError,ValueError,AttributeError,UnicodeError):
         return False
 
 def install():
@@ -403,10 +435,18 @@ def install():
     existing=subprocess.run([sch,'/Query','/TN',TASK,'/XML'],capture_output=True,timeout=6)
     migration=False
     if existing.returncode==0:
-        data=existing.stdout.decode('utf-16') if existing.stdout[:2] in (b'\xff\xfe',b'\xfe\xff') else existing.stdout
+        data=existing.stdout
         if not owned_task(data,identities,exe,dest,legacy):
-            raise SystemExit('Different existing task with the same name: unchanged.')
-        tree=ET.fromstring(data)
+            # The Scheduler omits its default Limited RunLevel in a real export.
+            # Do NOT infer it from missing XML; require a native Limited receipt
+            # plus the exact same independently parsed task scope. An explicit
+            # elevated/foreign action cannot enter this fallback.
+            if not owned_task(data,identities,exe,dest,legacy,native_limited_default=True):
+                raise SystemExit('Different existing task with the same name: unchanged.')
+            proof=_native_limited_task_xml()
+            if proof is None or not owned_task(proof,identities,exe,dest,legacy,native_limited_default=True):
+                raise SystemExit('Cannot verify current limited observer task: unchanged.')
+        tree=ET.fromstring(_task_xml_text(data))
         migration=(tree.findtext(".//{*}Exec/{*}Arguments")!=args
                    or tree.findtext(".//{*}Principal/{*}UserId","").upper()!=sid
                    or tree.findtext(".//{*}LogonTrigger/{*}UserId","").upper()!=sid)
