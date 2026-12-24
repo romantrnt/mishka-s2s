@@ -72,7 +72,14 @@ async def test_current_input_while_output_keeps_navigation_authority(route, text
         assert not h.app.bounded_s2s.active_queues and not h.app.bounded_s2s.active_tasks
         if expected == "bear_dialogue":
             history = h.app.conversation_contexts[h.state.session_id].history
-            assert history[-1] == (text, "Я слушаю тебя.")
+            if text == "Подожди, я не договорил.":
+                # The child has retained the floor; no generated acknowledgment,
+                # new playback or manufactured conversational history is permitted.
+                assert len(h.model.calls) == 1
+                assert not history and not playback.completed_tokens
+                assert h.state.active_audio_id is None and "speech" in h.state.expected_inputs
+            else:
+                assert history[-1] == (text, "Я слушаю тебя.")
             assert not any(turn[0] == "Почему облака белые?" for turn in history)
         else:
             assert len(h.model.calls) == 1, "explicit exit and urgent safety bypass the model"
