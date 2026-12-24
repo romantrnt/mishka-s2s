@@ -1040,6 +1040,8 @@ class HardwareIntegrationStand:
         self._capture_stop_task = self._hid_loss_future = self._capture_hid_fault = None
         self._usb = None
         self._audio_bound = self._audio_cleanup_due = False
+        from .usb_host_recovery import HostAttachRecovery
+        self._usb_host = HostAttachRecovery()
         self._usb_attach_task = None
         self._admits_physical_users = None
         self._hid_generation = 0
@@ -2476,16 +2478,8 @@ class HardwareIntegrationStand:
             self._audio_cleanup_due = True
         if self._audio_cleanup_due:
             await self._clinical_audio_loss()
-        if missing and os.getenv("WSL_DISTRO_NAME") and (
-                self._usb_attach_task is None or self._usb_attach_task.done()):
-            # A delayed usbipd response must not block the other role checks.
-            from .runtime_env import attach_wsl_usb
-            async def attach():
-                try:
-                    await asyncio.to_thread(attach_wsl_usb, best_effort=True)
-                except Exception:
-                    self.errors.append({"at": time.time(), "stage": "usb_attach", "error_code": "usb_attach_failed"})
-            self._usb_attach_task = asyncio.create_task(attach(), name="clinical-usb-attach")
+        self._usb_host.observe(usb, missing)
+        self._usb_attach_task = self._usb_host.task
         if self._closed:
             return
         lighting_ok = await self._recover_lighting_locked()
@@ -5571,7 +5565,8 @@ class HardwareIntegrationStand:
             "mode": self.settings.runtime_mode,
             "canonical_state": mode,
             "handset": handset,
-            **({"usb_roles": dict(usb.status), "audio_input_ready": bool(self._audio_bound and capture_running and self.audio_input.is_ready() and usb.live("audio")),
+            **({"usb_roles": dict(usb.status), "usb_host_recovery": self._usb_host.snapshot(),
+                "audio_input_ready": bool(self._audio_bound and capture_running and self.audio_input.is_ready() and usb.live("audio")),
                 "audio_output_ready": bool(self._audio_bound and audio.get("ready") and usb.live("audio")),
                 "audio_fault": self._headless_audio_status.get("error_code")} if usb else {}),
             "audio": {"status": audio_state, "provider": audio.get("provider")},
