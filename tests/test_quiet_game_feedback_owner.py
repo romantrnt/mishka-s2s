@@ -94,6 +94,9 @@ async def phone(protocol='legacy', *, runtime_mode='clinical', release_silent_en
 @pytest.mark.parametrize('feedback', ['game_success', 'game_retry'])
 async def test_unused_physical_button_cannot_cut_quiet_catch_light_feedback(unassigned, feedback, protocol):
     async with phone(protocol) as (h, wire, state, edge, advance, tap, silence):
+        # These cases exercise the four-key game for the youngest children.
+        # Older age bands can deliberately play 5, 6 and 7.
+        state().age_band = '1-3'
         led = h.stand.application.led.exhibition_effects
         await tap(1)
         assert (await tap(2))[0]['reason'] == 'game_started'
@@ -119,6 +122,9 @@ async def test_unused_physical_button_cannot_cut_quiet_catch_light_feedback(unas
 
 async def test_reported_quiet_game_fast_series_and_back_not_help():
     async with phone() as (h, _, state, edge, advance, tap, silence):
+        # These cases exercise the four-key game for the youngest children.
+        # Older age bands can deliberately play 5, 6 and 7.
+        state().age_band = '1-3'
         await tap(1)
         assert (await tap(2))[0]['reason'] == 'game_started'
         for slot in range(1, 5):
@@ -164,6 +170,9 @@ async def test_unassigned_does_not_mask_real_seven_in_free_lights():
 @pytest.mark.parametrize('button', [5, 6])
 async def test_short_back_owns_frame_even_while_confirmed_light_wave_is_live(button):
     async with phone() as (h, wire, state, edge, advance, tap, silence):
+        # These cases exercise the four-key game for the youngest children.
+        # Older age bands can deliberately play 5, 6 and 7.
+        state().age_band = '1-3'
         led = h.stand.application.led.exhibition_effects
         await tap(1)
         await tap(2)
@@ -186,6 +195,9 @@ async def test_short_back_owns_frame_even_while_confirmed_light_wave_is_live(but
 @pytest.mark.parametrize('seven_first', [False, True])
 async def test_unassigned_five_also_invalidates_the_entire_overlapping_seven_hold(protocol, runtime, seven_first):
     async with phone(protocol, runtime_mode=runtime) as (h, wire, state, edge, advance, tap, silence):
+        # These cases exercise the four-key game for the youngest children.
+        # Older age bands can deliberately play 5, 6 and 7.
+        state().age_band = '1-3'
         await tap(1)
         await tap(2)
         run = state().game_engine_state.run_id
