@@ -290,3 +290,73 @@ def test_card_privacy_vocabulary_does_not_change_the_story_or_help_grammar():
     assert m.story_context_notes == ["лес"]
     assert not creative_motif_allowed(m, "автомобиль")
     assert story_profile_hints_for_visit({"interests": ["cars", "forest"]}, m)["interests"] == ["forest"]
+
+
+@pytest.mark.parametrize('decline', [
+    'Не хочу про автомобиль', 'Не хочу про машину', 'Не хочу про машинку',
+])
+def test_car_alias_opt_out_is_symmetric_without_broadening_other_declines(decline):
+    from app.foundation.canonical_contract import CanonicalState
+    from app.foundation.story_creative_context import (
+        apply_creative_context_choice, creative_motif_allowed, eligible_story_motifs,
+        record_story_context_hint, sanitize_creative_input, story_profile_hints_for_visit,
+        story_prompt_context,
+    )
+    state = CanonicalState('synthetic-car-opt-out')
+    memory = state.dialogue_memory
+    memory.story_context_notes[:] = ['автомобиль', 'лес', 'поезд', 'кот', 'сова']
+    memory.named_interest = ((1, None), 'машинки')
+    assert apply_creative_context_choice(memory, 'Не хочу про кота')
+    assert apply_creative_context_choice(memory, decline)
+    assert memory.story_context_notes == ['лес', 'поезд', 'сова']
+    assert memory.named_interest is None
+    for synonym in ('автомобиль', 'автомобили', 'машина', 'машинку', 'машинки'):
+        assert not creative_motif_allowed(memory, synonym)
+    assert record_story_context_hint(state, 'Я люблю автомобиль') is None
+    assert record_story_context_hint(state, 'Я люблю лес') == 'лес'
+    assert sanitize_creative_input('машина') is None
+    assert sanitize_creative_input('машинка') is None
+    assert not memory.creative_context_opt_out
+    assert len(memory.declined_motif_keys) == 2  # cat plus one car equivalence
+    for extra in ('Не хочу про автомобиль', 'Не хочу про машину', 'Не хочу про машинку'):
+        assert apply_creative_context_choice(memory, extra)
+        assert len(memory.declined_motif_keys) == 2
+    hints = story_profile_hints_for_visit({'interests': ['cars', 'forest', 'space']}, memory)
+    assert hints['interests'] == ['forest', 'space']
+    # A new explicit story topic may still be chosen now, not restored as a
+    # retained detail. Non-car topics and the separate visit are unchanged.
+    prompt = story_prompt_context('машину', eligible_story_motifs(memory), hints)
+    assert prompt['topic_request'] == 'машину'
+    assert prompt['session_context'] == ['лес', 'поезд', 'сова']
+    projection = json.dumps(state.snapshot(), ensure_ascii=False)
+    assert all(value not in projection for value in (
+        'автомобиль', 'машинки', 'Не хочу про', 'declined_motif_keys', 'creative_context_opt_out'))
+    fresh = CanonicalState('synthetic-car-fresh-visit')
+    assert record_story_context_hint(fresh, 'Я люблю автомобиль') == 'автомобиль'
+    assert not fresh.dialogue_memory.declined_motif_keys
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('decline', ['Не хочу про машину', 'Не хочу про машинку', 'Не хочу про автомобиль'])
+async def test_real_story_model_brief_never_receives_declined_car_synonym(decline):
+    app, send, captured, _, _ = await _make_verified_app()
+    try:
+        await home(send)
+        await send('SpeechReceived', {}, 'Я люблю автомобиль')
+        await send('SpeechReceived', {}, 'Мне нравятся рыжие коты')
+        state = app.canonical_runtime.sessions['story-ctx']
+        assert state.dialogue_memory.story_context_notes == ['автомобиль', 'рыжие коты']
+        await send('SpeechReceived', {}, decline)
+        await send('SpeechReceived', {}, 'Мне нравятся автомобили')
+        assert state.dialogue_memory.story_context_notes == ['рыжие коты']
+        await press(send, 3)
+        result = await send('SpeechReceived', {}, 'Придумай сказку про белую сову')
+        assert result['reason'] == 'personal_story_ready'
+        actual = brief(captured[-1])
+        assert actual['topic_request'] == 'белую сову'
+        assert 'рыжие коты' in actual['session_context']
+        serialized = json.dumps(actual, ensure_ascii=False).casefold()
+        assert all(word not in serialized for word in ('автомобил', 'машин', 'не хочу про'))
+        assert not state.dialogue_memory.creative_context_opt_out
+    finally:
+        await app.shutdown_identity()

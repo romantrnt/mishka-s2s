@@ -400,9 +400,20 @@ def _motif_keys(hint):
     return keys
 
 
+def _decline_equivalence(keys):
+    """Only the existing car aliases denote the same declined creative noun.
+
+    This is a comparison key, never a vocabulary admission. Do not equate
+    other broad profile categories (e.g. all animals) with individual nouns.
+    """
+    car_aliases = {_norm_tok(noun) for noun in _PROFILE_MOTIF_NOUNS['cars']}
+    return {'автомобиль' if key in car_aliases else key for key in keys}
+
+
 def creative_motif_allowed(memory, hint):
     return not (memory.creative_context_opt_out
-                or (memory.declined_motif_keys and memory.declined_motif_keys & _motif_keys(hint)))
+                or (memory.declined_motif_keys and _decline_equivalence(memory.declined_motif_keys)
+                    & _decline_equivalence(_motif_keys(hint))))
 
 
 def eligible_story_motifs(memory, values=None):
@@ -429,7 +440,11 @@ def apply_creative_context_choice(memory, text):
         if not motifs:
             return False
         if not memory.creative_context_opt_out:
-            memory.declined_motif_keys.update(motifs)
+            # Collapse repeated refusals of the same car synonym into one
+            # bounded key, preserving unrelated existing declines.
+            declined = _decline_equivalence(memory.declined_motif_keys | motifs)
+            memory.declined_motif_keys.clear()
+            memory.declined_motif_keys.update(declined)
             if len(memory.declined_motif_keys) > MAX_STORY_MOTIFS:
                 memory.creative_context_opt_out = True
                 memory.declined_motif_keys.clear()
