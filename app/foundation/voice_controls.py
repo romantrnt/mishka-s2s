@@ -413,35 +413,46 @@ def explicit_root_requested(text):
 
 
 def game_exit_requested(text):
+    """Current refusal/completion of this game, not a cut-off transcript."""
     value = command_text(text)
     if value is not None:
-        value = re.sub(r'^(?:(?:да|ну)[,\s]+)+', '', value)
+        value = re.sub(r'^(?:(?:да|ну|все)[,\s]+)+', '', value)
     return value is not None and bool(re.fullmatch(
-        r'(?:(?:я )?(?:же )?(?:не хочу|не буду|не надо|не нужно)(?: больше)?'
-        r'(?: (?:иг(?:р(?:а(?:т(?:ь)?)?)?)?|игру|игры|поиграть|[а-я]{1,2}))?|'
-        r'стоп(?: игра| играть)?|хватит(?: играть)?|закончим(?: игру| играть)?|'
+        r'(?:(?:я )?(?:же )?(?:больше )?(?:не хочу|не буду|не надо|не нужно)(?: больше)?'
+        # Only an actual stem of «играть» is a supported ASR truncation.
+        # Arbitrary short words («на», «к», «за») can begin another thought.
+        r'(?: (?:иг(?:р(?:а(?:т(?:ь)?)?)?)?|игру|игры|поиграть|(?:в )?эту игру|я))?|'
+        r'стоп(?: игра| играть)?|хватит(?: играть| игры| этой игры)?|мне хватит|'
+        r'(?:давай(?:те)? )?закончим(?: игру| играть)?|'
         r'закончить игру|останови игру|выйди из игры|выйти(?: из игры)?|'
-        r'давай (?:закончим|в меню)|вернись в меню|надоело играть|'
+        r'давай в меню|вернись в меню|(?:мне )?надоело(?: играть)?|'
+        r'(?:я )?устал[аи]? играть|'
         r'назад|вернись назад|вернемся назад|(?:я )?хочу выйти(?: из игры)?|'
         r'(?:верни меня |вернись |давай вернемся )?в (?:главное )?меню)', value))
 
 
 def game_to_stories_requested(text):
-    """Two complete clauses: decline the game, then positively request stories."""
+    """A positive change of activity, not a word-game answer or story mention."""
     value = command_text(text)
     if not value:
         return False
     value = re.sub(r'^все(?:[,.!…]+\s*|\s+)', '', value)
+    positive = (
+        r'(?:(?:я )?хочу(?: лучше)?|(?:давай(?:те)? )?(?:лучше|теперь)) '
+        r'(?:(?:послушать|слушать) )?(?:сказку|сказки|историю|истории)'
+        r'|давай(?:те)? (?:послушаем|включим) (?:сказку|сказки|историю|истории)'
+    )
+    # A whole, affirmative request for a different activity is sufficient in
+    # an active game: «Давай лучше сказку», «Хочу послушать сказку».
+    if re.fullmatch(positive, _normalize_colloquial(value.removeprefix('а '))):
+        return True
     pair = re.fullmatch(r'(.+?)(?:[,.;!…]+\s*|\s+а\s+)(.+)', value)
     if pair is None:
         pair = re.fullmatch(r'(.+)\s+((?:я )?хочу .+|давай(?:те)? .+)', value)
     if not pair or not game_exit_requested(pair[1]):
         return False
     second = _normalize_colloquial(pair[2].removeprefix('а '))
-    return bool(re.fullmatch(
-        r'(?:(?:я )?хочу(?: лучше)?|(?:давай(?:те)? )?(?:лучше|теперь)) '
-        r'(?:(?:послушать|слушать) )?(?:сказку|сказки|историю|истории)'
-        r'|давай(?:те)? (?:послушаем|включим) (?:сказку|сказки|историю|истории)', second))
+    return bool(re.fullmatch(positive, second))
 
 
 def mishka_addressed(text):
@@ -638,19 +649,25 @@ def navigation_intent(text, *, mode=None, descriptor=None):
     if mode == 'game_active' and game_exit_requested(text):
         return 'stop_game'
     if mode in STORY_MODES or mode is None:
-        if mode in STORY_PLAYING_MODES or mode is None:
-            if re.fullmatch(r'(?:пауза|(?:поставь|поставить)(?: сказку| историю)?(?: на)? паузу|'
-                            r'можно паузу|на паузу|приостанови(?: сказку| историю)?)', value):
-                return 'pause_story'
-        if mode == 'story_paused' or mode is None:
-            if re.fullmatch(r'(?:(?:помоги )?(?:продолжи|продолжить|возобнови)(?: сказку| историю)?|'
-                            r'дальше|давай дальше|продолжай(?: сказку| историю)?)', value):
-                return 'resume_story'
-        if re.fullmatch(r'(?:стоп|остановись|хватит(?: слушать)?|(?:выключи|останови)(?: сказку| историю)?|(?:закончить|закончи)(?: сказку| историю)|'
-                        r'(?:я )?не хочу(?: больше)? (?:(?:сказку|историю) слушать|слушать(?: сказку| историю)?|сказку|историю)|отмена)', value):
+        story_value = re.sub(r'^(?:(?:ну|да|все)[,\s]+)+', '', value)
+        if re.fullmatch(r'(?:пауза|(?:поставь|поставить)(?: сказку| историю)?(?: на)? паузу|'
+                            r'можно паузу|на паузу|приостанови(?: сказку| историю)?|'
+                            r'(?:давай(?:те)? )?(?:сделаем|сделать) паузу|давай(?:те)? на паузу)', story_value):
+            return 'pause_story' if mode in STORY_PLAYING_MODES or mode is None else None
+        if re.fullmatch(r'(?:(?:помоги |(?:давай(?:те)?|можно(?: мне)?|(?:я )?хочу) )?'
+                            r'(?:продолжи|продолжить|продолжим|возобнови|возобновить|возобновим)'
+                            r'(?: сказку| историю)?|дальше|давай дальше|продолжай(?: сказку| историю)?)', story_value):
+            return 'resume_story' if mode in {'story_paused', None} else None
+        if re.fullmatch(r'(?:стоп|остановись|хватит(?: слушать| сказки| истории)?|'
+                        r'(?:выключи|останови|отмени)(?: сказку| историю)?|'
+                        r'(?:закончить|закончи|(?:давай(?:те)? )?закончим)(?: сказку| историю)|'
+                        r'(?:я )?(?:больше )?(?:не хочу|не буду)(?: больше)? '
+                        r'(?:(?:сказку|историю) слушать|слушать(?: сказку| историю)?|продолжать (?:сказку|историю)|(?:эту )?(?:сказку|историю))|'
+                        r'(?:мне )?надоело слушать(?: сказку| историю)?|отмена)', story_value):
             return 'stop_story'
         if (mode in STORY_MODES and re.fullmatch(
-                r'(?:назад|вернись назад|вернемся назад|(?:я )?хочу выйти|(?:вернись |верни меня )?в (?:главное )?меню)', value)):
+                r'(?:назад|вернись назад|вернемся назад|(?:я )?хочу выйти|выйти|выйди|'
+                r'(?:вернись|верни меня)?\s*в (?:главное )?меню)', story_value)):
             return 'stop_story'
     # Repeat the first menu cue, or choose its clinic item once inside 4.
     if mode in {'root_menu', 'menu_ready', 'support_menu'} and re.fullmatch(
