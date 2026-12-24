@@ -32,3 +32,23 @@ def test_loopback_auth_one_time_no_cross_origin():
             assert req('GET','/',auth)[0]==200 and req('GET','/stand/health',auth)[0]==404
             assert req('GET','/topology.js',auth)[0]==200 and req('GET','/topology.js')[0]==401
         finally:s.shutdown()
+
+
+def test_private_geometry_projection_fixed_paths_and_auth(tmp_path):
+    from scripts.desk_web.geometry import load_geometry
+    path='M0,0 L10,0 L10,10 Z'
+    outline={'paths':{'housing':'NEVER-EXPOSE','bed':path,'receiver':path,**{f'key{i}':path for i in range(1,8)}},'private':'NEVER-EXPOSE'}
+    art={'source_sha256':'NEVER-EXPOSE','keys':{str(i):{'bbox':[0,0,10,10],'color':'#ffffff','digit':path,'emblem':path if i>=6 else None,'cap':'NEVER-EXPOSE'} for i in range(1,8)}}
+    (tmp_path/'cad-outline.json').write_text(json.dumps(outline));(tmp_path/'key-artwork.json').write_text(json.dumps(art))
+    safe=load_geometry(tmp_path);assert len(safe['paths'])==9 and 'NEVER-EXPOSE' not in json.dumps(safe)
+    outline['paths']['bed']='M0,0 <script>x</script>';(tmp_path/'cad-outline.json').write_text(json.dumps(outline));assert load_geometry(tmp_path) is None
+    with Desk(N(read=lambda:dict(seq=1)),0) as s:
+        s.geometry=safe;threading.Thread(target=s.serve_forever,daemon=True).start()
+        def get(path,cookie=None):
+            h=http.client.HTTPConnection('127.0.0.1',s.server_port,timeout=2);h.request('GET',path,headers={} if cookie is None else {'Cookie':cookie});r=h.getresponse();b=r.read();ret=r.status,b;h.close();return ret
+        try:
+            assert get('/device-geometry')[0]==401 and get('/device.js')[0]==401
+            code,body=get('/device-geometry','desk_session='+s.key);assert code==200 and json.loads(body)==safe
+            assert get('/device-geometry/../key-artwork.json','desk_session='+s.key)[0]==404
+            assert get('/key-artwork.json','desk_session='+s.key)[0]==404
+        finally:s.shutdown()
