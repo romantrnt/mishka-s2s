@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from enum import Enum
 from typing import Any, Awaitable, Callable
@@ -39,6 +40,12 @@ class StartupLifecycle:
     def __init__(self, *, admission_guard: Callable[[], bool] | None = None,
                  maintenance_acquire: Callable[[], Callable[[], None]] | None = None) -> None:
         self._admission_guard = admission_guard
+        # Coalesce observations from the existing shared ingress/health
+        # guard; this receipt is not a new hardware probe or an admission.
+        self._admission_observation_lock = threading.Lock()
+        self._observed_admission_open = False
+        self._admission_denied_latched = False
+        self._observed_denial_epoch = 0
         self._stopping = False
         self._state = RuntimeState.BOOTING
         self._reason = "process_started"
@@ -116,14 +123,31 @@ class StartupLifecycle:
     def is_live(self) -> bool:
         return True
 
+    def observed_admission_denial_epoch(self) -> int:
+        """Read only the already-observed shared admission stop receipt."""
+        with self._admission_observation_lock:
+            return self._observed_denial_epoch
+
     def admits_users(self) -> bool:
-        if self._stopping or self._state is not RuntimeState.READY:
-            return False
-        try:
-            return self._admission_guard is None or bool(self._admission_guard())
-        except Exception:
-            # Missing/unavailable live diagnostics must never admit a user.
-            return False
+        ready_state = not self._stopping and self._state is RuntimeState.READY
+        admitted = False
+        if ready_state:
+            try:
+                admitted = self._admission_guard is None or bool(self._admission_guard())
+            except Exception:
+                # Missing/unavailable live diagnostics must never admit a user.
+                admitted = False
+        with self._admission_observation_lock:
+            if admitted:
+                self._observed_admission_open = True
+                self._admission_denied_latched = False
+            elif (ready_state or self._observed_admission_open) and not self._admission_denied_latched:
+                # Initial BOOTING/WARMING_UP does not close an episode that
+                # never opened. A real READY guard denial, or an observed open
+                # episode becoming unavailable, gets one monotonic receipt.
+                self._observed_denial_epoch += 1
+                self._admission_denied_latched = True
+        return admitted
 
     def observe_noncritical(self, reason: str, details: dict[str, Any] | None = None) -> None:
         self._last_observation = {"timestamp_unix": time.time(), "reason": reason, "details": details or {}, "generation": self._generation}

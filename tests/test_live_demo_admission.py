@@ -228,3 +228,81 @@ async def test_panel_observer_remains_available_but_mutation_is_denied(rig):
         assert socket.receive_json()["type"] == "stand_state"
         socket.send_json({"type": "handset", "state": "up"})
         assert socket.receive_json()["error"]["code"] == "runtime_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_shared_lifecycle_denial_between_max_polls_requires_fresh_rearm(rig):
+    api, stand, client, status = rig
+    app = stand.application
+    boundary = app._max_client_boundary
+    assert api.state.lifecycle.admits_users()
+    # Existing shared guard observes closure, without Max polling that episode.
+    status["lighting"] = False
+    assert not api.state.lifecycle.admits_users()
+    client.scan("Старыйтест", stand.settings.max_client_source)
+    status["lighting"] = True
+    assert api.state.lifecycle.admits_users()
+    client.allow_patient = True
+    for _ in range(10):
+        result = await boundary.step()
+        if result is None:
+            break
+        assert result["reason"] != "profile_ready"
+    else:
+        raise AssertionError("source FIFO did not drain")
+    assert client.reads == client.clears == 0
+    assert not app._canonical_profiles and not app._identity_requests
+    client.allow_patient = True
+    client.scan("Свежийтест", stand.settings.max_client_source)
+    assert (await boundary.step())["reason"] == "rfid_scan_started"
+    assert (await boundary.step())["reason"] == "profile_ready"
+    assert app._identity_scope_live(boundary.session_id)
+
+
+def test_observed_denial_receipt_coalesces_without_extra_checks_or_startup_block():
+    checks = []
+    opened = True
+    def guard():
+        checks.append(True)
+        return opened
+    lifecycle = StartupLifecycle(admission_guard=guard)
+    assert not lifecycle.admits_users()
+    assert lifecycle.observed_admission_denial_epoch() == 0
+    assert checks == []
+    lifecycle._state = RuntimeState.READY
+    assert lifecycle.admits_users()
+    assert lifecycle.observed_admission_denial_epoch() == 0 and len(checks) == 1
+    opened = False
+    for _ in range(3):
+        assert not lifecycle.admits_users()
+        assert lifecycle.observed_admission_denial_epoch() == 1
+    assert len(checks) == 4
+    for _ in range(12):
+        assert lifecycle.observed_admission_denial_epoch() == 1
+    assert len(checks) == 4  # read-only receipt, no physical probe
+    opened = True
+    assert lifecycle.admits_users()
+    opened = False
+    assert not lifecycle.admits_users()
+    assert lifecycle.observed_admission_denial_epoch() == 2
+
+
+@pytest.mark.asyncio
+async def test_idle_max_receipt_observes_no_unrequested_live_probe(rig, monkeypatch):
+    api, stand, client, status = rig
+    lifecycle = api.state.lifecycle
+    boundary = stand.application._max_client_boundary
+    guards = []
+    def checked():
+        guards.append(True)
+        return True
+    monkeypatch.setattr(lifecycle, "_admission_guard", checked)
+    assert lifecycle.admits_users()
+    for _ in range(5):
+        assert await boundary.step() is None
+    assert guards == [True]
+    client.allow_patient = True
+    client.scan("Первыйтест", stand.settings.max_client_source)
+    assert (await boundary.step())["reason"] == "rfid_scan_started"
+    assert (await boundary.step())["reason"] == "profile_ready"
+    assert stand.application._identity_scope_live(boundary.session_id)

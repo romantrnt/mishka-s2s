@@ -6447,6 +6447,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         from .max_json import MaxJsonBoundary
         MaxJsonBoundary(stand.application, phone_client, session_id=stand.active_session_id,
                         admits_users=api.state.lifecycle.admits_users,
+                        observed_admission_denial_epoch=api.state.lifecycle.observed_admission_denial_epoch,
                         reader_endpoint=(lambda: stand._usb.inspect("rfid")) if stand._usb else None)
     from .remote_devices import install_remote_devices
     install_remote_devices(api, stand, scan_callback=simulator_scan,

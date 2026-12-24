@@ -158,7 +158,8 @@ class MaxJsonBoundary:
     restart that deadline at dequeue. MISHKA independently enforces server
     expiry and its ready-to-lift deadline. Pump failure clears private context.
     """
-    def __init__(self, application, client, *, session_id="max-json", now=None, admits_users=None, reader_endpoint=None):
+    def __init__(self, application, client, *, session_id="max-json", now=None, admits_users=None,
+                 reader_endpoint=None, observed_admission_denial_epoch=None):
         if not application.max_json:
             raise ValueError("max_json_mode_required")
         if application._max_client_boundary is not None:
@@ -166,6 +167,9 @@ class MaxJsonBoundary:
         self.app, self.client, self.session_id = application, client, session_id
         self.now = now or (lambda: datetime.now(timezone.utc))
         self.admits_users = admits_users
+        self._admission_epoch_reader = observed_admission_denial_epoch
+        self._seen_admission_denial_epoch = (observed_admission_denial_epoch()
+                                             if observed_admission_denial_epoch is not None else None)
         self._reader_endpoint = reader_endpoint
         self._reader_owner = reader_endpoint() if reader_endpoint else None
         self._next_reader_check = 0.
@@ -232,13 +236,30 @@ class MaxJsonBoundary:
             self._admission_rearm_pending = True
         return True
 
+    def _consume_observed_admission_denial(self, generation):
+        # Read the shared lifecycle receipt only for the currently owned Max
+        # generation. A detached callback cannot consume a new owner's stop.
+        if self._admission_epoch_reader is None or self._closed or generation != self.generation:
+            return False
+        epoch = self._admission_epoch_reader()
+        if type(epoch) is not int or type(self._seen_admission_denial_epoch) is not int or epoch < self._seen_admission_denial_epoch:
+            raise RuntimeError("invalid_admission_denial_epoch")
+        if epoch == self._seen_admission_denial_epoch:
+            return False
+        self._seen_admission_denial_epoch = epoch
+        return self._revoke_denied_admission(generation)
+
     def _ready_current(self, generation, ready_event, *, retry_pending=True):
         if self._reader_endpoint and (self._reader_owner is None or self._reader_endpoint() != self._reader_owner):
             return False
         if self._closed or generation != self.generation:
             return False
+        if self._consume_observed_admission_denial(generation):
+            return False
         admitted = self._users_admitted()
         if self._closed or generation != self.generation:
+            return False
+        if self._consume_observed_admission_denial(generation):
             return False
         if not admitted:
             self._revoke_denied_admission(generation)
@@ -256,7 +277,7 @@ class MaxJsonBoundary:
                 self._healthy = self._reader_ready = False
                 return False
             if event is None:
-                return True
+                return not self._consume_observed_admission_denial(generation)
             if event.get('kind') in {'clear', 'patient_ready'}:
                 self._deferred_event = event
                 break
@@ -332,6 +353,7 @@ class MaxJsonBoundary:
                      or current.identity_request_id in {prior_request, captured_request}))
                 or (captured_request and current is not None and current.identity_request_id == captured_request))
         try:
+            self._consume_observed_admission_denial(self.generation)
             # For rearm, the source must actually be observed empty while
             # admitted, not merely empty before observing readiness recovery.
             rearm_generation = self.generation if self._admission_rearm_pending else None
@@ -372,6 +394,7 @@ class MaxJsonBoundary:
                         await self._clear_context(expected_request_id=current.identity_request_id)
                         return {"reason": "runtime_unavailable"}
                     admitted = self._users_admitted()
+                    self._consume_observed_admission_denial(self.generation)
                     if (admitted_before_poll and admitted and not self._closed
                             and rearm_generation == self.generation):
                         # No await between the current gate/empty FIFO proof
@@ -394,13 +417,16 @@ class MaxJsonBoundary:
                 admitted = self._users_admitted()
                 if self._closed or observed_generation != self.generation:
                     return {"reason": "stale_client_generation"}
+                externally_denied = self._consume_observed_admission_denial(observed_generation)
+                observed_generation = self.generation
                 ambiguous = self._admission_rearm_pending
                 unproven_ready = kind == "patient_ready" and self._fresh_scan_required
                 if not admitted or ambiguous or unproven_ready:
                     # Do not call patient() or clear(): the vendor queue may
                     # contain an unrelated newer scan. A previously observed
                     # denial must not be reinterpreted as a fresh grant.
-                    self._revoke_denied_admission(observed_generation, rearm=not admitted or ambiguous)
+                    if not externally_denied:
+                        self._revoke_denied_admission(observed_generation, rearm=not admitted or ambiguous)
                     if kind == "clear":
                         await self._clear_context(reason_code=reason)
                     else:

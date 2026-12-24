@@ -615,6 +615,67 @@ class RealJsonIntegration(unittest.IsolatedAsyncioTestCase):
         finally:
             self.client.clear = clear
 
+    async def test_actual_vendor_respects_shared_observed_denial_between_polls(self):
+        from app.foundation.lifecycle import StartupLifecycle, RuntimeState
+        opened = True
+        lifecycle = StartupLifecycle(admission_guard=lambda: opened)
+        lifecycle._state = RuntimeState.READY
+        self.boundary.admits_users = lifecycle.admits_users
+        self.boundary._admission_epoch_reader = lifecycle.observed_admission_denial_epoch
+        self.boundary._seen_admission_denial_epoch = lifecycle.observed_admission_denial_epoch()
+        self.assertTrue(lifecycle.admits_users())
+        original_patient, original_clear = self.client.patient, self.client.clear
+        reads, clears = [], []
+        self.client.patient = lambda: (reads.append(True), original_patient())[1]
+        self.client.clear = lambda: (clears.append(True), original_clear())[1]
+        try:
+            # First externally-observed closed episode while Max is not
+            # polling the real synthetic source. Both source events are
+            # queued before shared readiness is verified back.
+            opened = False
+            self.assertFalse(lifecycle.admits_users())
+            await self.capture.scan("demo-1")
+            opened = True
+            self.assertTrue(lifecycle.admits_users())
+            result = await self.drain()
+            self.assertNotIn("profile_ready", [item["reason"] for item in result])
+            self.assertFalse(reads or clears)
+            self.assertFalse(self.app._canonical_profiles)
+            self.assertFalse(self.app._identity_requests)
+            self.assertIsNotNone(original_patient())  # vendor-owned synthetic card
+            self.assertFalse(self.boundary._admission_rearm_pending)
+            self.assertTrue(self.boundary._fresh_scan_required)
+            old_generation = self.boundary.generation
+            result = await self.scan("demo-2")
+            self.assertIn("profile_ready", [item["reason"] for item in result])
+            self.assertTrue(self.app._identity_scope_live(self.boundary.session_id))
+            owner, generation = self.state(), self.boundary.generation
+
+            # A second shared denial is observed after an app grant; even if
+            # gate is open again, a stale callback cannot consume the epoch
+            # or touch the current source. The actual owner must revoke.
+            opened = False
+            self.assertFalse(lifecycle.admits_users())
+            opened = True
+            self.assertTrue(lifecycle.admits_users())
+            self.assertFalse(self.boundary._ready_current(old_generation, {"kind":"patient_ready"}))
+            self.assertIs(self.state(), owner)
+            self.assertEqual(self.boundary.generation, generation)
+            self.assertFalse(clears)
+            self.assertFalse(self.app._identity_scope_live(self.boundary.session_id))
+            await self.drain()
+            self.assertFalse(self.app._canonical_profiles)
+            self.assertFalse(self.app._identity_requests)
+            self.assertIsNone(self.boundary.facts)
+            self.assertIsNotNone(original_patient())
+            self.assertFalse(clears)
+            self.assertIsNone(await self.boundary.step())
+            result = await self.scan("demo-1")
+            self.assertIn("profile_ready", [item["reason"] for item in result])
+            self.assertTrue(self.app._identity_scope_live(self.boundary.session_id))
+        finally:
+            self.client.patient, self.client.clear = original_patient, original_clear
+
     async def test_stale_scan_and_ready_authority_cannot_clear_new_card_even_when_gate_denied(self):
         await self.scan("demo-1")
         old_generation = self.boundary.generation
