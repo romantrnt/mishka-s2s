@@ -1,5 +1,6 @@
 """Question semantics reach actual LED frames, including owned prompt cues."""
 import asyncio
+import re
 import pytest
 
 from app.foundation.game_content import BANDS, build_deck
@@ -25,13 +26,15 @@ def expected_elements(question, buttons):
 
 @pytest.mark.parametrize("question", QUESTIONS, ids=lambda question: question.id)
 def test_entire_question_bank_uses_only_its_answer_role(question):
-    numeric = question.prompt.startswith(("Сколько", "Какое число", "Какой по счёту"))
+    # Numeric questions can now open with a one-sentence concrete scenario
+    # rather than beginning immediately with «Сколько».
+    numeric = bool(re.search(r"\b(?:сколько|какое число|какой по счёту)\b", question.prompt, re.I))
     assert question.display == ("digits" if numeric else "colors")
     for buttons in (tuple(button for button, _ in question.options), (question.answer,)):
         actual = {element for element, state in game_light_commands(buttons, question.display) if state}
         assert actual == expected_elements(question, buttons)
         assert actual.isdisjoint(FILLS if numeric else DIGITS)
-    assert len(QUESTIONS) == 72
+    assert len(QUESTIONS) == 96
 
 
 @pytest.mark.parametrize("mode", ["legacy", "fill_color"])
