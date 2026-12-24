@@ -68,12 +68,17 @@ def win_lines(d, now, histories, width, spark, qty):
     rows.append(("metric",f"  CPU {qty(sample.get('cpu'),'%')}    RAM {qty(sample.get('used_mib'),' MiB')} / {qty(sample.get('total_mib'),' MiB')}"))
     rows.append(("dim", "  CPU "+spark(histories.get(("host","cpu"),()),min(24,width//4),100)+
                  "  RAM "+spark(histories.get(("host","ram"),()),min(24,width//4),max(1,sample.get("total_mib") or 1))))
-    for adapter in sample.get("adapters",[]):
+    adapters=sample.get("adapters",[])
+    # DXGI also enumerates Microsoft's software rasterizer. It is not a GPU.
+    for adapter in (a for a in adapters if a.get("vendor")!=0x1414):
         aid=str(adapter.get("id",""))
         if not all(c in "0123456789abcdefABCDEF:x_" for c in aid): continue
         model=str(adapter.get("name") or aid)
         model="".join(ch for ch in model if ch.isascii() and ch.isprintable())[:45]
         rows.append(("rule", f"GPU   {model}    dedicated {qty(adapter.get('dedicated_mib'),' MiB')} / {qty(adapter.get('capacity_mib'),' MiB')}"))
+        capacity=adapter.get("capacity_mib")
+        if type(capacity) in (float,int) and capacity>0:
+            rows.append(("dim",f"  VRAM trend          {spark(histories.get((aid,'dedicated_mib'),()),min(38,max(4,width-43)),capacity)}"))
         for k,label in (("g3d","3D"),("compute","Compute/CUDA"),("copy","Copy")):
             seq=histories.get((aid,k),())
             valid=[v for v in seq if type(v) in (float,int) and math.isfinite(v)]
@@ -83,7 +88,7 @@ def win_lines(d, now, histories, width, spark, qty):
         rows.append(("dim","  No WDDM engine rows. Missing counters do not mean 0% load."))
     rows.append(("rule","NETWORK   /   physical Windows interfaces"))
     interfaces=sample.get("interfaces",[])
-    for nic in sorted(interfaces,key=lambda n:not n.get("up")):
+    for nic in (n for n in interfaces if n.get("up")):
         if type(nic.get("id")) is not int: continue
         def rate(key):
             v=nic.get(key)
@@ -93,6 +98,8 @@ def win_lines(d, now, histories, width, spark, qty):
         st=histories.get((str(nic["id"]),"tx_bps"),())
         peak=max((v for v in (*sr,*st) if type(v) in (float,int)), default=0)
         if peak: rows.append(("dim",f"  RX {spark(sr,min(16,width//5),peak)}   TX {spark(st,min(16,width//5),peak)}   scale {peak/1024:.0f} KiB/s"))
+    down=[str(n["id"]) for n in interfaces if n.get("up") is False and type(n.get("id")) is int]
+    if down: rows.append(("dim","  Link down: IF "+", ".join(down)))
     if not sample.get("interfaces"):
         rows.append(("dim", "  No physical interfaces." if sample.get("net_known") else "  Adapter counters unavailable."))
     rows.append(("dim",f"  Windows sample {max(0,now-d[0]):.1f}s ago. Link up is not Internet reachability."))

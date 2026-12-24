@@ -213,7 +213,7 @@ def view(h, page, cols, rows, host="", now=None, scroll=0, paused=False):
     snapshot = h.last
     stale = h.last_ok is not None and now-h.last_ok > 4
     live = snapshot is not None and not stale
-    status = "PAUSED · held snapshot" if paused and live else ("LIVE" if live else ("STALE" if stale and snapshot else "OFFLINE"))
+    status = "PAUSED · held snapshot" if paused and live else ("FEED LIVE" if live else ("FEED STALE" if stale and snapshot else "FEED OFFLINE"))
     line=lambda label, val: ("body",f"  {label:<16}{val}")
     base = [("accent",f" MISHKA   SERVER{' ' * max(2,width-27)}{status}"),
             ("nav", "   ".join(f"{n+1} {x.upper()}" if n==page else f"{n+1} {x.lower()}" for n,x in enumerate(PAGES)))]
