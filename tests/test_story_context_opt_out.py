@@ -264,11 +264,29 @@ def test_card_privacy_vocabulary_does_not_change_the_story_or_help_grammar():
     from app.foundation.canonical_contract import DialogueMemory
     from app.foundation.canonical_services import classify_intent
     from app.foundation.story_creative_context import (
-        apply_creative_context_choice, sanitize_creative_input, story_profile_hints_for_visit,
+        apply_creative_context_choice, creative_motif_allowed, extract_story_context_hint,
+        sanitize_creative_input, sanitize_story_hint, story_profile_hints_for_visit,
     )
+    from app.foundation.word_game import OBJECTS
 
-    assert sanitize_creative_input("автомобиль") is None
+    # The card-only alias can be declined but is not a retained creative noun.
+    # An explicit, ephemeral story request is a separate open-subject contract.
+    assert sanitize_creative_input("машина") is None
+    assert extract_story_context_hint("Я люблю машину") is None
+    assert sanitize_story_hint("машина") == "машина"
+    assert sanitize_creative_input("Маша") is None and sanitize_story_hint("Маша") is None
     assert classify_intent("Мне нужна помощь", mode="personal_story_theme") == "help_request"
     m = DialogueMemory()
+    assert apply_creative_context_choice(m, "Не хочу про машину")
+    assert story_profile_hints_for_visit({"interests": ["cars", "forest"]}, m)["interests"] == ["forest"]
+
+    # Automobile was added independently to the public word-game vocabulary.
+    # Keep the original refusal check, now with actual retained-motif removal.
+    assert "автомобиль" in OBJECTS
+    assert sanitize_creative_input("автомобиль") == "автомобиль"
+    m = DialogueMemory()
+    m.story_context_notes[:] = ["автомобиль", "лес"]
     assert apply_creative_context_choice(m, "Не хочу про автомобиль")
+    assert m.story_context_notes == ["лес"]
+    assert not creative_motif_allowed(m, "автомобиль")
     assert story_profile_hints_for_visit({"interests": ["cars", "forest"]}, m)["interests"] == ["forest"]
