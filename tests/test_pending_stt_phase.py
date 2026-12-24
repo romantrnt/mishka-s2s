@@ -238,7 +238,11 @@ def test_buffered_vad_utterance_keeps_original_phase(text, severity, expected, f
                 await h.feed((0.,) * (pipeline._pre_roll.maxlen + 512), 203, wait_for_turn=False)
             await h.feed(after + silence, 204, wait_for_turn=False)
             pending = tuple(h.app._audio_completions.get(sid, ()))
-            if pending: await asyncio.wait_for(asyncio.gather(*pending), 2)
+            # The admitted fresh reply may render the entire menu through the
+            # real owned text budget. Keep the two-second safety-gate checks
+            # above; bound this completion by the renderer's own deadline.
+            render_wait = 2. + getattr(h.app.audio, 'owned_render_timeout_s', 8.)
+            if pending: await asyncio.wait_for(asyncio.gather(*pending), render_wait)
             assert h.app.s2s_audio.recognizer.calls == h.app.safety_classifier.calls == 2
             fresh_ordinary = fragmented == 'preroll_flushed' and text == 'Да, повтори пожалуйста'
             assert h.state.mode == expected
@@ -249,7 +253,7 @@ def test_buffered_vad_utterance_keeps_original_phase(text, severity, expected, f
             if severity == 'none' and text == 'Да, повтори пожалуйста' and not fresh_ordinary:
                 await h.feed(utterance + silence, 205, wait_for_turn=False)
                 pending = tuple(h.app._audio_completions.get(sid, ()))
-                if pending: await asyncio.wait_for(asyncio.gather(*pending), 2)
+                if pending: await asyncio.wait_for(asyncio.gather(*pending), render_wait)
                 assert h.app.s2s_audio.recognizer.calls == h.app.safety_classifier.calls == 3
                 assert h.state.scene_menu_answers['fixed_story_menu'] == 'yes'
                 assert h.state.scene_menu_phase == 'narrating' and len(h.played) == h.narrations + 1
