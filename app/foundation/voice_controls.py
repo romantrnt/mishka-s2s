@@ -19,7 +19,7 @@ _COLLOQUIAL_SUBS = (
     (re.compile(r'\bпаигра(ть|ю|ем)\b'), r'поигра\1'),
     (re.compile(r'\bпагавар(им|ить)\b'), r'поговор\1'),
     (re.compile(r'\bпаболта(ем|ть)\b'), r'поболта\1'),
-    (re.compile(r'\bсказочк([ауи])\b'), r'сказк\1'),
+    (re.compile(r'\bсказочк(ах|[ауие])\b'), r'сказк\1'),
     (re.compile(r'\bсказк[оа]-?истори[яиюй]\b'), 'сказки'),
 )
 _NOISE_PREFIX_RE = re.compile(
@@ -88,6 +88,15 @@ def _declared_topic(text):
     if not value or len(value) > 120:
         return None
     value = _normalize_colloquial(value)
+    # «Расскажи (мне) ПРО сказки» is an information topic, unlike
+    # «Расскажи (мне) сказку ПРО ...», which asks to hear a story. Keep
+    # this restricted to generic activity categories; «Расскажи про
+    # белочку» can still select the known recording by its exact alias.
+    tell_about = re.fullmatch(
+        r'(?:(?:а|ну) )?(?:(?:расскажи(?:те)?|(?:ты )?можешь(?: мне)? рассказать|'
+        r'давай(?:те)? расскажем)(?: мне| нам)?|(?:я )?хочу узнать) (?:о|об|про) (.+)', value)
+    if tell_about and _is_category_topic(tell_about[1]):
+        return tell_about[1]
     short = re.fullmatch(r'(?:(?:а|ну),? )?давай(?:те)? про (.+)', value)
     if short:
         # «Давай про белочку» already selects a recording by its exact alias.
@@ -105,9 +114,8 @@ def _declared_topic(text):
     return match[1] if match else None
 
 
-def _category_is_a_topic(text):
-    """Even a new game or story title is not a request to launch the catalogue."""
-    topic = _declared_topic(text)
+def _is_category_topic(topic):
+    """A bounded category description, not an instruction inside a topic."""
     if not topic or _PAST_OR_NEG_RE.search(topic) or _DESIRE_CUE_RE.search(topic):
         return False
     if re.search(r'\b(?:помог\w*|помощ\w*|позов\w*|скажи|ответь|меню|стоп|хватит|выйти|включай|дальше)\b', topic):
@@ -117,6 +125,11 @@ def _category_is_a_topic(text):
         r'(?:игр[уеы]|играх|игрушк[уеи]|игрушках|историю|истории|историях|сказк[уеи]|сказках)'
         r'(?: [а-яa-z]{2,24}(?:[-‑][а-яa-z]{1,24})?){0,5}',
         topic))
+
+
+def _category_is_a_topic(text):
+    """Even a new game or story title is not a request to launch the catalogue."""
+    return _is_category_topic(_declared_topic(text))
 
 
 def restricted_opening_subject(text):
@@ -751,8 +764,8 @@ def navigation_intent(text, *, mode=None, descriptor=None):
         if mode in ROOT_MODES and re.fullmatch(r'(?:меню|(?:вернись |верни меня |открой |покажи )?(?:главное )?меню|в (?:главное )?меню)', value):
             return 'return_to_menu'
         # Talking about an activity does not request its catalogue. Exact controls above still win.
-        if mode in ROOT_MODES | MENU_MODES and discussion_requested(text):
-            return 'open_bear_dialogue'
+        if discussion_requested(text):
+            return 'open_bear_dialogue' if mode in ROOT_MODES | MENU_MODES else None
         from .activity_requests import _StoryCatalogueView, current_request_evidence
         from .game_engine import IMMERSIVE_GAME_SPECS
         from .menu_content import catalogue_choice

@@ -161,3 +161,73 @@ def test_urgency_modifier_does_not_remove_direct_adult_intent(text):
 ])
 def test_urgency_never_grants_a_quoted_or_negated_request(text):
     assert classify_intent(text, mode='fixed_story_playing') != 'help_request'
+
+
+@pytest.mark.parametrize('text,subject', [
+    ('Расскажи мне про сказочки', 'сказки'),
+    ('Расскажи про сказки', 'сказки'),
+    ('Расскажи о сказочках', 'сказки'),
+    ('Можешь мне рассказать о сказочках?', 'сказки'),
+    ('Расскажи про игры', 'игры'),
+])
+@pytest.mark.asyncio
+async def test_tell_about_activity_is_discussion_not_permission_even_with_wrong_allow(text, subject):
+    from app.foundation.voice_controls import discussion_requested, opening_subject
+    from app.foundation.s2s import ParsedOutput
+    from test_activity_request_gate import classified
+    assert discussion_requested(text)
+    assert opening_subject(text) == subject
+    for mode in ('root_menu', 'game_menu', 'fixed_story_menu'):
+        assert navigation_intent(text, mode=mode) == 'open_bear_dialogue'
+    for mode in ('game_active', 'fixed_story_playing', 'story_paused'):
+        assert navigation_intent(text, mode=mode) not in {
+            'open_game_menu', 'open_fixed_story_menu', 'open_personal_story_theme',
+            'play_named_game', 'play_named_story', 'game_to_stories'}
+    for catalogue in ('stories', 'games'):
+        gate, requests = classified('allow')
+        action = ParsedOutput('action', 'open_catalog', {'catalog': catalogue})
+        assert await gate.authorize(text, action, object()) is None
+        assert not requests
+
+
+@pytest.mark.parametrize('text,expected', [
+    ('Расскажи мне сказочку', 'open_fixed_story_menu'),
+    ('Хочу послушать сказку', 'open_fixed_story_menu'),
+    ('Расскажи сказочку про динозавра', 'open_personal_story_theme'),
+    ('Расскажи про белочку', 'play_named_story'),
+])
+def test_tell_a_story_and_known_story_alias_still_dispatch(text, expected):
+    from app.foundation.voice_controls import discussion_requested
+    assert not discussion_requested(text)
+    assert navigation_intent(text, mode='root_menu') == expected
+
+
+@pytest.mark.asyncio
+async def test_tell_about_fairy_tales_opens_real_conversation_from_home_not_catalogue():
+    h = Harness(mode='root_menu')
+    quick_public_audio(h)
+    try:
+        result = await h.send('SpeechReceived', text='Расскажи мне про сказочки')
+        assert result['reason'] == 'voice_open_activity'
+        assert h.state.mode == 'bear_dialogue'
+        assert h.state.scene_menu_descriptor is None or h.state.scene_menu_descriptor.get('scene') != 'fixed_story_menu'
+        assert not h.model.calls
+    finally:
+        await h.close()
+
+
+@pytest.mark.asyncio
+async def test_existing_dialogue_cannot_use_tell_about_tales_to_launch_catalogue():
+    from test_activity_request_gate import classified
+    from test_activity_conversation_context import flow
+    h = flow('<action type="open_catalog" catalog="stories"/>', '<say>Сказки бывают разными.</say>')
+    gate, requests = classified('allow')
+    h.app.bounded_s2s.activity_request_gate = gate
+    try:
+        await h.send('SpeechReceived', text='Расскажи мне про сказочки')
+        assert h.state.mode == 'bear_dialogue'
+        assert h.state.active_story_id is None and h.state.active_game_id is None
+        assert not requests
+        assert h.voice.texts == ['Сказки бывают разными.']
+    finally:
+        await h.close()
