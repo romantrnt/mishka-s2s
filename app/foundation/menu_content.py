@@ -381,11 +381,22 @@ def catalogue_items(scene, band, *, stories=None, game_specs=()):
 # A request for free button play describes an affordance, not necessarily
 # the catalogue title. Match a whole voluntary action with its object; never
 # a passive mention, a single button command, shopping, or someone else's act.
+_BUTTON_REQUEST = (r"(?:(?:ну|а|мишка)[ ,]+)*"
+                   r"(?:(?:я )?(?:хочу|хочется|(?:бы )?хотел[аи]?(?: бы)?) |"
+                   r"(?:можно|давай) (?:я |мне )?)")
+_PLAY_MODIFIER = r"(?:(?:немного|немножко|чуть-чуть|просто|еще) )?"
+_BUTTON_ACTION = (r"(?:по(?:тыка(?:ть|ю)|нажима(?:ть|ю)|щелка(?:ть|ю))|нажима(?:ть|ю))")
+_BUTTON_OBJECT = r"(?:на |по )?(?:кнопки|кнопочки|кнопкам|кнопочкам|клавиши)"
+_LIGHT_PLAY_ACTION = r"(?:поигра(?:ть|ю|ем)|игра(?:ть|ю|ем))"
+_LIGHT_PLAY_OBJECT = r"(?:с кнопками|с кнопочками|с огоньками|со светом)"
 _BUTTON_PLAY = re.compile(
-    r"(?:(?:ну|а|мишка)[ ,]+)*(?:(?:я )?хочу |(?:можно|давай) (?:я |мне )?)"
-    r"(?:(?:немного|чуть-чуть|просто) )?"
-    r"(?:по(?:тыка(?:ть|ю)|нажима(?:ть|ю)|щёлка(?:ть|ю)|щелка(?:ть|ю))|нажима(?:ть|ю)) "
-    r"(?:на |по )?(?:кнопки|кнопочки|кнопкам|кнопочкам)(?:,? пожалуйста)?"
+    r"(?:" + _BUTTON_REQUEST + _PLAY_MODIFIER + r"(?:"
+    + _BUTTON_ACTION + " " + _BUTTON_OBJECT + "|"
+    + _BUTTON_OBJECT + " " + _BUTTON_ACTION + "|"
+    + _LIGHT_PLAY_ACTION + " " + _LIGHT_PLAY_OBJECT + "|"
+    + _LIGHT_PLAY_OBJECT + " " + _LIGHT_PLAY_ACTION
+    + r")|(?:(?:ну|а|мишка)[ ,]+)*(?:я )?поигра(?:ю|ем) "
+    + _LIGHT_PLAY_OBJECT + r")(?:,? пожалуйста)?"
 )
 
 

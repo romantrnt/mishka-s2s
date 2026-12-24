@@ -130,13 +130,17 @@ def infer_story_theme_bucket(topic: str | None) -> str:
     if mapped is not None:
         return mapped
     low = str(topic or '').casefold().replace('ё', 'е')
-    if re.search(r'дино|ящер|трицератопс|тираннозавр', low):
+    # Match whole Russian word stems, not accidental fragments: an
+    # единорог is not a dinosaur, морковь is not the sea and ручка is not a stream.
+    if re.search(r'\b(?:динозавр|динозаврик|дино|ящер|трицератопс|тираннозавр)\w*\b', low):
         return 'dinosaurs'
-    if re.search(r'космос|звезд|луна|лун|планет|ракет|солнц|комет', low):
+    if re.search(r'\b(?:космос|звезд|лун|планет|ракет|солнц|комет)\w*\b', low):
         return 'космос'
-    if re.search(r'машин|поезд|паровоз|трактор|самолет|корабл|автобус|робот', low):
+    if re.search(r'\b(?:машин|поезд|паровоз|трактор|самолет|корабл|автобус|робот)\w*\b', low):
         return 'дружелюбные машины'
-    if re.search(r'мор|океан|рыб|кит|дельфин|осьминог|черепах|речк|руч', low):
+    if re.search(r'\b(?:мор(?:е|я|ю|ем|ск\w*|як\w*|яч\w*)|океан\w*|рыб\w*|'
+                 r'кит(?:а|у|ом|е|ы|ов|ам|ами|ах|ен\w*)?|дельфин\w*|осьминог\w*|'
+                 r'черепах\w*|речк\w*|рек[ауеи]|руч(?:ей|ь\w*))\b', low):
         return 'море'
     return 'лес'
 
@@ -267,6 +271,24 @@ def parse_story_topic_request(
     cleaned_case = re.sub(r'\s+пожалуйста(?=\s+(?:сказк|истори|про\b|о\b|об\b|с\b|на\b))', '', cleaned_case, flags=re.I)
     cleaned_yo = re.sub(r'\bсказочк([ауи])\b', r'сказк\1', cleaned_case, flags=re.I)
     cleaned = cleaned_yo.casefold().replace('ё', 'е')
+    # Children often specify what should happen rather than a topic noun:
+    # «Хочу сказку, где кот летает». Strip only explicit story framing,
+    # then submit the actual subject to the identical privacy/content guard.
+    relative = re.fullmatch(
+        r'(?:(?:а )?(?:я )?хочу|можно(?: мне)?|давай(?: придумаем| сочиним)?|'
+        r'(?:придумай|сочини|расскажи|сделай)(?: мне)?|'
+        r'а теперь|теперь|лучше)\s+(?:(?P<modifier>новую|другую)\s+)?'
+        r'(?:сказку|историю),?\s+(?:где|в которой|как)\s+(?P<subject>.+)',
+        cleaned_yo, re.I,
+    )
+    if relative and (not require_switch or (relative.group('modifier') or '').casefold() == 'другую'
+                     or re.match(r'^(?:а теперь|теперь|лучше)\s+', cleaned, re.I)):
+        subject = re.sub(r'^есть\s+', '', relative.group('subject').strip(), flags=re.I)
+        topic = sanitize_story_hint(subject)
+        if topic:
+            return infer_story_theme_bucket(topic), topic
+        return None
+
     if require_switch:
         match = re.fullmatch(
             r'(?:(?:а\s+)?(?:я\s+)?(?:хочу|давай)\s+)?(?:лучше|а\s+теперь|теперь|поменяй(?:\s+тему)?|'
@@ -292,7 +314,7 @@ def parse_story_topic_request(
             topic = sanitize_story_hint(' и '.join(part for part in wish.groups() if part))
         elif match:
             candidate = match.group(1) or match.group(2)
-            topic = sanitize_story_hint(candidate) if candidate else None
+            topic = sanitize_story_hint(re.sub(r'^то,?\s+как\s+', '', candidate, flags=re.I)) if candidate else None
         else:
             topic = None
     else:
@@ -306,7 +328,7 @@ def parse_story_topic_request(
             cleaned_yo, re.I,
         )
         if match and (allow_bare or 'сказк' in cleaned or 'истор' in cleaned or 'придумай' in cleaned or 'сочини' in cleaned or 'лучше' in cleaned):
-            topic = sanitize_story_hint(match.group(1))
+            topic = sanitize_story_hint(re.sub(r'^то,?\s+как\s+', '', match.group(1), flags=re.I))
         else:
             topic = None
     if (not topic and allow_answer and not require_switch and not require_invent

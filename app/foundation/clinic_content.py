@@ -70,6 +70,7 @@ class ChatInvitations:
 
     def __init__(self):
         self._recent = {}
+        self._last = {}
 
     def select(self, state, request=None):
         if re.search(r'\b(?:о|об|про)\s+\w', request or '', re.I):
@@ -85,8 +86,19 @@ class ChatInvitations:
         else:
             lines = CHAT_OPEN
         recent = self._recent.get(lines, ())
-        line = choice([item for item in lines if item not in recent])
-        self._recent[lines] = (*recent, line)[-min(4, len(lines) - 1):]
+        remaining = [item for item in lines if item not in recent]
+        if not remaining:
+            # Each context has its own public bag. Reset only after using
+            # every invitation, while avoiding a repeat across the seam.
+            recent = ()
+            remaining = list(lines)
+        prev = self._last.get(lines, ())
+        # Enforce the rolling four-item gap across bags. Since the oldest
+        # unseen invitation is always available, coverage stays complete.
+        allowed = [item for item in remaining if item not in prev]
+        line = choice(allowed or remaining)
+        self._recent[lines] = (*recent, line)
+        self._last[lines] = (*prev, line)[-4:]
         return line
 
 

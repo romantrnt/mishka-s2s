@@ -393,6 +393,7 @@ class CanonicalState:
     game_parameters: dict[str, Any] = field(default_factory=dict)
     game_progress: dict[str, int] = field(default_factory=dict)
     game_entry_seed: int = 0
+    question_deck_seeds: dict[str, int] = field(default_factory=dict)
     word_deck_seed: int | None = None
     word_openers_seen: tuple[str, ...] = ()
     game_audio_stage: str = "idle"
@@ -488,6 +489,8 @@ class CanonicalState:
         value.pop("schedule_ref", None)
         value.pop("history_tail", None)
         value.pop("game_offer_id", None)
+        for internal_game_key in ("question_deck_seeds", "word_deck_seed", "word_openers_seen"):
+            value.pop(internal_game_key, None)
         value.pop("scene_menu_generation", None)
         value.pop("non_critical_alert_episode_id", None)
         # Dialogue turns may contain a child's name or spoken words. Keep
@@ -2174,6 +2177,7 @@ class CanonicalRuntime(SceneMenuMixin):
         state.game_level = state.game_attempts = state.game_hint_stage = state.game_success_streak = 0
         state.game_parameters = {}
         state.game_progress.clear()
+        state.question_deck_seeds.clear()
         state.quiz_rules_spoken = False
         state.last_praise_text = None
         state.game_entry_seed = 0
@@ -2826,17 +2830,40 @@ class CanonicalRuntime(SceneMenuMixin):
         spoken = re.sub(r"\bобо\s+мне\b", "о тебе", spoken, flags=re.I)
         spoken = re.sub(r"\b(?:меня|себя)\b", "тебя", spoken, flags=re.I)
         words = spoken.split()
-        if len(words) == 1 and re.fullmatch(r"[А-Яа-яЁё-]+", words[0]):
-            from .word_game import _morphology
-            try:
-                morph = _morphology()
-                parses = [p for p in morph.parse(words[0]) if p.is_known and p.tag.POS == "NOUN"] if morph else []
+        from .word_game import _morphology
+        try:
+            morph = _morphology()
+            if morph is None:
+                return (f"Хорошо, {spoken_name}, придумаю такую сказку." if spoken_name
+                        else "Хорошо, придумаю такую сказку.")
+            # A requested event is not a noun phrase. Do not speak
+            # «сказку про кот летает» or adopt the child's first-person roles.
+            if len(words) > 1 and morph:
+                parses = [morph.parse(word) for word in words]
+                finite = any(p and p[0].is_known and p[0].tag.POS == "VERB" for p in parses)
+                # Only test the head noun phrase before an embedded
+                # preposition. «ёжика по имени Рома» is already natural;
+                # the dative after «по» is not governed by our «про».
+                head_end = next((i for i, word in enumerate(words) if i and word.casefold() in
+                                 {"по", "с", "со", "в", "во", "на", "у", "к", "из", "для",
+                                  "о", "об", "от", "до", "без", "возле", "около"}), len(words))
+                wrong_case = any(
+                    ((known := [p for p in variants if p.is_known and p.tag.POS in {"NOUN", "ADJF"}])
+                     and variants[0].tag.POS in {"NOUN", "ADJF"}
+                     and not any(p.tag.case == "accs" for p in known))
+                    for variants in parses[:head_end]
+                )
+                if finite or wrong_case:
+                    return (f"Хорошо, {spoken_name}, придумаю такую сказку." if spoken_name
+                            else "Хорошо, придумаю такую сказку.")
+            if len(words) == 1 and re.fullmatch(r"[А-Яа-яЁё-]+", words[0]) and morph:
+                parses = [p for p in morph.parse(words[0]) if p.is_known and p.tag.POS == "NOUN"]
                 if parses and not any(p.tag.case == "accs" for p in parses):
-                    accs_forms = {p.inflect({"accs"}).word for p in parses if p.tag.case == "nomn" and p.inflect({"accs"}) is not None}
+                    accs_forms = {form.word for p in parses if (form := p.inflect({"accs"})) is not None}
                     if len(accs_forms) == 1:
                         spoken = next(iter(accs_forms))
-            except (ImportError, OSError, ValueError, RuntimeError):
-                pass
+        except (ImportError, OSError, AttributeError, ValueError):
+            pass
         if spoken_name:
             return f"Хорошо, {spoken_name}, придумаю сказку про {spoken}."
         return f"Хорошо, придумаю сказку про {spoken}."
@@ -2948,12 +2975,15 @@ class CanonicalRuntime(SceneMenuMixin):
             return self._decision(state, [{"type": "lighting", "elements": [14], "state": 1}, {"type": "visual", "view": "lift_handset"}], "game_handset_required")
         if state.mode != "game_menu":
             state.game_entry_seed = uuid.uuid4().int & ((1 << 63) - 1)
+        game_seed = state.game_entry_seed
+        if selected.game_id in {"quiz", "odd_one_out"}:
+            game_seed = state.question_deck_seeds.setdefault(selected.game_id, game_seed)
         policy = policy_for_band(state.age_band)
         engine = start_game(selected.game_id, sequence=0, now=now, selection_button=selection_button,
             held_buttons=tuple(state.accepted_buttons_down), run_id=uuid.uuid4().hex,
             response_window_s=policy.game_response_window_ms / 1000., first_hint_s=policy.first_hint_after_seconds,
             hint_limit=policy.repeat_count, age_band=state.age_band,
-            level=state.game_progress.get(selected.game_id, 0), seed=state.game_entry_seed, immersive=True,
+            level=state.game_progress.get(selected.game_id, 0), seed=game_seed, immersive=True,
             quiet_start=not state.audio_open)
         if selected.game_id == "word_game":
             from .word_game import choose_opening

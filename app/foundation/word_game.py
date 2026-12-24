@@ -17,6 +17,9 @@ OBJECTS = tuple("автобус барабан велосипед дом две�
 OBJECTS += tuple("альбом автомобиль насос нитка ножницы носок нота радуга ракета ручка рюкзак юбка".split())
 CHAIN_WORDS = (*ANIMALS, *FOOD, *OBJECTS)
 WORDS = tuple(word for group in zip_longest(ANIMALS, FOOD, OBJECTS) for word in group if word)
+# Familiar Mishka replies for the youngest age band. The full public
+# noun bank remains valid for children; this only ranks Mishka's own words.
+YOUNG_PUBLIC_WORDS = frozenset("акула белка волк гусь заяц коза корова кот кит лиса лев медведь мышь олень панда рысь рыба собака слон сова тигр утка хомяк ёж бабочка бегемот динозавр кошка курица лошадь пингвин паук поросёнок пчела щенок апельсин арбуз банан вишня груша дыня каша молоко огурец персик рис суп сыр хлеб яблоко ягода блин клубника конфета лимон масло мёд мороженое орех печенье пирог тыква автобус барабан велосипед дом дверь ёлка жук замок игрушка карандаш лампа лодка мяч небо окно облако поезд робот самолёт телефон фонарь цветок чашка шар шапка щётка юла нитка носок радуга ракета ручка рюкзак юбка".split())
 MAX_SEEN_WORDS = 24
 _FILLER = frozenset("я моё мое это называю назову выбираю скажу пусть будет тогда например".split())
 OPENING_WORD = "кот"
@@ -147,6 +150,12 @@ def opening_state(word=OPENING_WORD):
     return WordState((spelling(word),), next_letter(word))
 
 
+def available_reply(letter, used, band):
+    """Can an offered child example be followed by an authored noun?"""
+    return any(spelling(candidate).startswith(letter) and spelling(candidate) not in used
+               and noun(candidate, band)[1] is None for candidate in WORDS)
+
+
 @dataclass(frozen=True)
 class WordTurn:
     text: str
@@ -199,6 +208,11 @@ def play(text, state, band, *, final=False, return_to_dialogue=False, hint_level
                           and spelling(candidate).startswith(letter)]
             if salt:
                 rng.shuffle(candidates)
+                if band == '1-3':
+                    # Familiar concrete nouns are the first choice; rarer
+                    # dictionary nouns are fallback, not an earlier difficulty.
+                    candidates.sort(key=lambda word: (word not in YOUNG_PUBLIC_WORDS,
+                                                      next_letter(word) not in 'абвгджзиклмнопрстухчшя'))
             for candidate in candidates:
                 if noun(candidate, band)[1] is None:
                     yield candidate
@@ -219,7 +233,7 @@ def play(text, state, band, *, final=False, return_to_dialogue=False, hint_level
     response = f"{name}, тебе на букву {required.upper()}." if band == "1-3" else f"{name}. {cue}"
     if speak_praise:
         praises = ("Верно!", "Отлично!", "Хорошее слово!", "Получилось!", "Точно!")
-        praise = praises[(completed_turn // 3 - 1) % len(praises)]
+        praise = praises[(salt + completed_turn // 3 - 1) % len(praises)]
         # Keep the optional praise and chain cue inside the youngest band's
         # 8-word limit; keep the clue a coherent acoustic unit at every age.
         if band == "1-3":

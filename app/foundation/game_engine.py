@@ -64,6 +64,7 @@ class GameState:
     game_id: str
     phase: str = 'playing'
     target: int = 1
+    firefly_seen: tuple[int, ...] = ()
     held: tuple[int, ...] = ()
     round: int = 0
     rounds: int = 8
@@ -156,27 +157,35 @@ def game_answer_buttons(state: GameState, *, include_narrowed: bool = True) -> t
 def _light_pair(state: GameState) -> tuple[int, int]:
     if not state.quiet_start:
         return state.target, BUTTONS[(BUTTONS.index(state.target) + 1) % len(BUTTONS)]
-    if state.age_band != '1-3' and state.round >= 6:
-        # Keep the six teaching pairs. Later rounds use every physical key,
-        # without requiring a third finger or a shorter reaction time.
-        cycle, index = divmod(state.round - 6, 6)
-        adjacent = [(5, 6), (6, 7)]
+    # Prior successful rounds survive navigation in this visit. A returned
+    # player should not have to repeat the teaching sequence every time.
+    step = max(state.round, state.level)
+    if state.age_band != '1-3' and step >= 6:
+        # Start with six reaches that introduce keys 5–7. Then include every
+        # unordered alternative: 21 pairs, not the same six forever.
+        from itertools import combinations
+        cycle, index = divmod(step - 6, 21)
+        adjacent = [(5, 7), (6, 7)]  # neighbours on the paw, not numeric order
         other = [(2, 5), (3, 6), (4, 7), (1, 7)]
         rng = random.Random(state.seed + 101 * cycle)
         rng.shuffle(adjacent)
         rng.shuffle(other)
-        return (adjacent[0], other[0], other[1], adjacent[1], other[2], other[3])[index]
+        entry = (adjacent[0], other[0], other[1], adjacent[1], other[2], other[3])
+        remaining = [pair for pair in combinations(range(1, 8), 2) if pair not in entry]
+        rng.shuffle(remaining)
+        # Disjoint groups also prevent an exact repeat across the cycle seam.
+        return (*entry, *remaining)[index]
     if state.game_id == 'press_together':
         # Start with neighbouring pairs (two fingers, no speed limit), then
         # introduce wider two-hand reaches. The youngest path stays adjacent.
         adjacent = ((1, 2), (3, 4), (2, 3))
         if state.age_band == '1-3':
             # Keep easy reaches but vary the seam between cycles.
-            cycle, index = divmod(state.round, len(adjacent))
+            cycle, index = divmod(step, len(adjacent))
             return adjacent[(cycle + index) % len(adjacent)]
         distant = ((1, 3), (2, 4), (1, 4))
         chords = adjacent + distant
-        cycle, index = divmod(state.round, len(chords))
+        cycle, index = divmod(step, len(chords))
         if not cycle:
             return chords[index]
         # The child has learned the six two-key reaches. Give them each once
@@ -190,7 +199,7 @@ def _light_pair(state: GameState) -> tuple[int, int]:
         return (first, *middle, last)[index]
     # Two separated islands first. Then cover every pair once per set.
     pairs = [(1, 3), (2, 4), (1, 4), (2, 3), (3, 4), (1, 2)]
-    cycle, index = divmod(state.round, len(pairs))
+    cycle, index = divmod(step, len(pairs))
     if cycle:
         rng = random.Random(state.seed + 101 * cycle)
         rng.shuffle(pairs)
@@ -202,15 +211,25 @@ def _light_pair(state: GameState) -> tuple[int, int]:
     return pairs[index]
 
 
-def _next_firefly(state: GameState, count: int) -> int:
+def _firefly_choices(state: GameState) -> tuple[tuple[int, ...], tuple[int, ...]]:
     keys = game_answer_buttons(state)
-    if count < len(keys) and keys[count] not in {state.target, state.previous_target}:
-        return keys[count]
-    choices = [b for b in keys if b not in {state.target, state.previous_target}]
-    # Break the opening walk even when the seed would produce another 1-2-3-4.
-    if count == len(BUTTONS) and 1 in choices:
-        choices.remove(1)
-    return random.Random(state.seed + count * 101).choice(choices)
+    seen = tuple(b for b in state.firefly_seen if b in keys)
+    remaining = tuple(b for b in keys if b not in seen and b not in (state.target, state.previous_target))
+    if not remaining:
+        seen = ()
+        remaining = tuple(b for b in keys if b not in (state.target, state.previous_target))
+    return remaining, seen
+
+
+def _next_firefly(state: GameState, count: int) -> tuple[int, tuple[int, ...]]:
+    choices, seen = _firefly_choices(state)
+    # First-time teaching retains a simple walk across the introductory keys.
+    level = max(state.level + 1, count)
+    keys = game_answer_buttons(state)
+    target = keys[level] if level < len(keys) and keys[level] in choices else None
+    if target is None:
+        target = random.Random(state.seed + level * 101).choice(choices)
+    return target, (*seen, target)
 
 
 def desired_buttons(state: GameState) -> tuple[int, ...]:
@@ -258,7 +277,13 @@ def start(game_id: str, *, sequence: int, now: float, selection_button: int, hel
         deck = build_deck(game_id, state.age_band, seed=state.seed)
         if not deck:
             raise ValueError('game has no challenges')
-        return replace(state, phase='awaiting_prompt', deck=deck)
+        return replace(state, phase='awaiting_prompt', deck=deck, challenge_index=state.level % len(deck))
+    if game_id == 'catch_light' and state.quiet_start:
+        # Returning players start on a seeded target instead of always firing
+        # the same initial key. First-time teaching still starts with one.
+        target = (random.Random(state.seed + state.level * 101).choice(game_answer_buttons(state))
+                  if state.level else state.target)
+        state = replace(state, target=target, firefly_seen=(target,))
     if game_id == 'repeat_pattern':
         return replace(state, phase='instruction', rounds=3)
     if game_id == 'word_game':
@@ -270,13 +295,14 @@ def _progress(state: GameState) -> GameTransition:
     count = state.round + 1
     complete = count >= state.rounds and not state.immersive
     firefly = state.quiet_start and state.game_id == 'catch_light'
-    target = _next_firefly(state, count) if firefly else BUTTONS[count % len(BUTTONS)]
+    target, seen = (_next_firefly(state, count) if firefly
+                    else (BUTTONS[count % len(BUTTONS)], state.firefly_seen))
     # Show the first-time player that the game continues after their first catch.
     # Each moved light waits indefinitely. There is no speed requirement.
     delay = {'1-3': 4.5, '4-5': 3.5}.get(state.age_band, 2.8)
     hop_at = state.last_time + delay if firefly and (count == 1 or count >= len(BUTTONS)) else None
     state = replace(state, round=count, round_generation=state.round_generation + 1,
-                    target=target, hop_at=hop_at, previous_target=None, previous_until=0.,
+                    target=target, firefly_seen=seen, hop_at=hop_at, previous_target=None, previous_until=0.,
                     phase='completed' if complete else 'playing',
                     found=(), down_times=(), hold_ready=False, hints_emitted=0,
                     level=state.level + int(state.immersive))
@@ -347,7 +373,8 @@ def _answer_challenge(state: GameState, button: int) -> GameTransition:
     index = state.challenge_index + 1
     deck = state.deck
     if index >= len(deck):
-        deck = build_deck(state.game_id, state.age_band, seed=state.seed + count)
+        # Complete every question before repeating one. The stable order
+        # also agrees with the cursor when re-entering mid-cycle.
         index = 0
     state = replace(state, round=count, level=state.level + 1,
                     round_generation=state.round_generation + 1, deck=deck,
@@ -602,9 +629,11 @@ def timer_step(state: GameState, now: float) -> GameTransition:
         current = state.target
         state = replace(state, hop_at=None, timer_generation=state.timer_generation + 1)
         if not state.held:
-            choices = tuple(b for b in game_answer_buttons(state) if b != current and (state.round != 1 or b != 1))
+            choices, seen = _firefly_choices(state)
+            # A hop consumes a real visible target, including in the fairness bag.
             target = random.Random(state.seed + state.round * 997).choice(choices)
-            state = replace(state, target=target, previous_target=current, previous_until=now + .45)
+            state = replace(state, target=target, firefly_seen=(*seen, target),
+                            previous_target=current, previous_until=now + .45)
         return GameTransition(state, desired_buttons(state), 'light_hop')
     if state.phase == 'demonstrate':
         if state.demonstration_on:

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from .word_game import CHAIN_WORDS, noun, spelling
+from .word_game import CHAIN_WORDS, available_reply, next_letter, noun, spelling
 
 
 def local_hint_request(text: str) -> bool:
@@ -25,7 +25,8 @@ def example_for(state, band: str) -> str | None:
         if key == 'рак' or key in used or (current.required and not key.startswith(current.required)):
             continue
         lemma, error = noun(word, band)
-        if error is None and spelling(lemma) == key:
+        if (error is None and spelling(lemma) == key
+                and available_reply(next_letter(lemma), used | {key}, band)):
             return lemma
     return None
 
