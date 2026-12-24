@@ -212,11 +212,20 @@ def test_age_question_completion_starts_real_stand_age_digit_wave():
 
 def test_button_before_welcome_cannot_enter_age_flow():
     runtime = CanonicalRuntime(exhibition_mode=True, monotonic_now=lambda: 10.0)
-    runtime.handle(ce("HandsetLifted", 1, 0, "hid"))
-    early = runtime.handle(ce("ButtonPressed", 2, 1, "hid", {"button_id": 5}))
-    assert early["reason"] == "exhibition_age_not_ready"
+    lifted = runtime.handle(ce("HandsetLifted", 1, 0, "hid"))
+    deadline = lifted["state"]["welcome_deadline_monotonic"]
+    early = runtime.handle(ce("ButtonPressed", 2, lifted["state"]["state_version"], "hid", {"button_id": 5}))
+    # Five has no help semantics until the owner actually exposes it.
+    assert early["reason"] == "button_unassigned" and early["effects"] == []
     assert early["state"]["mode"] == "voice_welcome"
-    assert runtime.handle(ce("WelcomeTimerFired", 3, 1, "timer", monotonic=15.0))["reason"] == "exhibition_name_question_started"
+    assert early["state"]["welcome_deadline_monotonic"] == deadline
+    assert early["state"]["age_years"] == lifted["state"]["age_years"]
+    released = runtime.handle(ce("ButtonReleased", 3, early["state"]["state_version"], "hid", {"button_id": 5}))
+    assert released["state"]["mode"] == "voice_welcome"
+    started = runtime.handle(ce("WelcomeTimerFired", 4, released["state"]["state_version"],
+                                "timer", monotonic=15.0))
+    assert started["reason"] == "exhibition_name_question_started"
+    assert started["state"]["mode"] == "exhibition_name_question"
 
 
 def test_name_and_spoken_age_extract_slots_from_natural_answers():
@@ -264,15 +273,46 @@ def test_menu_tutorial_can_be_skipped_and_unclear_repeat_is_bounded():
         'response_id': state.active_audio_id, 'playback_lease': state.playback_lease}))
     runtime.handle(ce('ButtonReleased', 14, state.state_version, 'hid', {'button_id': 6}))
 
-    state.mode = "exhibition_menu_repeat_listen"
-    state.handset = "up"
-    state.menu_repeat_attempts = 0
-    first = runtime.handle(ce("VoiceIntentReady", 15, state.state_version, "speech", {"intent": "free_speech", "safety_severity": "none"}), transient_text="не понял")
-    assert first["reason"] == "exhibition_menu_repeat_unclear"
+    # The repeat prompt is exercised on a separate genuinely guided visit.
+    # Do not manually transplant a bear_dialogue state into the chooser.
+    runtime = to_age_selection(CanonicalRuntime(exhibition_mode=True, monotonic_now=lambda: 10.0))
     state = runtime.sessions["gr03"]
-    second = runtime.handle(ce("VoiceIntentReady", 16, state.state_version, "speech", {"intent": "free_speech", "safety_severity": "none"}), transient_text="опять не понял")
-    assert second["reason"] == "exhibition_menu_repeat_defaulted"
-    assert second["state"]["mode"] == "menu_ready"
+    runtime.handle(ce("ButtonPressed", 9, state.state_version, "hid", {"button_id": 4}))
+    state = runtime.sessions["gr03"]
+    runtime.handle(ce("AudioCompleted", 10, state.state_version, "audio", {
+        "response_id": "NAME_GREETING", "playback_lease": state.playback_lease}))
+    state = runtime.sessions["gr03"]
+    runtime.handle(ce("ExhibitionOnboardingComplete", 11, state.state_version, "wave"))
+    state = runtime.sessions["gr03"]
+    assert state.active_audio_id == "PHRASE_008"
+    runtime.handle(ce("AudioCompleted", 12, state.state_version, "audio", {
+        "response_id": "PHRASE_008", "playback_lease": state.playback_lease}))
+    state = runtime.sessions["gr03"]
+    wave = runtime.handle(ce("ExhibitionMenuWaveComplete", 13, state.state_version, "wave"))
+    assert wave["reason"] == "exhibition_menu_repeat_prompt_started"
+    state = runtime.sessions["gr03"]
+    ready = runtime.handle(ce("AudioCompleted", 14, state.state_version, "audio", {
+        "response_id": "PHRASE_009", "playback_lease": state.playback_lease}))
+    assert ready["reason"] == "exhibition_menu_repeat_listen_ready"
+    state = runtime.sessions["gr03"]
+    owner_version, attempts = state.state_version, state.menu_repeat_attempts
+    for sequence, text in ((15, "не понял"), (16, "опять не понял")):
+        result = runtime.handle(ce("VoiceIntentReady", sequence, state.state_version, "speech", {
+            "intent": "free_speech", "safety_severity": "none"}), transient_text=text)
+        assert result["reason"] == "exhibition_menu_repeat_noise_ignored"
+        assert result["effects"] == [] and state.mode == "exhibition_menu_repeat_listen"
+        assert state.state_version == owner_version and state.menu_repeat_attempts == attempts
+    stale = runtime.handle(ce("TimeoutFired", 17, owner_version, "timer", {
+        "state_version": owner_version - 1}))
+    assert stale["reason"] == "timeout_stale" and stale["effects"] == []
+    assert state.mode == "exhibition_menu_repeat_listen"
+    expired = runtime.handle(ce("TimeoutFired", 18, owner_version, "timer", {
+        "state_version": owner_version}, monotonic=30.0))
+    assert expired["reason"] == "exhibition_menu_repeat_defaulted"
+    assert expired["state"]["mode"] == "menu_ready"
+    assert any(e["type"] == "menu_tutorial_complete" and e["repeat_defaulted"] is True
+               for e in expired["effects"])
+    assert not any(e["type"] == "speak" for e in expired["effects"])
 
 
 def test_s2s_does_not_publish_partial_open_say_block():
