@@ -152,8 +152,8 @@ async def test_generated_reply_uses_recording_once_and_avoids_punctuation_tts(tm
             calls.append(text);return AudioChunk((.1,)*240,24000,token)
     adapter=VisitNameTTSProvider(TTS(),'Саша',pack(tmp_path))
     assert _native_audio_stream_method(adapter) is None
-    audio=await adapter.synthesize('Ого, Саша!',8,lambda:False)
-    assert calls==['Ого,'] and audio.token==8
+    audio=await adapter.synthesize('Здорово, Саша!',8,lambda:False)
+    assert calls==['Здорово,'] and audio.token==8
 
 
 @pytest.mark.parametrize('optional',[
@@ -172,20 +172,35 @@ def test_bad_optional_max_values_preserve_basic_valid_identity(optional):
 
 
 @pytest.mark.asyncio
-async def test_full_conversation_queue_uses_recorded_name_in_validated_reply(tmp_path):
+@pytest.mark.parametrize('authored,expected,tts_phrase', [
+    ('Здорово, Саша!', 'Здорово, Саша!', 'здорово'),
+    ('Ого, Саша, здорово получилось!', 'Саша, здорово получилось!', 'здорово получилось'),
+], ids=['allowed_expression','forbidden_interjection_is_rewritten_before_name_splice'])
+async def test_full_conversation_queue_uses_recorded_name_in_validated_reply(tmp_path,authored,expected,tts_phrase):
     from app.foundation.config import Settings
     from app.foundation.s2s import BoundedConversationEngine,ConversationContext,MockLLMProvider,MockPlaybackController,PassthroughVoiceProvider
     calls=[]
     class TTS:
         async def synthesize(self,text,token,cancelled):
             calls.append(text);return AudioChunk((.1,)*240,24000,token)
-    engine=BoundedConversationEngine(MockLLMProvider(tokens=['<say>Ого, Саша!</say>']),TTS(),PassthroughVoiceProvider(),MockPlaybackController(),settings=Settings(profile='mock',voice_conversion='off'),allow_quick_replies=False)
+    engine=BoundedConversationEngine(MockLLMProvider(tokens=[f'<say>{authored}</say>']),TTS(),PassthroughVoiceProvider(),MockPlaybackController(),settings=Settings(profile='mock',voice_conversion='off'),allow_quick_replies=False)
     engine.name_audio_registry=pack(tmp_path)
     context=ConversationContext('synthetic-queue','canonical_product','bear_dialogue',('__all__',),('diagnosis','medicine'),2,120,2)
     context.profile=ProfileContext(display_name='Саша',grammatical_gender='neutral')
     result=await engine.run_text_turn('Давай ещё',context)
     assert result.fallback_reason is None,result
-    assert calls==['Ого,']
+    from app.foundation.spoken_wording import uses_disallowed_interjection
+    assert result.chunks == (expected,)
+    assert len(calls)==1 and tts_phrase in calls[0].casefold()
+    assert all('саша' not in text.casefold() and not uses_disallowed_interjection(text) for text in calls)
+    assert not uses_disallowed_interjection(' '.join(result.chunks))
+    # Synthetic name pack supplies a 2400-sample signal, not the 240-sample
+    # TTS fixture. The mix retains a distinguishable louder name waveform
+    # even with the existing bounded gain. Verify actual queued PCM, not
+    # only the absence of the name from provider requests.
+    queued = tuple(sample for chunk in engine.playback.played for sample in chunk.samples)
+    assert len(queued)>=2640 and max(queued)>.15
+    assert context.history[-1] == ('Давай ещё', expected)
 
 
 def test_root_menu_recording_receipt_matches_catalog_and_digit_timings():
