@@ -87,7 +87,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path=='/snapshot':
             if self.headers.get('Sec-Fetch-Site') not in (None,'same-origin','none'):self.out(403);return
             self.out(200,json.dumps(self.server.feed.read(),ensure_ascii=True,allow_nan=False,separators=(',',':')).encode(),'application/json');return
-        files={'/':('index.html','text/html; charset=utf-8'),'/desk.css':('desk.css','text/css; charset=utf-8'),'/desk.js':('desk.js','application/javascript; charset=utf-8')}
+        files={'/':('index.html','text/html; charset=utf-8'),'/desk.css':('desk.css','text/css; charset=utf-8'),'/desk.js':('desk.js','application/javascript; charset=utf-8'),'/topology.js':('topology.js','application/javascript; charset=utf-8')}
         item=files.get(self.path)
         if not item:self.out(404);return
         self.out(200,(HERE/item[0]).read_bytes(),item[1])

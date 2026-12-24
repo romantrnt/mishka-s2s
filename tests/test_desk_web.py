@@ -30,4 +30,5 @@ def test_loopback_auth_one_time_no_cross_origin():
             assert req('GET','/snapshot',auth)[2]==b'{"seq":1}'
             assert req('GET','/snapshot',{**auth,'Sec-Fetch-Site':'cross-site'})[0]==403
             assert req('GET','/',auth)[0]==200 and req('GET','/stand/health',auth)[0]==404
+            assert req('GET','/topology.js',auth)[0]==200 and req('GET','/topology.js')[0]==401
         finally:s.shutdown()
