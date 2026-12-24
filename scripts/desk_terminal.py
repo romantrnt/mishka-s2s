@@ -364,7 +364,7 @@ def _voice(g,x,y,w,h,d,history):
             scope(g,plotx,metery+2,plotw,ph,history.samples if d else (),1,'audio')
             g.put(plotx,metery+2+ph,'−72 dBFS             NOW','quiet',plotw)
     if metery+4<y+h:
-        g.put(a,metery+4,f'{q(p.get("gen_tok_s")," tok/s",1)}   TASK {q(tasks.get("active_tasks"))}   QUEUE {q(tasks.get("queued_chunks"))}','base',rw if not use else mw+12)
+        g.put(a,metery+4,f'Last {q(p.get("gen_tok_s")," tok/s",1)}  TASK {q(tasks.get("active_tasks"))}   QUEUE {q(tasks.get("queued_chunks"))}','base',rw if not use else mw+12)
     if metery+5<y+h:
         g.put(a,metery+5,f'CAPTURE {q(cap.get("frames"))}  DROP {q(cap.get("drops"))}  BEAT {q(cap.get("heartbeat_s"),"s",1)}','quiet',rw if not use else mw+12)
     if y+h-3>=metery+6:
@@ -372,13 +372,27 @@ def _voice(g,x,y,w,h,d,history):
         g.put(a,metery+6,'TRACE DETAIL', 'heading',mw+12)
         g.put(a,metery+7,'Dispatch '+q(extra.get('dispatch'),' ms')+'   Token '+q(extra.get('token'),' ms'),'base',mw+12)
         g.put(a,metery+8,'Terminal '+q(extra.get('terminal'),' ms')+'   Valid '+q(extra.get('validation'),' ms'),'base',mw+12)
+    # Provider report is the last completion, not a live inference speed.
+    llm=p.get('llm') if isinstance(p.get('llm'),dict) else {}
+    has_report=any(finite(llm.get(k)) for k in ('prompt_tokens','prompt_ms','prompt_tok_s','generated_tokens','decode_ms','decode_tok_s','load_ms','total_ms'))
+    report=f'Last provider: prefill {q(llm.get("prompt_ms"),"ms",1)}  decode {q(llm.get("decode_ms"),"ms",1)}'
+    full_report=has_report and y+h-1>=metery+12
+    if full_report:
+        left_width=mw+12 if use else rw
+        g.put(a,metery+9,'Provider last completion','llm',left_width)
+        g.put(a,metery+10,f'Prefill {q(llm.get("prompt_tokens"),"t")} {q(llm.get("prompt_ms"),"ms",1)} {q(llm.get("prompt_tok_s"),"t/s",1)}','llm',left_width)
+        g.put(a,metery+11,f'Decode {q(llm.get("generated_tokens"),"t")} {q(llm.get("decode_ms"),"ms",1)} {q(llm.get("decode_tok_s"),"t/s",1)}','llm',left_width)
+        g.put(a,metery+12,f'Load {q(llm.get("load_ms"),"ms",1)} Total {q(llm.get("total_ms"),"ms",1)}','llm',left_width)
     if y+h-1>=metery+6:
         if use and y+h-3>=metery+6:
             # Keep both optional timing rows. The audio plot occupies the
-            # right side only, so the host boundary fits there.
-            g.put(a+mw+15,y+h-1,'PCM marker at host','quiet',max(0,rw-mw-15))
-        else:
-            g.put(a,y+h-1,'Stage meters 0–2s   PCM marker at host','quiet',rw)
+            # right side only. Show the provider summary only when fully visible.
+            right_width=max(0,rw-mw-15)
+            small=f'Last LLM {q(llm.get("prompt_ms"),"ms",1)} / {q(llm.get("decode_ms"),"ms",1)}'
+            g.put(a+mw+15,y+h-1,small if has_report and len(small)<=right_width else 'PCM marker at host','llm' if has_report and len(small)<=right_width else 'quiet',right_width)
+        elif not full_report:
+            text=report if has_report and len(report)<=rw else 'Stage meters 0–2s   PCM marker at host' if h>=17 else 'PCM marker at host'
+            g.put(a,y+h-1,text,'llm' if text==report else 'quiet',rw)
 
 
 
@@ -504,6 +518,11 @@ def overview(history,cols,rows,host,now,paused=False):
     if width>=38 and height>1:
         mode=nice(d.get('mode'))
         left=(nice(d.get('runtime'))+'    '+mode if live else nice(history.error or 'No fresh feed'))
+        fast=getattr(history,'fast_state',None)
+        if live and fast in ('realtime','slow fallback'):
+            # Label the transport link, not an asserted hardware measurement.
+            prefix='Realtime link ' if fast=='realtime' else 'Slow fallback '
+            left=prefix+left
         # Generated status strings are ASCII/one-cell only; no terminal injection.
         g.put(0,1,left,'base' if live else 'warn',width-18)
         g.put(width-18,1,'Poll age '+q(now-history.last_ok,'s',1) if history.last_ok is not None else 'No snapshot','quiet',18)
@@ -533,7 +552,7 @@ def overview(history,cols,rows,host,now,paused=False):
         # and no overflowing horizontally. Details are always keyboard accessible.
         p=d.get('pipeline') or {}; c=d.get('capture') or {}
         g.marker(0,2,width,'VOICE')
-        g.put(1,3,'ASR '+q((p.get('times_ms') or {}).get('asr'),'ms')+'  LLM '+q(p.get('gen_tok_s'),' tok/s',1),'base',width-2)
+        g.put(1,3,'ASR '+q((p.get('times_ms') or {}).get('asr'),'ms')+'  Last LLM '+q(p.get('gen_tok_s'),' tok/s',1),'base',width-2)
         g.put(1,4,'IN '+(f'{db(c.get("rms")):.1f} dBFS' if db(c.get('rms')) is not None else UNKNOWN),'base',width-2)
         g.marker(0,5,width,'DEVICE')
         g.put(1,6,'HOOK '+safe(d.get('handset'))+'  LED '+q(sum(v==1 for v in d.get('led',[]) if type(v) is int) if d.get('led') else None),'base',width-2)

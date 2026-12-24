@@ -125,3 +125,17 @@ def test_quantity_colors_match_semantics_without_claiming_liveness():
     assert all(COLORS[k]!=COLORS['good'] for k in ('cpu','ram','gpu','vram','rx','tx','audio','led'))
     stale=view(fixture(),4,160,44,now=20)
     assert 'STALE' in paint(stale,False) and 'KEY 6' not in paint(stale,False)
+
+
+def test_last_provider_report_and_transport_are_present_only_when_known():
+    h=fixture(); d=data(); d['pipeline']['llm']={'prompt_tokens':184,'prompt_ms':12.1,'prompt_tok_s':15206.0,'generated_tokens':64,'decode_ms':1390.0,'decode_tok_s':46.0,'load_ms':2.0,'total_ms':1404.1}
+    h.update(d,None,10);h.fast_state='realtime'
+    out=paint(view(h,4,192,56,now=10.1),False)
+    assert 'Realtime link' in out and 'Last 43.2 tok/s' in out and 'Provider last completion' in out and 'Prefill 184t 12.1ms' in out and 'Decode 64t 1390.0ms' in out
+    for w,n in ((80,24),(120,34),(160,44),(192,56)):
+        frame=view(h,4,w,n,now=10.1)
+        assert all(len(line)<=w for _,line in frame)
+    h.fast_state='slow fallback'
+    assert 'Slow fallback' in paint(view(h,4,120,34,now=10.1),False)
+    out=paint(view(h,4,192,56,now=20),False)
+    assert 'STALE' in out and 'Realtime link' not in out and 'Slow fallback' not in out and 'Prefill 184t' not in out
