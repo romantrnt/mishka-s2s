@@ -66,3 +66,21 @@ async def test_actual_e2e_trace_uses_configured_shtorm_label(monkeypatch):
     receipt=await ProductionE2EWarmupProbe(m,p).run()
     stages={item["stage"]:item for item in receipt["stages"]}
     assert receipt["ok"] and "silero_tts" not in stages and stages["shtorm_ru_tts"]["duration_ms"]==3.
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad",[None,{"ready":"false"},{"ready":1},"unavailable","raises"])
+async def test_malformed_provider_cannot_admit_and_must_not_crash_health(bad):
+    class Stage:
+        def readiness(self): return {"ready":True}
+    class AsyncStage:
+        async def readiness(self): return {"ready":True}
+    class Bad:
+        def readiness(self):
+            if bad=="raises": raise RuntimeError(PRIVATE)
+            return bad
+    s=Stage(); m=S2SRuntimeManager(Settings(profile="local_cpu",voice_conversion="off"),AsyncStage(),Bad(),s,SimpleNamespace(metrics=SimpleNamespace(snapshot=lambda:{})),vad=s,stt=s,playback=s)
+    async def resources(): return {"ready":True}
+    m.resource_readiness=resources
+    receipt=await m.readiness()
+    assert receipt["ready"] is False and receipt["components"]["silero"]["ready"] is False
+    assert receipt["reason"]==("readiness_error" if bad=="raises" else "invalid_readiness") and PRIVATE not in json.dumps(receipt)

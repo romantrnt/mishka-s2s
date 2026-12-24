@@ -19,6 +19,22 @@ from .s2s import AudioChunk, BoundedConversationEngine
 logger = logging.getLogger("mishka.runtime")
 
 
+async def _component_readiness(component, missing="readiness_unavailable"):
+    probe = getattr(component, "readiness", None)
+    if not callable(probe):
+        return {"ready": False, "reason": missing}
+    try:
+        value = probe()
+        if inspect.isawaitable(value):
+            value = await value
+    except Exception as exc:
+        # Keep a transient device/provider exception from escaping the readiness route.
+        return {"ready": False, "reason": "readiness_error", "error": type(exc).__name__}
+    if not isinstance(value, Mapping) or type(value.get("ready")) is not bool:
+        return {"ready": False, "reason": "invalid_readiness"}
+    return value
+
+
 class _WarmupFailure(RuntimeError):
     """Only locally defined, content-free warmup statuses may expose their message."""
 
@@ -242,15 +258,7 @@ class S2SRuntimeManager:
                 else:
                     checks = {}
                     for name, component in (("vad", self.vad), ("stt", self.stt), ("llm", self.llm), (tts_evidence_key(self.settings), self.tts), ("playback", self.playback)):
-                        if not hasattr(component, "readiness"):
-                            value = {"ready": False, "reason": "readiness_unavailable"}
-                        else:
-                            value = component.readiness()
-                            if inspect.isawaitable(value):
-                                value = await value
-                            if not isinstance(value, Mapping) or not isinstance(value.get("ready"), bool):
-                                value = {"ready": False, "reason": "invalid_readiness"}
-                        checks[name] = value
+                        checks[name] = await _component_readiness(component)
                     failed = {name: value for name, value in checks.items() if not value["ready"]}
                     if failed:
                         result = {"ok": False, "reason": "dependency_unavailable", "diagnostic": {"stage": "dependency_readiness", "failed": failed, "resources": resources}}
@@ -291,18 +299,18 @@ class S2SRuntimeManager:
     async def readiness(self) -> dict[str,Any]:
         if self.settings.profile=="mock":
             return {**self.configuration(),"ready":False,"reason":"mock_profile_not_production_ready","resources":{"required":False},"latency_metrics":self.engine.metrics.snapshot(),"warmup":self.last_warmup}
-        vad_status=self.vad.readiness() if hasattr(self.vad,"readiness") else {"ready":False,"reason":"vad_has_no_readiness"}
-        stt_status=self.stt.readiness() if hasattr(self.stt,"readiness") else {"ready":False,"reason":"stt_has_no_readiness"}
-        llm_status=await self.llm.readiness() if hasattr(self.llm,"readiness") else {"ready":False,"reason":"provider_has_no_readiness"}
-        tts_status=self.tts.readiness() if hasattr(self.tts,"readiness") else {"ready":False,"reason":"tts_has_no_readiness"}
+        vad_status = await _component_readiness(self.vad, "vad_has_no_readiness")
+        stt_status = await _component_readiness(self.stt, "stt_has_no_readiness")
+        llm_status = await _component_readiness(self.llm, "provider_has_no_readiness")
+        tts_status = await _component_readiness(self.tts, "tts_has_no_readiness")
         voice_mode = self.settings.voice_conversion
-        voice_status = ({"ready": True, "status": "disabled", "provider": "passthrough", "voice_conversion": "disabled", "bypassed": True, "reason": "rvc_disabled"} if voice_mode in {"off", "disabled"} else self.voice.readiness() if hasattr(self.voice, "readiness") else {"ready": False, "reason": "voice_has_no_readiness"})
-        playback_status=self.playback.readiness() if hasattr(self.playback,"readiness") else {"ready":False,"reason":"playback_has_no_readiness"}
+        voice_status = ({"ready": True, "status": "disabled", "provider": "passthrough", "voice_conversion": "disabled", "bypassed": True, "reason": "rvc_disabled"} if voice_mode in {"off", "disabled"} else await _component_readiness(self.voice, "voice_has_no_readiness"))
+        playback_status = await _component_readiness(self.playback, "playback_has_no_readiness")
         resources=await self.resource_readiness()
         components={"vad":vad_status,"stt":stt_status,"llm":llm_status,tts_evidence_key(self.settings):tts_status,("passthrough" if voice_mode in {"off","disabled"} else "rvc_v2"):voice_status,"playback":playback_status}
         prerequisites_ready=bool(all(item.get("ready") for item in components.values()) and resources["ready"])
         warmup_required=self.settings.profile in {"production_candidate","exhibition_candidate","production_qwen_rvc"}
-        warmup_ready=not warmup_required or bool(self.last_warmup and self.last_warmup.get("ok"))
+        warmup_ready=not warmup_required or bool(self.last_warmup and self.last_warmup.get("ok") is True)
         failed_components=[(name, item) for name, item in components.items() if not item.get("ready")]
         if failed_components:
             reason=str(failed_components[0][1].get("reason") or f"{failed_components[0][0]}_not_ready")
@@ -405,7 +413,7 @@ class S2SRuntimeManager:
                 e2e = await asyncio.wait_for(probe(), self.settings.e2e_stage_timeout_s)
             stages["e2e"] = e2e
             self.active_probe_correlation_id = e2e.get("correlation_id") if isinstance(e2e, dict) else None
-            if not isinstance(e2e, dict) or not e2e.get("ok"):
+            if not isinstance(e2e, dict) or e2e.get("ok") is not True:
                 self.last_warmup={"ok":False,"e2e":e2e,"stages":stages,
                                   "latency_ms":round((time.perf_counter()-started)*1000,2),
                                   "reason":str(e2e.get("reason", "full_e2e_warmup_failed")) if isinstance(e2e, dict) else "invalid_e2e_result"}
