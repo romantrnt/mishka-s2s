@@ -393,6 +393,8 @@ class CanonicalState:
     game_parameters: dict[str, Any] = field(default_factory=dict)
     game_progress: dict[str, int] = field(default_factory=dict)
     game_entry_seed: int = 0
+    word_deck_seed: int | None = None
+    word_openers_seen: tuple[str, ...] = ()
     game_audio_stage: str = "idle"
     game_prompt_is_hint: bool = False
     game_prompt_audible: bool = False
@@ -2175,6 +2177,8 @@ class CanonicalRuntime(SceneMenuMixin):
         state.quiz_rules_spoken = False
         state.last_praise_text = None
         state.game_entry_seed = 0
+        state.word_deck_seed = None
+        state.word_openers_seen = ()
         state.game_audio_stage = "idle"
         state.game_prompt_is_hint = False
         state.game_prompt_audible = False
@@ -2951,6 +2955,12 @@ class CanonicalRuntime(SceneMenuMixin):
             hint_limit=policy.repeat_count, age_band=state.age_band,
             level=state.game_progress.get(selected.game_id, 0), seed=state.game_entry_seed, immersive=True,
             quiet_start=not state.audio_open)
+        if selected.game_id == "word_game":
+            from .word_game import choose_opening
+            if state.word_deck_seed is None:
+                state.word_deck_seed = engine.seed
+            word, state.word_openers_seen = choose_opening(state.word_deck_seed, state.word_openers_seen)
+            engine = replace(engine, word_opener=word)
         quiet_sequence_start = selected.game_id == "repeat_pattern" and not state.audio_open
         if quiet_sequence_start:
             # Unlike the spoken path, initial quiet entry has no owned audio
@@ -3000,8 +3010,8 @@ class CanonicalRuntime(SceneMenuMixin):
         challenge = current_challenge(engine)
         spec = next(item for item in ALL_GAME_SPECS if item.game_id == engine.game_id)
         from .word_game import introduction, opening_parts
-        word_prompt = introduction(engine.age_band, opening=engine.round == 0)
-        word_opening = (opening_parts(engine.age_band)
+        word_prompt = introduction(engine.age_band, opening=engine.round == 0, word=engine.word_opener)
+        word_opening = (opening_parts(engine.age_band, engine.word_opener)
                         if engine.game_id == "word_game" and engine.round == 0 and text is None else None)
         prompt = text or (challenge.prompt if challenge else {
             "free_lights":"Нажимай кнопки и смотри, как расходится свет.",

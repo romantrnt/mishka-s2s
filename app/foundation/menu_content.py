@@ -378,6 +378,17 @@ def catalogue_items(scene, band, *, stories=None, game_specs=()):
     return ()
 
 
+# A request for free button play describes an affordance, not necessarily
+# the catalogue title. Match a whole voluntary action with its object; never
+# a passive mention, a single button command, shopping, or someone else's act.
+_BUTTON_PLAY = re.compile(
+    r"(?:(?:ну|а|мишка)[ ,]+)*(?:(?:я )?хочу |(?:можно|давай) (?:я |мне )?)"
+    r"(?:(?:немного|чуть-чуть|просто) )?"
+    r"(?:по(?:тыка(?:ть|ю)|нажима(?:ть|ю)|щёлка(?:ть|ю)|щелка(?:ть|ю))|нажима(?:ть|ю)) "
+    r"(?:на |по )?(?:кнопки|кнопочки|кнопкам|кнопочкам)(?:,? пожалуйста)?"
+)
+
+
 def catalogue_choice(text, scene, band, *, stories=None, game_specs=(), descriptor=None,
                      dialogue_context: bool = False):
     """Resolve a complete current catalogue choice, never a negated/title substring."""
@@ -409,6 +420,9 @@ def catalogue_choice(text, scene, band, *, stories=None, game_specs=(), descript
     choices = catalogue_items(scene, band, stories=stories, game_specs=game_specs)
     if scene == 'personal_story_theme' and descriptor:
         choices = tuple((item['id'], item['title']) for item in descriptor.get('items', ()))
+    if (scene == 'game_menu' and any(key == 'free_lights' for key, _ in choices)
+            and _BUTTON_PLAY.fullmatch(cleaned) and not re.search(r'[«»"“”]', str(text or ''))):
+        return 'free_lights'
     for item_id, title in choices:
         aliases = [title] if blocked else _catalogue_aliases(item_id, title, scene)
         if any(re.fullmatch(prefix+r'[«"]?'+re.escape(_choice_text(alias))+r'[»"]?(?:,? пожалуйста)?', exact) for alias in aliases):

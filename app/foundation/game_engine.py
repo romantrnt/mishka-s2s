@@ -93,6 +93,7 @@ class GameState:
     age_band: str = '3-5'
     level: int = 0
     seed: int = 0
+    word_opener: str = "кот"
     immersive: bool = False
     deck: tuple[GameChallenge, ...] = ()
     challenge_index: int = 0
@@ -145,6 +146,8 @@ def game_answer_buttons(state: GameState, *, include_narrowed: bool = True) -> t
         return next((spec.playable_buttons for spec in IMMERSIVE_GAME_SPECS if spec.game_id == 'free_lights'), BUTTONS)
     if state.game_id == 'word_game' or state.phase == 'completed':
         return ()
+    if state.quiet_start and state.game_id in {'catch_light', 'find_pair', 'press_together'}:
+        return BUTTONS if state.age_band == '1-3' else tuple(range(1, 8))
     if state.game_id == 'repeat_pattern' and state.immersive:
         return BUTTONS if state.age_band == '1-3' else tuple(range(1, 8))
     return BUTTONS
@@ -153,6 +156,16 @@ def game_answer_buttons(state: GameState, *, include_narrowed: bool = True) -> t
 def _light_pair(state: GameState) -> tuple[int, int]:
     if not state.quiet_start:
         return state.target, BUTTONS[(BUTTONS.index(state.target) + 1) % len(BUTTONS)]
+    if state.age_band != '1-3' and state.round >= 6:
+        # Keep the six teaching pairs. Later rounds use every physical key,
+        # without requiring a third finger or a shorter reaction time.
+        cycle, index = divmod(state.round - 6, 6)
+        adjacent = [(5, 6), (6, 7)]
+        other = [(2, 5), (3, 6), (4, 7), (1, 7)]
+        rng = random.Random(state.seed + 101 * cycle)
+        rng.shuffle(adjacent)
+        rng.shuffle(other)
+        return (adjacent[0], other[0], other[1], adjacent[1], other[2], other[3])[index]
     if state.game_id == 'press_together':
         # Start with neighbouring pairs (two fingers, no speed limit), then
         # introduce wider two-hand reaches. The youngest path stays adjacent.
@@ -190,9 +203,10 @@ def _light_pair(state: GameState) -> tuple[int, int]:
 
 
 def _next_firefly(state: GameState, count: int) -> int:
-    if count < len(BUTTONS) and BUTTONS[count] not in {state.target, state.previous_target}:
-        return BUTTONS[count]
-    choices = [b for b in BUTTONS if b not in {state.target, state.previous_target}]
+    keys = game_answer_buttons(state)
+    if count < len(keys) and keys[count] not in {state.target, state.previous_target}:
+        return keys[count]
+    choices = [b for b in keys if b not in {state.target, state.previous_target}]
     # Break the opening walk even when the seed would produce another 1-2-3-4.
     if count == len(BUTTONS) and 1 in choices:
         choices.remove(1)
@@ -439,15 +453,23 @@ def advance(state: GameState, *, edge: str, button: int, sequence: int, now: flo
         if edge == 'ButtonPressed':
             if button in held:
                 return GameTransition(state, desired_buttons(state), 'held')
+            # Track a fresh physical seven for an actual two-key chord; a
+            # seven inherited from a menu or pressed during a prompt is not a move.
+            pair_game = (not paused and state.quiet_start and state.game_id in {'find_pair', 'press_together'}
+                         and 7 in desired_buttons(state))
+            if pair_game:
+                down[7] = now
             if held:
                 # Seven was never solo. Releasing another key early does not
                 # retroactively start an exit, nor may a held repeat re-arm it.
                 held.add(button)
-                state = replace(state, held=tuple(sorted(held)),
+                state = replace(state, held=tuple(sorted(held)), down_times=tuple(sorted(down.items())),
                     seven_overlap_paint_at=now if state.game_id == 'free_lights' and not paused else None)
+                if pair_game:
+                    return _apply_game_button(state, 7, now, held, down)
                 return GameTransition(state, desired_buttons(state), 'held')
             held.add(button)
-            state = replace(state, held=tuple(sorted(held)), seven_exit_down_at=now,
+            state = replace(state, held=tuple(sorted(held)), down_times=tuple(sorted(down.items())), seven_exit_down_at=now,
                 seven_answer_generation=state.round_generation if not paused and 7 in game_answer_buttons(state) else None,
                 seven_exit_phase='pending', seven_exit_step=0,
                 seven_gesture_generation=state.seven_gesture_generation + 1,
@@ -456,11 +478,16 @@ def advance(state: GameState, *, edge: str, button: int, sequence: int, now: flo
         if edge != 'ButtonReleased':
             return GameTransition(state, desired_buttons(state), 'held')
         started, answer_generation, phase = state.seven_exit_down_at, state.seven_answer_generation, state.seven_exit_phase
-        held.discard(button); down.pop(button, None)
+        held.discard(button); actual_press = down.pop(button, None)
         paint_at = state.seven_overlap_paint_at
         state = replace(state, held=tuple(sorted(held)), down_times=tuple(sorted(down.items())),
                         seven_overlap_paint_at=None)
         if started is None:
+            # When seven was the first of two overlapping islands, the second
+            # press cancelled exit. Still credit its fresh release in this round.
+            if (not cancelled and not paused and actual_press is not None
+                    and state.game_id == 'find_pair' and 7 in desired_buttons(state)):
+                return _apply_game_button(state, 7, now, held, down)
             # Free paint has no scoring ambiguity: overlapping short taps may
             # still paint seven, but this timestamp can never authorize exit.
             if paint_at is not None and not cancelled and not paused and now < paint_at + _exit_recognition_s(state):
@@ -575,7 +602,7 @@ def timer_step(state: GameState, now: float) -> GameTransition:
         current = state.target
         state = replace(state, hop_at=None, timer_generation=state.timer_generation + 1)
         if not state.held:
-            choices = tuple(b for b in BUTTONS if b != current and (state.round != 1 or b != 1))
+            choices = tuple(b for b in game_answer_buttons(state) if b != current and (state.round != 1 or b != 1))
             target = random.Random(state.seed + state.round * 997).choice(choices)
             state = replace(state, target=target, previous_target=current, previous_until=now + .45)
         return GameTransition(state, desired_buttons(state), 'light_hop')

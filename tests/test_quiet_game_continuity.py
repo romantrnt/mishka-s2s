@@ -78,7 +78,12 @@ async def test_catch_stops_marching_in_circles_but_waits_for_a_slow_child(runtim
                 await advance(7.)
                 assert fills(wire) == {moved}
                 expected = moved
-            assert (await tap(expected))[0]['reason'] == 'game_progress'
+            pressed, released = await tap(expected)
+            if expected == 7:
+                assert pressed['reason'] == 'game_exit_pending'
+                assert released['reason'] == 'game_progress'
+            else:
+                assert pressed['reason'] == 'game_progress'
             assert state().game_engine_state.round == step + 1
             assert state().game_engine_state.run_id == run
             await silence()
@@ -532,7 +537,7 @@ async def test_together_second_cycle_varies_order_without_unreachable_or_repeate
         for i in range(12):
             await advance(.6)
             targets = desired_buttons(state().game_engine_state)
-            assert len(targets) == 2 and set(targets) <= {1, 2, 3, 4}
+            assert len(targets) == 2 and set(targets) <= set(range(1, 8))
             assert fills(wire) == set(targets)
             if seen:
                 assert targets != seen[-1]
@@ -545,6 +550,7 @@ async def test_together_second_cycle_varies_order_without_unreachable_or_repeate
             assert state().game_engine_state.round == i + 1
             await silence()
         assert len(set(seen[:6])) == len(set(seen[6:])) == 6
+        assert set().union(*seen[6:]) == set(range(1, 8))
         assert seen[:6] != seen[6:]
         assert all(abs(a-b) == 1 for a,b in seen[:3])
 

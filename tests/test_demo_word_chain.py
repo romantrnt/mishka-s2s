@@ -67,8 +67,10 @@ async def test_aborted_exit_preserves_the_chain_then_reentry_starts_a_new_game()
         render.texts.clear()
         await h.launch('word_game')
         fresh = h.app._bounded_dialogue_context(h.state.session_id, game_id='word_game')
-        assert fresh is not context and fresh._word_state == rules.opening_state()
-        assert any('Моё слово — кот. Теперь твоё слово на букву Т.' in text for text in render.texts)
+        new_word = h.state.game_engine_state.word_opener
+        assert new_word != 'кот'
+        assert fresh is not context and fresh._word_state == rules.opening_state(new_word)
+        assert any(rules.opening_cue(new_word) in text for text in render.texts)
     finally:
         await h.close()
 

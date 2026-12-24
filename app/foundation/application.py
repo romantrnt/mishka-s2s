@@ -3135,7 +3135,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             context = self.conversation_contexts.get(event.session_id)
             chain = getattr(context, "_word_state", None)
             if chain is None and current.game_engine_state.round == 0:
-                chain = opening_state()
+                chain = opening_state(current.game_engine_state.word_opener)
             if chain is not None:
                 early_word = play(transient_text, chain, current.game_engine_state.age_band).accepted
         decision = self.canonical_runtime.handle(CanonicalEvent(
@@ -6101,7 +6101,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         if game_id == "word_game":
             fresh._game_id = game_id
             from .word_game import opening_state
-            fresh._word_state = opening_state()
+            fresh._word_state = opening_state(state.game_engine_state.word_opener)
             fresh._word_return_to_dialogue = state.game_return_mode == "bear_dialogue"
             fresh._word_game_age_band = getattr(state.game_engine_state, 'age_band', fresh.profile.age_band)
             fresh.allowed_topics = ("__all__",)

@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import zip_longest
 import re
+import random
 
 
 # Public vocabulary for Mishka's own turns, not a dictionary of allowed child nouns.
@@ -29,15 +30,34 @@ INTRO_CHAIN = f"{INTRO_CHAIN_RULES} {OPENING_CUE}"
 CONTINUE_WORDS = "Продолжаем цепочку, слово на последнюю букву."
 
 
-def opening_parts(band):
+# Only authored, familiar concrete nouns, each with several familiar continuations.
+# The RAM-only bag contains Mishka's opening nouns, never the child's words.
+OPENERS = ("кот", "лиса", "слон", "дом", "шар", "сыр", "стол", "сок", "кит", "банан", "мяч", "нос")
+
+
+def choose_opening(seed, recent=()):
+    recent = tuple(word for word in recent if word in OPENERS)
+    remaining = [word for word in OPENERS if word not in recent]
+    if not remaining:
+        remaining = [word for word in OPENERS if word != recent[-1]]
+        recent = ()
+    word = random.Random(seed).choice(remaining)
+    return word, (*recent, word)
+
+
+def opening_cue(word):
+    return f"Моё слово — {word}. Теперь твоё слово на букву {next_letter(word).upper()}."
+
+
+def opening_parts(band, word=OPENING_WORD):
     """Authored rule and final turn cue, with space for a known exit rule."""
-    return (INTRO_CHAIN_RULES if band in {"5-7", "6-7"} else INTRO_WORD_RULES, OPENING_CUE)
+    return (INTRO_CHAIN_RULES if band in {"5-7", "6-7"} else INTRO_WORD_RULES, opening_cue(word))
 
 
-def introduction(band, *, opening=True):
+def introduction(band, *, opening=True, word=OPENING_WORD):
     if not opening:
         return CONTINUE_WORDS
-    return " ".join(opening_parts(band))
+    return " ".join(opening_parts(band, word))
 
 
 def spelling(word):
@@ -123,8 +143,8 @@ class WordState:
     pending: WordState | None = field(default=None, repr=False)
 
 
-def opening_state():
-    return WordState((spelling(OPENING_WORD),), next_letter(OPENING_WORD))
+def opening_state(word=OPENING_WORD):
+    return WordState((spelling(word),), next_letter(word))
 
 
 @dataclass(frozen=True)
@@ -168,9 +188,21 @@ def play(text, state, band, *, final=False, return_to_dialogue=False, hint_level
     # Existing chain pairs rotate categories; rejected answers/hints cannot advance them.
     offset = len(state.used) // 2 % len(groups)
     groups = groups[offset:] + groups[:offset]
-    answer = next((candidate for group in groups for candidate in group
-                   if spelling(candidate) not in used and spelling(candidate).startswith(letter)
-                   and noun(candidate, band)[1] is None), None)
+    # Vary Mishka's replies between rounds while retaining the category
+    # rotation. A retry/replay asks the same question; it never consumes RNG.
+    opening = state.used[0] if state.used else ""
+    salt = OPENERS.index(opening) if opening in OPENERS else 0
+    rng = random.Random(37 * salt + len(state.used))
+    def legal_answers():
+        for group in groups:
+            candidates = [candidate for candidate in group if spelling(candidate) not in used
+                          and spelling(candidate).startswith(letter)]
+            if salt:
+                rng.shuffle(candidates)
+            for candidate in candidates:
+                if noun(candidate, band)[1] is None:
+                    yield candidate
+    answer = next(legal_answers(), None)
     if answer is None:
         # An authored vocabulary must not invent an answer to an uncovered letter.
         return WordTurn("Не нашёл подходящее слово, попробуй другое.", state, hint_level=hint_level)

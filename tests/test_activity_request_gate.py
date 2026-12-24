@@ -65,6 +65,7 @@ def engine(*answers, structured=False):
     ("Во что можно поиграть?", '<action type="open_catalog" catalog="games"/>'),
     ("Какие игры у тебя есть?", '<action type="open_catalog" catalog="games"/>'),
     ("Не хочу сказки, хочу квиз", '<action type="offer_game" game_id="quiz"/>'),
+    ("А я хочу потыкать кнопочки", '<action type="offer_game" game_id="free_lights"/>'),
     ("Поиграем в слова?", '<action type="offer_game" game_id="word_game"/>'),
     ("Хочу игру «Повтори огоньки»", '<action type="offer_game" game_id="repeat_pattern"/>'),
     ("Не хочу играть, лучше послушаю сказку", '<action type="open_catalog" catalog="stories"/>'),
