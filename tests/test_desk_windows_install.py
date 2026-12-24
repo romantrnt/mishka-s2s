@@ -79,29 +79,41 @@ def test_store_runtime_never_claims_virtual_terminal_profile(tmp_path,monkeypatc
     assert m.install_profile("wsl.exe") is False
     assert not list(virtual.iterdir())
 
-def test_windows_sampler_uses_exact_repository_stdin_no_unc(monkeypatch):
+def test_windows_sampler_uses_exact_repository_stdin_no_unc(tmp_path,monkeypatch):
     from scripts import desk_host as host
-    import io
+    import sys
     expected=(Path(host.__file__).resolve().parents[1]/"deploy"/"clinical"/"desk_windows.py").read_bytes()
     assert host.collector_source()==expected
     observer=host.WindowsHost()
-    sent=[]
-    class Sink(io.BytesIO):
-        def close(self):
-            if not self.closed:sent.append(self.getvalue())
-            super().close()
-    class Proc:
-        def __init__(self):self.stdin=Sink();self.stdout=io.BytesIO(b'{"v":1,"cpu":5}\n')
-        def __enter__(self):return self
-        def __exit__(self,*_):observer.closed.set()
+    # Exercise the actual nonblocking relay with anonymous OS pipes. This
+    # child captures bytes instead of executing Windows code or doing I/O
+    # against real hardware. Keep the original invocation assertions.
+    receipt=tmp_path/"stdin-receipt.bin"
+    real_popen=host.subprocess.Popen;children=[];samples=[]
+    marker='import sys,pathlib,json;pathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.read());print(json.dumps(dict(v=1,cpu=5)),flush=True)'
     def popen(cmd,**kwargs):
         assert cmd==[host.SHELL,"-3","-I","-u","-","collect"]
-        assert kwargs["stdin"]==host.subprocess.PIPE
+        assert kwargs["stdin"]==kwargs["stdout"]==host.subprocess.PIPE
         assert all("\\" not in x for x in cmd)
-        return Proc()
+        assert not children, "a finished observation must not spawn a second child"
+        proc=real_popen([sys.executable,"-u","-c",marker,str(receipt)],**kwargs)
+        children.append(proc);return proc
+    real_sample=observer._sample_line
+    def accept(line):
+        valid=real_sample(line)
+        if valid:
+            samples.append(observer.sample()[1][1])
+            observer.closed.set()
+        return valid
     monkeypatch.setattr(host.subprocess,"Popen",popen)
+    monkeypatch.setattr(observer,"_sample_line",accept)
+    monkeypatch.setattr(observer,"IDLE_TIMEOUT",3.)
     observer._run()
-    assert sent==[expected] and observer.sample()[1][1]["cpu"]==5
+    assert receipt.read_bytes()==expected and samples==[{"v":1,"cpu":5}]
+    assert len(children)==1 and children[0].poll() is not None
+    assert children[0].stdin.closed and children[0].stdout.closed
+    assert observer.proc is None and observer.sample()==(1,None)
+
 
 def test_old_failed_workgroup_xml_is_only_migrated_as_exact_own_file(tmp_path,monkeypatch):
     user,virtual,windows,calls=prepare(tmp_path,monkeypatch)
