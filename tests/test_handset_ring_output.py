@@ -165,17 +165,38 @@ async def test_selected_action_finishes_only_inflight_pcm(tmp_path, monkeypatch,
     async with phone(tmp_path, card=len(route) > 1, stream=False) as (h, tap, edge, advance, events):
         if route[0] == 3:
             install_story_fixture(h)
+        # For the earliest strike, deliberately hold the producer before
+        # opening PCM. This ensures queued -> playing happens *between*
+        # the two snapshots rather than depending on executor scheduling.
+        admit_pcm = asyncio.Event()
+        if route == (6,) and stop_at == 1:
+            play_asset = h.stand._play_asset_audio
+            async def delayed_asset(*args, **kwargs):
+                await admit_pcm.wait()
+                return await play_asset(*args, **kwargs)
+            monkeypatch.setattr(h.stand, "_play_asset_audio", delayed_asset)
+        else:
+            admit_pcm.set()
         speaker, tasks, wire = connect(h, monkeypatch, stop_at)
+        owner_fields = ("content_id", "token", "playback_id", "playback_lease", "generation", "timeout_s")
+        def owner(value):
+            return tuple(value[key] for key in owner_fields)
         try:
             for button in route:
                 await tap(button)
                 await advance(.32)
             ring = lease(h)
             assert ring["content_id"] == "RINGTONE"
+            assert ring["status"] in {"queued", "playing"}
+            if route == (6,) and stop_at == 1:
+                assert ring["status"] == "queued"
+            admit_pcm.set()
             assert await asyncio.to_thread(speaker.reached.wait, 2), (h.state.mode, events, tasks)
             cursor = speaker.total
             await edge(0, False)
-            assert lease(h) == ring and h.state.pickup_ring_pending
+            current = lease(h)
+            assert owner(current) == owner(ring) and h.state.pickup_ring_pending
+            assert current["status"] == "playing"
             projected = h.stand.panel_snapshot()["canonical_state"]
             assert projected["ring_phase"] == "finishing" and "finishing_ring" not in projected
             # Unified 7-button handset_lift_wave -> warm full-panel wave_hold.
@@ -184,7 +205,12 @@ async def test_selected_action_finishes_only_inflight_pcm(tmp_path, monkeypatch,
             assert wire.snapshot() == {12, 13}
             await advance(.74)
             assert wire.snapshot() == set(range(18))
+            assert owner(lease(h)) == owner(ring)
+            assert lease(h)["status"] == "playing"
+            assert speaker.total == cursor and len(speaker.starts) == 1
+            assert not speaker.aborted and not speaker.drained
         finally:
+            admit_pcm.set()
             speaker.release.set()
         await asyncio.wait_for(asyncio.gather(*tasks), 5)
         assert len(tasks) == len(speaker.starts) == speaker.drained == 1 and not speaker.aborted
@@ -194,6 +220,11 @@ async def test_selected_action_finishes_only_inflight_pcm(tmp_path, monkeypatch,
         assert speaker.total == want_frames + stats["settle_frames"]
         assert h.state.mode == mode and not h.state.pickup_ring_pending
         assert h.state.active_audio_id not in ("RINGTONE", "WELCOME_RING")
+        successor = lease(h)
+        if successor:
+            assert successor["content_id"] not in ("RINGTONE", "WELCOME_RING")
+            assert successor["playback_id"] != ring["playback_id"]
+            assert successor["playback_lease"] != ring["playback_lease"]
         if route == (3, 6):
             assert h.state.active_audio_id == "PERSONAL_STORY_TOPIC"
         assert stats["kind"] == "invitation" and stats["index"] == 1
