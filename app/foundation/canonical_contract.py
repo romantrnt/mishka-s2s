@@ -397,6 +397,7 @@ class CanonicalState:
     word_deck_seed: int | None = None
     word_openers_seen: tuple[str, ...] = ()
     game_audio_stage: str = "idle"
+    game_intro_mode: str = "full"
     game_prompt_is_hint: bool = False
     game_prompt_audible: bool = False
     game_prompt_retry_count: int = 0
@@ -489,7 +490,7 @@ class CanonicalState:
         value.pop("schedule_ref", None)
         value.pop("history_tail", None)
         value.pop("game_offer_id", None)
-        for internal_game_key in ("question_deck_seeds", "word_deck_seed", "word_openers_seen"):
+        for internal_game_key in ("question_deck_seeds", "word_deck_seed", "word_openers_seen", "game_intro_mode"):
             value.pop(internal_game_key, None)
         value.pop("scene_menu_generation", None)
         value.pop("non_critical_alert_episode_id", None)
@@ -2184,6 +2185,7 @@ class CanonicalRuntime(SceneMenuMixin):
         state.word_deck_seed = None
         state.word_openers_seen = ()
         state.game_audio_stage = "idle"
+        state.game_intro_mode = "full"
         state.game_prompt_is_hint = False
         state.game_prompt_audible = False
         state.game_prompt_retry_count = 0
@@ -2510,6 +2512,7 @@ class CanonicalRuntime(SceneMenuMixin):
         state.game_return_mode = None
         state.activity_return_mode = "bear_dialogue" if to_stories and returning else None
         state.game_audio_stage = "idle"
+        state.game_intro_mode = "full"
         state.game_prompt_is_hint = False
         state.game_prompt_audible = False
         state.game_prompt_retry_count = 0
@@ -2960,6 +2963,23 @@ class CanonicalRuntime(SceneMenuMixin):
         return self._decision(state, [{'type': 'lighting_wave_resume'}, {'type': 'speak', 'phrase_id': 'PHRASE_064'}],
                               'story_resume_requested', clear_audio=True)
 
+    @staticmethod
+    def _game_intro_mode(state: CanonicalState, engine: GameState) -> str:
+        # A past correct round count in the private, owned result is evidence
+        # of actual experience. A raw level, age or menu selection is not.
+        result = state.dialogue_memory.last_game
+        if engine.game_id not in {"quiz", "word_game"} or engine.age_band == "1-3":
+            return "full"
+        if (not isinstance(result, dict) or result.get("game_id") != engine.game_id
+                or not isinstance(result.get("run_id"), str) or not GAME_MEMORY_RUN_ID.fullmatch(result["run_id"])
+                or type(result.get("completed_rounds")) is not int
+                or not 2 <= result["completed_rounds"] <= GAME_MEMORY_MAX_ROUNDS
+                or result.get("terminal_reason") not in {
+                    "game_exited_by_long_button",
+                    "word_game_finished" if engine.game_id == "word_game" else "game_completed"}):
+            return "full"
+        return "brief_exit_known" if result["terminal_reason"] == "game_exited_by_long_button" else "brief"
+
     def _start_game(self, state: CanonicalState, game_id: str, now: float, selection_button: int = 0,
                     *, from_dialogue: bool = False) -> dict[str, Any]:
         from_dialogue = from_dialogue or state.activity_return_mode == "bear_dialogue"
@@ -3001,6 +3021,8 @@ class CanonicalRuntime(SceneMenuMixin):
                                   else "game_menu" if state.mode == "game_menu"
                                   else None)
         state.game_engine_state = engine
+        state.game_intro_mode = self._game_intro_mode(state, engine)
+        state.quiz_rules_spoken = False
         state.game_audio_stage = "starting" if state.audio_open else "playing"
         if not state.audio_open:
             state.game_engine_state = finish_prompt(engine, now).state
@@ -3021,8 +3043,16 @@ class CanonicalRuntime(SceneMenuMixin):
             effects.append({"type": "speak", "phrase_id": "PHRASE_020"})
         return self._decision(state, effects, "game_started", clear_audio=True)
 
-    def _game_prompt(self, state: CanonicalState, text: str | None = None, feedback_id: str | None = None) -> dict[str, Any]:
-        prompt = self.describe_game_prompt(state, text, feedback_id)
+    def _game_prompt(self, state: CanonicalState, text: str | None = None, feedback_id: str | None = None,
+                     *, full_intro: bool = False) -> dict[str, Any]:
+        engine = state.game_engine_state
+        # Never assume a failed or interrupted initial prompt was heard.
+        full_intro = full_intro or bool(engine and engine.round == 0 and text is None
+            and state.game_audio_stage in {"prompt", "prompt_failed"} and state.quiz_rules_spoken)
+        prompt = self.describe_game_prompt(state, text, feedback_id, full_intro=full_intro)
+        # One initial recap only; prewarm uses describe_game_prompt without
+        # consuming the flag, while retries and explicit repeats stay full.
+        state.game_intro_mode = "full"
         state._game_prompt_completed = None
         state.game_audio_stage = "prompt"
         state.game_prompt_is_hint = prompt["is_hint"]
@@ -3034,15 +3064,24 @@ class CanonicalRuntime(SceneMenuMixin):
         return prompt
 
     @staticmethod
-    def describe_game_prompt(state: CanonicalState, text: str | None = None, feedback_id: str | None = None) -> dict[str, Any]:
+    def describe_game_prompt(state: CanonicalState, text: str | None = None, feedback_id: str | None = None,
+                             *, full_intro: bool = False) -> dict[str, Any]:
         """Preview the same public prompt without advancing play or consuming praise."""
         engine = state.game_engine_state
         challenge = current_challenge(engine)
         spec = next(item for item in ALL_GAME_SPECS if item.game_id == engine.game_id)
         from .word_game import introduction, opening_parts
+        initial = engine.round == 0 and text is None
+        compact = initial and not full_intro and state.game_intro_mode != "full"
+        exit_known = compact and state.game_intro_mode == "brief_exit_known"
         word_prompt = introduction(engine.age_band, opening=engine.round == 0, word=engine.word_opener)
         word_opening = (opening_parts(engine.age_band, engine.word_opener)
-                        if engine.game_id == "word_game" and engine.round == 0 and text is None else None)
+                        if engine.game_id == "word_game" and initial else None)
+        if compact and word_opening:
+            rules = ("Играем на последнюю букву, без имён и повторов." if engine.age_band == "6-7"
+                     else "Называй слова на последнюю букву, без повторов.")
+            word_opening = (rules, word_opening[1])
+            word_prompt = " ".join(word_opening)
         prompt = text or (challenge.prompt if challenge else {
             "free_lights":"Нажимай кнопки и смотри, как расходится свет.",
             "repeat_pattern":"Посмотри на огоньки. Потом повтори их порядок.",
@@ -3055,10 +3094,16 @@ class CanonicalRuntime(SceneMenuMixin):
         allowed = set(answer_buttons)
         is_hint = bool(text is not None and feedback_id is None)
         rules_intro = None
-        if engine.game_id == "quiz" and text is None and not state.quiz_rules_spoken:
-            rules_intro = "Нажимай нужный цвет или цифру. А если захочешь выйти, удерживай стрелочку, пока не загорятся все кнопки."
-        exit_hint = ("А если захочешь выйти, удерживай стрелочку, пока не загорятся все кнопки."
-                     if engine.game_id != "quiz" and engine.round == 0 and text is None else None)
+        if engine.game_id == "quiz" and text is None and (not state.quiz_rules_spoken or (initial and full_intro)):
+            rules_intro = ("Выбери цвет или цифру. Для выхода удерживай стрелочку."
+                           if exit_known else
+                           "Выбери цвет или цифру. Чтобы выйти, удерживай стрелочку, пока не загорятся все кнопки."
+                           if compact else
+                           "Нажимай нужный цвет или цифру. А если захочешь выйти, удерживай стрелочку, пока не загорятся все кнопки.")
+        exit_hint = (("Для выхода удерживай стрелочку." if exit_known else
+                      "Чтобы выйти, удерживай стрелочку, пока не загорятся все кнопки." if compact else
+                      "А если захочешь выйти, удерживай стрелочку, пока не загорятся все кнопки.")
+                     if engine.game_id != "quiz" and initial else None)
         return {"type":"game_prompt", "content_id":"GAME_PROMPT", "game_id":engine.game_id,
             "challenge_id":challenge.id if challenge else None, "prompt":prompt,
             "rules_intro": rules_intro,
@@ -6860,7 +6905,7 @@ class CanonicalRuntime(SceneMenuMixin):
                         state.dialogue_memory.touch(now)
                         state.state_version += 1
                         repeated = self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_close'},
-                            self._game_lighting(state.game_engine_state), self._game_prompt(state)],
+                            self._game_lighting(state.game_engine_state), self._game_prompt(state, full_intro=True)],
                             'game_voice_repeated', clear_audio=True)
                         state._game_repeated_prompt_lease = state.playback_lease
                         return repeated
@@ -6914,7 +6959,8 @@ class CanonicalRuntime(SceneMenuMixin):
                         state.dialogue_memory.touch(now)
                         state.state_version += 1
                         decision = self._decision(state, [{'type': 'audio_stop'}, {'type': 'capture_close'},
-                            self._game_lighting(state.game_engine_state), self._game_prompt(state, prompt_text)],
+                            self._game_lighting(state.game_engine_state), self._game_prompt(state, prompt_text,
+                                full_intro=repeat and not (clarify or hint))],
                             'game_voice_clarified' if clarify else 'game_voice_hint' if hint else 'game_voice_repeated',
                             clear_audio=True)
                         if repeat and not (clarify or hint):
