@@ -1332,6 +1332,17 @@ class ExhibitionLightingEngine:
                     self._schedule(self.generation)
                     return self.advance(now, force=True)
                 self.effect = "idle"
+                if final_cmds is None and self._wave_base_elements:
+                    # Base channels belong to the still-visible menu, not to
+                    # the travelling pulse. Preserve their targets until the
+                    # next canonical owner deliberately replaces the frame.
+                    # In particular, a story-menu handoff can be delayed by
+                    # narration or event-loop scheduling without a black flash.
+                    final_cmds = tuple(
+                        LightingCommand(ch, int(ch in self._wave_base_elements),
+                                        min(240, self._wave_stage_ms), follow_fill=False)
+                        for ch in LIGHTING_ELEMENT_IDS
+                    )
                 return self._emit(
                     final_cmds if final_cmds is not None else self._all_binary_commands(0),
                     {"effect": "wave_complete", "at_monotonic": now, "wave_stage": self.wave_stage},
