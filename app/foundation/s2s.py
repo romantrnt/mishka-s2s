@@ -2053,6 +2053,8 @@ class MockTTSProvider:
         count = max(1, int(round(self.SAMPLE_RATE * duration_s)))
         samples: list[float] = []
         for index in range(count):
+            if index and index % 512 == 0:
+                await asyncio.sleep(0)  # Keep mock PCM from starving real owner/validation deadlines.
             if cancelled():
                 raise asyncio.CancelledError
             t = index / self.SAMPLE_RATE
