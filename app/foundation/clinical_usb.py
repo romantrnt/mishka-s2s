@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import re
 import stat
+import threading
+import time
 
 
 @dataclass(frozen=True)
@@ -23,7 +25,7 @@ class ClinicalUSB:
     # link (HID/tty) or exact USB product (duplex audio). Never match keys.
     ids = dict(hid="0000:0003", lighting="0000:0004", audio="0d8c:0014", rfid="0000:0001")
 
-    def __init__(self, settings, *, sys=Path("/sys"), dev=Path("/dev")):
+    def __init__(self, settings, *, sys=Path("/sys"), dev=Path("/dev"), clock=None):
         self.sys, self.dev = sys, dev
         self.links = {"hid": Path(settings.hid_device), "lighting": Path(settings.lighting_device)}
         self.approved = set(os.getenv("MISHKA_USB_IDS", "").lower().replace(" ", "").split(","))
@@ -35,6 +37,11 @@ class ClinicalUSB:
         self.audio_name = os.getenv("MISHKA_CLINICAL_AUDIO_PRODUCT", "")
         self.status = {}
         self.bound = {}
+        # Observer-only latest result from the actual existing inspection.
+        # The endpoint stays local and is never exported in diagnostics.
+        self.observations = {}
+        self._observation_lock = threading.Lock()
+        self.clock = clock or time.monotonic
 
     def _parents(self, role):
         target = self.roles[role]
@@ -63,14 +70,17 @@ class ClinicalUSB:
         return False
 
     def inspect(self, role):
+        result = None
+        observed_state = None
+        started = self.clock()
         try:
             parents = self._parents(role)
             if len(parents) != 1:
-                self.status[role] = "ambiguous" if parents else "missing_or_unapproved"
+                self.status[role] = observed_state = "ambiguous" if parents else "missing_or_unapproved"
                 return None
             parent = parents[0]
             generation = (value(parent/"busnum"), value(parent/"devnum"), parent.stat().st_ino)
-            self.status[role] = "interface_mismatch"
+            self.status[role] = observed_state = "interface_mismatch"
             card = ""
             if role == "rfid":
                 # The vendor reader owns actual HID enumeration and authentication.
@@ -85,7 +95,7 @@ class ClinicalUSB:
                 sound = self.sys/"class/sound"
                 cards = [p for p in sound.glob("card[0-9]*") if self._interface(p, parent, "01")]
                 if len(cards) != 1:
-                    self.status[role] = "ambiguous" if cards else "card_missing"
+                    self.status[role] = observed_state = "ambiguous" if cards else "card_missing"
                     return None
                 node = cards[0]
                 card = value(node/"id")
@@ -96,7 +106,7 @@ class ClinicalUSB:
                     pcm = sound/f"pcmC{number}D0{direction}"
                     endpoint = self.dev/"snd"/pcm.name
                     if not endpoint.exists() or not pcm.exists() or node.resolve() not in pcm.resolve().parents:
-                        self.status[role] = label+"_missing"
+                        self.status[role] = observed_state = label+"_missing"
                         return None
                     generation += (endpoint.stat().st_ino, pcm.resolve().stat().st_ino)
             else:
@@ -114,11 +124,18 @@ class ClinicalUSB:
                     return None
                 generation += (endpoint.resolve().stat().st_ino, node.stat().st_ino)
             result = Endpoint(parent, generation, node, card)
-            self.status[role] = "present"
+            self.status[role] = observed_state = "present"
             return result
         except (OSError, RuntimeError, UnicodeError):
-            self.status[role] = "endpoint_unavailable"
+            self.status[role] = observed_state = "endpoint_unavailable"
             return None
+        finally:
+            # One immutable tuple binds age/status to the exact observed
+            # generation, even if a different device later reuses a by-id.
+            with self._observation_lock:
+                prior = self.observations.get(role)
+                if prior is None or started >= prior[0]:
+                    self.observations[role] = (started, observed_state, result)
 
     def require(self, role):
         candidate = self.inspect(role)

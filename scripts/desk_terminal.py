@@ -241,7 +241,8 @@ def _device(g,x,y,w,h,d):
     rolew=rw-21 if paw else rw
     for i,r in enumerate(ROLE_NAMES):
         rd=roles.get(r) or {}; detected=rd.get('observed'); bind=rd.get('bound')
-        if detected=='present' and bind is True: status,cl='● bound','good'
+        if rd.get('fresh') is False: status,cl=('△ stale '+q(rd.get('age_s'),'s',0),'warn') if finite(rd.get('age_s')) else ('? unknown','dim')
+        elif detected=='present' and bind is True: status,cl='● bound','good'
         elif detected in ('missing_or_unapproved','missing'): status,cl='× unavailable','alert'
         elif detected=='present' and bind is False: status,cl='△ unbound','warn'
         elif detected is None: status,cl='? unknown','dim'

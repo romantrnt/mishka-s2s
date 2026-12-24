@@ -441,3 +441,28 @@ def test_rfid_role_override_preserves_reader_authority(rig, monkeypatch, overrid
     assert (endpoint is not None) == expected
     if endpoint:
         assert endpoint.parent == parent
+
+def test_observer_cached_usb_age_and_exact_rebind_without_probe(rig, monkeypatch):
+    from app.foundation.desk_telemetry import usb_roles_snapshot
+    usb=rig.usb; now=[100.]
+    usb.clock=lambda:now[0]
+    interface=rig.node("hid",1,"event5","03")
+    usb.confirm("hid",usb.require("hid"))
+    first=usb_roles_snapshot(usb,101.)["hid"]
+    assert first=={"observed":"present","bound":True,"age_s":1.0,"fresh":True}
+    # Re-enumeration on same node with a different native generation.
+    now[0]=102.;(interface.parent/"devnum").write_text("30")
+    assert usb.inspect("hid") is not None
+    newer=usb_roles_snapshot(usb,102.)["hid"]
+    assert newer["observed"]=="present" and newer["fresh"] and not newer["bound"]
+    usb.confirm("hid",usb.require("hid"))
+    assert usb_roles_snapshot(usb,102.)["hid"]["bound"] is True
+    now[0]=103.;rig.links["hid"].unlink()
+    assert usb.inspect("hid") is None
+    missing=usb_roles_snapshot(usb,103.)["hid"]
+    assert missing["fresh"] and missing["bound"] is False
+    # The monitor must not perform an inspection even as old data expires.
+    monkeypatch.setattr(usb,"inspect",lambda *_:pytest.fail("observer probed hardware"))
+    stale=usb_roles_snapshot(usb,116.)["hid"]
+    assert stale["observed"]==missing["observed"] and not stale["fresh"] and stale["bound"] is None
+    assert stale["age_s"]==13.

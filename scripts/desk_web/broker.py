@@ -18,12 +18,13 @@ class Feed:
     def __init__(self, source, windows, host, service_log=None):
         self.source,self.windows,self.host=source,windows,host
         self.service_log=service_log
-        self.lock=threading.Lock();self.stop=threading.Event()
-        self.snapshot={};self.seen=0;self.thread=None;self.last_read=time.monotonic();self.parked=False
+        self.lock=threading.Lock();self.stop=threading.Event();self.wake=threading.Event()
+        self.snapshot={};self.seen=0;self.thread=None;self.last_read=time.monotonic();self.parked=False;self.windows_lock=threading.Lock()
     def start(self):
         self.windows.start();self.thread=threading.Thread(target=self.run,daemon=True);self.thread.start()
     def close(self):
-        self.stop.set();self.windows.close()
+        self.stop.set();self.wake.set()
+        with self.windows_lock:self.windows.close()
     def run(self):
         seq=0
         while not self.stop.is_set():
@@ -31,13 +32,21 @@ class Feed:
                 # The window may stay closed or hidden all night. Leave the kernel-level
                 # reopen listener alive but park WDDM/NVIDIA and HTTP collectors meanwhile.
                 if time.monotonic()-self.last_read>45:
-                    if not self.parked:self.windows.close();self.parked=True
-                    self.stop.wait(2);continue
+                    if not self.parked:
+                        with self.windows_lock:self.windows.close();self.parked=True
+                    # A returned page wakes the parked worker immediately.
+                    self.wake.wait(2);self.wake.clear();continue
                 if self.parked:
-                    self.windows=type(self.windows)();self.windows.start();self.parked=False
+                    with self.windows_lock:
+                        if self.stop.is_set():break
+                        # Keep sampling the backend even if a native collector
+                        # is still unwinding; never create two collectors.
+                        ready=getattr(self.windows,'ready_to_replace',None)
+                        if ready is None or ready():
+                            self.windows=type(self.windows)();self.windows.start();self.parked=False
                 d,err=self.source.read();at=time.monotonic();hid,hs=self.windows.sample()
                 # Win collectors already filter interfaces and per-engine counters. Expire each source independently.
-                raw=hs[1] if hs and at-hs[0]<12 else None
+                raw=hs[1] if hs and not self.parked and at-hs[0]<12 else None
                 if isinstance(raw,dict):
                     host={k:raw.get(k) for k in ('cpu','used_mib','total_mib','net_known')}
                     host['adapters']=[{k:a.get(k) for k in ('vendor','g3d','compute','copy','dedicated_mib','capacity_mib')} for a in raw.get('adapters',[])[:12] if isinstance(a,dict)]
@@ -50,7 +59,7 @@ class Feed:
                 # nvidia-smi total busy is not substitutable for the WDDM Compute engine.
                 self.host.read(at);import re
                 m=re.search(r'GPU [0-9]+ busy ([0-9]+)%', self.host.gpu_line)
-                seq+=1;res={'seq':seq,'now':time.time(),'data':d,'error':err,'host':host,'host_stamp':hid,'gpu_busy':int(m.group(1)) if m else None}
+                seq+=1;res={'seq':seq,'now':time.time(),'data':d,'error':err,'host':host,'host_stamp':hs[0] if host is not None else None,'gpu_busy':int(m.group(1)) if m else None}
                 if self.service_log is not None:
                     try:res['service_log']=self.service_log.poll()
                     except Exception:res['service_log']={'state':'unavailable','rows':[]}
@@ -60,10 +69,17 @@ class Feed:
                 with self.lock:self.snapshot={};self.seen=0
             self.stop.wait(.55 if self.snapshot.get('data') else 2)
     def read(self):
-        self.last_read=time.monotonic()
+        self.last_read=time.monotonic();self.wake.set()
         with self.lock:
-            if time.monotonic()-self.seen>6:return dict(now=time.time(),data=None,host=None,error='Feed offline',service_log={'state':'unavailable','rows':[]})
-            return self.snapshot
+            elapsed=time.monotonic()-self.seen
+            if elapsed>6:
+                return dict(now=time.time(),data=None,host=None,error='Collector resuming' if self.parked else 'Feed stale' if self.seen else 'Feed offline',service_log={'state':'unavailable','rows':[]})
+            sample=dict(self.snapshot);sample['snapshot_age_s']=max(0.,elapsed)
+            stamp=(sample.get('data') or {}).get('sampled_unix')
+            # Same-host wall clock. Unknown/future stamps are not fabricated.
+            age_s=time.time()-stamp if type(stamp) in (float,int) and math.isfinite(stamp) else None
+            sample['data_age_s']=age_s if age_s is not None and age_s>=0 else None
+            return sample
 
 class Receipt:
     """In-memory acknowledgement of successful authenticated response writes."""

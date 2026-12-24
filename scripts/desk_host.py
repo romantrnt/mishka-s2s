@@ -3,6 +3,7 @@ import contextlib
 import json
 import math
 import os
+import selectors
 from pathlib import Path
 import subprocess
 import threading
@@ -31,51 +32,118 @@ def collector_command():
 
 
 class WindowsHost:
+    # PDH sends one bounded sample every two seconds. A blocked interop pipe
+    # or suspended native sampler is not a permanent source of last values.
+    IDLE_TIMEOUT=15.
+    RETRY_DELAY=2.
+    LINE_LIMIT=32768
+
     def __init__(self):
         self.lock=threading.Lock()
         self.closed=threading.Event()
         self.latest=None
         self.proc=None
+        self.thread=None
         self.n=0
 
     def start(self):
         if not os.access(SHELL, os.X_OK): return
-        threading.Thread(target=self._run,daemon=True).start()
+        with self.lock:
+            if self.thread is not None or self.closed.is_set():return
+            self.thread=threading.Thread(target=self._run,daemon=True)
+            self.thread.start()
+
+    def _sample_line(self,line):
+        try:
+            d=json.loads(line.decode("utf-8-sig"))
+            if isinstance(d,dict) and d.get("v")==1:
+                with self.lock:
+                    self.latest=(time.monotonic(), d)
+                    self.n+=1
+                return True
+        except (ValueError,TypeError,UnicodeError):pass
+        return False
+
+    def _relay(self,p,raw):
+        # The WSL py.exe bridge owns ordinary POSIX pipes. Nonblocking I/O
+        # makes both source delivery and the output heartbeat bounded; never
+        # spawn a second collector while the old exact Popen is still ours.
+        deadline=time.monotonic()+self.IDLE_TIMEOUT
+        offset=0;buf=bytearray();dropping=False
+        with selectors.DefaultSelector() as sel:
+            infd=p.stdin.fileno();outfd=p.stdout.fileno()
+            os.set_blocking(infd,False);os.set_blocking(outfd,False)
+            sel.register(infd,selectors.EVENT_WRITE);sel.register(outfd,selectors.EVENT_READ)
+            while not self.closed.is_set():
+                remain=deadline-time.monotonic()
+                if remain<=0:return
+                for key,_ in sel.select(min(remain,.5)):
+                    if key.fd==infd:
+                        try:nwrite=os.write(infd,raw[offset:offset+32768])
+                        except BlockingIOError:continue
+                        if nwrite<=0:return
+                        offset+=nwrite
+                        if offset>=len(raw):
+                            sel.unregister(infd);p.stdin.close()
+                    else:
+                        try:chunk=os.read(outfd,self.LINE_LIMIT)
+                        except BlockingIOError:continue
+                        if not chunk:return
+                        for i,part in enumerate(chunk.split(b"\n")):
+                            if i:
+                                if not dropping and self._sample_line(bytes(buf)):
+                                    deadline=time.monotonic()+self.IDLE_TIMEOUT
+                                buf.clear();dropping=False
+                            if not dropping:
+                                if len(buf)+len(part)>self.LINE_LIMIT:
+                                    buf.clear();dropping=True
+                                else:buf.extend(part)
+
+    @staticmethod
+    def _finish_process(p):
+        for stream in (p.stdin,p.stdout):
+            if stream is not None:
+                with contextlib.suppress(OSError):stream.close()
+        if p.poll() is None:
+            with contextlib.suppress(OSError):p.terminate()
+            try:p.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                # Exact subprocess we created, never a PID search or an
+                # unrelated native process. The monitor can exit independently.
+                with contextlib.suppress(OSError):p.kill()
+                with contextlib.suppress(subprocess.TimeoutExpired):p.wait(timeout=2)
 
     def _run(self):
         try:
             raw=collector_source()
         except (OSError,ValueError,SyntaxError): return
         while not self.closed.is_set():
+            p=None
             try:
-                with subprocess.Popen(collector_command(),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,stdin=subprocess.PIPE) as p:
-                    with self.lock:
-                        self.proc=p
-                    if self.closed.is_set(): p.terminate(); return
-                    # Python executes stdin as a script only after EOF. Bytes are
-                    # identical to the validated source, not a quoted code argument.
-                    try:
-                        p.stdin.write(raw)
-                        p.stdin.flush()
-                    finally:
-                        p.stdin.close()
-                    for line in p.stdout:
-                        if self.closed.is_set(): break
-                        if len(line)>32768: continue
-                        try:
-                            d=json.loads(line.decode("utf-8-sig"))
-                            if isinstance(d,dict) and d.get("v")==1:
-                                with self.lock:
-                                    self.latest=(time.monotonic(), d)
-                                    self.n+=1
-                        except (ValueError,TypeError,UnicodeError): pass
-            except (OSError,subprocess.SubprocessError): pass
+                p=subprocess.Popen(collector_command(),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,stdin=subprocess.PIPE)
+                with self.lock:self.proc=p
+                self._relay(p,raw)
+            except (OSError,subprocess.SubprocessError):pass
             finally:
-                with self.lock: self.proc=None
-            self.closed.wait(8)
+                if p is not None:self._finish_process(p)
+                with self.lock:
+                    # No old sample can masquerade as an active sampler.
+                    self.latest=None
+                    if self.proc is p and (p is None or p.poll() is not None):self.proc=None
+            if p is not None and p.poll() is None:
+                # An unconfirmed termination must not multiply native
+                # samplers. Leave this source unavailable, with no guesses.
+                return
+            self.closed.wait(self.RETRY_DELAY)
 
     def sample(self):
         with self.lock: return self.n,self.latest
+
+    def ready_to_replace(self):
+        # Call only after close; never replace a sampler until the exact
+        # old subprocess and worker have both finished.
+        with self.lock:
+            return self.closed.is_set() and (self.thread is None or not self.thread.is_alive()) and (self.proc is None or self.proc.poll() is not None)
 
     def close(self):
         self.closed.set()

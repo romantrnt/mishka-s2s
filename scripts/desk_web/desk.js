@@ -13,7 +13,7 @@ function note(k){edgeLog.unshift([now,k]);edgeLog=edgeLog.slice(0,40)}
 function push(k,v){const a=history[k];a.push(n(v)?v:null);if(a.length>160)a.shift()}
 function data(){return src?.data||{}}
 function ph(){return data().pipeline||{}}
-function toggleHold(){held=!held;$('#pause').textContent=held?'▶':'Ⅱ';$('#pause').setAttribute('aria-pressed',String(held));if(!held){lastSeq=null;poll()}if(window.refreshTopology)window.refreshTopology();stat()}
+function toggleHold(){held=!held;$('#pause').textContent=held?'▶':'Ⅱ';$('#pause').setAttribute('aria-pressed',String(held));$('#pause').setAttribute('aria-label',held?'Resume display':'Hold display');$('#pause').title=held?'Resume display (Space) · feed continues':'Hold display (Space) · feed continues';if(!held){checkFreshness();if(latest)ingest(latest);poll(false,true)}if(window.refreshTopology)window.refreshTopology();stat()}
 $('#pause').onclick=toggleHold;$('#full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen().catch(()=>{});
 $$('[data-sec]').forEach(b=>b.onclick=()=>{win=+b.dataset.sec;$$('[data-sec]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));selection=null;redraw(true)});
 document.addEventListener('keydown',e=>{if(/INPUT|TEXTAREA/.test(e.target.tagName)||e.ctrlKey||e.altKey||e.metaKey)return;
@@ -45,7 +45,9 @@ function layoutNetworkRows(){
 function ss(a){return typeof a==='string'?a.slice(0,55):'—'}
 function updatePanels(){const d=data(),p=ph(),c=d.capture||{},usb=d.usb||{},t=p.times_ms||{},w=hf||{},g=(w.adapters||[]).find(a=>a.vendor===0x10de)||(w.adapters||[])[0]||{},valid=src?.data!=null;
 $('#runtime').textContent=pretty(d.runtime);if(window.refreshDevice)window.refreshDevice(d);$('#devstate').innerHTML=['Hook',pretty(d.handset),'Mode',pretty(d.mode),'Light command',Array.isArray(d.led)?d.led.filter(x=>x===1).length+' / 18':'—'].map((s,i)=>i%2?'<dd>'+esc(s)+'</dd>':'<dt>'+esc(s)+'</dt>').join('');
-$('#hdrMode').textContent=pretty(d.mode);$('#hdrHook').textContent=d.handset==='up'?'HANDSET ↑':d.handset==='down'?'HANDSET ↓':'HANDSET —';$('#hdrBoot').textContent='WSL '+pretty(d.boot);const uptime=d.uptime_s;$('#uptime').textContent=n(uptime)?'UP '+Math.floor(uptime/3600)+'h '+Math.floor(uptime%3600/60)+'m':'UP —';const recovery=d.usb_host_recovery||{};$('#usb').innerHTML=ROLES.map(r=>{const x=usb[r]||{},u=x.observed==='present'&&x.bound===true,b=x.observed!=null&&!u;return '<div class="row"><i class="'+(u?'up':b?'down':'')+'"></i><b>'+r.toUpperCase()+'</b><span>'+esc(u?'bound':recovery.state==='retry'&&recovery.roles?.[r]?pretty(recovery.roles[r])+' · '+num(recovery.retry_in_s,'s'):pretty(x.observed))+'</span></div>'}).join('');
+$('#hdrMode').textContent=pretty(d.mode);$('#hdrHook').textContent=d.handset==='up'?'HANDSET ↑':d.handset==='down'?'HANDSET ↓':'HANDSET —';$('#hdrBoot').textContent='WSL '+pretty(d.boot);const uptime=d.uptime_s;$('#uptime').textContent=n(uptime)?'UP '+Math.floor(uptime/3600)+'h '+Math.floor(uptime%3600/60)+'m':'UP —';const recovery=d.usb_host_recovery||{};$('#usb').innerHTML=ROLES.map(r=>{const x=usb[r]||{},stale=x.fresh===false&&n(x.age_s),up=x.bound===true&&x.fresh!==false,missing=x.fresh!==false&&x.observed!=null&&x.observed!=='present',unbound=x.fresh!==false&&x.observed==='present'&&x.bound!==true,ageLabel=n(x.age_s)?num(x.age_s,'s',1)+' ago':'observation age unavailable',
+label=stale?'stale · '+num(x.age_s,'s'):up?'bound':unbound?'present · unbound':x.fresh===false?'unknown':missing?pretty(x.observed):'—';
+return '<div class="row"><i class="'+(up?'up':stale||unbound?'warn':missing?'down':'')+'"></i><b>'+r.toUpperCase()+'</b><span title="'+esc((stale?'Last observation: '+pretty(x.observed)+'; ':'')+ageLabel)+'">'+esc(label)+'</span></div>'}).join('');
 let pe=(Array.isArray(p.recent)&&p.recent.length>0?p.recent:Array.isArray(p.tail)?p.tail:[]).filter(e=>Array.isArray(e)&&n(e[1])).map(e=>[now-e[1],pretty(e[0])]);let recent=[...edgeLog,...pe].sort((a,b)=>b[0]-a[0]),runs=[];for(const [at,msg] of recent){let tail=runs.at(-1);if(tail&&msg===tail[1]&&Math.abs(tail[3]-at)<1.5){tail[2]++;tail[3]=at}else runs.push([at,msg,1,at])}
 $('#edges').innerHTML=runs.slice(0,24).map(([time,msg,count])=>'<div class="edge"><time>'+esc(new Date(time*1000).toLocaleTimeString('en-GB',{hour12:false}))+'</time><span>'+esc(msg)+(count>1?' ×'+count:'')+'</span></div>').join('')||'<span class="missing">No changes observed.</span>';
 layoutEventRows();$('#levels').innerHTML=[['IN','mic',c.rms],['AEC out','clean',c.clean_rms],['Reference','ref',c.ref_rms]].map(([l,k,v],i)=>line(l,spark(history[k].map(a=>n(a)?a+72:null),72,i?'#aeafb0':C.green,true),num(db(v),'',1))).join('');
@@ -56,16 +58,64 @@ $('#vitals').innerHTML=[['CPU','cpu',w.cpu,100,'%'],['GPU 3D','gpu',g.g3d,100,'%
 const totals=p.counts||{},faults=d.http_failures_since_boot&&typeof d.http_failures_since_boot==='object'?Object.entries(d.http_failures_since_boot).filter(([k,v])=>n(v)&&v>0&&typeof k==='string'&&/^[a-z_]{1,40}$/.test(k)).slice(0,12):[];
  const counts=Object.entries(totals).filter(([k,v])=>n(v)&&v>=0).sort((a,b)=>b[1]-a[1]).slice(0,24),peak=Math.max(1,...counts.map(x=>x[1]));$('#counts').innerHTML=counts.map(([k,v])=>'<div class="count-meter" title="'+esc(k)+'"><span>'+esc(k.replaceAll('_',' '))+'</span><i style="width:'+Math.max(1,Math.min(100,v/peak*100))+'%"></i><b>'+esc(num(v))+'</b></div>').concat(faults.map(([k,v])=>'<div class="count-meter fault" title="HTTP failures since boot: '+esc(k)+'"><span>'+esc('HTTP '+k)+'</span><i></i><b>'+esc(num(v))+'</b></div>')).join('')||'<span class="missing">No retained events</span>';
  lower(d,w,g);instruments(d,p,w,g);if(window.refreshServiceLog)window.refreshServiceLog(src?.service_log);if(window.refreshTopology)window.refreshTopology();$('#source').textContent=src?.fixture?'Synthetic playback':src?.replay?'Observed stand samples':'Local · read only';$('#healthfoot').textContent=valid?(n(src?.seq)?'Sample '+src.seq:''):'Waiting for local server';stat()}
-function stat(){if(src&&n(src.now))$('#clock').textContent=new Date(src.now*1000).toLocaleString('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});let missing=!src?.data;$('#state').textContent=held?'Display held':missing?(src?.error||deskStatus):src.fixture?'Fixture feed':src.replay?'Sample replay':'Feed live';$('#onlineDot').classList.toggle('on',!held&&!missing&&!src.fixture&&!src.replay);$('#onlineDot').style.background=held||src?.fixture||src?.replay?'#dfa960':missing?'#f58676':''}
-function ingest(s,render=true){received=performance.now();src=s;now=n(s.now)?s.now:Date.now()/1000;let d=s.data||{},u=d.usb||{};if(s.seq!==lastSeq||s.seq==null){const state={feed:!!s.data,hook:d.handset??null,...Object.fromEntries(ROLES.map(r=>[r,u[r]?.observed??null]))};for(const k in state){if(k in prior&&prior[k]!==state[k])note(k==='feed'?(state.feed?'Feed restored':'Feed lost'):k+' → '+pretty(state[k]))}prior=state;lastSeq=s.seq;
+function feedLabel(s){return !s?.data?(s?.error||deskStatus):s.fixture?'Fixture feed':s.replay?'Sample replay':'Feed live'}
+function stat(){let sample=held?latest:src,status=feedLabel(sample),missing=!sample?.data;
+ $('#clock').textContent=new Date(n(src?.now)&&(src.fixture||src.replay)?src.now*1000:Date.now()).toLocaleString('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+ $('#state').textContent=held?'Display held · '+status:status;
+ $('#state').title=held?'Display is frozen by choice; polling continues. Resume to apply the newest sample.':lastSampleAt?'Last distinct feed sample '+Math.max(0,Math.floor((Date.now()-lastSampleAt)/1000))+'s ago':'Waiting for actual feed';
+ $('#onlineDot').classList.toggle('on',!held&&!missing&&!sample.fixture&&!sample.replay);
+ $('#onlineDot').style.background=held||sample?.fixture||sample?.replay?'#dfa960':missing?'#f58676':'';
+}
+function ingest(s,render=true){received=performance.now();src=s;now=n(s.now)?s.now:Date.now()/1000;let d=s.data||{},u=d.usb||{};if(s.seq!==lastSeq||s.seq==null){const state={feed:!!s.data,hook:d.handset??null,...Object.fromEntries(ROLES.map(r=>[r,u[r]?.fresh===false?(n(u[r]?.age_s)?'stale':'unknown'):u[r]?.observed==='present'?(u[r]?.bound===true?'bound':'present_unbound'):u[r]?.observed??null]))};for(const k in state){if(k in prior&&prior[k]!==state[k])note(k==='feed'?(state.feed?'Feed restored':'Feed lost'):k+' → '+pretty(state[k]))}prior=state;lastSeq=s.seq;
 push('tasks',d.pipeline?.tasks?.active_tasks);push('chunks',d.pipeline?.tasks?.queued_chunks);ledHistory.push(Array.isArray(d.led)?{at:now,values:d.led.slice(0,18),bound:d.usb?.lighting?.bound===true}:null);if(ledHistory.length>48)ledHistory.shift();
 for(const [k,v] of [['mic',d.capture?.rms],['clean',d.capture?.clean_rms],['ref',d.capture?.ref_rms]])push(k,db(v))}
 hf=s.host||null;if(hf&&(s.host_stamp==null||s.host_stamp!==hfStamp)){hfStamp=s.host_stamp;const g=(hf.adapters||[]).find(a=>a.vendor===0x10de)||(hf.adapters||[])[0]||{};const links=(hf.interfaces||[]).filter(a=>a.up&&n(a.rx_bps)&&n(a.tx_bps)).sort((a,b)=>(b.rx_bps+b.tx_bps)-(a.rx_bps+a.tx_bps)),net=links.find(a=>a.id===netId)||links[0]||{};netSample=net;
 if(net.id!==netId){history.rx.length=0;history.tx.length=0;netId=net.id??null}
 for(const [k,v] of Object.entries({cpu:hf.cpu,ram:n(hf.used_mib)?hf.used_mib/1024:null,gpu:g.g3d,compute:g.compute,copy:g.copy,vram:n(g.dedicated_mib)?g.dedicated_mib/1024:null,rx:net.rx_bps,tx:net.tx_bps,busy:s.gpu_busy}))push(k,v)}
-else if(!hf&&hprev){for(const k of ['cpu','ram','gpu','compute','vram','rx','tx','busy','copy'])push(k,null)}hprev=hf;
+else if(!hf&&hprev){for(const k of ['cpu','ram','gpu','compute','vram','rx','tx','busy','copy'])push(k,null);hfStamp=-1;netSample=null;netId=null}hprev=hf;
 if(render){updatePanels();redraw(true)}}
-let polling=false;async function poll(bootstrap=false){if(held||polling||(document.hidden&&!bootstrap))return;polling=true;try{const r=await fetch('/snapshot',{cache:'no-store',signal:AbortSignal.timeout(2400),headers:{'X-Desk-Client-Phase':bootstrap?'bootstrap':'follow','X-Desk-Client-Visibility':document.hidden?'hidden':'visible'}});if(!r.ok)throw Error(r.status===401?'Sign-in expired':'Feed unavailable');const s=await r.json();if(!held)ingest(s)}catch(e){if(!held)ingest({now:Date.now()/1000,error:e.message==='Sign-in expired'?e.message:'Feed offline',data:null,host:null})}finally{polling=false}}
+// Transport ownership is distinct from a deliberate display hold. Keep one
+// current request and explicitly retire stale requests after page suspension;
+// an abandoned promise or late reply cannot block/overwrite the next frame.
+const POLL_TIMEOUT=2400, STALE_MS=6500, HIDDEN_INTERVAL=4000;
+let polling=false, pollOwner=null, nextPollAt=0, latest=null, lastSampleKey=null, lastSampleAt=0, lastReceiptAt=0;
+function publishSample(sample){latest=sample;if(!held)ingest(sample);else stat()}
+function loseFeed(reason){if(latest?.data||latest?.error!==reason)publishSample({now:Date.now()/1000,error:reason,data:null,host:null});else stat()}
+function checkFreshness(){
+ if(latest?.data&&!latest.fixture&&!latest.replay&&(Date.now()-lastSampleAt>STALE_MS||Date.now()-lastReceiptAt>STALE_MS))loseFeed('Feed stale');
+ else stat();
+}
+function acceptSample(s){
+ if(!s||typeof s!=='object'||Array.isArray(s)||(s.data!=null&&(typeof s.data!=='object'||Array.isArray(s.data))))throw Error('Feed unavailable');
+ lastReceiptAt=Date.now();
+ if(s.data&&!s.fixture&&!s.replay){
+  const key=n(s.data.sampled_unix)?'source:'+s.data.sampled_unix:n(s.seq)?'broker:'+s.seq:null;
+  if(key===null||key!==lastSampleKey){lastSampleKey=key;lastSampleAt=lastReceiptAt}
+  if((n(s.snapshot_age_s)&&s.snapshot_age_s*1000>STALE_MS)||(n(s.data_age_s)&&s.data_age_s*1000>STALE_MS)||lastReceiptAt-lastSampleAt>STALE_MS){loseFeed('Feed stale');return}
+ }
+ publishSample(s);
+}
+function cancelPoll(){const old=pollOwner;if(!old)return;pollOwner=null;polling=false;old.controller.abort()}
+async function poll(bootstrap=false,force=false){
+ const at=Date.now();
+ if(pollOwner){if(!force&&at-pollOwner.started<POLL_TIMEOUT+250)return;cancelPoll()}
+ if(!force&&!bootstrap&&at<nextPollAt)return;
+ const owner={controller:new AbortController(),started:at};pollOwner=owner;polling=true;
+ nextPollAt=at+(document.hidden?HIDDEN_INTERVAL:750);
+ let timer;
+ const work=(async()=>{
+   const r=await fetch('/snapshot',{cache:'no-store',signal:owner.controller.signal,headers:{'X-Desk-Client-Phase':bootstrap?'bootstrap':'follow','X-Desk-Client-Visibility':document.hidden?'hidden':'visible'}});
+   if(!r.ok)throw Error(r.status===401?'Sign-in expired':'Feed unavailable');
+   return await r.json();
+ })();
+ try{
+   const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>{owner.controller.abort();reject(Error('Feed timeout'))},POLL_TIMEOUT)});
+   const s=await Promise.race([work,timeout]);
+   if(pollOwner===owner)acceptSample(s);
+ }catch(e){if(pollOwner===owner)loseFeed(e.message==='Sign-in expired'?e.message:'Feed offline')}
+ finally{clearTimeout(timer);if(pollOwner===owner){pollOwner=null;polling=false}}
+}
+function wakeMonitor(){checkFreshness();if(!(pollOwner&&lastReceiptAt===0&&Date.now()-pollOwner.started<POLL_TIMEOUT))poll(false,true);redraw()}
 function text(x,y,s,color=C.sub,size=11,align='left',bold=false){cx.fillStyle=color;cx.font=(bold?'600 ':'')+size+'px '+F;cx.textAlign=align;cx.fillText(s,x,y);cx.textAlign='left'}
 function path(points,col,w=1,dash=[]){if(points.length<2)return;cx.beginPath();cx.moveTo(...points[0]);points.slice(1).forEach(p=>cx.lineTo(...p));cx.strokeStyle=col;cx.lineWidth=w;cx.setLineDash(dash);cx.stroke();cx.setLineDash([])}
 function rect(x,y,w,h,c){cx.fillStyle=c;cx.fillRect(x,y,w,h)}
@@ -119,7 +169,7 @@ $('#lamps').innerHTML=DOC.map((s,i)=>'<span title="'+esc(i+' '+s+': '+(led[i]===
 const cols=48,rows=18,stepX=4,stepY=3,svg=[];for(let i=0;i<cols;i++){const cur=ledHistory[i-(cols-ledHistory.length)];if(i<cols-ledHistory.length)continue;
 for(let ch=0;ch<rows;ch++){const val=cur?.values?.[ch],available=cur?.bound,fill=val===1?(available?'#e8e9ea':'#c7a46d'):val===0?(available?'#252627':'#514636'):'#18191a';svg.push('<rect x="'+(i*stepX)+'" y="'+(ch*stepY)+'" width="3" height="2.1" fill="'+fill+'"/>')}}
 $('#ledCount').textContent=ledHistory.length+' / '+cols;$('#ledHistory').innerHTML='<svg viewBox="0 0 192 54" preserveAspectRatio="none" role="img" aria-label="Recent desired LED channel history; amber unavailable transport, gaps unknown">'+svg.join('')+'</svg>';
-$('#writer').textContent=dis?'Link unavailable':n(z.pending_batches)?num(z.pending_batches)+' queued':'Commands';
+$('#writer').textContent=dis?(d.usb?.lighting?.fresh===false?'Link stale / unknown':'Link unavailable'):n(z.pending_batches)?num(z.pending_batches)+' queued':'Commands';
 $('#infer').innerHTML=[['tokens/s',num(p.gen_tok_s,'',1)],['tokens',num(p.gen_tokens)],['tasks',num(q.active_tasks)],['queued chunks',num(q.queued_chunks)],['queued KiB',n(q.queued_bytes)?num(q.queued_bytes/1024,'',1):'—'],['PCM KiB',n(q.active_audio_bytes)?num(q.active_audio_bytes/1024,'',1):'—']].map(([l,v])=>'<span class="pill"><strong>'+esc(v)+'</strong>'+esc(l)+'</span>').join('');
 let peak=history.gpu.filter(n);$('#hostChip').textContent=g.name?ss(g.name).replace('NVIDIA GeForce ',''):'';$('#hostDetail').innerHTML=[['3D peak',peak.length?Math.max(...peak):null,'%'],['CPU peak',history.cpu.filter(n).length?Math.max(...history.cpu.filter(n)):null,'%']].map(([l,v,u])=>line(l,'<span></span>',num(v,u,1))).join('');}
 function cell(label,value){return '<div class="statcell"><b>'+esc(value)+'</b><span>'+esc(label)+'</span></div>'}
@@ -153,7 +203,12 @@ const traces=(p.routes||[]).filter(r=>r.active!==true&&r.outcome==='completed');
 function redraw(reset=false){if(!cv.isConnected)return;front=[];const b=cv.getBoundingClientRect(),width=Math.round(b.width),h=Math.round(b.height),ratio=Math.min(2,window.devicePixelRatio||1);if(width<10||h<10)return;
 if(cv.width!==Math.round(width*ratio)||cv.height!==Math.round(h*ratio)){cv.width=Math.round(width*ratio);cv.height=Math.round(h*ratio)}
 cx.setTransform(ratio,0,0,ratio,0,0);rect(0,0,width,h,C.base);grid(width,h);atlas(width,h);tip()}
-new ResizeObserver(()=>redraw()).observe(cv);new ResizeObserver(layoutEventRows).observe($('.events'));new ResizeObserver(layoutNetworkRows).observe($('.net'));document.addEventListener('visibilitychange',()=>{if(!document.hidden){poll();redraw()}});
-setInterval(()=>{if(!document.hidden&&!held){poll();if(!src)$('#clock').textContent=new Date().toLocaleTimeString('en-GB',{hour12:false})}},750);
-// Prime exactly once even if the native app initially opens hidden; follow only while visible.
+new ResizeObserver(()=>redraw()).observe(cv);new ResizeObserver(layoutEventRows).observe($('.events'));new ResizeObserver(layoutNetworkRows).observe($('.net'));
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)wakeMonitor();else{nextPollAt=0;poll()}});
+window.addEventListener('focus',wakeMonitor);window.addEventListener('pageshow',e=>{if(e.persisted)wakeMonitor()});
+window.addEventListener('online',wakeMonitor);document.addEventListener('resume',wakeMonitor);
+document.addEventListener('freeze',cancelPoll);window.addEventListener('pagehide',cancelPoll);
+// Background browsers may throttle or freeze timers. Never claim that hidden
+// collection is guaranteed: on resume invalidate stale data before a fresh GET.
+setInterval(()=>{checkFreshness();poll()},750);
 poll(true);

@@ -4,7 +4,7 @@
 // private display kit is not compiled into this repository.
 (()=>{
 const ids={1:[14,15],2:[13,12],3:[10,11],4:[9,8],5:[6,7],6:[3,2,4,5],7:[1,0,17,16]};
-const host=document.querySelector('#deviceArt');let geom=null,previous='unknown',motion=null,movedAt=0,tryAt=0,loading=false;
+const host=document.querySelector('#deviceArt');let geom=null,previous='unknown',motion=null,movedAt=0,tryAt=0,loading=null;
 const validPath=x=>typeof x==='string'&&x.length>0&&x.length<65537&&/^[MmLlHhVvCcSsQqTtAaZz0-9.,+\-\s]+$/.test(x);
 function valid(g){return g?.schema===1&&['bed','receiver',...Array.from({length:7},(_,i)=>'key'+(i+1))].every(k=>validPath(g.paths?.[k]))&&Object.keys(ids).every(k=>{const a=g.keys?.[k];return a&&Array.isArray(a.bbox)&&a.bbox.length===4&&a.bbox.every(Number.isFinite)&&a.bbox[2]>0&&a.bbox[3]>0&&/^#[a-f0-9]{6}$/i.test(a.color)&&validPath(a.digit)&&(!a.emblem||validPath(a.emblem))})}
 function bounds(path){const pairs=[...path.matchAll(/([+-]?\d+(?:\.\d+)?),([+-]?\d+(?:\.\d+)?)/g)].map(m=>[+m[1],+m[2]]),xs=pairs.map(p=>p[0]),ys=pairs.map(p=>p[1]),left=Math.min(...xs),top=Math.min(...ys),w=Math.max(...xs)-left,h=Math.max(...ys)-top;return{x:left+w/2,y:top+h/2,w,h}}
@@ -25,7 +25,19 @@ function markup(d){
  if(move)g+='<g class="receiver-arrow" transform="'+(move==='up'?'translate(0 11)':'translate(0 -29) rotate(180)')+'"><path d="M0 10V-13m-8 8 8-8 8 8" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></g>';
  return g+'</g></svg>';
 }
-async function load(){if(loading||performance.now()<tryAt)return;loading=true;tryAt=performance.now()+15000;try{const r=await fetch('/device-geometry',{cache:'no-store',signal:AbortSignal.timeout(2500)});if(!r.ok)return;const d=await r.json();if(valid(d)){geom=d;window.refreshDevice(data())}}catch(e){}finally{loading=false}}
+async function load(){
+ const now=Date.now();if(loading&&now-loading.started<2800)return;
+ if(loading){loading.controller.abort();loading=null;tryAt=0}
+ if(now<tryAt)return;
+ const owner={started:now,controller:new AbortController()};loading=owner;tryAt=now+15000;
+ let timer;
+ const request=(async()=>{const r=await fetch('/device-geometry',{cache:'no-store',signal:owner.controller.signal});return r.ok?await r.json():null})();
+ try{const timeout=new Promise(resolve=>{timer=setTimeout(()=>{owner.controller.abort();resolve(null)},2500)});const d=await Promise.race([request,timeout]);if(loading===owner&&valid(d)){geom=d;window.refreshDevice(data())}}
+ catch(e){}finally{clearTimeout(timer);if(loading===owner)loading=null}
+}
+function wakeGeometry(){if(geom)return;if(loading){loading.controller.abort();loading=null}tryAt=0;load()}
+window.addEventListener('pageshow',e=>{if(e.persisted)wakeGeometry()});document.addEventListener('resume',wakeGeometry);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!geom&&Date.now()>=tryAt)wakeGeometry()});
 window.refreshDevice=d=>{if(geom){const svg=markup(d);host.innerHTML=svg??'<p class="missing">Schematic unavailable</p>'}else{host.innerHTML='<p class="missing">Private CAD kit unavailable</p>';load()}};
 window.refreshDevice(data());
 })();

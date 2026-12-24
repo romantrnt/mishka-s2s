@@ -149,3 +149,19 @@ def test_pipeline_raster_uses_actual_event_times_and_only_in_window():
     d=sample(s);row=d['pipeline']['activity']['tts']
     assert len(row)==40 and sum(row)==3 and row[35]==1 and row[36]==1
     assert sum(d['pipeline']['activity']['asr'])==0
+
+
+def test_stale_cached_usb_is_not_a_physical_disconnect_or_live_hook():
+    s=stand()
+    hid_obj=object();audio_obj=object()
+    s._usb.bound={"audio":audio_obj,"hid":hid_obj}
+    s._usb.observations={"audio":(15002.1,"present",audio_obj),"hid":(14980.,"present",hid_obj),
+                         "lighting":(15002.1,"present",object())}
+    d=sample(s)
+    assert d['usb']['hid']=={'observed':'present','bound':None,'age_s':22.4,'fresh':False}
+    assert d['handset'] is None and d['hid']['pressed'] is None
+    assert d['usb']['audio']['bound'] is True and d['capture']['rms']==.1
+    assert d['usb']['lighting']['observed']=='present' and d['usb']['lighting']['bound'] is False
+    h=History();h.update(d,None,10)
+    txt=paint(view(h,1,100,40,now=10),False)
+    assert 'stale' in txt.lower() and 'HID' in txt

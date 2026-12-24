@@ -48,8 +48,9 @@ async function scenario(browser,{hidden,baseline}) {
     await page.waitForFunction(()=>!polling);
     await page.evaluate(()=>window.__simulateDeskVisibility(true));
     const beforeHide=snapshots.length;
-    await page.waitForTimeout(1800);
-    assert.equal(snapshots.length,beforeHide,'hidden interval must remain parked');
+    await page.waitForTimeout(baseline?1800:5300);
+    if(baseline)assert.equal(snapshots.length,beforeHide,'baseline hidden interval must remain parked');
+    else{assert(snapshots.length>=beforeHide+1&&snapshots.length<=beforeHide+3,'hidden follow must be slower, not stopped');assert(snapshots.slice(beforeHide).every(x=>x[0]==='follow'&&x[1]==='hidden'))}
     assert.deepEqual(errors,[]);
     console.log(JSON.stringify({version:baseline?'baseline':'candidate',initial_document:hidden?'hidden':'visible',geometry_gets:geometryGets,snapshot_initial:initial,snapshot_after_visible:beforeHide,snapshot_after_rehide:snapshots.length,page_errors:errors}));
   }finally{await page.close();}

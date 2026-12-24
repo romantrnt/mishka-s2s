@@ -109,6 +109,35 @@ def native_stream(controller, now):
     return {"age_s": age_s, **out}
 
 
+USB_MAX_OBSERVATION_AGE_S = 12.0  # existing hardware watcher runs every five seconds
+
+
+def usb_roles_snapshot(tracker, now):
+    """Use only the last actual discovery result; never inspect a USB endpoint."""
+    status = getattr(tracker, "status", {})
+    bound = getattr(tracker, "bound", {})
+    observed = getattr(tracker, "observations", None)
+    if observed is None:
+        # Backward-compatible fixtures/older sources: timestamp not available.
+        return {r: {"observed": enum(status.get(r), USB),
+                    "bound": (r in bound and status[r] == "present") if r in status else None,
+                    "age_s": None, "fresh": None} for r in ROLES}
+    out = {}
+    for role in ROLES:
+        record = observed.get(role)
+        if not isinstance(record, tuple) or len(record) != 3:
+            out[role] = {"observed": None, "bound": None, "age_s": None, "fresh": False}
+            continue
+        stamp, state, endpoint = record
+        elapsed = age(stamp, now)
+        current = elapsed is not None and elapsed <= USB_MAX_OBSERVATION_AGE_S
+        out[role] = {"observed": enum(state, USB), "age_s": elapsed, "fresh": current,
+                     "bound": (state == "present" and endpoint is not None
+                               and bound.get(role) == endpoint) if current else None}
+    return out
+
+
+
 def projection(stand, *, now=None, wall=None):
     """Call on the application loop. No model initialization, hardware I/O or session reports."""
     now = time.monotonic() if now is None else now
@@ -141,11 +170,15 @@ def projection(stand, *, now=None, wall=None):
             lanes[LANES[ev]][39-int(delay*2)] += 1
     resources = engine.resource_snapshot() if callable(getattr(engine, "resource_snapshot", None)) else {}
     state = getattr(app, "last_canonical_state", {}) or {}
-    detected = getattr(getattr(stand, "_usb", None), "status", {})
-    bindings = getattr(getattr(stand, "_usb", None), "bound", {})
+    tracker = getattr(stand, "_usb", None)
+    detected = getattr(tracker, "status", {})
+    cached_roles = usb_roles_snapshot(tracker, now)
+    exact_observations = getattr(tracker, "observations", None) is not None
     inp = stand._input_diagnostics() if stand.hardware_mode == "physical" else {}
     hid_live = (stand.hardware_mode != "physical" or (
-        inp.get("physical_ready") is True and (not detected or detected.get("hid") == "present")))
+        inp.get("physical_ready") is True and
+        (cached_roles["hid"]["bound"] is True if exact_observations else
+         (not detected or detected.get("hid") == "present"))))
     writer = getattr(stand.lighting_output, "diagnostics", None)
     lamp = writer() if callable(writer) else {}  # writer counters only, no serial probing
     outcome = getattr(trace, "outcome", None) if trace is not None else last.get("outcome")
@@ -159,7 +192,9 @@ def projection(stand, *, now=None, wall=None):
     beat_age = age(getattr(mic, "_heartbeat", None), now)
     echo = getattr(stand, "native_echo", None)
     ec = echo.diagnostics() if echo is not None else {}
-    mic_fresh = beat_age is not None and beat_age < 2 and getattr(stand, "_audio_bound", False) and (not detected or detected.get("audio") == "present")
+    mic_fresh = (beat_age is not None and beat_age < 2 and getattr(stand, "_audio_bound", False)
+                 and (cached_roles["audio"]["bound"] is True if exact_observations else
+                      (not detected or detected.get("audio") == "present")))
     fresh_ec = mic_fresh and ec.get("ready") is True
     ingress = getattr(getattr(app, "s2s_audio", None), "ingress", {}).get(sid)
     at, rms = getattr(ingress, "last_meter", (None, None))
@@ -182,8 +217,7 @@ def projection(stand, *, now=None, wall=None):
         "boot": enum(getattr(stand, "_startup_state", None), {"ready","degraded","starting","stopped","running","active"}),
         "mode": enum(state.get("mode"), stand.graph.get("nodes", ())),
         "handset": enum(state.get("handset"), {"up","down"}) if hid_live else None,
-        "usb": {r: {"observed": enum(detected.get(r), USB),
-                    "bound": (r in bindings and detected[r] == "present") if r in detected else None} for r in ROLES},
+        "usb": cached_roles,
         "usb_host_recovery": host_recovery,
         "hid": {"status": inp.get("status"), "pressed": inp.get("pressed_buttons") if hid_live else None,
                 **subset(inp, ("events","raw_presses","raw_releases","errors","suppressed_duplicates","read_batches"))},

@@ -86,6 +86,8 @@ class Source:
         self.url = f"http://127.0.0.1:{port}/stand/telemetry"
         self.token = token
         self.client = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        self.last_sample_stamp = None
+        self.last_sample_seen = None
 
     def read(self):
         req = urllib.request.Request(self.url, headers={"x-stand-token": self.token}, method="GET")
@@ -100,6 +102,13 @@ class Source:
             for k in ("pipeline","capture","hid","writer","usb"):
                 if not isinstance(data.get(k), dict):
                     return None, "incomplete feed"
+            stamp=data.get("sampled_unix")
+            if finite(stamp):
+                now=time.monotonic()
+                if stamp!=self.last_sample_stamp:
+                    self.last_sample_stamp,self.last_sample_seen=stamp,now
+                elif self.last_sample_seen is not None and now-self.last_sample_seen>6:
+                    return None,"source sample stale"
             return data, None
         except urllib.error.HTTPError as e:
             return None, {401:"credential rejected",403:"access denied",404:"feed not installed",
@@ -144,7 +153,7 @@ class History:
             return
         if self.previous is None:
             self.edges.appendleft((now, "feed connected · snapshot acquired"))
-        roles = {r: d.get("usb",{}).get(r,{}).get("observed") for r in ROLES}
+        roles = {r: ("stale" if d.get("usb",{}).get(r,{}).get("fresh") is False else d.get("usb",{}).get(r,{}).get("observed")) for r in ROLES}
         if self.previous is not None:
             for r in ROLES:
                 if self.previous[r] != roles[r]:
@@ -276,7 +285,9 @@ def view(h, page, cols, rows, host="", now=None, scroll=0, paused=False):
             for r in ROLES:
                 role=d["usb"].get(r,{})
                 bind=role.get("bound")
-                body.append(("body",f"  {r.upper():12}{text(role.get('observed')):26}"+("bound" if bind is True else "not bound" if bind is False else UNKNOWN)))
+                stale_role=role.get("fresh") is False
+                seen=("stale "+when(role.get("age_s"))) if stale_role and finite(role.get("age_s")) else UNKNOWN if stale_role else text(role.get("observed"))
+                body.append(("warn" if stale_role else "body",f"  {r.upper():12}{seen:26}"+("bound" if bind is True and not stale_role else "not bound" if bind is False and not stale_role else UNKNOWN)))
             recovery=d.get("usb_host_recovery") or {}
             if recovery.get("state") in {"checking","retry"}:
                 rr=recovery.get("roles",{})

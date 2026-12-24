@@ -39,7 +39,7 @@ function nodeText(x,y,title,detail,align,color,metric){
  g.font='11px '+F;g.fillStyle=metric;g.fillText(detail,0,13);g.restore();g.textAlign='left';
 }
 function circ(x,y,r,col,filled=false){g.beginPath();g.arc(x,y,r,0,Math.PI*2);if(filled){g.fillStyle=col;g.fill()}else{g.strokeStyle=col;g.lineWidth=1;g.stroke()}}
-function colorrole(d,r){if(!src?.data)return 'unknown';let t=d.usb?.[r];return t?.bound===true&&t?.observed==='present'?'bound':t?.observed?'down':'unknown'}
+function colorrole(d,r){if(!src?.data)return 'unknown';let t=d.usb?.[r];if(t?.fresh===false)return 'unknown';return t?.bound===true&&t?.observed==='present'?'bound':t?.observed?'down':'unknown'}
 function point(a,b,u){return [a[0]+(b[0]-a[0])*u,a[1]+(b[1]-a[1])*u]}
 function signode(d,p,name){
  let c=d.capture||{},t=p.times_ms||{},o=p.optional_ms||{},z=d.writer||{},latest=(p.routes||[]).at(-1)?.points||[],present=!!src?.data;
