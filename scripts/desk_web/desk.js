@@ -32,6 +32,16 @@ function layoutEventRows(){
  if(count>fit)e.setAttribute('aria-description',fit+' visible rows; scroll for '+(count-fit)+' earlier groups');else e.removeAttribute('aria-description');
  const total=ph().events_window;$('#nEdges').textContent=(n(total)?num(total)+' retained':edgeLog.length+' local')+(count>fit?' ↓':'');
 }
+function layoutNetworkRows(){
+ const list=$('#ifaceRows'),meta=$('#netMeta'),summary=$('#netSummaryValues'),head=meta?.querySelector('.iface-heading'),first=list?.querySelector('.iface');if(!list||!meta||!summary||!head)return;
+ if(!first){list.style.height='auto';$('#ifaceCount').textContent='IF';return}
+ const avail=meta.clientHeight-summary.getBoundingClientRect().height-head.getBoundingClientRect().height,
+ rowHeight=first.getBoundingClientRect().height,count=list.querySelectorAll('.iface').length;
+ if(!rowHeight)return;
+ const fit=Math.max(1,Math.floor((avail+.01)/rowHeight));list.style.height=Math.max(0,Math.min(count,fit)*rowHeight)+'px';
+ $('#ifaceCount').textContent='IF '+count+(fit<count?' ↓':'');
+ list.setAttribute('aria-description',Math.min(fit,count)+' visible interfaces; '+count+' observed in total. Scroll for remaining rows.');
+}
 function ss(a){return typeof a==='string'?a.slice(0,55):'—'}
 function updatePanels(){const d=data(),p=ph(),c=d.capture||{},usb=d.usb||{},t=p.times_ms||{},w=hf||{},g=(w.adapters||[]).find(a=>a.vendor===0x10de)||(w.adapters||[])[0]||{},valid=src?.data!=null;
 $('#runtime').textContent=pretty(d.runtime);if(window.refreshDevice)window.refreshDevice(d);$('#devstate').innerHTML=['Hook',pretty(d.handset),'Mode',pretty(d.mode),'Light command',Array.isArray(d.led)?d.led.filter(x=>x===1).length+' / 18':'—'].map((s,i)=>i%2?'<dd>'+esc(s)+'</dd>':'<dt>'+esc(s)+'</dt>').join('');
@@ -132,12 +142,16 @@ const traces=(p.routes||[]).filter(r=>r.active!==true&&r.outcome==='completed');
  }).join('');$('#capacity').innerHTML=ring('RAM',w.used_mib,w.total_mib,'#eff0f1')+ring('VRAM',g.dedicated_mib,g.capacity_mib,C.green);
  $('#queue').innerHTML=[['Tasks','tasks',q.active_tasks],['Chunks','chunks',q.queued_chunks]].map(([l,k,v])=>line(l,spark(history[k],Math.max(1,...history[k].filter(n)),C.green,true),num(v))).join('');
  const extra=document.querySelector('#queueMeta');if(extra)extra.innerHTML=[['Dispatch',num(play.io_dispatch_max_ms,'ms',1)],['Operation',num(play.io_operation_max_ms,'ms',1)],['Resume',num(play.io_resume_max_ms,'ms',1)],['Elapsed',num(play.stream_elapsed_ms,'ms')]].map(([l,v])=>'<div class="qitem"><span>'+esc(l)+'</span><b>'+esc(v)+'</b></div>').join('');
- $('#netMeta').innerHTML=[['Active links',n(w.interfaces?.filter?.(a=>a.up).length)?num(w.interfaces.filter(a=>a.up).length):'—'],['Counter',w.net_known===true?'native':w.net_known===false?'unavailable':'—']].map(([l,v])=>cell(l,v)).join('')
- const ifs=Array.isArray(w.interfaces)?w.interfaces:[];if(ifs.length)$('#netMeta').innerHTML+='<div class="iface-list">'+ifs.slice(0,6).map(a=>'<div class="iface"><span>IF '+esc(num(a.id))+'</span><span>'+esc(a.up?'up':'down')+'</span><span>'+esc(n(a.rx_bps)?num(a.rx_bps/1024,'k',1):'—')+'</span><span>'+esc(n(a.tx_bps)?num(a.tx_bps/1024,'k',1):'—')+'</span></div>').join('')+'</div>';
+ const ifs=Array.isArray(w.interfaces)?w.interfaces:[],netKnown=w.net_known===true;
+ const stat=(l,v)=>'<div class="netStat"><b>'+esc(v)+'</b><span>'+esc(l)+'</span></div>';
+ $('#netSummaryValues').innerHTML=stat('Active links'+(netKnown||ifs.length?' / '+ifs.length:''),netKnown||ifs.length?num(ifs.filter(a=>a.up===true).length):'—')+stat('Counter',netKnown?'native':w.net_known===false?'unavailable':'—');
+ const target=$('#ifaceRows'),valid=ifs.filter(a=>a&&n(a.id)).slice(0,32),previousScroll=target.scrollTop;
+ target.innerHTML=valid.map(a=>'<div class="iface" data-selected="'+(a.id===netId)+'"><span>IF '+esc(num(a.id))+'</span><span>'+esc(a.up===true?'up':a.up===false?'down':'—')+'</span><span>'+esc(n(a.rx_bps)?num(a.rx_bps/1024,'',1):'—')+'</span><span>'+esc(n(a.tx_bps)?num(a.tx_bps/1024,'',1):'—')+'</span></div>').join('')||'<span class="missing">No interface sample</span>';
+ target.scrollTop=previousScroll;layoutNetworkRows();
 
 }
 function redraw(reset=false){if(!cv.isConnected)return;front=[];const b=cv.getBoundingClientRect(),width=Math.round(b.width),h=Math.round(b.height),ratio=Math.min(2,window.devicePixelRatio||1);if(width<10||h<10)return;
 if(cv.width!==Math.round(width*ratio)||cv.height!==Math.round(h*ratio)){cv.width=Math.round(width*ratio);cv.height=Math.round(h*ratio)}
 cx.setTransform(ratio,0,0,ratio,0,0);rect(0,0,width,h,C.base);grid(width,h);atlas(width,h);tip()}
-new ResizeObserver(()=>redraw()).observe(cv);new ResizeObserver(layoutEventRows).observe($('.events'));document.addEventListener('visibilitychange',()=>{if(!document.hidden){poll();redraw()}});
+new ResizeObserver(()=>redraw()).observe(cv);new ResizeObserver(layoutEventRows).observe($('.events'));new ResizeObserver(layoutNetworkRows).observe($('.net'));document.addEventListener('visibilitychange',()=>{if(!document.hidden){poll();redraw()}});
 setInterval(()=>{if(!document.hidden&&!held){poll();if(!src)$('#clock').textContent=new Date().toLocaleTimeString('en-GB',{hour12:false})}},750);poll();
