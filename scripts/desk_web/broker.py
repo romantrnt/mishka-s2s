@@ -12,7 +12,7 @@ class Feed:
     def __init__(self, source, windows, host):
         self.source,self.windows,self.host=source,windows,host
         self.lock=threading.Lock();self.stop=threading.Event()
-        self.snapshot={};self.seen=0;self.thread=None
+        self.snapshot={};self.seen=0;self.thread=None;self.last_read=time.monotonic();self.parked=False
     def start(self):
         self.windows.start();self.thread=threading.Thread(target=self.run,daemon=True);self.thread.start()
     def close(self):
@@ -21,6 +21,13 @@ class Feed:
         seq=0
         while not self.stop.is_set():
             try:
+                # The window may stay closed or hidden all night. Leave the kernel-level
+                # reopen listener alive but park WDDM/NVIDIA and HTTP collectors meanwhile.
+                if time.monotonic()-self.last_read>45:
+                    if not self.parked:self.windows.close();self.parked=True
+                    self.stop.wait(2);continue
+                if self.parked:
+                    self.windows=type(self.windows)();self.windows.start();self.parked=False
                 d,err=self.source.read();at=time.monotonic();hid,hs=self.windows.sample()
                 # Win collectors already filter interfaces and per-engine counters. Expire each source independently.
                 raw=hs[1] if hs and at-hs[0]<12 else None
@@ -42,6 +49,7 @@ class Feed:
                 with self.lock:self.snapshot={};self.seen=0
             self.stop.wait(.55 if self.snapshot.get('data') else 2)
     def read(self):
+        self.last_read=time.monotonic()
         with self.lock:
             if time.monotonic()-self.seen>6:return dict(now=time.time(),data=None,host=None,error='Feed offline')
             return self.snapshot

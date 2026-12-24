@@ -98,7 +98,7 @@ $('#netSummary').textContent=hf?(n(netId)?'IF '+netId+' · ':'')+nics.length+' l
 $('#lamps').innerHTML=DOC.map((s,i)=>'<span title="'+esc(i+' '+s+': '+(led[i]===1?'command on':led[i]===0?'command off':'unknown'))+'"><i class="'+(led[i]===1?'lit ':'')+(dis?'unsent':'')+'"></i>'+String(i).padStart(2,'0')+'</span>').join('');
 $('#writer').textContent=dis?'Link unavailable':n(z.pending_batches)?num(z.pending_batches)+' queued':'Commands';
 $('#infer').innerHTML=[['tokens/s',num(p.gen_tok_s,'',1)],['tokens',num(p.gen_tokens)],['tasks',num(q.active_tasks)],['queued chunks',num(q.queued_chunks)]].map(([l,v])=>'<span class="pill"><strong>'+esc(v)+'</strong>'+esc(l)+'</span>').join('');
-let peak=history.gpu.filter(n);$('#hostChip').textContent=g.name?ss(g.name).replace('NVIDIA GeForce ',''):'';$('#hostDetail').innerHTML=[['3D peak',peak.length?Math.max(...peak):null,'%'],['Copy',g.copy,'%']].map(([l,v,u])=>line(l,'<span></span>',num(v,u,1))).join('');}
+let peak=history.gpu.filter(n);$('#hostChip').textContent=(g.name?ss(g.name).replace('NVIDIA GeForce ','')+'  ':'')+(peak.length?'3D peak '+num(Math.max(...peak),'%',1):'');$('#hostDetail').innerHTML=[['3D peak',peak.length?Math.max(...peak):null,'%'],['Copy',g.copy,'%']].map(([l,v,u])=>line(l,'<span></span>',num(v,u,1))).join('');}
 function redraw(reset=false){if(!cv.isConnected)return;front=[];const b=cv.getBoundingClientRect(),width=Math.round(b.width),h=Math.round(b.height),ratio=Math.min(2,window.devicePixelRatio||1);if(width<10||h<10)return;
 if(cv.width!==Math.round(width*ratio)||cv.height!==Math.round(h*ratio)){cv.width=Math.round(width*ratio);cv.height=Math.round(h*ratio)}
 cx.setTransform(ratio,0,0,ratio,0,0);rect(0,0,width,h,C.base);grid(width,h);atlas(width,h);tip()}
