@@ -28,10 +28,23 @@ const states={
  'wave held · digits':tri('Волна: цифры','Wave held: digits','波动：数字'),
  'wave held · all':tri('Волна: все каналы','Wave held: all','波动：全部'),
 };
-const seen='#runtime-status-list b,#health,#wave-state,#degraded-reason,#story-playback,#story-playback-badge,#story-last-event,#session-mode-label,#state,.led-element-kind,.led-element-state';
+const seen='#live-status,#live-latency,#live-tokens,#runtime-status-list b,#health,#wave-state,#degraded-reason,#story-playback,#story-playback-badge,#story-last-event,#session-mode-label,#state,.led-element-kind,.led-element-state';
 export function diagnosticCopy(parent,raw,lang){
  if(typeof raw!=='string'||!parent.closest('#engineer-root')||!parent.matches(seen))return null;
  const v=raw.trim(),code=v.toLowerCase(),pick=k=>states[k]?.[lang];
+ if(parent.id==='live-status'){
+  const parts=v.split(' · '), state=pick(parts[0].toLowerCase());
+  if(!state)return null;
+  const node=parts.slice(1).join(' · ');
+  return node&&node!=='—'?state+' · '+node:state;
+ }
+ if(parent.id==='live-latency'){
+  const ms=v.match(/^(\d+(?:\.\d+)?) ms$/);if(ms)return ms[1]+tri(' мс',' ms',' 毫秒')[lang];
+ }
+ if(parent.id==='live-tokens'){
+  const count=v.match(/^(\d+) TOKENS$/i);
+  if(count)return tri('Событий токенов: ','Token events: ','词元事件：')[lang]+count[1];
+ }
  if(parent.id==='health'){
   const status=code.match(/^health (ok|degraded|error|—)$/)?.[1];
   if(status)return status==='—'?tri('Контур: нет данных','Runtime: unknown','运行状态：未知')[lang]:tri('Контур: ','Runtime: ','运行状态：')[lang]+pick(status).toLocaleLowerCase(lang);

@@ -349,3 +349,9 @@ body .phone-diagnostics-grid :is(#story-playback-badge,#wave-state,#degraded-rea
 svg.cad-diagram.key-map .key-art .key-art-cap[data-state=unknown]{stroke-dasharray:3 3}
 svg.cad-diagram.key-map .key-art .key-art-mark[data-state=unknown]{opacity:.4}
 .channel-strip i[data-state=unknown]{background:transparent;border-bottom:1px dashed var(--muted)}
+
+/* Only a draft ready to submit gets primary emphasis. */
+body #operator-settings-save:disabled {
+  background:var(--wash);color:var(--muted);border-color:var(--rule);
+  opacity:1;cursor:not-allowed;
+}

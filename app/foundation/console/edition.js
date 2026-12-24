@@ -20,10 +20,16 @@
       location.assign(next.href);
     };
   }
-  if(script?.dataset.classic!=='true')return;
-  const root=document.documentElement;
+  const root=document.documentElement, classic=script?.dataset.classic==='true';
+  // This script runs in the head; do not paint the light desk while React loads.
+  function syncTheme(){
+    const saved=get('theme',classic?'light':'auto');
+    root.dataset.clinicTheme=saved==='dark'||(saved==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light';
+  }
+  syncTheme();
+  if(!classic)return;
   root.dataset.classicEdition='';
-  root.dataset.clinicTheme=get('theme','light')==='dark'?'dark':'light';
+  window.addEventListener('storage',e=>{if(e.key===null||e.key==='mishka.ui.theme')syncTheme()});
   document.addEventListener('DOMContentLoaded',()=>{
     const bar=document.querySelector('.toolbar-actions');
     if(!bar)return;

@@ -803,6 +803,7 @@ function connect() {
     if (current?.simulator) suppressPhoneAudio = true;
     interruptAudioForInput();
     clearDiagnosticKeyNames();
+    renderLightingElements(null);
     window.mishkaPhoneConnection?.(false);
     $("connection").textContent = document.hidden ? "Пауза" : "Нет связи";
     $("connection").classList.remove("online");
@@ -1412,17 +1413,23 @@ function elementKind(elementId) {
 
 function renderLightingElements(lighting) {
   const root = $('led-elements');
-  if (!root || !lighting) return;
-  root.replaceChildren();
-  for (const elementId of LIGHTING_ELEMENT_IDS) {
-    const on = lighting[elementId] === 1 || lighting[String(elementId)] === 1;
-    const cell = document.createElement('div');
-    const kind = elementKind(elementId);
-    cell.className = 'led-element ' + (on ? 'on' : 'off') + (kind.includes('emblem') ? ' emblem' : '');
-    cell.title = 'element_id ' + elementId + ' · ' + kind;
-    cell.innerHTML = '<span class="led-element-id">' + elementId + '</span><span class="led-element-kind">' + kind + '</span><span class="led-element-state">' + (on ? 'ON' : 'OFF') + '</span>';
-    root.append(cell);
+  if (!root) return;
+  const bits=LIGHTING_ELEMENT_IDS.map(id=>lighting?.[id]===0?0:lighting?.[id]===1?1:null);
+  const known=bits.every(value=>value!==null);
+  const signature=bits.map(value=>value===null?'?':String(value)).join('');
+  if(root._lightingSignature!==signature){
+    root._lightingSignature=signature;
+    root.replaceChildren();
+    for(const [index,elementId] of LIGHTING_ELEMENT_IDS.entries()){
+      const bit=bits[index],state=bit===null?'unknown':bit?'on':'off',kind=elementKind(elementId);
+      const cell=document.createElement('div');
+      cell.className='led-element '+state+(kind.includes('emblem')?' emblem':'');
+      cell.title='element_id '+elementId+' · '+kind;
+      cell.innerHTML='<span class="led-element-id">'+elementId+'</span><span class="led-element-kind">'+kind+'</span><span class="led-element-state">'+state.toUpperCase()+'</span>';
+      root.append(cell);
+    }
   }
+  if(!known){if($('wave-state'))$('wave-state').textContent='UNKNOWN';return;}
   const wave = current?.lighting_wave;
   const lightingEffect = current?.lighting_effects || {};
   const breathing = lightingEffect.effect === 'breathing';

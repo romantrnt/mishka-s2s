@@ -55,8 +55,7 @@ npm ci
 npm run build
 ```
 
-The generated `app/foundation/console/clinic.js` embeds private inputs, so its
-output remains ignored. Keep the matching editable-input manifest and
+The build refreshes both editions: `build:desk` generates the ignored private `clinic.js`; `build:classic-labels` regenerates the tracked label-only `legacy-i18n.js` (no artwork). If only the original console's labels are being rebuilt, `npm run build:classic-labels` needs no private artwork. Do not copy private JSON or the desk bundle into a Git patch. Keep the matching editable-input manifest and
 runtime-display manifest in the protected release record. Never copy a GPT
 Sites preview or synthetic authentication, states, audio or controls into a
 clinical installation.
