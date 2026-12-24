@@ -1,6 +1,6 @@
 """Actual menu/native protocol/playback chain, with synthetic worker and device.
 
-The approved PHRASE_019 WAV is real. Generated PCM is a protocol fixture,
+Navigation processes the real menu. Generated PCM is a protocol fixture,
 not speech or a listening/voice-quality result.
 """
 import asyncio
@@ -29,7 +29,19 @@ async def test_actual_menu_keeps_native_final_frame_and_waits_for_device_drain(c
     unused_app = stand.application
     stand.application = h.app
     stand.active_session_id = h.sid
-    stand.playback = SoundDevicePlaybackController()
+    stand.playback = SoundDevicePlaybackController(generated_gain=1.)
+    # Compare every source sample handed to the adapter to the independent DAC
+    # fixture. No asserted mapping from menu parts to stream ordinal.
+    source_parts = []
+    real_stream = stand.playback.play_stream
+    async def observe_source(parts, *, on_chunk=None, owner_current=None, on_first_pcm_written=None):
+        async def observed():
+            async for chunk in parts:
+                source_parts.append(np.asarray(chunk.samples, dtype=np.float32).copy())
+                yield chunk
+        return await real_stream(observed(), on_chunk=on_chunk, owner_current=owner_current,
+                                 on_first_pcm_written=on_first_pcm_written)
+    stand.playback.play_stream = observe_source
     h.app.bounded_s2s.tts = provider
     h.app.bounded_s2s.voice = PassthroughVoiceProvider()
     h.app.settings = replace(h.app.settings, voice_conversion='off')
@@ -43,6 +55,7 @@ async def test_actual_menu_keeps_native_final_frame_and_waits_for_device_drain(c
     class Stream:
         def __init__(self, **kwargs):
             self.rate = kwargs['samplerate']
+            self.menu_owner = h.state.active_audio_id == 'MENU_GAME'
             self.values = []
             self.drained = False
             self.aborted = False
@@ -55,8 +68,8 @@ async def test_actual_menu_keeps_native_final_frame_and_waits_for_device_drain(c
             self.values.extend(np.asarray(values).ravel().tolist())
 
         def stop(self):
-            # Stream0 is the recorded invitation. Stream1 is native MENU_GAME.
-            if len(streams) == 2:
+            # Fresh entry narrates immediately; the recorded repeat question is later.
+            if self.menu_owner:
                 drain_entered.set()
                 assert release_drain.wait(3)
                 if drain_failure:
@@ -78,14 +91,25 @@ async def test_actual_menu_keeps_native_final_frame_and_waits_for_device_drain(c
         assert h.state.mode == 'game_menu'
         assert h.state.scene_menu_phase == 'narrating'
         assert h.state.active_audio_id == 'MENU_GAME'
-        assert len(streams) == 2 and streams[0].drained
-        generated = streams[1].values
-        expected = np.repeat(np.arange(1, 13, dtype=np.float32) / 16, 12000)
-        # The real playback controller has a 3ms leading fade and appended fade.
-        assert len(generated) == len(expected) + 144
-        assert generated[144:len(expected)] == expected[144:].tolist()
-        assert generated[len(expected)-1] == .75  # Last native frame survives.
-        assert not streams[1].drained and not streams[1].aborted
+        assert len(streams) == 1 and streams[0].menu_owner
+        game_stream = streams[0]
+        generated = game_stream.values
+        # The actual menu has seven authored phrases. The synthetic protocol peer
+        # delivers twelve distinct 12k-sample frames per phrase. The app applies
+        # its segment envelopes before the real DAC; these remain intact.
+        assert len(source_parts) >= 7  # Internal reblocking is not a user-visible contract.
+        expected = np.concatenate(source_parts)
+        assert len(expected) == 7 * 12 * 12000
+        chunks = expected.reshape(7, 12, 12000)
+        np.testing.assert_array_equal(chunks[:, :, 6000], np.tile(np.arange(1, 13) / 16, (7, 1)))
+        prepared = expected.copy()
+        fade = int(game_stream.rate * .003)
+        if abs(float(prepared[0])) > .002:
+            prepared[:fade] *= np.linspace(0, 1, fade, dtype=np.float32)
+        if abs(float(prepared[-1])) > .002:
+            prepared = np.concatenate((prepared, np.linspace(prepared[-1], 0, fade, dtype=np.float32)))
+        np.testing.assert_array_equal(np.asarray(generated, dtype=np.float32), prepared)
+        assert not game_stream.drained and not game_stream.aborted
         release_drain.set()
         expected_phase = 'ready' if drain_failure else 'repeat_prompt'
         for _ in range(200):
@@ -93,12 +117,12 @@ async def test_actual_menu_keeps_native_final_frame_and_waits_for_device_drain(c
                 break
             await asyncio.sleep(.005)
         assert h.state.scene_menu_phase == expected_phase, stand.errors
-        assert streams[1].drained is not drain_failure
-        assert not streams[1].aborted
+        assert game_stream.drained is not drain_failure
+        assert not game_stream.aborted
         if drain_failure:
             assert h.state.scene_menu_answers['game_menu'] == 'failed'
             assert not stand.playback.last_playback_completed
-        assert provider.jobs_completed == 1 and provider.worker_starts == 1
+        assert provider.jobs_completed == 7 and provider.worker_starts == 1
     finally:
         release_drain.set()
         await provider.close()
