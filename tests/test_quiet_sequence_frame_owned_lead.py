@@ -82,23 +82,68 @@ async def test_actual_quiet_sequence_first_flash_has_dark_lead(proto,late):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('proto',['legacy','fill_color'])
-async def test_slot_two_quiet_keeps_single_unmissable_target_and_fast_valid_progress(proto):
+@pytest.mark.parametrize('band,keys',[('1-3',tuple(range(1,5))),
+                                     ('4-5',tuple(range(1,8))),
+                                     ('6-7',tuple(range(1,8)))])
+@pytest.mark.parametrize('paced',[False,True])
+async def test_slot_two_quiet_keeps_single_unmissable_target_and_fast_valid_progress(proto,band,keys,paced):
     async with phone(proto) as (h,wire,state,edge,advance,tap,silence):
+        # Younger visitors retain the four-key teaching floor. For older
+        # visitors all seven keys really are answers, including a short seven.
+        state().age_band=band
         await tap(1)
         await edge(2,True)
         assert state().active_game_id=='catch_light'
         assert state().game_engine_state.phase=='playing'
+        assert state().game_engine_state.age_band==band
         await advance(.042);await edge(2,False)
         assert wire.snapshot()=={BUTTON_FILL_ELEMENTS[1]}
         await advance(.7)
         assert wire.snapshot()=={BUTTON_FILL_ELEMENTS[1]} and state().game_engine_state.round==0
-        for i in range(1,5):
-            assert (await tap(i))[0]['reason']=='game_progress'
+        visited=[]
+        for i in keys:
+            # Keep the actual first teaching circuit deterministic, not merely
+            # whatever the engine happens to claim is the target.
+            assert state().game_engine_state.target==i
+            visited.append(i)
+            if paced:
+                # Through native HID and the real UART encoder, each settled
+                # cue is exactly one fill: no residual old digit/emblem/fill.
+                assert wire.snapshot()=={BUTTON_FILL_ELEMENTS[i]}
+            if i==7:
+                prior=state().game_engine_state.round
+                assert (await edge(7,True))['reason']=='game_exit_pending'
+                await advance(.07)
+                assert state().game_engine_state.round==prior and state().mode=='game_active'
+                if paced:
+                    assert wire.snapshot()=={BUTTON_FILL_ELEMENTS[7]}
+                assert (await edge(7,False))['reason']=='game_progress'
+                await advance(.04)
+            else:
+                assert (await tap(i))[0]['reason']=='game_progress'
             assert state().game_engine_state.round==i
-        assert (await tap(7))[1]['reason']=='game_exit_aborted'
-        assert state().mode=='game_active'
+            assert state().mode=='game_active'
+            if paced:
+                await advance(.65)
+        assert tuple(visited)==keys
+        await advance(.65)
+        target=state().game_engine_state.target
+        assert wire.snapshot()=={BUTTON_FILL_ELEMENTS[target]}
+        # The just-completed circuit ended on its last target, so seven is
+        # either reserved (youngest) or a wrong answer (older). Neither tap
+        # exits, and neither can increment the round.
+        assert target!=7
+        old_scope=h.stand.application._game_timer_scopes.get('stand')
+        short=await tap(7)
+        assert short[0]['reason']=='game_exit_pending'
+        assert short[1]['reason']==('game_exit_aborted' if band=='1-3' else 'game_retry')
+        assert state().mode=='game_active' and state().game_engine_state.round==len(keys)
+        await advance(.65)
+        assert wire.snapshot()=={BUTTON_FILL_ELEMENTS[target]}
         await tap(7, 1.6)
         assert state().mode=='game_menu' and state().game_engine_state is None
+        if old_scope is not None:
+            assert await h.stand.application._fire_game_timer('stand',old_scope) is None
         await silence()
 
 
