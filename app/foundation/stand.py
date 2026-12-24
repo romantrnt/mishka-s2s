@@ -5488,7 +5488,8 @@ class HardwareIntegrationStand:
         if self.hardware_mode != "physical" or self._closed or self._physical_output_faulted():
             return False
         try:
-            if getattr(self, "_usb", None) and not (
+            usb = getattr(self, "_usb", None)
+            if usb and not (
                     self._usb.live("hid") and self._usb.live("lighting") and self._clinical_audio_live()
                     and self._capture_hid_fault is None and self.input_adapter.is_ready()):
                 return False
@@ -5499,9 +5500,11 @@ class HardwareIntegrationStand:
                 and self.lighting_serial is not None
                 and (light := self._lighting_diagnostics()).get("ready")
                 and light.get("output_ready", True) and not light.get("initial_dark_pending")
-                and self.playback.readiness().get("ready")
-                and self.audio_input is not None
-                and self.audio_input.is_ready()
+                # The verified USB path above already checked this same live
+                # PortAudio output and capture. Do not query devices twice
+                # for one synchronous admission decision. No cross-call cache.
+                and (usb or (self.playback.readiness().get("ready")
+                             and self.audio_input is not None and self.audio_input.is_ready()))
                 and self._headless_audio_status.get("state") == "active"
             )
         except Exception:
