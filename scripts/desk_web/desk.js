@@ -1,7 +1,7 @@
 'use strict';
 const $=s=>document.querySelector(s), $$=s=>Array.from(document.querySelectorAll(s));
 const tone=(key,fallback)=>getComputedStyle(document.documentElement).getPropertyValue('--'+key).trim()||fallback;
-const C={base:'#090a0b',grid:'#28292a',sub:'#a5a6a7',soft:'#606162',paper:'#f7f8f9',green:'#e2e3e4',cold:'#a3a4a5',warn:'#f0b765',red:'#f58676'};
+const C={base:tone('canvas','#080808'),dot:tone('dot','#1e1e1e'),grid:'#282828',sub:'#a5a5a5',soft:'#616161',paper:'#f7f7f7',green:'#e2e2e2',cold:'#a4a4a4',warn:'#f0b765',red:'#f58676'};
 const ST=[['vad_decision','VAD','Speech end'],['stt_result','ASR','ASR result'],['llm_request','LLM','LLM request'],['llm_first_token','LLM','First token'],['spoken_validation_end','CHECK','Validation'],['tts_request','TTS','TTS request'],['first_audio_chunk','PCM','First buffer'],['playback_start','OUT','Host playback']];
 const ROLES=['audio','hid','lighting','rfid'], LANE=['asr','llm','tts','pcm','play'], COLORS=[tone('asr','#83b8cd'),tone('llm','#bca0db'),tone('tts','#e4bc82'),tone('pcm','#82c4aa'),tone('led','#e3c66e')];
 const DOC=['Digit 7','Fill 7','Digit 6','Fill 6','Bear','Comp. 6','Fill 5','Digit 5','Digit 4','Fill 4','Fill 3','Digit 3','Digit 2','Fill 2','Fill 1','Digit 1','Comp. 7','Weather'];
@@ -31,7 +31,7 @@ if(e.key===' '&&e.target.tagName!=='BUTTON'){toggleHold();e.preventDefault()}if(
 const cv=$('#scene'),cx=cv.getContext('2d',{alpha:false});
 function mouse(e){let r=cv.getBoundingClientRect();return [e.clientX-r.left,e.clientY-r.top]}
 cv.onpointermove=e=>{let [x,y]=mouse(e),best=null,limit=260;for(const p of front){let d=(p.x-x)**2+(p.y-y)**2;if(d<limit){best=p;limit=d}}hover=best;redraw()};cv.onpointerleave=()=>{hover=null;redraw()};cv.onclick=()=>{selection=selection===hover?.id?null:hover?.id;redraw()};cv.onkeydown=e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft'){if(!front.length)return;let i=front.findIndex(p=>p.id===selection);selection=front[(i+(e.key==='ArrowLeft'?-1:1)+front.length)%front.length].id;redraw();e.preventDefault()}}
-function spark(arr,ceil,color,filled=false){let pts=[],seg=[],lo=0;arr=arr.slice(-80);let w=130,h=18;const flush=()=>{if(seg.length){if(filled&&seg.length>1)pts.push('<polygon fill="'+color+'" fill-opacity=".16" points="'+seg[0].split(',')[0]+',16 '+seg.join(' ')+' '+seg.at(-1).split(',')[0]+',16"/>');pts.push('<polyline fill="none" stroke="'+color+'" stroke-width="1.35" points="'+seg.join(' ')+'"/>')}seg=[]};arr.forEach((v,i)=>{if(!n(v)){flush();return}let x=w*(80-arr.length+i)/79,y=16-14*Math.min(1,Math.max(0,(v-lo)/(ceil-lo||1)));seg.push(x.toFixed(1)+','+y.toFixed(1));if(i===arr.length-1)pts.push('<circle cx="'+x+'" cy="'+y+'" r="1.6" fill="'+color+'"/>')});flush();return '<svg viewBox="0 0 132 18" preserveAspectRatio="none" aria-hidden="true"><path d="M0 16h130" stroke="#333435"/>'+pts.join('')+'</svg>'}
+function spark(arr,ceil,color,filled=false){let pts=[],seg=[],lo=0;arr=arr.slice(-80);let w=130,h=18;const flush=()=>{if(seg.length){if(filled&&seg.length>1)pts.push('<polygon fill="'+color+'" fill-opacity=".16" points="'+seg[0].split(',')[0]+',16 '+seg.join(' ')+' '+seg.at(-1).split(',')[0]+',16"/>');pts.push('<polyline fill="none" stroke="'+color+'" stroke-width="1.35" points="'+seg.join(' ')+'"/>')}seg=[]};arr.forEach((v,i)=>{if(!n(v)){flush();return}let x=w*(80-arr.length+i)/79,y=16-14*Math.min(1,Math.max(0,(v-lo)/(ceil-lo||1)));seg.push(x.toFixed(1)+','+y.toFixed(1));if(i===arr.length-1)pts.push('<circle cx="'+x+'" cy="'+y+'" r="1.6" fill="'+color+'"/>')});flush();return '<svg viewBox="0 0 132 18" preserveAspectRatio="none" aria-hidden="true"><path d="M0 16h130" stroke="#333333"/>'+pts.join('')+'</svg>'}
 function line(lbl,c,val){return '<div class="measure"><span>'+esc(lbl)+'</span>'+c+'<strong>'+esc(val)+'</strong></div>'}
 function layoutEventRows(){
  const e=$('#edges'),pane=e?.closest('.events'),bar=pane?.querySelector('.bar');if(!e||!pane||!bar)return;
@@ -76,7 +76,7 @@ $('#writer').textContent=dis?(d.usb?.lighting?.fresh===false?'Link stale / unkno
 }
 function updateLightHistory(){
 const cols=48,rows=18,stepX=4,stepY=3,svg=[];for(let i=0;i<cols;i++){const cur=ledHistory[i-(cols-ledHistory.length)];if(i<cols-ledHistory.length)continue;
-for(let ch=0;ch<rows;ch++){const val=cur?.values?.[ch],available=cur?.bound,fill=val===1?(available?'#e8e9ea':'#c7a46d'):val===0?(available?'#252627':'#514636'):'#18191a';svg.push('<rect x="'+(i*stepX)+'" y="'+(ch*stepY)+'" width="3" height="2.1" fill="'+fill+'"/>')}}
+for(let ch=0;ch<rows;ch++){const val=cur?.values?.[ch],available=cur?.bound,fill=val===1?(available?'#e9e9e9':'#c7a46d'):val===0?(available?'#252525':'#514636'):'#181818';svg.push('<rect x="'+(i*stepX)+'" y="'+(ch*stepY)+'" width="3" height="2.1" fill="'+fill+'"/>')}}
 $('#ledCount').textContent=ledHistory.length+' / '+cols;$('#ledHistory').innerHTML='<svg viewBox="0 0 192 54" preserveAspectRatio="none" role="img" aria-label="Recent desired LED channel history; amber unavailable transport, gaps unknown">'+svg.join('')+'</svg>';
 
 }
@@ -201,12 +201,12 @@ function dot(x,y,r,c){cx.beginPath();cx.arc(x,y,r,0,Math.PI*2);cx.fillStyle=c;cx
 function curv(x,y,u,v,col,w=1){cx.beginPath();cx.moveTo(x,y);let mid=(u+x)/2;cx.bezierCurveTo(mid,y,mid,v,u,v);cx.strokeStyle=col;cx.lineWidth=w;cx.stroke()}
 function tip(){let t=hover||front.find(p=>p.id===selection);$('#notice').hidden=!t;if(t)$('#notice').textContent=t.note}
 function leg(items,end){let l=items.map(([a,c])=>'<span><i style="background:'+c+'"></i>'+esc(a)+'</span>').join('')+'<span class="end">'+esc(end)+'</span>';if($('#legend').innerHTML!==l)$('#legend').innerHTML=l}
-function grid(w,h){for(let x=6;x<w;x+=12)for(let y=6;y<h;y+=12)rect(x,y,1,1,'#222324')}
+function grid(w,h){for(let x=6;x<w;x+=12)for(let y=6;y<h;y+=12)rect(x,y,1,1,C.dot)}
 function atlas(w,h){const d=data(),p=ph(),rows=Array.isArray(p.routes)?p.routes:[],left=w<620?57:100,right=w-12,top=22,bottom=Math.max(top+34,h-52),rowh=(bottom-top)/7,band=h-29;
 const ts=n(src?.now)?src.now:Date.now()/1000;const aligned=win===0, pool=[];for(const row of rows){let a=row.points?.[0];if(!n(a))continue;for(const z of row.points)if(n(z)&&a>=z&&a-z<=60)pool.push(a-z)}
 const cap=Math.min(60,Math.max(3,Math.ceil(Math.max(0,...pool)/2)*2));const anchor=ts;const xx=t=>left+(right-left)*(1-(anchor-t)/(win||20)),alignedX=(age,a)=>left+(right-left)*Math.log1p(Math.max(0,a-age)*3)/Math.log1p(cap*3),Y=i=>top+i*rowh;
 for(let i=0;i<8;i++){const y=Y(i);path([[left,y],[right,y]],C.grid,1,[2,4]);text(0,y+3,w<620?ST[i][1]:ST[i][2],i===7?C.paper:C.sub,w<620?8:10);rect(left-4,y-2,3,3,C.soft)}
-let ticks=aligned?[0,.1,.25,.5,1,2,4,8,16,32,60].filter(t=>t<cap).concat([cap]):[0,1,2,3,4,5,6];let prevX=-999;for(const i of ticks){let x=aligned?alignedX(0,i):left+(right-left)*i/6,lab=aligned?(i===0?'0':i<1?Math.round(i*1000)+' ms':i+' s'):i===6?'NOW':Math.round((i-6)*win/6)+'s';path([[x,top-12],[x,bottom+9]],'#232425',1);if(x-prevX>38||i===(aligned?cap:6)){text(x,12,lab,C.sub,10,x>right-2?'right':i===0?'left':'center');prevX=x}}
+let ticks=aligned?[0,.1,.25,.5,1,2,4,8,16,32,60].filter(t=>t<cap).concat([cap]):[0,1,2,3,4,5,6];let prevX=-999;for(const i of ticks){let x=aligned?alignedX(0,i):left+(right-left)*i/6,lab=aligned?(i===0?'0':i<1?Math.round(i*1000)+' ms':i+' s'):i===6?'NOW':Math.round((i-6)*win/6)+'s';path([[x,top-12],[x,bottom+9]],'#232323',1);if(x-prevX>38||i===(aligned?cap:6)){text(x,12,lab,C.sub,10,x>right-2?'right':i===0?'left':'center');prevX=x}}
 let validRows=0,latestId=null,cnt=0,hasProjected=Array.isArray(p.routes);
 for(let ri=0;ri<rows.length;ri++){const row=rows[ri];if(!Array.isArray(row.points)||(aligned&&!n(row.points[0])))continue;const pts=row.points.map((age,i)=>n(age)&&age>=0?{x:aligned?(row.points[0]-age<0||row.points[0]-age>cap?-999:alignedX(age,row.points[0])):xx(ts-age),y:Y(i),age}:null);
 if(!pts.some((q,i)=>q&&(!aligned||i>0)&&q.x>=left&&q.x<=right))continue;latestId=ri;validRows++}
@@ -224,22 +224,22 @@ const bx=Math.round((x-left)/cw),by=Math.round((y-top)/ch),id=bx+','+by;
 if(id===prev)continue;prev=id;for(let k=0;k<dxs.length;k++){let col=bx+dxs[k];if(col<0)continue;const code=by*4096+col;map.set(code,(map.get(code)||0)+weights[k])}
 }}}
 for(const [code,value] of map){let by=Math.floor(code/4096),bx=code%4096;if(value<.12)continue;const intensity=Math.min(1,Math.log1p(value)/2.3),sz=.75+intensity*1.9;
-cx.globalAlpha=.25+.63*intensity;rect(left+bx*cw-sz/2,top+by*ch-sz/2,sz,Math.min(1.7,sz),'#c9cacb')}cx.globalAlpha=1}
+cx.globalAlpha=.25+.63*intensity;rect(left+bx*cw-sz/2,top+by*ch-sz/2,sz,Math.min(1.7,sz),'#cacaca')}cx.globalAlpha=1}
 
 for(let ri=0;ri<rows.length;ri++){const row=rows[ri];if(!Array.isArray(row.points)||(aligned&&!n(row.points[0])))continue;const current=row.active===true,latest=ri===latestId,hi=current||latest,pts=row.points.map((age,i)=>n(age)&&age>=0?{x:aligned?(row.points[0]-age<0||row.points[0]-age>cap?-999:alignedX(age,row.points[0])):xx(ts-age),y:Y(i),age}:null);
-let col=hi?C.green:'#8f9091',link=hi?'#dedfe0':aligned?'#616263':'#8e8f90';let last=null,gap=false;
+let col=hi?C.green:'#909090',link=hi?'#dfdfdf':aligned?'#626262':'#8f8f8f';let last=null,gap=false;
 pts.forEach((pt,i)=>{if(!pt){gap=true;return}if(pt.x===-999){last=null;gap=true;return}if(last&&!gap)curv(last.x,last.y,pt.x,pt.y,link,hi?2:1.2);
-if(last&&gap){cx.setLineDash([2,4]);curv(last.x,last.y,pt.x,pt.y,hi?'#676869':'#414243',1);cx.setLineDash([])}
+if(last&&gap){cx.setLineDash([2,4]);curv(last.x,last.y,pt.x,pt.y,hi?'#686868':'#424242',1);cx.setLineDash([])}
 if(pt.x>=left&&pt.x<=right){cnt++;if(hi){rect(pt.x-4,pt.y-4,8,8,C.base);cx.strokeStyle=col;cx.lineWidth=1;cx.strokeRect(pt.x-3.5,pt.y-3.5,7,7)}else dot(pt.x,pt.y,2.4,col);if(hi)rect(pt.x-1,pt.y-1,3,3,col);front.push({x:pt.x,y:pt.y,id:'t'+ri+'s'+i,note:ST[i][2]+' · '+num(pt.age,' s',2)+' ago · '+pretty(row.outcome)})}gap=false;last=pt})}
 cx.restore();
 // Independent events carry no turn identifier: show as unconnected density, never inferred links.
 let ev=p.recent||[];if(!aligned&&Array.isArray(ev)){const stage={speech_end:0,input_completed:1,token_received:3,tts_started:5,audio_ready:6,playback_started:7,playback_finished:7},bins=new Map();
 for(const e of ev){if(!Array.isArray(e)||!n(e[1])||!(e[0] in stage)||e[1]>win)continue;const j=stage[e[0]],b=Math.floor((xx(ts-e[1])-left)/4),k=j+':'+b;bins.set(k,(bins.get(k)||0)+1)}
-for(const [k,v] of bins){let [j,b]=k.split(':').map(Number),x=left+b*4+1,y=Y(j);for(let z=0;z<Math.min(5,Math.ceil(Math.log2(v+1)));z++)rect(x,y+5+z*2.7,2,1.8,j===3?'#a6a7a8':'#7a7b7c')}}
-text(0,band+6,w<620?'Events':'Event density',C.sub,10);const bins=p.activity||{};let bw=(right-left)/40;for(let i=0;i<40;i++){let y=band+1;for(let j=0;j<5;j++){let v=bins[LANE[j]]?.[i];if(n(v)&&v>0){const lum=Math.min(1,.17+Math.log2(v+1)*.19);cx.globalAlpha=lum;rect(left+i*bw,y,bw-1.1,2.4,COLORS[j]);cx.globalAlpha=1}else if(n(v))rect(left+i*bw,y,bw-1.1,2.4,'#1d1e1f');y+=3.1}}
+for(const [k,v] of bins){let [j,b]=k.split(':').map(Number),x=left+b*4+1,y=Y(j);for(let z=0;z<Math.min(5,Math.ceil(Math.log2(v+1)));z++)rect(x,y+5+z*2.7,2,1.8,j===3?'#a7a7a7':'#7b7b7b')}}
+text(0,band+6,w<620?'Events':'Event density',C.sub,10);const bins=p.activity||{};let bw=(right-left)/40;for(let i=0;i<40;i++){let y=band+1;for(let j=0;j<5;j++){let v=bins[LANE[j]]?.[i];if(n(v)&&v>0){const lum=Math.min(1,.17+Math.log2(v+1)*.19);cx.globalAlpha=lum;rect(left+i*bw,y,bw-1.1,2.4,COLORS[j]);cx.globalAlpha=1}else if(n(v))rect(left+i*bw,y,bw-1.1,2.4,'#1e1e1e');y+=3.1}}
 text(left,h-2,'−20 s',C.sub,9);text(right,h-2,'now',C.sub,9,'right');
 if(!validRows){text((left+right)/2,(top+bottom)/2,src?.data?'No measured turns':'No live timestamps',C.sub,11,'center')}
-leg([['Newest',C.green],['Earlier','#8f9091'],['Gap','#6c6d6e']],[validRows+' turns',cnt+' marks',aligned?'aligned to speech end · log time':'wall clock'].join('  ·  '))}
+leg([['Newest',C.green],['Earlier','#909090'],['Gap','#6d6d6d']],[validRows+' turns',cnt+' marks',aligned?'aligned to speech end · log time':'wall clock'].join('  ·  '))}
 function lower(d,w,g){const p=d.pipeline||{},z=d.writer||{},nics=(w.interfaces||[]).filter(n=>n.up),n0=hf?(netSample||{}):{},q=p.tasks||{};let max=Math.max(1024,...history.rx.filter(n),...history.tx.filter(n));
 const rate=v=>!n(v)?'—':v>=1048576?(v/1048576).toFixed(1)+' MiB/s':v>=1024?(v/1024).toFixed(1)+' KiB/s':v.toFixed(0)+' B/s';
 $('#netSummary').textContent=hf?(n(netId)?'IF '+netId+' · ':'')+nics.length+' links up':'No Windows sample';$('#net').innerHTML=[['RX','rx',n0.rx_bps],['TX','tx',n0.tx_bps]].map(([l,k,v])=>line(l,spark(history[k],max,tone(k,k==='rx'?'#82c4aa':'#83b8cd'),true),rate(v))).join('');updateLights(d);updateLightHistory();updateInference(p);
@@ -247,10 +247,10 @@ let peak=history.gpu.filter(n);$('#hostChip').textContent=g.name?ss(g.name).repl
 function cell(label,value){return '<div class="statcell"><b>'+esc(value)+'</b><span>'+esc(label)+'</span></div>'}
 function median(v){if(!v.length)return null;const a=v.slice().sort((x,y)=>x-y),i=Math.floor(a.length/2);return a.length%2?a[i]:(a[i-1]+a[i])/2}
 function distribution(v){const bars=[],a=[0,0,0,0,0,0,0,0,0],limits=[20,50,100,250,500,1000,2000,5000];for(const x of v){let bin=limits.findIndex(k=>x<k);a[bin<0?8:bin]++}
-const peak=Math.max(1,...a);a.forEach((v,i)=>{let h=v?Math.max(2,18*v/peak):0;bars.push('<rect x="'+(i*10.6+1)+'" y="'+(20-h)+'" width="9" height="'+h+'" fill="'+(i>=6?'#e8e9ea':'#acadae')+'"/>')});
-return '<svg viewBox="0 0 96 24" preserveAspectRatio="none" aria-hidden="true"><path d="M0 20h96" stroke="#474849"/>'+bars.join('')+'</svg>'}
+const peak=Math.max(1,...a);a.forEach((v,i)=>{let h=v?Math.max(2,18*v/peak):0;bars.push('<rect x="'+(i*10.6+1)+'" y="'+(20-h)+'" width="9" height="'+h+'" fill="'+(i>=6?'#e9e9e9':'#adadad')+'"/>')});
+return '<svg viewBox="0 0 96 24" preserveAspectRatio="none" aria-hidden="true"><path d="M0 20h96" stroke="#484848"/>'+bars.join('')+'</svg>'}
 function ring(label,used,cap,color,series){let valid=n(used)&&n(cap)&&cap>0,ratio=valid?Math.max(0,Math.min(1,used/cap)):0,per=valid?Math.round(ratio*100)+'%':'—',arc=2*Math.PI*27;
-const free=valid?Math.max(0,cap-used)/1024:null;return '<div class="capacity-ring"><svg viewBox="0 0 70 70" role="img" aria-label="'+esc(label+' '+per)+'"><circle cx="35" cy="35" r="27" stroke="#38393a" stroke-width="4" fill="none"/>'+(valid?'<circle cx="35" cy="35" r="27" stroke="'+color+'" stroke-width="4" fill="none" transform="rotate(-90 35 35)" stroke-dasharray="'+(arc*ratio).toFixed(2)+' '+arc+'"/>':'')+'<text x="35" y="39" font-size="12" font-family="monospace" text-anchor="middle" fill="#f7f8f9">'+per+'</text></svg><span>'+esc(label+' '+(n(used)?(used/1024).toFixed(1):'—')+'/'+(n(cap)?(cap/1024).toFixed(0):'—')+' GiB')+'</span><span>'+esc(n(free)?num(free,' GiB free',1):'capacity unavailable')+'</span></div>'}
+const free=valid?Math.max(0,cap-used)/1024:null;return '<div class="capacity-ring"><svg viewBox="0 0 70 70" role="img" aria-label="'+esc(label+' '+per)+'"><circle cx="35" cy="35" r="27" stroke="#393939" stroke-width="4" fill="none"/>'+(valid?'<circle cx="35" cy="35" r="27" stroke="'+color+'" stroke-width="4" fill="none" transform="rotate(-90 35 35)" stroke-dasharray="'+(arc*ratio).toFixed(2)+' '+arc+'"/>':'')+'<text x="35" y="39" font-size="12" font-family="monospace" text-anchor="middle" fill="#f8f8f8">'+per+'</text></svg><span>'+esc(label+' '+(n(used)?(used/1024).toFixed(1):'—')+'/'+(n(cap)?(cap/1024).toFixed(0):'—')+' GiB')+'</span><span>'+esc(n(free)?num(free,' GiB free',1):'capacity unavailable')+'</span></div>'}
 function instruments(d,p,w,g){
  const z=d.writer||{},c=d.capture||{},hid=d.hid||{},usb=d.usb||{},q=p.tasks||{};
  updatePhysical(d);
