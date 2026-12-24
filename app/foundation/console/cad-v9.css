@@ -344,3 +344,8 @@ body .clinical-workspace .badge[data-tone=game]{background:var(--wash);color:var
 body .clinical-workspace .clinic-rail .clinic-panes button:first-child{min-height:38px;line-height:1.2;padding:7px 12px}
 @media(max-width:670px){body .clinical-workspace .clinic-rail .clinic-panes button:first-child{padding-inline:7px}}
 body .phone-diagnostics-grid :is(#story-playback-badge,#wave-state,#degraded-reason,#session-mode-label){font:500 12px/1.45 var(--ui);letter-spacing:0;text-transform:none}
+
+/* A missing command is not OFF. Solid unlit key outlines remain unchanged. */
+svg.cad-diagram.key-map .key-art .key-art-cap[data-state=unknown]{stroke-dasharray:3 3}
+svg.cad-diagram.key-map .key-art .key-art-mark[data-state=unknown]{opacity:.4}
+.channel-strip i[data-state=unknown]{background:transparent;border-bottom:1px dashed var(--muted)}

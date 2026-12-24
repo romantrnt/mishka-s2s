@@ -70,6 +70,14 @@
     row.error.hidden = !message;
     row.input.setAttribute('aria-invalid',message ? 'true' : 'false');
   }
+  // The text filter and the category are independent projections of these rows.
+  // Reveal invalid controls before moving focus; keep unrelated filters and drafts.
+  function revealInvalid(keys) {
+    const first = keys.map(key => rows.get(key)).find(row => row && !row.input.disabled);
+    if (!first) return;
+    $('operator-settings-fields').dispatchEvent?.(new Event('clinic-reveal-invalid'));
+    if (!document.body?.dataset?.clinicPhone || document.body.dataset.clinicPhone === 'params') first.input.focus();
+  }
   function rowState(p) {
     const row = rows.get(p.key);
     const parsed = drafts.has(p.key) ? read(p,drafts.get(p.key)) : {value:p.value};
@@ -213,11 +221,14 @@
     if(busy || !available || conflict || !snapshot)return;
     setError('');for(const key of rows.keys())fieldError(key,'');
     const {result,errors}=changes();
-    if(Object.keys(errors).length){for(const [key,message]of Object.entries(errors))fieldError(key,message);setError('Проверьте выделенные значения. Изменения не отправлены.');rows.get(Object.keys(errors)[0]).input.focus();return;}
+    if(Object.keys(errors).length){for(const [key,message]of Object.entries(errors))fieldError(key,message);setError('Проверьте выделенные значения. Изменения не отправлены.');revealInvalid(Object.keys(errors));return;}
     if(!Object.keys(result).length)return;
+    let invalidKeys=[];
     busy=true;controls();$('operator-settings-status').textContent='Сохранение настроек…';
     try{snapshot=await request('PATCH',{revision:snapshot.revision,changes:result});drafts.clear();available=true;conflict=false;freshConflict=false;render();$('operator-settings-status').textContent='Сохранено. Статус применения указан у каждого параметра.';}
-    catch(error){failure(error);}finally{busy=false;controls();}
+    catch(error){failure(error);if(error.status===422)invalidKeys=Object.keys(error.fields||{});}
+    finally{busy=false;controls();}
+    revealInvalid(invalidKeys);
   }
   $('operator-settings-refresh').addEventListener('click',()=>load());
   $('operator-settings-discard').addEventListener('click',()=>load(true));

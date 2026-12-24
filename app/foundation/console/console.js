@@ -559,9 +559,23 @@ function recordLiveResult(value) {
   if (current) renderLiveDialogue(current);
 }
 
+// The live stream mixes browser Date.now() milliseconds and Unix seconds
+// from stand results, canonical events and pipeline metrics. Normalize current
+// Unix timestamps before both ordering and formatting; missing is not "now".
+function liveEpochMs(at) {
+  if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) return null;
+  const ms = at < 1e11 ? at * 1000 : at;
+  return ms <= 8.64e15 ? ms : null;
+}
+const liveClocks = new Map();
 function liveTime(at) {
-  const date = new Date(typeof at === 'number' ? at : Date.now());
-  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const ms = liveEpochMs(at);
+  if (ms === null) return '—';
+  const lang = ['ru', 'en', 'zh'].includes(document.documentElement?.lang) ? document.documentElement.lang : 'ru';
+  if (!liveClocks.has(lang)) liveClocks.set(lang, new Intl.DateTimeFormat(lang, {
+    timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+  }));
+  return liveClocks.get(lang).format(ms);
 }
 
 function audioRetryText(reason) {
@@ -642,14 +656,12 @@ function updateLiveMetrics(state, pipelineEvents) {
   $('live-tokens').textContent = `${count('token_received')} TOKENS`;
   $('live-llm').textContent = `LLM ${formatStage('llm')}`;
   $('live-tts').textContent = `TTS ${formatStage('silero_tts')}`;
-  const inputEnds = events.filter(item => (item.event === 'speech_end' || item.event === 'input_completed' || item.event === 'turn_started') && (item.at || item.timestamp));
-  const inputEnd = inputEnds.at(-1);
-  const firstToken = events.find(item => item.event === 'token_received' && (item.at || item.timestamp));
-  const inputAt = inputEnd && Number(inputEnd.at || inputEnd.timestamp);
-  const firstAudio = events.find(item => item.event === 'audio_ready' && (item.at || item.timestamp) && (!inputAt || Number(item.at || item.timestamp) >= inputAt));
-  const firstAt = inputAt || firstToken && Number(firstToken.at || firstToken.timestamp);
-  const audioAt = firstAudio && Number(firstAudio.at || firstAudio.timestamp);
-  $('live-ttfa').textContent = firstAt && audioAt ? `TTFA ${Math.max(0, Math.round((audioAt - firstAt) * (audioAt > 1e12 ? 1 : 1000)))} ms` : `TTFA ${count('audio_ready') ? 'ready' : '—'}`;
+  const timed = events.map(item => ({ event: item.event, at: liveEpochMs(item.at) ?? liveEpochMs(item.timestamp) }))
+    .filter(item => item.at !== null).sort((a, b) => a.at - b.at);
+  const inputEnd = timed.findLast(item => ['speech_end', 'input_completed', 'turn_started'].includes(item.event));
+  const firstAt = inputEnd?.at ?? timed.find(item => item.event === 'token_received')?.at;
+  const audioAt = firstAt == null ? null : timed.find(item => item.event === 'audio_ready' && item.at >= firstAt)?.at;
+  $('live-ttfa').textContent = firstAt != null && audioAt != null ? `TTFA ${Math.round(audioAt - firstAt)} ms` : `TTFA ${count('audio_ready') ? 'ready' : '—'}`;
   $('live-chunks').textContent = `${count('chunk_closed')} CHUNKS`;
   $('live-audio').textContent = `${count('audio_ready')} / ${count('playback_started')} AUDIO`;
   $('live-fallbacks').textContent = `${events.filter(item => String(item.event).includes('fallback')).length} FALLBACK`;
@@ -681,15 +693,9 @@ function renderLiveDialogue(state) {
   const pipeline = pipelineEntries(state.pipeline_metrics);
   updateLiveMetrics(state, pipeline);
   entries.push(...pipeline);
-  entries.forEach((item, index) => { item._renderOrder = index; });
-  entries.sort((a, b) => {
-    const atA = Number(a.at);
-    const atB = Number(b.at);
-    const timeA = Number.isFinite(atA) && atA > 0 ? atA : Number.MAX_SAFE_INTEGER;
-    const timeB = Number.isFinite(atB) && atB > 0 ? atB : Number.MAX_SAFE_INTEGER;
-    return timeA - timeB || a._renderOrder - b._renderOrder;
-  });
-  const visible = entries.slice(-70);
+  const visible = entries.map((item, index) => ({...item, _renderOrder: index, _timeMs: liveEpochMs(item.at)}))
+    .sort((a, b) => (a._timeMs ?? Infinity) - (b._timeMs ?? Infinity) || a._renderOrder - b._renderOrder)
+    .slice(-70);
   root.textContent = '';
   if (!visible.length) {
     const empty = document.createElement('div');
@@ -707,6 +713,7 @@ function renderLiveDialogue(state) {
     const meta = document.createElement('div'); meta.className = 'dialogue-meta'; meta.textContent = item.meta || 'LIVE';
     body.append(text, meta);
     const time = document.createElement('time'); time.className = 'dialogue-time'; time.textContent = liveTime(item.at);
+    if (item._timeMs !== null) time.dateTime = new Date(item._timeMs).toISOString();
     row.append(role, body, time);
     root.append(row);
   }
@@ -803,6 +810,7 @@ function connect() {
     if (current?.simulator) suppressPhoneAudio = true;
     interruptAudioForInput();
     clearDiagnosticKeyNames();
+    renderLightingElements(null);
     window.mishkaPhoneConnection?.(false);
     $("connection").textContent = document.hidden ? "Пауза" : "Нет связи";
     $("connection").classList.remove("online");
@@ -1412,17 +1420,23 @@ function elementKind(elementId) {
 
 function renderLightingElements(lighting) {
   const root = $('led-elements');
-  if (!root || !lighting) return;
-  root.replaceChildren();
-  for (const elementId of LIGHTING_ELEMENT_IDS) {
-    const on = lighting[elementId] === 1 || lighting[String(elementId)] === 1;
-    const cell = document.createElement('div');
-    const kind = elementKind(elementId);
-    cell.className = 'led-element ' + (on ? 'on' : 'off') + (kind.includes('emblem') ? ' emblem' : '');
-    cell.title = 'element_id ' + elementId + ' · ' + kind;
-    cell.innerHTML = '<span class="led-element-id">' + elementId + '</span><span class="led-element-kind">' + kind + '</span><span class="led-element-state">' + (on ? 'ON' : 'OFF') + '</span>';
-    root.append(cell);
+  if (!root) return;
+  const bits=LIGHTING_ELEMENT_IDS.map(id=>lighting?.[id]===0?0:lighting?.[id]===1?1:null);
+  const known=bits.every(value=>value!==null);
+  const signature=bits.map(value=>value===null?'?':String(value)).join('');
+  if(root._lightingSignature!==signature){
+    root._lightingSignature=signature;
+    root.replaceChildren();
+    for(const [index,elementId] of LIGHTING_ELEMENT_IDS.entries()){
+      const bit=bits[index],state=bit===null?'unknown':bit?'on':'off',kind=elementKind(elementId);
+      const cell=document.createElement('div');
+      cell.className='led-element '+state+(kind.includes('emblem')?' emblem':'');
+      cell.title='element_id '+elementId+' · '+kind;
+      cell.innerHTML='<span class="led-element-id">'+elementId+'</span><span class="led-element-kind">'+kind+'</span><span class="led-element-state">'+state.toUpperCase()+'</span>';
+      root.append(cell);
+    }
   }
+  if(!known){if($('wave-state'))$('wave-state').textContent='UNKNOWN';return;}
   const wave = current?.lighting_wave;
   const lightingEffect = current?.lighting_effects || {};
   const breathing = lightingEffect.effect === 'breathing';

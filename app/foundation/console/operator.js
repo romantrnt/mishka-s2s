@@ -50,14 +50,14 @@
   const clock = value => localClock.format(new Date(value * 1000));
   let cursor=0,stream='',items=[],stopped=false;
   const statusPoll={timer:null,request:null},journalPoll={timer:null,request:null};
-  let journalSignature='',journalVisit='',journalEventsSignature='',journalFilter='all',lastSampledAt=null;
+  let significantSignature=null,journalSignature='',journalVisit='',journalEventsSignature='',journalFilter='all',lastSampledAt=null;
   const journalRows=new Map();
   const journalKinds=new Set(['input','decision','output','playback','game','lifecycle','error']);
   const outputStates={planned:'Запланировано',queued:'В очереди',dispatch_started:'Начата передача на воспроизведение',started:'Началось',completed:'Завершилось',cancelled:'Отменено',failed:'Ошибка'};
   const playbackStates={queued:'Воспроизведение в очереди',dispatch_started:'Начата передача звука на воспроизведение',started:'Воспроизведение началось',completed:'Воспроизведение завершилось',cancelled:'Воспроизведение отменено',failed:'Ошибка воспроизведения'};
   const gamePhases={started:'Игра началась',question:'Вопрос игры',answer:'Ответ в игре',result:'Результат игры',hint:'Подсказка игры',round:'Раунд игры',completed:'Игра завершилась',cancelled:'Игра отменена'};
   const gameResults={correct:'Верно',incorrect:'Неверно',accepted:'Ответ принят',rejected:'Ответ не принят',unknown:'Результат неизвестен',skipped:'Пропущено'};
-  const journalSources={voice:'Микрофон',text:'Текстовый ввод',button:'Кнопка',handset:'Трубка',recorded:'Готовая запись',generated:'Сгенерированный ответ',authored:'Авторская сказка',dialogue:'Разговор'};
+  const journalSources={voice:'Микрофон',text:'Текстовый ввод',button:'Кнопка',handset:'Трубка',recorded:'Готовая запись',generated:'Сгенерированный ответ',authored:'Авторская сказка',dialogue:'Разговор',operator:'Оператор голосом Мишки'};
   const journalErrors={stt_failure:'Не удалось распознать речь',stt_busy:'Распознавание речи занято',vad_failure:'Не удалось обработать речевой фрагмент',audio_too_long:'Речевой фрагмент слишком длинный',audio_failed:'Ошибка воспроизведения',response_audio_failed:'Не удалось озвучить ответ',provider_or_validation_failure:'Ответ не подготовлен или не прошёл проверку'};
   const journalStages={vad:'Выделение речи',stt:'Распознавание речи',playback:'Воспроизведение звука',audio_pipeline:'Подготовка звука',dialogue_response:'Подготовка ответа Мишки',storage:'Локальная запись журнала'};
   const journalReactions={retry_input:'Ожидается повторный ввод',canonical_recovery:'Восстановление по правилам текущего сценария',safe_fallback:'Безопасный резервный ответ'};
@@ -79,7 +79,7 @@
   const makeBadge=(text,tone)=>{const b=document.createElement('span');b.className='badge';if(tone)b.dataset.tone=tone;b.textContent=text;return b;};
 
   function clearJournal() {
-    if($('operator-journal-feed')){ $('operator-journal-feed')._clinicVisit=null; $('operator-journal-feed')._addressing=null; $('operator-journal-feed').replaceChildren(); }
+    if($('operator-journal-feed')){ $('operator-journal-feed')._clinicVisit=null; $('operator-journal-feed').dataset.journalMode=''; $('operator-journal-feed')._addressing=null; $('operator-journal-feed').replaceChildren(); }
     $('operator-significant-list')?.replaceChildren();
     if($('operator-significant-panel')) $('operator-significant-panel').dataset.empty='true';
     setText('operator-significant-count','0');
@@ -87,7 +87,7 @@
     if($('operator-journal-content')) $('operator-journal-content').hidden=true;
     if($('operator-journal-latest')) $('operator-journal-latest').hidden=true;
     setText('operator-journal-count','');
-    journalRows.clear();
+    journalRows.clear();significantSignature=null;
     journalSignature='';journalVisit='';journalEventsSignature='';
   }
 
@@ -143,6 +143,8 @@
   function updateRowSignificance(li, sig) {
     const slot=li._sigSlot;
     if(!slot) return;
+    const prev=li._clinicSignal;
+    if(prev===null&&!sig||prev&&sig&&prev.level===sig.level&&prev.badge===sig.badge&&prev.reason===sig.reason)return;
     li._clinicSignal=sig?{level:sig.level,badge:sig.badge,reason:sig.reason}:null;
     if(sig) {
       li.dataset.significance=sig.level;
@@ -219,13 +221,27 @@
     li.append(time,body);
     // A compact read model for the same, role-authorized event stream. No extra I/O,
     // cache, retention or patient fields. The original journal retains full provenance.
-    const actionTitle=title.textContent;let actor='device',x=actionTitle,raw=false,keyId=null,part='';
-    if(item.kind==='input'&&['text','voice'].includes(item.source)){actor='child';x=quoteText||actionTitle;raw=Boolean(quoteText);part=item.source==='voice'?'Распознано ASR · возможны ошибки':''}
+    const actionTitle=title.textContent;let actor='device',x=actionTitle,raw=false,keyId=null,part='',detail=false;
+    const speechInput=item.kind==='input'&&['text','voice'].includes(item.source);
+    const ageNotice=quoteText==='Ответ о возрасте скрыт'&&['Получен ответ на вопрос о возрасте','Распознан ответ на вопрос о возрасте'].includes(item.label);
+    if(speechInput&&quoteText&&!ageNotice&&item.recognized!==false){
+      actor='child';x=quoteText;raw=true;part=item.source==='voice'?'Распознано ASR · возможны ошибки':'';
+    }else if(speechInput&&ageNotice){x='Ответ о возрасте скрыт'}
     else if(item.kind==='input'&&item.source==='button'){keyId=Number.isInteger(item.button_id)&&item.button_id>=1&&item.button_id<=7?item.button_id:null;part=label({pressed:'Нажата',released:'Отпущена',hold:'Удержание',long_hold:'Удержание'},item.edge,'Кнопка')}
     else if(item.kind==='input'&&item.source==='handset'){x=item.handset==='up'?'Трубка поднята':item.handset==='down'?'Трубка положена':actionTitle}
-    else if(item.kind==='output'){actor='bear';x=quoteText||actionTitle;raw=Boolean(quoteText);part=item.state?label(outputStates,item.state):''}
-    else if(item.kind==='game'&&(item.question||item.hint||item.answer)){actor=item.answer&&!item.question&&!item.hint?'child':'bear';x=String(item.question||item.hint||item.answer);raw=true;part='Игра'}
-    if(item.kind!=='decision'||item.accepted!==true)li._clinic={seq:item.sequence,at:item.at,kind:item.kind,operator:item.source==='operator',actor,x,raw,keyId,state:part,sessionStart:item.kind==='lifecycle'&&item.state==='started'};
+    else if(item.kind==='output'){
+      part=item.state==='planned'?'Запланировано':label(playbackStates,item.state,'');
+      if(quoteText){actor='bear';x=quoteText;raw=true}
+      else {x=item.label==='Личная реплика: текст не сохраняется'?item.label:'Точный текст записи недоступен';detail=true}
+    }else if(item.kind==='game'&&item.phase==='result'&&item.result){part=label(gameResults,item.result);detail=true}
+    // An input edge acknowledged by the engine isn't a failed operator action.
+    // Unknown or safety-related rejections stay visible, and every event remains in Journal.
+    const ordinary=item.kind==='decision'&&item.accepted===false&&(
+      item.action==='ButtonReleased'&&['button_edge_ack','silent_hold_release_consumed','exhibition_menu_button_release_ignored'].includes(item.reason)
+      ||item.action==='ButtonPressed'&&item.reason==='game_free_play');
+    const audio=item.kind==='output'||item.kind==='playback';
+    const responseId=audio&&typeof item.response_id==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(item.response_id)?item.response_id:null;
+    if(!ordinary&&(item.kind!=='decision'||item.accepted!==true))li._clinic={seq:item.sequence,at:item.at,kind:item.kind,operator:item.source==='operator',actor,x,raw,keyId,state:part,detail,responseId,phase:audio?item.state:null,sessionStart:item.kind==='lifecycle'&&item.state==='started'};
     for(const element of [body.querySelector?.('.operator-row-quote'),...Array.from(fields.children||[]).filter(v=>v.tagName==='DD'&&['Вопрос','Ответ','Подсказка','Событие','Причина','Код'].includes(v.previousElementSibling?.textContent))])element?.setAttribute?.('translate','no');
     li.dataset.category=feedCategory(item,sig);
     updateRowSignificance(li,sig);
@@ -234,9 +250,12 @@
     return li;
   }
 
-  function renderSignificantList(list) {
+  function renderSignificantList(list,visit) {
     const container=$('operator-significant-list'),panel=$('operator-significant-panel'),empty=$('operator-significant-empty');
     if(!container) return;
+    const next=JSON.stringify([visit,list]);
+    if(next===significantSignature)return;
+    significantSignature=next;
     setText('operator-significant-count',String(list.length));
     if(panel) panel.dataset.empty=String(list.length===0);
     if(empty) empty.hidden=list.length>0;
@@ -253,6 +272,9 @@
         const target=journalRows.get(entry.sequence);
         if(!target) return;
         if(target.hidden) setJournalFilter('all');
+        target.dispatchEvent?.(new Event('clinic-reveal-record',{bubbles:true}));
+        target.tabIndex=-1;
+        target.focus?.({preventScroll:true});
         target.scrollIntoView?.({block:'center'});
         target.classList?.add('is-focused');
         setTimeout(()=>target.classList?.remove('is-focused'),1600);
@@ -280,7 +302,7 @@
   }
   function renderJournal(data) {
     if(!data||!['off','session','file'].includes(data.mode)) throw new Error('invalid_journal');
-    if(data.mode==='off') {clearJournal();if($('operator-journal-error'))$('operator-journal-error').hidden=true;setText('operator-journal-error','');setText('operator-journal-status','Журнал выключен');return;}
+    if(data.mode==='off') {clearJournal();if($('operator-journal-feed'))$('operator-journal-feed').dataset.journalMode='off';if($('operator-journal-error'))$('operator-journal-error').hidden=true;setText('operator-journal-error','');setText('operator-journal-status','Журнал выключен');return;}
     if(!Array.isArray(data.events)||data.events.length>2048||data.events.some(item=>!item||!Number.isSafeInteger(item.sequence)||item.sequence<1||!journalKinds.has(item.kind)||typeof item.at!=='string'||!Number.isFinite(new Date(item.at).getTime()))) throw new Error('invalid_journal');
     if(new Set(data.events.map(item=>item.sequence)).size!==data.events.length) throw new Error('invalid_journal');
     const ordered=data.events.slice().sort((a,b)=>a.sequence-b.sequence);
@@ -296,7 +318,7 @@
     if(signature===journalSignature) return;
     const {bySequence,list}=extractSignificant(ordered);
     const feed=$('operator-journal-feed'),follow=journalAtBottom()||nextVisit!==journalVisit,priorScroll=feed.scrollTop;
-    feed._clinicVisit=nextVisit;
+    feed._clinicVisit=nextVisit;feed.dataset.journalMode=data.mode;
     feed._addressing={names,spans:new Map()};for(const n of names){
       const e=byId.get(n.input);if(e?.kind!=='input'||!['voice','text'].includes(e.source)||typeof e.text!=='string'||
         !n.name||typeof n.literal!=='string'||n.literal.toLowerCase()!==n.name.toLowerCase()||!(n.input<n.after))continue;
@@ -319,7 +341,7 @@
       journalRows.clear();
       feed.replaceChildren(...ordered.map(item=>journalRow(item,bySequence.get(item.sequence))));
     }
-    renderSignificantList(list);
+    renderSignificantList(list,nextVisit);
     journalSignature=signature;journalVisit=nextVisit;journalEventsSignature=JSON.stringify(ordered);
     $('operator-journal-content').hidden=false;$('operator-journal-empty').hidden=ordered.length>0;
     setText('operator-journal-count',`Событий: ${ordered.length}`);
