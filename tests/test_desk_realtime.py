@@ -83,3 +83,25 @@ def test_scoped_livefeed_uses_one_upstream_and_latest_frame(monkeypatch):
         finally:
             live.unsubscribe();live.unsubscribe();live.close();stopped.set();server.shutdown();t.join();live.thread.join(2)
         assert not live.thread.is_alive()
+
+
+def test_slow_auxiliary_collection_does_not_block_archive_feed():
+    from scripts.desk_web.broker import Feed
+    from types import SimpleNamespace as N
+    started=threading.Event();release=threading.Event()
+    class Win:
+        def start(self):pass
+        def close(self):pass
+        def sample(self):return 0,None
+    def slow_host(_):started.set();release.wait(3)
+    source=N(read=lambda:(projection(stand()),None))
+    host=N(read=slow_host,gpu_line='—')
+    feed=Feed(source,Win(),host)
+    from app.foundation.desk_telemetry import projection
+    feed.start()
+    try:
+        assert started.wait(1)
+        until=time.monotonic()+1
+        while time.monotonic()<until and not feed.read().get('data'):time.sleep(.02)
+        assert feed.read().get('data') is not None and not release.is_set()
+    finally:release.set();feed.close();feed.thread.join(2);feed.aux_thread.join(2)

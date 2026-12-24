@@ -21,7 +21,7 @@ function data(){
 }
 function isDataLive(){return !!(src?.data||fastDisplay)}
 function isFastLive(){return !!fastDisplay}
-function fastEdgeAge(){const p=fastDisplay?.pipeline;return p&&n(p.edge_age_s)?p.edge_age_s+(held?0:Math.max(0,performance.now()-fastReceived)/1000):null}
+function fastEdgeAge(name){const p=fastDisplay?.pipeline,v=name?p?.boundary_ages_s?.[name]:p?.edge_age_s;return n(v)?v+(held?0:Math.max(0,performance.now()-fastReceived)/1000):null}
 function ph(){return data().pipeline||{}}
 function toggleHold(){held=!held;$('#pause').textContent=held?'▶':'Ⅱ';$('#pause').setAttribute('aria-pressed',String(held));$('#pause').setAttribute('aria-label',held?'Resume display':'Hold display');$('#pause').title=held?'Resume display (Space) · feed continues':'Hold display (Space) · feed continues';if(!held){fastDisplay=fastLatest&&Date.now()-fastSeen<FAST_STALE?fastLatest:null;checkFreshness();if(latest)ingest(latest);else paintFast();poll(false,true)}if(window.refreshTopology)window.refreshTopology();stat()}
 $('#pause').onclick=toggleHold;$('#full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen().catch(()=>{});

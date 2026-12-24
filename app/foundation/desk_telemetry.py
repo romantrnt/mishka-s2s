@@ -249,6 +249,7 @@ def pipeline_head(stand, now, wall):
            "total_ms": ns_to_ms(stats.get("total_duration"))}
     head = {"trace": "active" if trace is not None else ("last" if last else None),
             "trace_age_s": age(created, wall), "edge": edge[1], "edge_age_s": age(edge[0], now),
+            "boundary_ages_s": {k: age(stamps.get(k), now) for k in head_boundaries},
             "times_ms": timings, "optional_ms": stages(stamps, OPTIONAL_INTERVALS), "outcome": outcome,
             "observed_pairs": sum(v is not None for v in timings.values()), "expected_pairs": len(INTERVALS),
             "gen_tok_s": rate, "gen_tokens": n, "llm": llm,

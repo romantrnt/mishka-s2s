@@ -43,10 +43,10 @@ function nodeText(x,y,title,detail,align,color,metric){
  g.font='11px '+F;g.fillStyle=metric;g.fillText(detail,0,13);g.restore();g.textAlign='left';
 }
 function circ(x,y,r,col,filled=false){g.beginPath();g.arc(x,y,r,0,Math.PI*2);if(filled){g.fillStyle=col;g.fill()}else{g.strokeStyle=col;g.lineWidth=1;g.stroke()}}
-function colorrole(d,r){if(!src?.data)return 'unknown';let t=d.usb?.[r];if(t?.fresh===false)return 'unknown';return t?.bound===true&&t?.observed==='present'?'bound':t?.observed==='present'?'unbound':t?.observed?'down':'unknown'}
+function colorrole(d,r){if(!isDataLive())return 'unknown';let t=d.usb?.[r];if(t?.fresh===false)return 'unknown';return t?.bound===true&&t?.observed==='present'?'bound':t?.observed==='present'?'unbound':t?.observed?'down':'unknown'}
 function point(a,b,u){return [a[0]+(b[0]-a[0])*u,a[1]+(b[1]-a[1])*u]}
 function signode(d,p,name){
- let c=d.capture||{},t=p.times_ms||{},o=p.optional_ms||{},z=d.writer||{},latest=(p.routes||[]).at(-1)?.points||[],present=!!src?.data;
+ let c=d.capture||{},t=p.times_ms||{},o=p.optional_ms||{},z=d.writer||{},latest=(p.routes||[]).at(-1)?.points||[],present=isDataLive();
  let source={mic:c.source?fmt(db(c.rms),' dB',1):'RMS —',capture:yn(c.frames)?fmt(c.frames)+' fr':'no frames',aec:fmt(db(c.clean_rms),' dB',1),vad:c.heartbeat_s==null?'—':fmt(c.heartbeat_s*1000,'ms')+' HB',
  asr:fmt(t.asr,' ms'),llm:fmt(p.gen_tok_s,' t/s',1)+' · '+fmt(t.ttft,' ms'),validate:fmt(o.validation,' ms'),tts:fmt(t.ttfa,' ms'),pcm:fmt(p.tasks?.queued_chunks)+' chunks',playback:fmt(t.host_play,' ms'),speaker:colorrole(d,'audio')==='bound'?'acoustics unmeasured':colorrole(d,'audio'),
  hid:!present?'—':Array.isArray(d.hid?.pressed)?(d.hid.pressed.length?'pressed '+d.hid.pressed.join(','):'keys released'):'unknown',input:fmt(d.hid?.events)+' events',
@@ -71,12 +71,11 @@ function animate(stamp){
  if(stamp-painted>125){draw();painted=stamp}
  if(!held&&!document.hidden&&lastPulse())raf=requestAnimationFrame(animate);else raf=0
 }
-function lastPulse(){const a=(ph().routes||[]).at(-1)?.points||[],shift=Math.max(0,performance.now()-received)/1000;return (src?.data&&a.some(v=>yn(v)&&v>=0&&v+shift<1.6))||Object.values(observed).some(t=>performance.now()-t<650)}
+function lastPulse(){const a=(ph().routes||[]).at(-1)?.points||[],shift=Math.max(0,performance.now()-received)/1000;return (src?.data&&a.some(v=>yn(v)&&v>=0&&v+shift<1.6))||(isFastLive()&&Object.keys(fastDisplay?.pipeline?.boundary_ages_s||{}).some(k=>{const v=fastEdgeAge(k);return yn(v)&&v>=0&&v<1.6}))||Object.values(observed).some(t=>performance.now()-t<650)}
 function kick(){if(!raf&&!held&&!document.hidden&&lastPulse())raf=requestAnimationFrame(animate)}
 function observedCounters(){
- if(!src?.data){previousCounters=null;observed={};return}
- if(src.seq!=null&&src.seq===previousSequence)return;
- previousSequence=src.seq;
+ if(!isDataLive()){previousCounters=null;observed={};return}
+ const seq=[src?.seq,fastDisplay?.live_seq,fastDisplay?.sampled_unix].join(':');if(seq===previousSequence)return;previousSequence=seq;
  const d=data(),capture=d.capture||{},writer=d.writer||{},values={capture:capture.frames,hid:d.hid?.events,writer:writer.written_batches};
  if(previousCounters){
   for(const key of Object.keys(values)){
@@ -88,6 +87,7 @@ function observedCounters(){
 function edgePulse(a,b){const key=a==='mic'&&b==='capture'?'capture':a==='hid'&&b==='input'?'hid':a==='writer'&&b==='led'?'writer':null,stamp=key?observed[key]:null;
  if(!held&&yn(stamp)&&performance.now()-stamp<650)return (performance.now()-stamp)/650;return null}
 function recentAge(p,edge,from,to,clockShift){
+ const liveAge=edge?fastEdgeAge(edge):null;if(yn(liveAge)&&liveAge>=0&&liveAge<1.6)return liveAge;
  let st=stageNode[to],t=(p.routes||[]).at(-1),v=st===undefined?null:t?.points?.[st];
  // A real boundary is stored in the trace and belongs to that route; event arrival can be delayed.
  if(edge==='llm_request')v=t?.points?.[2];
@@ -102,7 +102,7 @@ function draw(){
  g.setTransform(ratio,0,0,ratio,0,0);box(0,0,width,height,PALET.bg,true);
  const sy=Math.min(width/MBOX[0],height/MBOX[1]),sx=Math.min(width/MBOX[0],sy*1.57),off=[(width-MBOX[0]*sx)/2,(height-MBOX[1]*sy)/2];fontStretch=Math.min(1.43,sx/sy);
  g.translate(...off);g.scale(sx,sy);items=[];labelBoxes=[];
- const d=data(),p=ph(),nowShift=held?0:Math.min(5,Math.max(0,performance.now()-received)/1000),live=!!src?.data;
+ const d=data(),p=ph(),nowShift=held?0:Math.min(5,Math.max(0,performance.now()-received)/1000),live=isDataLive();
  const q=p.tasks||{},t=p.routes||[],last=t.at(-1),lastState=last?.active?'active':last?.outcome||'no trace';
  let latest=last?.points?.filter(v=>yn(v)&&v>=0).reduce((a,v)=>Math.min(a,v),Infinity);let current=yn(latest)&&latest<3;
  // Dotted measurement grid and actual stage bins around the routing arc, independent of flow lines.
@@ -208,7 +208,7 @@ function draw(){
  c.dataset.labelOverlaps=String(collisions);c.dataset.labelPairs=pairs.join('; ');
  const focus=hovered||pinned,node=items.find(a=>a.name===focus);
  if(node){circ(node.x,node.y,14,PALET.live);label.textContent=node.note;label.hidden=false}else label.hidden=true;
- $('#routeStatus').textContent=live?t.length+' measured turns retained':'no current data';$('#topoSummary').textContent=live?(typeof p.edge==='string'&&yn(p.edge_age_s)&&p.edge_age_s>=0?'Last '+short(p.edge)+' '+fmt(p.edge_age_s,'s',1)+' ago':d.handset==='up'?'Handset up':d.handset==='down'?'Handset down':'Handset unknown'):'No current sample';
+ $('#routeStatus').textContent=src?.data?t.length+' measured turns retained':live?'Archive unavailable · live state':'no current data';$('#topoSummary').textContent=live?(typeof p.edge==='string'&&yn(p.edge_age_s)&&p.edge_age_s>=0?'Last '+short(p.edge)+' '+fmt(p.edge_age_s,'s',1)+' ago':d.handset==='up'?'Handset up':d.handset==='down'?'Handset down':'Handset unknown'):'No current sample';
 }
 c.addEventListener('pointermove',ev=>{let b=c.getBoundingClientRect(),scale=Math.min(b.width/MBOX[0],b.height/MBOX[1]),sx=Math.min(b.width/MBOX[0],scale*1.57),x=(ev.clientX-b.left-(b.width-MBOX[0]*sx)/2)/sx,y=(ev.clientY-b.top-(b.height-MBOX[1]*scale)/2)/scale;
  let best=items.reduce((a,v)=>Math.hypot(v.x-x,v.y-y)<Math.hypot((a?.x??-1e4)-x,(a?.y??-1e4)-y)?v:a,null);hovered=best&&Math.hypot(best.x-x,best.y-y)<42?best.name:null;draw()});

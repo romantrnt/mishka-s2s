@@ -1,6 +1,7 @@
 """One read-only, scoped WSL subscription shared by local browser consumers."""
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import threading
@@ -101,11 +102,13 @@ class LiveFeed:
             self.cv.notify_all()
 
     def run(self):
+        backoff=.3
         while not self.stop.is_set():
             with self.cv:
                 self.cv.wait_for(lambda: self.stop.is_set() or self.clients > 0)
             if self.stop.is_set():
                 return
+            got_frame=False
             try:
                 frames = self.source.frames()
                 try:
@@ -117,13 +120,15 @@ class LiveFeed:
                         # still guards delayed/repeated delivery after suspension.
                         age = time.time() - d['sampled_unix']
                         if 0 <= age < self.MAX_AGE:
-                            self._publish(d)
+                            got_frame=True;self._publish(d)
                 finally:
                     frames.close()
-            except (OSError, ValueError, TypeError, KeyError, urllib.error.URLError):
+            except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException, urllib.error.URLError):
                 pass
-            self._publish(None)
-            self.stop.wait(.3)
+            with self.cv:had_sample=self.sample is not None or not self.serial
+            if had_sample:self._publish(None)
+            backoff=.3 if got_frame else min(3.,backoff*1.6)
+            self.stop.wait(backoff)
 
     def wait(self, previous, timeout=.5):
         with self.cv:
