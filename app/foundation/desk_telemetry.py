@@ -16,7 +16,10 @@ INTERVALS = {"asr": ("vad_decision", "stt_result"),
              "ttft": ("llm_request", "llm_first_token"), "ttfa": ("tts_request", "first_audio_chunk"),
              "host_play": ("first_audio_chunk", "playback_start"),
              }
-OPTIONAL_INTERVALS = {"dispatch": ("llm_request","llm_dispatch"),
+OPTIONAL_INTERVALS = {"asr_queue": ("vad_decision", "stt_request"),
+                      "asr_compute": ("stt_request", "stt_result"),
+                      "input_safety": ("input_safety_start", "input_safety_end"),
+                      "dispatch": ("llm_request","llm_dispatch"),
                       "token": ("llm_dispatch","llm_first_token"),
                       "terminal": ("llm_first_token","llm_clean_terminal"),
                       "validation": ("spoken_validation_start","spoken_validation_end")}
@@ -50,6 +53,41 @@ def stages(stamps, intervals=INTERVALS):
         start, end = number(stamps.get(a)), number(stamps.get(b))
         out[key] = round((end-start)*1000, 2) if None not in (start, end) and end >= start else None
     return out
+
+
+def completed_window(archive, now):
+    """Same retained cohort as the route view (at most 23), completed traces only."""
+    from itertools import islice
+    from statistics import median
+    pairs = {**INTERVALS, **OPTIONAL_INTERVALS}
+    samples = {key: [] for key in pairs}
+    seen = complete = 0
+    if hasattr(archive, "__reversed__"):
+        for item in islice(reversed(archive), 23):
+            if not isinstance(item, dict):
+                continue
+            stamps = item.get("timestamps_monotonic")
+            if not isinstance(stamps, dict):
+                continue
+            valid = {k: stamps[k] for edges in pairs.values() for k in edges if k in stamps
+                     and number(stamps[k]) is not None and 0 <= now - stamps[k] <= 86400}
+            if not valid:
+                continue
+            seen += 1
+            if item.get("outcome") != "completed":
+                continue
+            complete += 1
+            for key, value in stages(valid, pairs).items():
+                if value is not None:
+                    samples[key].append(value)
+    result = {}
+    for key, values in samples.items():
+        values.sort()
+        n = len(values)
+        result[key] = {"n": n, "p50": round(median(values), 2) if n else None,
+                       "p90": values[math.ceil(0.9*n) - 1] if n >= 10 else None,
+                       "max": values[-1] if n else None}
+    return {"retained": seen, "completed": complete, "intervals": result}
 
 
 def projection(stand, *, now=None, wall=None):
@@ -144,7 +182,7 @@ def projection(stand, *, now=None, wall=None):
                      "observed_pairs": sum(v is not None for v in timings.values()), "expected_pairs": len(INTERVALS), "gen_tok_s": rate, "gen_tokens": n,
                      "tasks": subset(resources, ("active_tasks","queued_chunks","queued_bytes","active_audio_bytes")),
                      "events_window": len(events), "events_evicted": number(getattr(metrics, "event_evicted", None)),
-                     "routes": routes(archive, trace, now), "recent": [[ev, delay] for ev, delay in events[-160:]
+                     "routes": routes(archive, trace, now), "completed_window_ms": completed_window(archive, now), "recent": [[ev, delay] for ev, delay in events[-160:]
                                                      if delay is not None and 0 <= delay <= 120],
                      "counts": dict(Counter(k for k, _ in events)), "tail": events[-10:]},
     }
