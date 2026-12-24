@@ -4264,6 +4264,8 @@ class AudioTurnResult:
 class LocalS2SPipeline:
     """Session-scoped audio ingress -> STT -> bounded conversation orchestrator."""
 
+    _MAX_RECOGNIZER_JOBS = 2
+
     def __init__(self, vad: VADAdapter, recognizer: SpeechRecognizer, conversation: "BoundedConversationEngine", config: S2SConfig | None = None):
         self.config = (config or conversation.config).validate()
         self.vad = vad
@@ -4277,6 +4279,16 @@ class LocalS2SPipeline:
         # independent of the ordinary successor slot. Never transferred.
         self._native_chat_tail_queued: dict[str, asyncio.Task[AudioTurnResult]] = {}
         self.pending_started_at: dict[str, float] = {}
+        # A third-party async recognizer can swallow cancellation. Its job is
+        # kept in a bounded, separate owner registry until it really exits.
+        # FasterWhisper additionally tracks its non-cancellable native threads.
+        self._recognizer_jobs: set[asyncio.Task] = set()
+        self._retired_recognizer_jobs: set[asyncio.Task] = set()
+
+    def native_worker_snapshot(self):
+        return {"active_jobs": sum(not job.done() for job in self._recognizer_jobs),
+                "retired_jobs": sum(not job.done() for job in self._retired_recognizer_jobs),
+                "queued_jobs": 0, "job_limit": self._MAX_RECOGNIZER_JOBS}
 
     async def _recognize_turn(self, session_id: str, audio: AudioChunk, context: ConversationContext, generation: int, status: str, barge_in: bool, turn_handler=None, trace_key=None) -> AudioTurnResult:
         """Run the expensive part after VAD has released the ingress loop."""
@@ -4288,28 +4300,88 @@ class LocalS2SPipeline:
         # cleanup advances the decoder generation. Navigation within that same
         # visit still leaves an admitted help request eligible for review.
         decoder = asyncio.current_task()
+        abandoned = False
+        provider_job = None
 
         def cancelled():
+            if abandoned or loop.time() >= deadline:
+                return True
             visit_current = getattr(decoder, "_native_chat_visit", None)
-            return (loop.time() >= deadline or self.generations.get(session_id, 0) != generation
-                    or (visit_current is not None and not visit_current()))
+            if turn_handler is not None and callable(visit_current):
+                # Native canonical chat already admitted this PCM for the
+                # same physical visit's safety review. Replacement ordinary
+                # output/decoder generations must not erase a possible help
+                # disclosure. The application still independently checks the
+                # captured visit/sequence and admits ONLY verified safety
+                # when ordinary intent has gone stale.
+                return not visit_current()
+            return self.generations.get(session_id, 0) != generation
+
+        def retire():
+            nonlocal abandoned
+            abandoned = True  # Never becomes current again, even if a session ID is reused.
+            if provider_job is not None and not provider_job.done():
+                self._retired_recognizer_jobs.add(provider_job)
+                provider_job.cancel()
 
         try:
             started=time.perf_counter()
             remaining = deadline - loop.time()
             if remaining <= 0:
                 raise TimeoutError
+            if sum(not job.done() for job in self._recognizer_jobs) >= self._MAX_RECOGNIZER_JOBS:
+                raise SpeechRecognizerBusyError("recognizer owners are busy")
             self.conversation.metrics.mark_voice(session_id, "stt_request", generation_id=metric_generation)
-            result = await asyncio.wait_for(self.recognizer.transcribe(audio, cancelled), remaining)
-            # A provider can swallow timeout cancellation, or return after
-            # blocking the loop past the timer. Such text owns no downstream
-            # routing or safety mutation, even for the same current visit.
-            if loop.time() >= deadline:
+            provider_job = asyncio.create_task(self.recognizer.transcribe(audio, cancelled),
+                                               name="mishka-recognizer")
+            self._recognizer_jobs.add(provider_job)
+            def forget(job):
+                self._recognizer_jobs.discard(job)
+                self._retired_recognizer_jobs.discard(job)
+                if not job.cancelled():
+                    job.exception()
+            provider_job.add_done_callback(forget)
+            # wait_for waits indefinitely for an uncooperative coroutine to
+            # acknowledge cancellation. The application must release its PCM
+            # admission after the deadline, while that job still owns capacity.
+            done, _ = await asyncio.wait({provider_job}, timeout=remaining)
+            if provider_job not in done or loop.time() >= deadline:
+                retire()
                 raise TimeoutError
+            result = provider_job.result()
+            # Generation/visit fences are independent of provider cooperation.
+            if cancelled():
+                retire()
+                raise asyncio.CancelledError
+            if not isinstance(result, STTResult) or not isinstance(result.text, str):
+                raise ValueError("invalid recognition result")
+            confidence = result.confidence
+            # Ranges are checked before conversion to avoid OverflowError on a
+            # malformed numeric wire value. NaN/bool/string are not evidence.
+            trusted_confidence = (type(confidence) in (int, float)
+                                  and 0 <= confidence <= 1)
+            latency = result.latency_ms
+            try:
+                valid_latency = type(latency) in (int, float) and latency >= 0 and math.isfinite(latency)
+            except OverflowError:
+                valid_latency = False
+            metadata = dict(result.metadata) if isinstance(result.metadata, dict) else {}
+            intonation = metadata.get("intonation")
+            if intonation is not None and (not isinstance(intonation, str)
+                                           or intonation not in ("question", "statement", "ambiguous")):
+                metadata.pop("intonation", None)
+            result = replace(result,
+                confidence=float(confidence) if trusted_confidence else 0.0,
+                unknown=result.unknown is not False or not trusted_confidence,
+                latency_ms=float(latency) if valid_latency else (time.perf_counter()-started)*1000,
+                metadata=metadata)
+            # Keep any valid nonempty transcript at low/invalid confidence for
+            # the canonical application's independent safety-only review.
             self.conversation.metrics.observe("stt",started)
             self.conversation.metrics.observe_voice_stage(session_id, "stt", started, generation_id=metric_generation)
             self.conversation.metrics.mark_voice(session_id, "stt_result", generation_id=metric_generation)
         except asyncio.CancelledError:
+            retire()
             raise
         except SpeechRecognizerBusyError:
             self.conversation.metrics.observe("stt",started,False)

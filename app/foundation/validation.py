@@ -16,6 +16,7 @@ import inspect
 import unicodedata
 
 import httpx
+from .provider_deadline import DeadlineCalls
 from dataclasses import dataclass
 from typing import Any, Iterable, Protocol
 
@@ -453,6 +454,10 @@ class AsyncResponseValidator:
         self.enable_regex = bool(enable_regex)
         self.enable_llm = bool(enable_llm)
         self.metrics = ValidationMetrics()
+        self._deadline_calls = DeadlineCalls()
+
+    def native_worker_snapshot(self):
+        return self._deadline_calls.snapshot()
 
     async def validate_trusted(self, text: str, generation_id: int | None = None) -> ValidationDecision:
         """Validate application-generated text without a second model hop.
@@ -502,7 +507,9 @@ class AsyncResponseValidator:
         try:
             method=getattr(self.mini,"validate_story",self.mini.validate) if story else self.mini.validate
             options = {"spoken_requirement":spoken_requirement} if spoken_requirement is not None else {}
-            decision = await asyncio.wait_for(method(text, tuple(context)[-self.max_context:], **options), timeout=self.timeout_s)
+            deadline = asyncio.get_running_loop().time() + self.timeout_s
+            decision = await self._deadline_calls.invoke(method, text, tuple(context)[-self.max_context:],
+                                                         deadline=deadline, **options)
             if (not isinstance(decision, ValidationDecision)
                     or type(decision.confidence) not in (int, float)
                     or not math.isfinite(decision.confidence) or not 0 <= decision.confidence <= 1

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from .provider_deadline import DeadlineCalls
 import json
 import math
 from dataclasses import dataclass
@@ -85,6 +86,7 @@ class InputSafetyGate:
         self.timeout_s = max(0.01, settings.validation_timeout_ms / 1000)
         self.max_chars = settings.max_input_chars
         self.semantic = semantic
+        self._deadline_calls = DeadlineCalls()
         if self.semantic is None and not self.mock:
             self.semantic = OllamaInputClassifier(
                 base_url=settings.ollama_base_url, model=settings.validation_model,
@@ -94,6 +96,9 @@ class InputSafetyGate:
             )
 
     _supports_context = True
+
+    def native_worker_snapshot(self):
+        return self._deadline_calls.snapshot()
 
     async def classify(self, text: str, *, wellbeing_question: str | None = None,
                        mode: str | None = None, stt_untrusted: bool = False,
@@ -112,13 +117,16 @@ class InputSafetyGate:
         try:
             if not text.strip() or len(text) > self.max_chars or self.semantic is None:
                 raise ValueError("unclassifiable input")
+            deadline = asyncio.get_running_loop().time() + self.timeout_s
             try:
-                severity, confidence = await asyncio.wait_for(
-                    self.semantic.classify(text, mode=mode, stt_untrusted=stt_untrusted),
-                    self.timeout_s,
-                )
+                severity, confidence = await self._deadline_calls.invoke(
+                    self.semantic.classify, text, mode=mode, stt_untrusted=stt_untrusted,
+                    deadline=deadline)
             except TypeError:
-                severity, confidence = await asyncio.wait_for(self.semantic.classify(text), self.timeout_s)
+                # Legacy semantic adapters do not take context keywords.
+                # A fallback is not permission for another full timeout.
+                severity, confidence = await self._deadline_calls.invoke(
+                    self.semantic.classify, text, deadline=deadline)
             if (severity not in {"none", "concern", "urgent"}
                     or type(confidence) not in (int, float) or not math.isfinite(confidence)
                     or not 0 <= confidence <= 1):

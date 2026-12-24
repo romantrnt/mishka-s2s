@@ -1170,8 +1170,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             if any(getattr(ingress, "active", False) for ingress in getattr(owner, "ingress", {}).values()):
                 return True
         manager = self.runtime_manager
-        for provider in (getattr(self.s2s_audio, "recognizer", None), getattr(manager, "stt", None),
-                         getattr(manager, "tts", None), getattr(manager, "voice", None)):
+        for provider in (self.s2s_audio, getattr(self.s2s_audio, "recognizer", None), getattr(manager, "stt", None),
+                         getattr(manager, "tts", None), getattr(manager, "voice", None),
+                         self.safety_classifier, getattr(self.bounded_s2s, 'response_validator', None)):
             snapshot = getattr(provider, "native_worker_snapshot", None)
             if callable(snapshot):
                 try:
@@ -1690,6 +1691,12 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                      "audio_hook_counters": dict(self._audio_hook_counters),
                      "last_audio_cleanup": self._last_audio_cleanup,
                      "audio_runtime_diagnostics": list(self.audio_runtime_diagnostics)})
+        for name, owner in (('asr_async_owners', self.s2s_audio),
+                            ('input_safety_async_owners', self.safety_classifier),
+                            ('output_validation_async_owners', getattr(self.bounded_s2s, 'response_validator', None))):
+            snapshot = getattr(owner, 'native_worker_snapshot', None)
+            if callable(snapshot):
+                base[name] = snapshot()
         return base
 
     def _cancel_menu_tutorial(self, session_id: str) -> None:
