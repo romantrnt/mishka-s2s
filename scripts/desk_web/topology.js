@@ -4,7 +4,7 @@
 (()=>{
 const c=document.querySelector('#topology'), g=c.getContext('2d',{alpha:false}), label=document.querySelector('#topoTip');
 const style=getComputedStyle(document.documentElement),token=(name,fallback)=>style.getPropertyValue('--'+name).trim()||fallback;
-const PALET={bg:token('bg','#101215'),line:'#61707c',bus:'#38434b',fine:'#293039',text:token('light','#eff3f6'),sub:token('sub','#adb6bf'),dim:'#8996a3',live:'#f4f6f7',bad:token('bad','#eb887c'),warn:token('amber','#e3bb76'),ok:token('ok','#8bc49b')};
+const PALET={dot:token('dot','#1e1e1e'),bg:token('canvas','#080808'),line:'#686868',bus:'#3c3c3c',fine:'#292929',text:token('light','#efefef'),sub:token('sub','#aaaaaa'),dim:'#858585',live:'#f4f4f4',bad:token('bad','#eb887c'),warn:token('amber','#e3bb76'),ok:token('ok','#8bc49b')};
 const HUE={mic:token('audio','#88c9ac'),capture:token('audio','#88c9ac'),aec:token('audio','#88c9ac'),vad:token('vad','#d9c680'),asr:token('asr','#76c8c0'),llm:token('llm','#b9a2e3'),validate:token('validation','#dfb578'),tts:token('tts','#dc9bb8'),pcm:token('pcm','#85b5e3'),playback:token('pcm','#85b5e3'),speaker:token('audio','#88c9ac'),hid:token('hid','#d8b688'),input:token('hid','#d8b688'),fsm:'#bac6d0',writer:token('led','#a3c78c'),led:token('led','#a3c78c'),rfid:token('hid','#d8b688'),brain:token('llm','#b9a2e3'),echo:token('ref','#afbac7')};
 const LANE_HUE={asr:HUE.asr,llm:HUE.llm,tts:HUE.tts,pcm:HUE.pcm,play:HUE.playback};
 const mix=(c,a)=>{const m=/^#([0-9a-f]{6})$/i.exec(c),bg=/^#([0-9a-f]{6})$/i.exec(PALET.bg);if(!m||!bg)return c;return '#'+[0,2,4].map(i=>Math.round(parseInt(m[1].slice(i,i+2),16)*a+parseInt(bg[1].slice(i,i+2),16)*(1-a)).toString(16).padStart(2,'0')).join('')};
@@ -106,7 +106,7 @@ function draw(){
  const q=p.tasks||{},t=p.routes||[],last=t.at(-1),lastState=last?.active?'active':last?.outcome||'no trace';
  let latest=last?.points?.filter(v=>yn(v)&&v>=0).reduce((a,v)=>Math.min(a,v),Infinity);let current=yn(latest)&&latest<3;
  // Dotted measurement grid and actual stage bins around the routing arc, independent of flow lines.
- const bw=MBOX[0],bh=MBOX[1];for(let x=14;x<bw-8;x+=13)for(let y=14;y<bh-8;y+=13)box(x,y,1,1,'#263039',true);
+ const bw=MBOX[0],bh=MBOX[1];for(let x=14;x<bw-8;x+=13)for(let y=14;y<bh-8;y+=13)box(x,y,1,1,PALET.dot,true);
  for(let i=0;i<=2;i++){let y=551+i*5;line([28,y],[45,y],PALET.fine)}
  txt(25,27,'USB   '+(live?['audio','hid','lighting'].filter(r=>colorrole(d,r)==='bound').length+'/3 core links':'unavailable'),PALET.sub,10);
  txt(bw-26,27,live?'Measured stage boundaries':'No current source',live?PALET.sub:PALET.warn,10,'right');
@@ -114,7 +114,7 @@ function draw(){
  for(const [a,b,role,event] of spine.concat(branches)){
    const main=spine.some(e=>e[0]===a&&e[1]===b),pts=pathPoints(a,b,main),roleState=role?colorrole(d,role):'logical',down=roleState==='down',unbound=roleState==='unbound',unknown=roleState==='unknown'||!live,available=!down&&!unknown&&!unbound,hue=HUE[b]||HUE[a]||PALET.sub;
    const motion=available?edgePulse(a,b):null,pulse=available?recentAge(p,event,a,b,nowShift):null;
-   const col=down?PALET.bad:unbound?PALET.warn:unknown?'#47515b':mix(hue,main?.63:roleState==='bound'?.60:.40);
+   const col=down?PALET.bad:unbound?PALET.warn:unknown?'#505050':mix(hue,main?.63:roleState==='bound'?.60:.40);
    if(main&&available){
      // Trace bundles encode multiplicity per adjacent measured pair. No knots for unmeasured stages.
      const i=stageNode[a],j=stageNode[b],actual=t.map(r=>({v0:r.points?.[i],v1:r.points?.[j],outcome:r.outcome})).filter(r=>i!==undefined&&j!==undefined&&yn(r.v0)&&yn(r.v1)&&r.v0>=r.v1);
@@ -161,14 +161,14 @@ function draw(){
  txt(fx+333,fy,'LED transport',HUE.writer,10);txt(fx+333,fy+17,fmt(d.writer?.written_batches)+' batches',PALET.text,13);
  txt(fx+333,fy+30,'dropped '+fmt(d.writer?.dropped_batches)+'  failed '+fmt(d.writer?.failed_batches),PALET.sub,10);
  // A horizontal hardware-counter strip, not decorative telemetry.
- line([fx-7,fy+39],[fx+461,fy+39],'#333435',1);
- g.strokeStyle='#434445';g.setLineDash([2,4]);g.strokeRect(284,197,458,198);g.setLineDash([]);box(297,191,116,14,PALET.bg,true);txt(301,202,'Control plane',PALET.sub,10);
+ line([fx-7,fy+39],[fx+461,fy+39],'#333333',1);
+ g.strokeStyle='#434343';g.setLineDash([2,4]);g.strokeRect(284,197,458,198);g.setLineDash([]);box(297,191,116,14,PALET.bg,true);txt(301,202,'Control plane',PALET.sub,10);
  // A pinned technical raster provides actual evidence even when no new turn is active.
  // Bins from 20 s rolling event counters, not a waveform or invented tensor.
  const lanes=['asr','llm','tts','pcm','play'],binx=360,biny=322,step=7.15;
  lanes.forEach((name,j)=>{
   txt(binx-8,biny+j*10+5,name.toUpperCase(),LANE_HUE[name],9,'right');let row=p.activity?.[name];
-  for(let k=0;k<40;k++){let n=row?.[k],v=yn(n)&&n>0,opacity=v?Math.min(.95,.29+Math.log1p(n)*.21):1;g.globalAlpha=opacity;box(binx+k*step,biny+j*10,5.1,6.6,v?LANE_HUE[name]:yn(n)?'#28313a':'#20262b',true)}
+  for(let k=0;k<40;k++){let n=row?.[k],v=yn(n)&&n>0,opacity=v?Math.min(.95,.29+Math.log1p(n)*.21):1;g.globalAlpha=opacity;box(binx+k*step,biny+j*10,5.1,6.6,v?LANE_HUE[name]:yn(n)?'#262626':'#191919',true)}
   g.globalAlpha=1;
  });
  txt(binx,biny+56,'−20s',PALET.dim,8);txt(binx+40*step,biny+56,'now',PALET.dim,8,'right');
@@ -189,8 +189,8 @@ function draw(){
      if(!yn(val)||val===0)continue;let count=Math.min(6,Math.ceil(Math.log2(val+1)));
      for(let k=0;k<count;k++){let rr=rad+k*3,alpha=.27+(k===0?.34:.17);g.globalAlpha=alpha;box(x+rr*Math.cos(phi)-1.2,y+rr*Math.sin(phi)-1.2,2.4,2.4,hue,true)}
    }g.globalAlpha=1}
-   const nodeColor=lost?PALET.bad:unbound?PALET.warn:unsure?'#627180':recent?hue:mix(hue,.78),radius=name==='fsm'?10:7;
-   circ(x,y,radius+4,unsure?'#303a43':mix(hue,.33));circ(x,y,radius,PALET.bg,true);circ(x,y,radius,nodeColor);
+   const nodeColor=lost?PALET.bad:unbound?PALET.warn:unsure?'#777777':recent?hue:mix(hue,.78),radius=name==='fsm'?10:7;
+   circ(x,y,radius+4,unsure?'#343434':mix(hue,.33));circ(x,y,radius,PALET.bg,true);circ(x,y,radius,nodeColor);
    if(recent||r==='bound'){box(x-2.3,y-2.3,4.6,4.6,nodeColor,true)}else if(lost){line([x-3,y-3],[x+3,y+3],nodeColor,1.3);line([x-3,y+3],[x+3,y-3],nodeColor,1.3)}else circ(x,y,2.2,nodeColor);
    const detail=signode(d,p,name),[dx,dy,align]=a,nx=x+dx,ny=y+dy;
    nodeText(nx,ny,def[name][0],detail,align,lost?PALET.bad:unbound?PALET.warn:unsure?PALET.dim:hue,lost?PALET.bad:unbound?PALET.warn:recent?PALET.text:PALET.sub);
