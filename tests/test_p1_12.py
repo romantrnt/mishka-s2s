@@ -30,8 +30,17 @@ def test_p1_12_optional_hook_failure_is_structured_and_does_not_fail_audio():
     async def flow():
         app = _application()
 
+        sentinel="synthetic child text — privacy-probe-123"
+        emitted=[]
+        class Metrics:
+            def inc(self, *_):
+                pass
+            def event(self, name, **details):
+                emitted.append((name, details))
+        app.metrics=Metrics()
+
         async def broken(_session_id, _payload):
-            raise ValueError("child text must not be persisted")
+            raise ValueError(sentinel)
 
         app.audio_update_hook = broken
         await app._invoke_audio_update_hook(
@@ -46,8 +55,17 @@ def test_p1_12_optional_hook_failure_is_structured_and_does_not_fail_audio():
         assert event["hook_name"].endswith(".broken")
         assert event["exception_class"] == "ValueError"
         assert event["mandatory"] is False
-        assert "child text" in event["reason"]
+        # Exception bodies may contain speech or credentials. The optional
+        # hook reports the class and sanitized context, never the body.
+        assert event["reason"] == "ValueError"
+        assert event["generation"] == 4 and event["cleanup_completed"] is True
+        assert app.runtime_status["last_audio_completion_diagnostic"] == event
+        assert emitted == [("audio_update_hook_error", event)]
+        public_trace=json.dumps([list(app._audio_completion_diagnostics),
+                                 app.runtime_status, emitted], ensure_ascii=False)
+        assert sentinel not in public_trace and "privacy-probe-123" not in public_trace
         assert app._audio_hook_counters["failures"] == 1
+        assert app._audio_hook_counters["mandatory_failures"] == 0
 
     asyncio.run(flow())
 
