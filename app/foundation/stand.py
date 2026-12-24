@@ -3665,9 +3665,21 @@ class HardwareIntegrationStand:
                 and all(paused.get(key) == value for key, value in {
                     "content_id": response_id, "token": token, "generation": handle.generation,
                     "playback_id": handle.playback_id, "playback_lease": handle.playback_lease}.items()))
+        is_story = response_id in self.stories or response_id.startswith("placeholder:fixed_story:")
+        def pause_owned():
+            return bool(is_story and getattr(self, "_story_pause_requested", False) and checkpoint_current())
+        def remember_position(position, start_sample, total, rate):
+            # Report only the retained lease's position. No authority to play is implied.
+            if not start_sample <= position <= total:
+                raise RuntimeError("physical_asset_progress_invalid")
+            self._story_pause_requested = False
+            checkpoint_ms = int(position * 1000 / rate)
+            self.commands.append({"at": time.time(), "type": "story_audio_paused", "story_id": response_id, "offset_ms": checkpoint_ms})
+            self.application._mark_audio_effect_lifecycle(response_id, "paused", **HardwareIntegrationStand._playback_lifecycle_identity(handle))
+            return {"story_id": response_id, "offset_ms": checkpoint_ms}
         journal_handle = None
         try:
-            if not current():
+            if not current() and not pause_owned():
                 return
             path = Path(asset_id).expanduser()
             if not path.is_absolute():
@@ -3679,9 +3691,8 @@ class HardwareIntegrationStand:
                 )
                 path = next((candidate for candidate in candidates if candidate.is_file()), candidates[0])
             rendered = await self._offload_audio(path.read_bytes)
-            if not current():
+            if not current() and not pause_owned():
                 return
-            journal_handle = self._journal_playback_capture(handle, recorded=True, rendered=rendered)
             with wave.open(BytesIO(rendered), "rb") as source:
                 rate = source.getframerate()
                 channels = source.getnchannels()
@@ -3703,12 +3714,16 @@ class HardwareIntegrationStand:
                         self.application._active_audio[session_id]["_clinical_intro"] = True
                     else:
                         raw_pcm = taper_pcm16_tail(raw_pcm[:STRIKE_END * width], rate)
-            samples = await self._decode_recorded_pcm(raw_pcm)
-            # A hangup, reset or new playback lease wins while a long asset is decoded.
+            total = len(raw_pcm) // width
+            start_sample = min(total, max(0, int(int(offset_ms) * rate / 1000)))
             if not current():
-                return
-            is_story = response_id in self.stories or response_id.startswith("placeholder:fixed_story:")
-            start_sample = min(len(samples), max(0, int(int(offset_ms) * rate / 1000)))
+                return remember_position(start_sample, start_sample, total, rate) if pause_owned() else None
+            samples = await self._decode_recorded_pcm(raw_pcm)
+            # A pause can retain only the start offset while decoding, before
+            # any native write. Hangup, replacement or a lost endpoint retains nothing.
+            if not current():
+                return remember_position(start_sample, start_sample, total, rate) if pause_owned() else None
+            journal_handle = self._journal_playback_capture(handle, recorded=True, rendered=rendered)
             self.playback.active_token = int(token)
             self.commands.append({
                 "at": time.time(), "type": "asset_audio_play", "response_id": response_id,
@@ -3762,17 +3777,10 @@ class HardwareIntegrationStand:
                 await self.playback.play(audio)
             completed = (result.completed if isinstance(result, PCMPlaybackResult)
                          else bool(getattr(self.playback, "last_playback_completed", True)))
-            if (is_story and getattr(self, "_story_pause_requested", False)
-                    and checkpoint_current()):
-                self._story_pause_requested = False
+            if pause_owned():
                 position = (result.position_samples if isinstance(result, PCMPlaybackResult)
                             else int(getattr(self.playback, "position_samples", start_sample)))
-                if not start_sample <= position <= len(samples):
-                    raise RuntimeError("physical_asset_progress_invalid")
-                checkpoint_ms = int(position * 1000 / rate)
-                self.commands.append({"at": time.time(), "type": "story_audio_paused", "story_id": response_id, "offset_ms": checkpoint_ms})
-                self.application._mark_audio_effect_lifecycle(response_id, "paused", **HardwareIntegrationStand._playback_lifecycle_identity(handle))
-                return {"story_id": response_id, "offset_ms": checkpoint_ms}
+                return remember_position(position, start_sample, len(samples), rate)
             if not current():
                 return
             if not completed:
