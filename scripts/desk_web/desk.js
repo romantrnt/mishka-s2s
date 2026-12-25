@@ -32,6 +32,19 @@ function currentHidKeys(hid){
  const keys=hid?.pressed;
  return hid?.level_status==='observed'&&hid.reader_alive===true&&validAge(hid.read_attempt_age_s)&&hid.read_attempt_age_s<=HID_READER_MAX&&Array.isArray(keys)&&keys.length<=7&&keys.every(k=>Number.isInteger(k)&&k>=1&&k<=7)?[...new Set(keys)]:null;
 }
+function identityView(d){
+ const x=d?.identity||{},provider=['max_json','guest_only'].includes(x.provider)?x.provider:null;
+ const fact=k=>provider!==null&&typeof x[k]==='boolean'?x[k]:null;
+ return {provider,identity_ready:fact('identity_ready'),reader_ready:fact('reader_ready'),production_ready:fact('production_ready'),synthetic:fact('synthetic')};
+}
+function rfidPolicy(d){const provider=identityView(d).provider;return provider==='max_json'?'required':provider==='guest_only'?'optional':'unknown'}
+function identityReadout(d){
+ const x=identityView(d),mark=v=>v===true?'✓':v===false?'×':'?',truth=v=>v===true?'ready':v===false?'not ready':'unknown';
+ if(x.provider==='guest_only')return {text:'guest only',title:'Identity provider guest_only; RFID optional for this configured guest profile. Not a whole clinical production verdict.',color:'normal'};
+ const text='ID'+mark(x.identity_ready)+' R'+mark(x.reader_ready)+' P'+mark(x.production_ready)+(x.synthetic===true?' SIM':'');
+ const title=(x.provider||'Identity provider unknown')+'; identity '+truth(x.identity_ready)+'; reader '+truth(x.reader_ready)+'; ID boundary production '+truth(x.production_ready)+(x.synthetic===true?'; synthetic identity evidence':x.synthetic===null?'; synthetic provenance unknown':'')+'; not whole clinical /ready';
+ return {text,title,color:x.provider==='max_json'&&(x.identity_ready!==true||x.reader_ready!==true||x.production_ready!==true||x.synthetic!==false)?'warn':'normal'};
+}
 function ageHardware(candidate,elapsed){
  const usb=Object.fromEntries(Object.entries(candidate.usb||{}).map(([role,observation])=>{
   const x=observation||{},age=aged(x.age_s,elapsed),fresh=x.fresh===true&&age!==null&&age<=USB_OBSERVATION_MAX;
@@ -48,7 +61,7 @@ function ageHardware(candidate,elapsed){
  }
  const recovery=candidate.usb_host_recovery||{},attention=Object.fromEntries(Object.entries(recovery.attention||{}).map(([role,item])=>[role,{...(item||{}),age_s:aged(item?.age_s,elapsed)}]));
  const writer={...(candidate.writer||{})};if(usb.lighting?.bound!==true)writer.ready=null;
- return {...candidate,usb,hid,capture,writer,handset:candidate.runtime==='physical'&&currentHidKeys(hid)===null?null:candidate.handset,
+ return {...candidate,identity:identityView(candidate),usb,hid,capture,writer,handset:candidate.runtime==='physical'&&currentHidKeys(hid)===null?null:candidate.handset,
   usb_host_recovery:{...recovery,attention}};
 }
 function orderedHardware(candidate,stamp,receipt,wall=Date.now(),mono=performance.now()){
@@ -66,13 +79,13 @@ function orderedHardware(candidate,stamp,receipt,wall=Date.now(),mono=performanc
   hardwareFloor=stamp;hardwareRecoveryAt=null;return ageHardware(candidate,Math.max(0,age/1000));
  }
  const usb=Object.fromEntries(Object.entries(candidate.usb||{}).map(([role,observation])=>[role,{...(observation||{}),fresh:false,bound:null}]));
- return {...candidate,hardwareAwaiting:true,boot:null,mode:null,handset:null,usb_host_recovery:{},hid:{pressed:null,status:null,level_source:null,level_status:'unavailable',cached_pressed:null,reader_alive:null,read_attempt_age_s:null,last_raw_edge:null},led:null,writer:{ready:null},capture:null,usb};
+ return {...candidate,hardwareAwaiting:true,boot:null,mode:null,handset:null,identity:identityView({}),usb_host_recovery:{},hid:{pressed:null,status:null,level_source:null,level_status:'unavailable',cached_pressed:null,reader_alive:null,read_attempt_age_s:null,last_raw_edge:null},led:null,writer:{ready:null},capture:null,usb};
 }
 function data(){
  const base=src?.data||{},fast=fastDisplay;
  if(src?.fixture||src?.replay)return base;
  if(!fast||(n(base.sampled_unix)&&base.sampled_unix>fast.sampled_unix))return held?base:orderedHardware(base,base.sampled_unix,received);
- const merged={...base,...fast,pipeline:{...base.pipeline,...fast.pipeline},sampled_unix:base.sampled_unix??fast.sampled_unix};
+ const merged={...base,...fast,identity:identityView(fast),pipeline:{...base.pipeline,...fast.pipeline},sampled_unix:base.sampled_unix??fast.sampled_unix};
  return held?merged:orderedHardware(merged,fast.sampled_unix,fastReceived);
 }
 function isDataLive(){return !!(src?.data||fastDisplay)}
@@ -145,7 +158,7 @@ const ATTENTION_REASONS={
 function hostAttention(recovery,role){
  const item=recovery?.attention?.[role],labels=Object.hasOwn(ATTENTION_REASONS,item?.reason)?ATTENTION_REASONS[item.reason]:null;
  if(!labels||!Number.isInteger(item.consecutive)||item.consecutive<3||item.consecutive>=2**31||item.required!==(role!=='rfid')||!validAge(item.age_s)||item.age_s>1e15)return null;
- return {short:labels[0],detail:labels[1]+'; '+(item.required?'required':'optional')+'; '+item.consecutive+' observations; '+num(item.age_s,'s',1),required:item.required};
+ return {short:labels[0],detail:labels[1]+'; '+(item.required?'required attach role':'non-core attach role')+'; '+item.consecutive+' observations; '+num(item.age_s,'s',1),required:item.required};
 }
 function rolePresentation(d,r){
  const x=d.usb?.[r]||{},stale=x.fresh===false&&validAge(x.age_s),up=x.bound===true&&x.fresh!==false&&x.observed==='present',
@@ -154,21 +167,22 @@ function rolePresentation(d,r){
  const guest=stale?'stale · '+num(x.age_s,'s'):up?'bound':unbound?'present · unbound':x.fresh===false?'unknown':missing?pretty(x.observed):'—';
  // Never replace a fresh guest binding or unknown/stale observation by a host outcome.
  const label=alert&&!up&&!stale&&(missing||unbound)?alert.short:guest;
- const color=up?'up':stale?'warn':missing&&r!=='rfid'?'down':unbound||alert||missing?'warn':'';
+ const color=up?'up':stale?'warn':missing&&(r!=='rfid'||rfidPolicy(d)==='required')?'down':unbound||alert||missing?'warn':'';
  const outcome=d.usb_host_recovery?.roles?.[r];const hostResult=['waiting','attached','already_attached','missing','ambiguous','not_shared','host_error'].includes(outcome)?'; Last host attach result: '+pretty(outcome):'';
- const title=(stale?'Historical observation: '+pretty(x.observed)+'; ':'')+'Guest '+guest+'; '+(validAge(x.age_s)?num(x.age_s,'s',1)+' ago':'observation age unavailable')+hostResult+(alert?'; '+alert.detail:'')+(r==='rfid'?'; optional endpoint':'');
- return {r,guest,label,color,title,alert};
+ const title=(stale?'Historical observation: '+pretty(x.observed)+'; ':'')+'Guest '+guest+'; '+(validAge(x.age_s)?num(x.age_s,'s',1)+' ago':'observation age unavailable')+hostResult+(alert?'; '+alert.detail:'')+(r==='rfid'?'; identity policy '+rfidPolicy(d)+'; guest binding is separate from identity reader readiness':'');
+ return {r,guest,label,color,title,alert,policy:r==='rfid'?rfidPolicy(d):null};
 }
 function updateHardware(d){
  $('#runtime').textContent=pretty(d.runtime);if(window.refreshDevice)window.refreshDevice(d);
- setHTML($('#devstate'),['Hook',pretty(d.handset),'Mode',pretty(d.mode),'Held keys',heldKeysLabel(d),'Light command',lightCommandCount(d.led)].map((s,i)=>i%2?'<dd>'+esc(s)+'</dd>':'<dt>'+esc(s)+'</dt>').join(''));
+ const identity=identityReadout(d);
+ setHTML($('#devstate'),'<dt>Hook</dt><dd>'+esc(pretty(d.handset))+'</dd><dt title="Identity, reader, ID production boundary">Identity</dt><dd id="identityFacts" class="identity-'+identity.color+'" title="'+esc(identity.title)+'">'+esc(identity.text)+'</dd><dt>Held keys</dt><dd>'+esc(heldKeysLabel(d))+'</dd><dt>Light command</dt><dd>'+esc(lightCommandCount(d.led))+'</dd>');
  $('#hdrMode').textContent=pretty(d.mode);$('#hdrHook').textContent=d.handset==='up'?'HANDSET ↑':d.handset==='down'?'HANDSET ↓':'HANDSET —';$('#hdrBoot').textContent='WSL '+pretty(d.boot);
  const uptime=d.uptime_s;$('#uptime').textContent=n(uptime)?'UP '+Math.floor(uptime/3600)+'h '+Math.floor(uptime%3600/60)+'m':'UP —';
  const recovery=d.usb_host_recovery||{},rows=ROLES.map(r=>rolePresentation(d,r));
- setHTML($('#usb'),rows.map(({r,guest,label,color,title,alert})=>'<div class="row" data-role="'+r+'" data-guest="'+esc(guest)+'" title="'+esc(title)+'"><i class="'+color+'"></i><b>'+r.toUpperCase()+(r==='rfid'?' opt':'')+'</b><span'+(alert?' class="role-attention"':'')+'>'+esc(label)+'</span></div>').join(''));
+ setHTML($('#usb'),rows.map(({r,guest,label,color,title,alert,policy})=>'<div class="row" data-role="'+r+'" data-guest="'+esc(guest)+'" data-policy="'+(policy||'core')+'" title="'+esc(title)+'"><i class="'+color+'"></i><b>'+r.toUpperCase()+(r==='rfid'?(policy==='required'?' req':policy==='optional'?' opt':' ?'):'')+'</b><span'+(alert?' class="role-attention"':'')+'>'+esc(label)+'</span></div>').join(''));
  const required=rows.filter(x=>x.alert?.required).length,optional=rows.filter(x=>x.alert&&!x.alert.required).length;
- const summary=pretty(recovery.state)+(required?' · '+required+' req':optional?' · 1 opt':'');
- const attachTitle='Host attach dispatcher: '+pretty(recovery.state)+(required||optional?'; '+required+' required / '+optional+' optional role(s) require attention':'')+'; host attachment is not guest binding';
+ const summary=pretty(recovery.state)+(required?' · '+required+' req':optional?' · 1 RFID':'');
+ const attachTitle='Host attach dispatcher: '+pretty(recovery.state)+(required||optional?'; '+required+' core attach / '+optional+' non-core attach role(s) require attention':'')+'; host attachment is not guest binding';
  setHTML($('#usbRecovery'),'<div class="row" title="'+esc(attachTitle)+'"><i class="'+(required?'warn':'')+'"></i><b>ATTACH</b><span>'+esc(summary)+'</span></div><div class="row"><i></i><b>ATTEMPT</b><span>'+esc(num(recovery.attempt)+(n(recovery.retry_in_s)?' / '+num(recovery.retry_in_s,'s'):'') )+'</span></div>');
 }
 

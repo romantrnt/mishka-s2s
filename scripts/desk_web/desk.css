@@ -306,3 +306,6 @@ header #themeMode{display:inline-flex;align-items:center;justify-content:center;
  .infer #queueMeta{line-height:10px;gap:1px 4px;padding:1px 0}
  #llmMeta{font-size:9px;line-height:11px;gap:1px 4px;padding:2px 0;margin-top:2px}
 }
+
+/* Identity boundary facts are separate from physical USB binding and whole readiness. */
+#identityFacts.identity-warn{color:var(--amber)}

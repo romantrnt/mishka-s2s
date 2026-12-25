@@ -21,11 +21,11 @@ import urllib.error
 import urllib.request
 try:
     from .desk_host import WindowsHost, win_lines
-    from .desk_terminal import overview, log_detail, Styled, hid_levels, hid_reader, hid_edge, recovery_attention, age_current_observations
+    from .desk_terminal import overview, log_detail, Styled, hid_levels, hid_reader, hid_edge, recovery_attention, age_current_observations, identity_view, identity_detail
     from .desk_service_log import ServiceLog
 except ImportError:  # standalone scripts/stand_desk.py
     from desk_host import WindowsHost, win_lines
-    from desk_terminal import overview, log_detail, Styled, hid_levels, hid_reader, hid_edge, recovery_attention, age_current_observations
+    from desk_terminal import overview, log_detail, Styled, hid_levels, hid_reader, hid_edge, recovery_attention, age_current_observations, identity_view, identity_detail
     from desk_service_log import ServiceLog
 
 UNKNOWN = "—"
@@ -152,7 +152,7 @@ class HardwareOrder:
                         "pressed": None, "cached_pressed": None, "reader_alive": None,
                         "read_attempt_age_s": None, "last_raw_edge": None},
                 "led": None, "writer": {"ready": None}, "capture": {}, "usb": usb,
-                "usb_host_recovery": {}}
+                "usb_host_recovery": {}, "identity": identity_view({})}
 
 
 class History:
@@ -342,6 +342,7 @@ def view(h, page, cols, rows, host="", now=None, scroll=0, paused=False):
                 stale_role=role.get("fresh") is False
                 seen=("stale "+when(role.get("age_s"))) if stale_role and finite(role.get("age_s")) else UNKNOWN if stale_role else text(role.get("observed"))
                 body.append(("warn" if stale_role else "body",f"  {r.upper():12}{seen:26}"+("bound" if bind is True and not stale_role else "not bound" if bind is False and not stale_role else UNKNOWN)))
+            body.append(("body","  Identity "+identity_detail(d)))
             recovery=d.get("usb_host_recovery") or {}
             if recovery.get("state") in {"checking","retry"}:
                 rr=recovery.get("roles",{})
@@ -540,7 +541,7 @@ def main(argv=None):
                         if changed:
                             d,err,at=slow
                             if fast is not None and (d is None or fast['sampled_unix']>=d.get('sampled_unix',0)):
-                                base=d or {};merged={**base,**fast,"pipeline":{**base.get("pipeline",{}),**fast.get("pipeline",{})}}
+                                base=d or {};merged={**base,**fast,"identity":identity_view(fast),"pipeline":{**base.get("pipeline",{}),**fast.get("pipeline",{})}}
                                 h.update(hardware_order.select(merged,fast_receipt),None,time.monotonic())
                             else:h.update(hardware_order.select(d,at),err,at)
                     elif changed:

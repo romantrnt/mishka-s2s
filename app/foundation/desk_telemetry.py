@@ -208,6 +208,24 @@ def _hid_observation(stand, inp, hid_live, now):
                            "read_batches", "read_attempts"))}
 
 
+def identity_projection(app):
+    """Fixed cached identity-boundary facts; not whole clinical readiness.
+
+    No reader probe, network call, profile/source/pending request, or PII.
+    Legacy or malformed observations never imply a guest-only policy.
+    """
+    fields=('identity_ready','reader_ready','production_ready','synthetic')
+    unknown={'provider':None,**{k:None for k in fields}}
+    probe=getattr(app,'identity_status',None)
+    if not callable(probe):return unknown
+    try:value=probe()
+    except Exception:return unknown
+    if not isinstance(value,dict):return unknown
+    provider=enum(value.get('provider'),{'max_json','guest_only'})
+    if provider is None:return unknown
+    return {'provider':provider,**{k:value[k] if type(value.get(k)) is bool else None for k in fields}}
+
+
 def hardware_projection(stand, now):
     """Existing in-memory hardware observations. No device I/O or new capture."""
     app = stand.application
@@ -258,6 +276,7 @@ def hardware_projection(stand, now):
         "mode": enum(state.get("mode"), stand.graph.get("nodes", ())),
         "handset": enum(state.get("handset"), {"up","down"}) if hook_observable else None,
         "usb": cached_roles,
+        "identity": identity_projection(app),
         "usb_host_recovery": host_recovery,
         "hid": hid,
         "led": [int(desired[str(i)]) if type(desired.get(str(i))) is int and desired[str(i)] in (0,1)

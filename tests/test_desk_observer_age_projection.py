@@ -18,12 +18,13 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import pytest
 
 from app.foundation.desk_telemetry import projection,realtime_projection
+from app.foundation.application import ScenarioApplication
 from scripts.stand_desk import History,HardwareOrder,view,paint
 from scripts.desk_terminal import age_current_observations,Grid,_device
 from test_server_desk import stand
 
 
-def observer_fixture(fault=False):
+def observer_fixture(fault=False,identity_mode='max_missing'):
     """Actual producer on explicit synthetic roles modeled on the observed incident.
     No private log, serial, actual USB, or patient data.
     """
@@ -48,6 +49,13 @@ def observer_fixture(fault=False):
         s._input_diagnostics=lambda:dict(status='active',physical_ready=True,reader_alive=True,
             last_read_attempt_monotonic=now-.02,pressed_buttons=[1,2],raw_presses=500,raw_releases=498,errors=0)
         s._usb_host=N(snapshot=lambda:dict(state='idle',attempt=0,retry_in_s=0,roles={},attention={}))
+    # Real cached method, not a network or reader simulation. The exact
+    # max_json boundary marks production acceptance false even when connected.
+    if identity_mode!='unknown':
+        s.application.max_json=identity_mode!='guest_only'
+        s.application.settings=N(max_client_source='local_demo' if identity_mode=='synthetic' else 'expo_phone',max_synthetic_data=False)
+        s.application._max_client_boundary=N(_healthy=identity_mode in ('max_ready','synthetic'),_reader_ready=identity_mode in ('max_ready','synthetic'))
+        s.application.identity_status=lambda:ScenarioApplication.identity_status(s.application)
     return s
 
 
@@ -62,7 +70,7 @@ def test_actual_producer_fault_required_optional_and_freshness():
         assert d['writer']['ready'] is False
         g=Grid(50,12);_device(g,0,0,50,12,d);out='\n'.join(str(s) for _,s in g.lines())
         assert out.count('host only / guest missing')==3
-        assert 'ATTN 3 roles' in out and 'RFID opt' in out and 'reader dead' in out and 'read 60.0s' in out
+        assert 'ATTN 3 roles' in out and 'RFID req' in out and 'ID× R× P×' in out and 'reader dead' in out and 'read 60.0s' in out
         assert 'KEY ? last 1 2' in out and 'LED CMD UNVERIFIED' in out
         assert '123' in out
         assert 'PRIVATE' not in out
@@ -117,14 +125,14 @@ def test_explicit_hold_visible_even_when_feed_and_service_unavailable():
 
 
 def test_real_120x30_pty_fault_recover_and_no_phone_pause(tmp_path):
-    state={'fault':False,'offline':False};requests=[]
+    state={'fault':False,'offline':False,'identity':'max_missing'};requests=[]
     class API(BaseHTTPRequestHandler):
         def log_message(self,*a):pass
         def do_GET(self):
             requests.append(self.path)
             if self.path!='/stand/telemetry' or self.headers.get('x-stand-token')!='fixture-token':self.send_error(401);return
             if state['offline']:self.send_error(503);return
-            body=json.dumps(projection(observer_fixture(state['fault']))).encode()
+            body=json.dumps(projection(observer_fixture(state['fault'],state['identity']))).encode()
             self.send_response(200);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
     api=ThreadingHTTPServer(('127.0.0.1',0),API);t=threading.Thread(target=api.serve_forever,daemon=True);t.start()
     # Real CLI input and Source.read through a PTY over the synthetic API.
@@ -174,6 +182,20 @@ raise SystemExit(d.main(['--no-color','--port',sys.argv[1]]))
         assert all('FEED ONLINE' not in s for s in frames[before:])
         os.write(master,b'p');restored=collect(4,lambda s:'FEED ONLINE' in s and 'KEY 1 2 (obs)' in s)
         assert 'host only / guest missing' not in restored
+        assert 'RFID req' in restored and 'ID× R× P×' in restored
+        # Core guest links recovered, but identity is still not ready in
+        # max_json. The other three identity fields never imply whole readiness.
+        state['identity']='max_ready'
+        collect(4,lambda s:'RFID req' in s and 'ID✓ R✓ P×' in s)
+        state['identity']='guest_only'
+        collect(4,lambda s:'RFID opt' in s and 'guest only' in s)
+        state['identity']='unknown'
+        unknown=collect(4,lambda s:'RFID ?' in s and 'ID? R? P?' in s)
+        assert 'RFID opt' not in unknown
+        state['identity']='synthetic'
+        collect(4,lambda s:'RFID req' in s and 'ID✓ R✓ P× SIM' in s)
+        state['identity']='max_missing'
+        collect(4,lambda s:'RFID req' in s and 'ID× R× P×' in s)
         state['offline']=True
         offline=collect(4,lambda s:'FEED OFFLINE' in s)
         assert 'KEY 1 2 (obs)' not in offline and 'HTTP GET 503' in offline

@@ -11,7 +11,15 @@ import urllib.request
 LIMIT = 16384
 FIELDS = frozenset(('schema', 'sampled_unix', 'checkout_scope', 'live_seq', 'uptime_s',
                     'playback_stream', 'runtime', 'boot', 'mode', 'handset', 'usb',
-                    'usb_host_recovery', 'hid', 'led', 'writer', 'capture', 'pipeline'))
+                    'usb_host_recovery', 'hid', 'led', 'writer', 'capture', 'pipeline', 'identity'))
+LEGACY_FIELDS=FIELDS-{'identity'}
+_IDENTITY_FIELDS=frozenset(('identity_ready','reader_ready','production_ready','synthetic'))
+
+def identity_sample(value=None):
+    unknown={'provider':None,**{k:None for k in _IDENTITY_FIELDS}}
+    if not isinstance(value,dict) or set(value)!=_IDENTITY_FIELDS|{'provider'} or value.get('provider') not in ('max_json','guest_only'):
+        return unknown
+    return {'provider':value['provider'],**{k:value[k] if type(value[k]) is bool else None for k in _IDENTITY_FIELDS}}
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -41,7 +49,7 @@ class LiveSource:
                         continue
                     return
                 d = json.loads(line[6:])
-                if not isinstance(d, dict) or set(d) != FIELDS or d.get('schema') != 1:
+                if not isinstance(d, dict) or set(d) not in (FIELDS,LEGACY_FIELDS) or d.get('schema') != 1:
                     return
                 if d.get('checkout_scope') != self.scope:
                     return
@@ -50,6 +58,9 @@ class LiveSource:
                     return
                 last = seq
                 d.pop('checkout_scope')
+                # Exact legacy schema carries no identity evidence. Never inherit
+                # this field from a differently stamped archive sample.
+                d['identity']=identity_sample(d.get('identity'))
                 yield d
 
 

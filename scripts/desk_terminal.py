@@ -249,6 +249,27 @@ def hid_levels(hid):
     return 'KEY ?'+(' last '+cache if cache!=UNKNOWN else ''),label,'alert' if status=='fault_cached' else 'warn'
 
 
+def identity_view(d):
+    x=d.get('identity')
+    x=x if isinstance(x,dict) else {}
+    provider=x.get('provider') if x.get('provider') in ('max_json','guest_only') else None
+    return {'provider':provider,**{k:x[k] if provider is not None and type(x.get(k)) is bool else None
+        for k in ('identity_ready','reader_ready','production_ready','synthetic')}}
+
+
+def identity_badge(d):
+    x=identity_view(d)
+    if x['provider']=='guest_only':return 'guest only'
+    mark=lambda v:'✓' if v is True else '×' if v is False else '?'
+    return 'ID'+mark(x['identity_ready'])+' R'+mark(x['reader_ready'])+' P'+mark(x['production_ready'])+(' SIM' if x['synthetic'] is True else '')
+
+
+def identity_detail(d):
+    x=identity_view(d);truth=lambda v:'ready' if v is True else 'not ready' if v is False else 'unknown'
+    if x['provider']=='guest_only':return 'guest_only · RFID optional (configured guest profile)'
+    return (x['provider'] or 'provider unknown')+'  identity '+truth(x['identity_ready'])+'  reader '+truth(x['reader_ready'])+'  ID production '+truth(x['production_ready'])+('  synthetic' if x['synthetic'] is True else '  provenance unknown' if x['synthetic'] is None else '')
+
+
 def age_current_observations(d,elapsed):
     """Age current evidence at render time; never modify a retained sample."""
     if not finite(elapsed) or d.get('hardwareAwaiting') is True:return d
@@ -257,7 +278,7 @@ def age_current_observations(d,elapsed):
         return {**d,'hardwareAwaiting':True,'boot':None,'mode':None,'handset':None,
                 'usb':{r:{**v,'fresh':False,'bound':None,'age_s':age(v.get('age_s'))} for r,v in (d.get('usb') or {}).items() if isinstance(v,dict)},
                 'hid':{'level_status':'unavailable','pressed':None,'cached_pressed':None,'reader_alive':None},
-                'writer':{'ready':None},'capture':{},'led':None,'usb_host_recovery':{}}
+                'writer':{'ready':None},'capture':{},'led':None,'usb_host_recovery':{},'identity':identity_view({})}
     usb={}
     for role,original in (d.get('usb') or {}).items():
         if not isinstance(original,dict):continue
@@ -283,7 +304,7 @@ def age_current_observations(d,elapsed):
     attention=recovery.get('attention')
     if isinstance(attention,dict):
         recovery['attention']={r:{**v,'age_s':age(v.get('age_s'))} for r,v in attention.items() if isinstance(v,dict)}
-    return {**d,'usb':usb,'hid':hid,'writer':writer,'capture':capture,'usb_host_recovery':recovery,
+    return {**d,'identity':identity_view(d),'usb':usb,'hid':hid,'writer':writer,'capture':capture,'usb_host_recovery':recovery,
             'handset':None if physical and hid.get('level_status')!='observed' else d.get('handset')}
 
 
@@ -320,7 +341,7 @@ def recovery_attention(recovery):
         if (not isinstance(reason,str) or reason not in reason_labels or type(count) is not int
                 or not 3<=count<2**31 or required is not (role!='rfid') or not finite(elapsed) or elapsed>1e15):
             continue
-        rows.append((role.upper(),('required' if required else 'optional')+' · '+reason_labels[reason]+' · '+str(count)+' obs · '+q(elapsed,'s',1)))
+        rows.append((role.upper(),('required attach role' if required else 'non-core attach role')+' · '+reason_labels[reason]+' · '+str(count)+' obs · '+q(elapsed,'s',1)))
     return rows
 
 
@@ -339,13 +360,14 @@ def _device(g,x,y,w,h,d):
     a=x+1; rw=w-2
     # At wider scales the layout mirrors the physical dial while preserving
     # independent command channels and their transport status.
-    paw = h>=13 and rw>=42 and not attention and hid.get('level_status')=='observed'
+    identity=identity_view(d);provider=identity['provider'];rfid_required=provider=='max_json'
+    paw = h>=13 and rw>=42 and not attention and hid.get('level_status')=='observed' and provider=='guest_only'
     rolew=rw-21 if paw else rw
     for i,r in enumerate(ROLE_NAMES):
         rd=roles.get(r) or {}; detected=rd.get('observed'); bind=rd.get('bound')
         if rd.get('fresh') is False: status,cl=('△ stale '+q(rd.get('age_s'),'s',0),'warn') if finite(rd.get('age_s')) else ('? unknown','dim')
         elif detected=='present' and bind is True: status,cl='● bound','good'
-        elif detected in ('missing_or_unapproved','missing'): status,cl='× unavailable','warn' if r=='rfid' else 'alert'
+        elif detected in ('missing_or_unapproved','missing'): status,cl='× unavailable','warn' if r=='rfid' and not rfid_required else 'alert'
         elif detected=='present' and bind is False: status,cl='△ unbound','warn'
         elif detected is None: status,cl='? unknown','dim'
         else: status,cl=nice(detected),'warn'
@@ -353,8 +375,13 @@ def _device(g,x,y,w,h,d):
             detail=(recovery.get('attention') or {}).get(r,{})
             reason=detail.get('reason')
             short={'host_attached_guest_missing':'host only / guest missing','approved_role_unrecovered':'still missing','ambiguous_role_identity':'identity ambiguous','unshared_role':'not shared','host_status_unavailable':'host status unknown'}.get(reason)
-            if short and len(short)+2<=max(0,rolew-10):status='! '+short;cl='warn' if r=='rfid' else 'alert'
-        g.put(a,y+1+i,r.upper()+(' opt' if r=='rfid' else ''),{'hid':'hid','audio':'audio','lighting':'led','rfid':'hid'}[r],9)
+            if short and len(short)+2<=max(0,rolew-10):status='! '+short;cl='warn' if r=='rfid' and not rfid_required else 'alert'
+        role_label=r.upper()
+        if r=='rfid':
+            role_label+=(' req' if rfid_required else ' opt' if provider=='guest_only' else ' ?')
+            badge=identity_badge(d)
+            if provider!='guest_only' and len(status)+2+len(badge)<=max(0,rolew-10):status+='  '+badge
+        g.put(a,y+1+i,role_label,{'hid':'hid','audio':'audio','lighting':'led','rfid':'hid'}[r],9)
         g.put(a+10,y+1+i,status,cl,max(0,rolew-10))
     keyline,hid_status,hid_style=hid_levels(hid)
     hook={'up':'↑ UP','down':'↓ DOWN'}.get(d.get('handset'),UNKNOWN)
@@ -629,6 +656,9 @@ def overview(history,cols,rows,host,now,paused=False):
             prefix='Realtime link ' if fast=='realtime' else 'Slow fallback '
             left=prefix+left
         # Generated status strings are ASCII/one-cell only; no terminal injection.
+        if live and width>=64:
+            badge=identity_badge(d)
+            if len(left)+2+len(badge)<=width-18:left+='  '+badge
         g.put(0,1,left,'base' if live else 'warn',width-18)
         g.put(width-18,1,'Poll age '+q(now-history.last_ok,'s',1) if history.last_ok is not None else 'No snapshot','quiet',18)
     if height>=21 and width>=64:

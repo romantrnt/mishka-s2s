@@ -25,7 +25,7 @@ def test_real_host_contract_allowlist_and_guest_readiness_separation():
         assert d['usb_host_recovery']['roles']['hid']=='attached' and d['usb']['hid']['bound'] is False
         assert 'PRIVATE' not in json.dumps(d)
         h=History();h.update(d,None,10);detail=paint(view(h,1,120,54,now=10),False)
-        assert 'ATTENTION HID' in detail and 'host attached / guest missing' in detail and 'RFID  optional' in detail
+        assert 'ATTENTION HID' in detail and 'host attached / guest missing' in detail and 'RFID  non-core attach role' in detail
         g=Grid(84,20);_device(g,0,0,84,20,d);assert 'ATTN 2 roles' in str(g.lines()[0][1])
     a.clear();assert projection(s)['usb_host_recovery']['attention']=={}
 

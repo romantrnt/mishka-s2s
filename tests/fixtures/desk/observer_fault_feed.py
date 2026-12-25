@@ -7,10 +7,10 @@ from test_desk_observer_age_projection import observer_fixture
 from app.foundation.desk_telemetry import projection
 from atlas_feed import fixture
 out={}
-for name,fault in [('fault',True),('healthy',False)]:
+for name,fault,identity in [('fault',True,'max_missing'),('healthy',False,'max_missing'),('max_ready',False,'max_ready'),('guest_only',False,'guest_only'),('unknown',False,'unknown'),('synthetic',False,'synthetic')]:
     sample=fixture(32)
-    raw=projection(observer_fixture(fault))
-    for k in ('runtime','boot','mode','handset','usb','usb_host_recovery','hid','writer','capture','led','sampled_unix'):
+    raw=projection(observer_fixture(fault,identity))
+    for k in ('runtime','boot','mode','handset','usb','usb_host_recovery','identity','hid','writer','capture','led','sampled_unix'):
         sample['data'][k]=raw[k]
     sample['data']['schema']=1
     sample['fixture']=False

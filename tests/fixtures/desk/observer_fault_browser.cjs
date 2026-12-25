@@ -18,6 +18,7 @@ const layouts=async pg=>pg.evaluate(()=>{const failures=[];for(const e of docume
    for(const e of row.querySelectorAll('b,span:not(:first-child)')){const range=document.createRange();range.selectNodeContents(e);const glyph=range.getBoundingClientRect();if(glyph.top<r.top-1||glyph.bottom>r.bottom+1||glyph.right>bounds.right+1)failures.push(container+' numeric glyph clipped: '+e.textContent)}
   }
  }
+ const identity=document.querySelector('#identityFacts');if(identity&&identity.scrollWidth>identity.clientWidth+1)failures.push('Identity facts clipped');
  return failures});
 (async()=>{
  const b=await chromium.launch({executablePath:process.env.CHROMIUM||undefined,args:['--no-sandbox','--disable-dev-shm-usage']});let mode='healthy',frozen=null,seq=0,counter=123;
@@ -25,7 +26,7 @@ const layouts=async pg=>pg.evaluate(()=>{const failures=[];for(const e of docume
  function snapshot(which=mode,visual=false){
   if(which==='offline')return {data:null,seq:++seq,now:Date.now()/1000,error:'endpoint unavailable'};
   if(which==='frozen'&&frozen)return frozen;
-  const data=structuredClone(cases[which==='fault'||which==='older'?'fault':'healthy']);
+  const data=structuredClone(cases[which==='older'?'fault':Object.hasOwn(cases,which)?which:'healthy']);
   data.fixture=visual;data.now=Date.now()/1000;data.seq=++seq;data.data.sampled_unix=data.now-(which==='older'?1:0);
   data.data.writer.written_batches=counter;
   if(which==='writer')data.data.writer.ready=false;
@@ -50,9 +51,13 @@ const layouts=async pg=>pg.evaluate(()=>{const failures=[];for(const e of docume
   return pg;
  }
  try{
-  if(baseline){const old=await page(baseline,true);assert(!(await old.locator('#usb').textContent()).includes('host only'));await old.screenshot({path:path.join(output,'observer-fault-before.png')});await old.close()}
+  if(baseline){const old=await page(baseline,true);assert((await old.locator('#usb').textContent()).includes('host only'));assert((await old.locator('#usb').textContent()).includes('RFID opt'));assert.equal(await old.locator('#identityFacts').count(),0);await old.screenshot({path:path.join(output,'observer-fault-before.png')});await old.close()}
   const visual=await page(files,true);
   assert.equal(await visual.locator('#usb .role-attention').count(),3);
+  assert.equal(await visual.locator('#usb [data-role=rfid]').getAttribute('data-policy'),'required');
+  assert.match(await visual.locator('#usb [data-role=rfid]').textContent(),/RFID req/);
+  assert.equal(await visual.locator('#identityFacts').textContent(),'ID× R× P×');
+  assert.match(await visual.locator('#identityFacts').getAttribute('title'),/ID boundary production not ready.*not whole clinical/);
   assert.match(await visual.locator('#usbRecovery').textContent(),/3 req/);
   assert.equal(await visual.locator('#usb .row[data-guest="missing or unapproved"]').count(),4);
   for(const [w,h] of [[1920,1080],[1540,930],[1536,864],[1366,768],[1280,720]]){
@@ -66,6 +71,19 @@ const layouts=async pg=>pg.evaluate(()=>{const failures=[];for(const e of docume
   await wait(()=>document.querySelector('#hdrHook').textContent==='HANDSET ↑'&&document.querySelector('#usb [data-role=hid]').dataset.guest==='bound');
   assert.equal(await pg.locator('#devstate dd').nth(2).textContent(),'1, 2');
   assert.equal(await pg.locator('#deviceArt .art-selection').count(),2);
+  // Physical guest endpoints can be ready with max_json identity absent.
+  assert.equal(await pg.locator('#identityFacts').textContent(),'ID× R× P×');
+  assert.equal(await pg.locator('#usb [data-role=rfid]').getAttribute('data-policy'),'required');
+  mode='max_ready';await wait(()=>document.querySelector('#identityFacts').textContent==='ID✓ R✓ P×');
+  mode='guest_only';await wait(()=>document.querySelector('#identityFacts').textContent==='guest only');
+  assert.equal(await pg.locator('#usb [data-role=rfid]').getAttribute('data-policy'),'optional');
+  mode='unknown';await wait(()=>document.querySelector('#identityFacts').textContent==='ID? R? P?');
+  assert.equal(await pg.locator('#usb [data-role=rfid]').getAttribute('data-policy'),'unknown');
+  assert(!(await pg.locator('#usb [data-role=rfid]').textContent()).includes('opt'));
+  mode='synthetic';await wait(()=>document.querySelector('#identityFacts').textContent==='ID✓ R✓ P× SIM');
+  assert.match(await pg.locator('#identityFacts').getAttribute('title'),/synthetic identity evidence/);
+  mode='healthy';await wait(()=>document.querySelector('#identityFacts').textContent==='ID× R× P×');
+
   // Real browser key events with every dangerous focused control; handset space is inert.
   for(const selector of ['#pause','#themeMode','#full','#zoom [data-sec="60"]','#logExpand','#logFollow']){
    const state=()=>pg.evaluate(()=>[held,engineeringTheme,!!document.fullscreenElement,win,document.querySelector('.service-log').classList.contains('expanded'),document.querySelector('#logFollow').getAttribute('aria-pressed')]);
@@ -77,11 +95,14 @@ const layouts=async pg=>pg.evaluate(()=>{const failures=[];for(const e of docume
   assert.equal(await pg.locator('#deviceArt .art-history').count(),2);assert.equal(await pg.locator('#deviceArt .art-selection').count(),0);
   assert.equal(await pg.locator('#devstate dd').nth(2).textContent(),'Unknown');assert.equal(await pg.locator('#lamps i.unsent').count(),18);
   assert.equal(await pg.locator('#hdrHook').textContent(),'HANDSET —');
-  assert.match(await pg.locator('#usb [data-role=hid]').getAttribute('title'),/Host attached; guest endpoint missing; required; 4 observations/);
+  assert.match(await pg.locator('#usb [data-role=hid]').getAttribute('title'),/Host attached; guest endpoint missing; required attach role; 4 observations/);
   // Late older archive must not reassert old recovery/keypress/boot after new hardware.
   mode='healthy';await wait(()=>document.querySelector('#hdrHook').textContent==='HANDSET ↑'&&!document.querySelector('#usbRecovery').textContent.includes('3 req'));
   mode='older';await wait(()=>document.querySelector('#fastState').textContent==='Awaiting current hardware');
   assert(!(await pg.locator('#usbRecovery').textContent()).includes('3 req'));assert.equal(await pg.locator('#hdrBoot').textContent(),'WSL —');
+  assert.equal(await pg.locator('#identityFacts').textContent(),'ID? R? P?');
+  assert.equal(await pg.locator('#usb [data-role=rfid]').getAttribute('data-policy'),'unknown');
+
   assert.equal(await pg.locator('#devstate dd').nth(2).textContent(),'Unknown');assert.equal(await pg.locator('#deviceArt .art-selection').count(),0);
   await pg.screenshot({path:path.join(output,'observer-awaiting-newer.png')});
   mode='healthy';await wait(()=>document.querySelector('#hdrHook').textContent==='HANDSET ↑');
@@ -108,7 +129,7 @@ const layouts=async pg=>pg.evaluate(()=>{const failures=[];for(const e of docume
   await reduced.waitForTimeout(500);assert.equal(await reduced.evaluate(()=>window.topologyRAFs),0);
   await reduced.close();await pg.close();
   assert.deepEqual(errors,[]);
-  fs.writeFileSync(path.join(output,'observer-fault-receipt.json'),JSON.stringify({pass:true,source:'actual Chromium + real synthetic producer projection',viewports:5,roleAttention:3,noPhoneControls:6,olderArchiveMasked:true,agedBeforeTransportTimeout:true,writerUnverified:true,reducedMotion:true,pageErrors:errors},null,2));
+  fs.writeFileSync(path.join(output,'observer-fault-receipt.json'),JSON.stringify({pass:true,source:'actual Chromium + real synthetic producer projection',viewports:5,roleAttention:3,noPhoneControls:6,olderArchiveMasked:true,agedBeforeTransportTimeout:true,writerUnverified:true,identityPolicyScenarios:5,staleIdentityUnknown:true,reducedMotion:true,pageErrors:errors},null,2));
   console.log('PASS actual fault/expiry/recovery, 5 layouts, phone controls, measured animation/reduced motion');
  }finally{await b.close()}
 })().catch(e=>{console.error(e);process.exit(1)});
