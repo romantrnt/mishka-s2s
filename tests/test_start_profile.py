@@ -19,7 +19,8 @@ def checkout(tmp_path):
     (root / '.venv/bin/python').symlink_to(sys.executable)
     (root / 'app/foundation').mkdir(parents=True)
     (root / 'scripts').mkdir()
-    for name in ['start.sh', 'app/foundation/runtime_env.py', 'app/foundation/guest_guardian.py']:
+    for name in ['start.sh', 'app/foundation/runtime_env.py', 'app/foundation/guest_guardian.py',
+                 'app/foundation/lighting_role_recovery.py', 'app/foundation/clinical_usb.py']:
         shutil.copy2(ROOT / name, root / name)
     (root / 'scripts/run_stand.py').write_text(
         'import json,os,time\n'
