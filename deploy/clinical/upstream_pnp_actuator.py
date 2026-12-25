@@ -505,16 +505,16 @@ if($LASTEXITCODE -ne 0){throw 'usbip_state'}
 $st=$stateRaw|ConvertFrom-Json
 $rows=@();$directIds=@()
 $hubOK=$false;$hubChildKnown=$false;$hubChildMatch=$false;$hubChildren=@()
+$hubPaths=@();$rootPaths=@()
 if($hub.Count -eq 1){
  $hid=[string]$hub[0].InstanceId;$hp=UpstreamProperties $hid
  $rootParent=@($all|Where-Object{(UpstreamDigest ([string]$_.InstanceId)) -ceq $e.parent_hash})
  $rp=if($rootParent.Count -eq 1){UpstreamProperties ([string]$rootParent[0].InstanceId)}else{@{}}
+ $hubPaths=@($hp.LocationPaths);$rootPaths=@($rp.LocationPaths)
  $hubOK=((UpstreamDigest ([string]$hp.Parent)) -ceq $e.parent_hash -and
-  @($hp.LocationPaths).Count -eq 1 -and @($hp.LocationPaths)[0] -ceq $e.hub_path -and
   (IntOrNull $hp.Address) -eq [int]$e.port_address -and [string]$hp.LocationInfo -ceq $e.location_info -and
   (IntOrNull $hp.ProblemCode) -eq 0 -and [string]$hub[0].Status -ceq 'OK' -and
-  $rootParent.Count -eq 1 -and (IntOrNull $rp.ProblemCode) -eq 0 -and
-  @($rp.LocationPaths).Count -eq 1 -and @($rp.LocationPaths)[0] -ceq $e.root_path)
+  $rootParent.Count -eq 1 -and (IntOrNull $rp.ProblemCode) -eq 0)
  $hubChildKnown=$hp.ContainsKey('Children');$hubChildren=@($hp.Children|Where-Object{$_ -is [string] -and $_})
 }
 foreach($spec in $e.roles){
@@ -526,7 +526,7 @@ foreach($spec in $e.roles){
   $presentOrig=@($all|Where-Object{[string]$_.InstanceId -ceq $orig})
   $row.original_present_count=$presentOrig.Count
   $row.original_hash_exact=((UpstreamDigest $orig) -ceq $spec.instance_hash)
-  $row.original_path_exact=(@($p.LocationPaths).Count -eq 1 -and @($p.LocationPaths)[0] -ceq $spec.location_path)
+  $row.original_location_paths=@($p.LocationPaths)
   $row.original_parent_exact=((UpstreamDigest ([string]$p.Parent)) -ceq $e.old_hub_hash)
   $row.original_problem_ok=((IntOrNull $p.ProblemCode) -eq 0 -and $presentOrig.Count -eq 1 -and [string]$presentOrig[0].Status -ceq 'OK')
   $row.exact_direct_child=($hubChildKnown -and $hubChildren -contains $orig)
@@ -540,7 +540,7 @@ if($hub.Count -eq 1 -and $hubChildKnown){
 }
 $targetBus=@($st.Devices|Where-Object{(UpstreamDigest ([string]$_.InstanceId)) -ceq $e.target_hash -and $_.BusId -is [string] -and $_.BusId -match '^\d+-\d+$'})
 $targetShared=@($st.Devices|Where-Object{(UpstreamDigest ([string]$_.InstanceId)) -ceq $e.target_hash -and ($_.PersistedGuid -or $_.StubInstanceId -or $_.ClientIPAddress)})
-$x=@{count=$target.Count;old_hub_present_count=$hub.Count;roles=$rows;target_bus_count=$targetBus.Count;target_owned_or_shared_count=$targetShared.Count;old_hub_scope_ok=[bool]$hubOK;old_hub_exact_present_children=[bool]$hubChildMatch}
+$x=@{count=$target.Count;old_hub_present_count=$hub.Count;roles=$rows;target_bus_count=$targetBus.Count;target_owned_or_shared_count=$targetShared.Count;old_hub_scope_ok=[bool]$hubOK;old_hub_exact_present_children=[bool]$hubChildMatch;old_hub_location_paths=$hubPaths;root_location_paths=$rootPaths}
 if($target.Count -eq 1){
  $d=$target[0];$id=[string]$d.InstanceId;$m=UpstreamProperties $id;$par=[string]$m.Parent
  $parent=@($all|Where-Object{(UpstreamDigest ([string]$_.InstanceId)) -ceq (UpstreamDigest $par)})
@@ -557,7 +557,7 @@ if($target.Count -eq 1){
  container_hash=(UpstreamDigest ([string]$m.ContainerId));class=[string]$d.Class;status=[string]$d.Status;
  problem=(IntOrNull $m.ProblemCode);problem_status=(IntOrNull $m.ProblemStatus);address=(IntOrNull $m.Address);
  port=[string]$m.LocationInfo;parent_count=$parent.Count;parent_problem=(IntOrNull $p.ProblemCode);
- parent_path_exact=(@($p.LocationPaths).Count -eq 1 -and @($p.LocationPaths)[0] -ceq $e.root_path);
+ parent_location_paths=@($p.LocationPaths);
  parent_children_known=$p.ContainsKey('Children');target_is_parent_child=(@($p.Children) -contains $id);
  other_same_port_count=$peers;present_child_count=$present_children.Count;target_children_known=$m.ContainsKey('Children')}
 }
@@ -585,6 +585,68 @@ try{
  [Console]::Write('private')
 }catch{exit 3}
 """
+
+def _exact_canonical_path(paths,expected):
+    """Match the singular PCIROOT representation, not every Windows alias.
+
+    The real enrolled host exposes a second ACPI/location alias for the
+    same devnode. Other aliases do not confer identity. More than one
+    PCIROOT candidate (even a duplicate or conflicting case) is ambiguous.
+    Raw paths are private and consumed before making an Observation.
+    """
+    if (type(expected) is not str or not (ROOT_RE.fullmatch(expected) or LOCATION_RE.fullmatch(expected))
+            or type(paths) is not list or not 1<=len(paths)<=16
+            or any(type(p) is not str or not 1<=len(p)<=1024 or "\x00" in p for p in paths)):
+        return False
+    if len(set(paths))!=len(paths):return False
+    pci=[p for p in paths if p.casefold().startswith("pciroot(")]
+    return len(pci)==1 and pci[0]==expected
+
+
+def _normalize_native_paths(e,facts):
+    """Consume native private path arrays into existing exact boolean guards."""
+    if type(facts) is not dict:raise ValueError("native_observation_unavailable")
+    hub=facts.pop("old_hub_location_paths",None)
+    root=facts.pop("root_location_paths",None)
+    facts["old_hub_scope_ok"]=(facts.get("old_hub_scope_ok") is True
+        and _exact_canonical_path(hub,e.hub_path) and _exact_canonical_path(root,e.root_path))
+    rows=facts.get("roles")
+    if type(rows) is list:
+        specs={s.role:s.location_path for s in e.roles}
+        for row in rows:
+            if type(row) is not dict:continue
+            if "original_location_paths" in row or "original_path_exact" in row:
+                paths=row.pop("original_location_paths",None)
+                role=row.get("role")
+                row["original_path_exact"]=_exact_canonical_path(paths,specs.get(role) if type(role) is str else None)
+    target=facts.get("target")
+    if type(target) is dict:
+        paths=target.pop("parent_location_paths",None)
+        target["parent_path_exact"]=_exact_canonical_path(paths,e.root_path)
+    return facts
+
+
+def _cfgmgr_exact_live_leaf(instance,cm):
+    """Read-only CfgMgr32 leaf proof: same present devnode before and after.
+
+    CR_NO_SUCH_DEVNODE (0x0d) from CM_Get_Child is accepted only when the
+    exact enrolled USB leaf is positively located on both sides. A child,
+    disconnection, changed DEVINST, or any unavailable API stays unknown.
+    """
+    if type(instance) is not str or UNKNOWN_RE.fullmatch(instance.upper()) is None:return False
+    import ctypes
+    from ctypes import wintypes as W
+    try:
+        locate=cm.CM_Locate_DevNodeW
+        locate.argtypes=[ctypes.POINTER(W.DWORD),W.LPWSTR,W.ULONG];locate.restype=W.ULONG
+        child=cm.CM_Get_Child
+        child.argtypes=[ctypes.POINTER(W.DWORD),W.DWORD,W.ULONG];child.restype=W.ULONG
+        before=W.DWORD();after=W.DWORD();found=W.DWORD()
+        if locate(ctypes.byref(before),instance,0)!=0:return False
+        if child(ctypes.byref(found),before,0)!=0x0d:return False
+        return locate(ctypes.byref(after),instance,0)==0 and after.value==before.value
+    except (OSError,ValueError,TypeError,AttributeError):return False
+
 
 class NativeBackend:
     """Actual Windows native adapter. No direct CLI, private call token required."""
@@ -634,7 +696,30 @@ class NativeBackend:
         start=mono_ms()
         raw=self._ps(NATIVE_OBSERVE,{"MISHKA_UPSTREAM_ENROLLMENT":canonical(asdict(e)).decode("ascii"),
              "MISHKA_UPSTREAM_USBIPD":str(self.usbipd)},18)
-        return Observation(start,mono_ms(),unique_json(raw.decode("utf-8-sig")))
+
+        facts=_normalize_native_paths(e,unique_json(raw.decode("utf-8-sig")))
+        now=mono_ms();target=facts.get("target")
+        # Children is an optional PnP property. Never interpret property
+        # absence itself as an empty leaf. Query CfgMgr32 only when that
+        # property is explicitly unavailable and EVERY other current
+        # exact eligibility predicate would already hold. No native action.
+        if type(target) is dict and target.get("target_children_known") is False:
+            hypothetical={**facts,"target":{**target,"target_children_known":True}}
+            if eligible(e,Observation(start,now,hypothetical),now):
+                try:leaf=self._exact_live_leaf(target["id"])
+                except (OSError,ValueError,TypeError,AttributeError):leaf=False
+                target["target_children_known"]=leaf is True
+                now=mono_ms()  # include leaf read in the original bounded sample
+        return Observation(start,now,facts)
+
+    @staticmethod
+    def _exact_live_leaf(instance):
+        if os.name!="nt" or type(instance) is not str or UNKNOWN_RE.fullmatch(instance.upper()) is None:return False
+        try:
+            import ctypes
+            return _cfgmgr_exact_live_leaf(instance,ctypes.WinDLL("CfgMgr32.dll",use_last_error=True))
+        except (OSError,ValueError,TypeError,AttributeError):return False
+
     def restart(self,e,o,permit):
         if not isinstance(permit,_DispatchPermit) or e!=self.e or not e.adapter_enabled or not eligible(e,o,mono_ms()):
             return CommandResult(False,None)
