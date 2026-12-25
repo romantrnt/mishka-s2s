@@ -133,9 +133,21 @@ def attach_wsl_usb(*, best_effort: bool = False, only_ids: tuple[str, ...] | Non
             or len(ids) != len(set(ids))):
         raise RuntimeError("MISHKA_USB_IDS requires unique comma-separated VID:PID values")
     if only_ids is not None:
-        # A runtime request can narrow the boot allowlist, never enlarge it.
         ids = [hardware_id for hardware_id in ids if hardware_id in only_ids]
         if not ids:
+            return report
+    from .lighting_role_recovery import marker_present,LightingRoleRecovery
+    if marker_present():
+        # Durable native reservation survives a guest/core restart. The boot
+        # attach path must not race an uncertain exact lighting-role detach.
+        # If profile identity or private marker is corrupted, do not guess.
+        reservation=LightingRoleRecovery(False)
+        if reservation.phase not in {"held_reserved","waiting_reattach"}:
+            report["error"]="lighting_role_reservation_unverified"
+            return report
+        ids=[vid for vid in ids if vid!=reservation.role_id]
+        if not ids:
+            report["error"]="lighting_role_host_reserved"
             return report
     executable = shutil.which("usbipd.exe")
     if executable is None:

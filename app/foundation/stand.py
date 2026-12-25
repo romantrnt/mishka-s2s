@@ -1041,6 +1041,8 @@ class HardwareIntegrationStand:
         self._bench_admission_revision = 0
         self._bench_hook_task = self._bench_hook_scope = None
         self._bench_hook_stamp = None
+        from .lighting_role_recovery import LightingRoleRecovery
+        self._lighting_role_recovery = LightingRoleRecovery(self._bench_admission_required)
         self.lighting_serial = None
         self.input_adapter = None
         self._physical_loop = None
@@ -1161,6 +1163,8 @@ class HardwareIntegrationStand:
                 if not getattr(self.settings, "lighting_device", ""):
                     raise RuntimeError("MISHKA_LIGHTING_DEVICE is required in physical hardware mode")
                 guardian_key = self._guardian_owner_for_open()
+                if self._lighting_role_recovery.blocked():
+                    raise RuntimeError("lighting_role_host_reserved")
                 light = self._usb.require("lighting") if self._usb else None
                 self.lighting_serial = SerialLightingAdapter(self.settings.lighting_device, baudrate=self.settings.lighting_baudrate, timeout_s=self.settings.lighting_timeout_s, digit_mode=self.settings.lighting_digit_mode)
                 if self._usb:
@@ -2529,6 +2533,11 @@ class HardwareIntegrationStand:
             and (gate is None or self._guardian_lighting_key == guardian_key)
         )
         usb = getattr(self, "_usb", None)
+        recovery = getattr(self,"_lighting_role_recovery",None)
+        candidate = usb.inspect("lighting") if usb and recovery and (recovery.enabled or recovery.phase!="idle") else None
+        if recovery is not None and recovery.blocked(candidate,actual_absent=bool(
+                usb and candidate is None and usb.status.get("lighting")=="missing_or_unapproved")):
+            return False
         if lighting_ready and (not usb or usb.live("lighting")):
             if usb and self._lighting_diagnostics().get("initial_dark_pending"):
                 output = self.lighting_output
@@ -2540,7 +2549,24 @@ class HardwareIntegrationStand:
             return False
         old_output = getattr(self, "lighting_output", None)
         old_serial = getattr(self, "lighting_serial", None)
+        present_timeout = False
+        if (recovery is not None and recovery.enabled and usb and candidate is not None
+                and usb.bound.get("lighting")==candidate and self._lighting_fault is not None
+                and old_output is not None and callable(getattr(old_output,"diagnostics",None))):
+            from .lighting_role_recovery import initial_timeout,terminal_settled
+            evidence=old_output.diagnostics()
+            if initial_timeout(evidence):
+                # Wait for the sole already-attempted dark terminal to finish.
+                # Never replace its still-owned descriptor or enqueue another.
+                if not terminal_settled(evidence) or getattr(old_output,"_draining",True):
+                    return False
+                present_timeout=recovery.note_failure(candidate,old_output,self._lighting_fault_generation,evidence)
         if not await self._retire_lighting_ports(old_output, old_serial):
+            return False
+        if present_timeout:
+            self.lighting_serial=None  # old native close/drain actually settled
+            if self._clinical_host_role_released("lighting") and usb.inspect("lighting")==candidate:
+                recovery.hold_released(candidate)
             return False
         if not self._guardian_rebind_current(guardian_key):
             return False
@@ -2600,6 +2626,8 @@ class HardwareIntegrationStand:
             self._lighting_status = {"state": "available", "backend": "physical_serial_lighting"}
             if usb and not await self._settle_clinical_lighting(new_output):
                 return False
+            if recovery is not None and recovery.enabled and self._bench_dark_current():
+                recovery.recovered()
             diag_after = serial_adapter.diagnostics()
             logger.info(
                 "physical lighting recovered via hotplug framing_recovery=%s dtr_rts=%s sent=%s",
@@ -2799,6 +2827,12 @@ class HardwareIntegrationStand:
         # enrolled; never run the old guest CLI dispatcher alongside it.
         selected = ([] if getattr(self, "_guardian", None) is not None else
                     [role for role in missing if self._clinical_host_role_released(role)])
+        recovery=getattr(self,"_lighting_role_recovery",None)
+        if recovery is not None and recovery.phase!="idle":
+            candidate=self._usb.inspect("lighting")
+            if recovery.blocked(candidate,actual_absent=(candidate is None and
+                    self._usb.status.get("lighting")=="missing_or_unapproved")):
+                selected=[role for role in selected if role!="lighting"]
         self._usb_host.observe(self._usb, selected)
         self._usb_attach_task = self._usb_host.task
 
@@ -6383,6 +6417,50 @@ class HardwareIntegrationStand:
         except Exception:
             return negative
 
+    def lighting_recovery_guard_snapshot(self):
+        """Actual local release/hold receipt, never native detach authority."""
+        recovery=self._lighting_role_recovery
+        guard=self.usb_recovery_guard_snapshot()
+        candidate=self._usb.inspect("lighting") if self._usb else None
+        attach=getattr(self,"_usb_attach_task",None)
+        same=bool(candidate is not None and candidate==recovery.candidate)
+        known_unprotected=(guard["known"] is True and guard["canonical_handset"]=="down"
+            and guard["canonical_mode"] in {"idle","safety_stop"}
+            and all(guard[k] is False for k in ("active_visit","urgent","alerts","manual","speech")))
+        result={**recovery.identity(),"phase":recovery.phase,
+                "sampled_mono_us":time.monotonic_ns()//1000,
+                "failed_fresh_dark_count":recovery.failures,
+                "diagnostic_stage":"output_batch_write" if recovery.failures>=3 else None,
+                "cause_type":"TimeoutError" if recovery.failures>=3 else None,
+                "lighting_role_present":candidate is not None,"same_guest_incarnation":same,
+                "lighting_released":guard["lighting_released"],"pending_writes":guard["pending_writes"],
+                "in_flight":guard["in_flight"],"bench_admission_closed":bool(self._bench_admission_required
+                    and not self._bench_admission_permitted()),"attach_in_flight":bool(attach and not attach.done()),
+                "hold_remaining_ms":max(0,int((recovery.until-recovery.clock())*1000))
+                    if recovery.phase=="retired_wait_host_detach" else None,
+                "known_unprotected":known_unprotected,"firmware_acknowledged":False}
+        result.update({k:guard[k] for k in ("known","active_visit","urgent","alerts","manual","speech",
+                     "canonical_handset","canonical_mode","hid_generation","lighting_fault_generation","session_generation")})
+        return result
+
+    async def lighting_recovery_transition(self,body,*,complete=False):
+        async with self._hardware_lifecycle_lock():
+            recovery=self._lighting_role_recovery
+            status=self.lighting_recovery_guard_snapshot()
+            if (not recovery.enabled or status["known_unprotected"] is not True
+                    or status["lighting_released"] is not True or status["pending_writes"]!=0
+                    or status["in_flight"] is not False or status["bench_admission_closed"] is not True
+                    or status["attach_in_flight"] is not False):
+                return None
+            if complete:
+                accepted=recovery.complete(body)
+            else:
+                if (status["phase"]!="retired_wait_host_detach" or status["same_guest_incarnation"] is not True
+                        or status["lighting_role_present"] is not True or status["failed_fresh_dark_count"]<3):
+                    return None
+                accepted=recovery.reserve(body)
+            return self.lighting_recovery_guard_snapshot() if accepted else None
+
     def health_snapshot(self) -> dict[str, Any]:
         """Bounded, read-only operational contract with no session content."""
         state = dict(getattr(self.application, "last_canonical_state", {}) or {})
@@ -6462,6 +6540,10 @@ class HardwareIntegrationStand:
             **({"guardian":self._guardian_status()} if getattr(self,"_guardian",None) is not None else {}),
             **({"bench_restart_admission":self._bench_admission_status()}
                if getattr(self,"_bench_admission_required",False) else {}),
+            **({"lighting_role_recovery":{"phase":self._lighting_role_recovery.phase,
+                    "failed_fresh_dark_count":self._lighting_role_recovery.failures}}
+               if getattr(self,"_lighting_role_recovery",None) is not None and
+                    (self._lighting_role_recovery.enabled or self._lighting_role_recovery.phase!="idle") else {}),
             **({"software_runtime_usable": runtime_admitted,
                 "production_ready": False,
                 "identity": self.application.identity_status(),
@@ -7395,7 +7477,9 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         if (request.url.path.startswith("/stand/")
                 and request.url.path not in {
                     "/stand/reset", "/stand/state", "/stand/graph",
-                    "/stand/health", "/stand/usb-recovery-guard", "/stand/diagnostics", "/stand/trace", "/stand/operator", "/stand/telemetry", "/stand/telemetry/events",
+                    "/stand/health", "/stand/usb-recovery-guard", "/stand/lighting-recovery-guard",
+                    "/stand/lighting-recovery-guard/reserve", "/stand/lighting-recovery-guard/complete",
+                    "/stand/diagnostics", "/stand/trace", "/stand/operator", "/stand/telemetry", "/stand/telemetry/events",
                     "/stand/operator/session-journal", "/stand/operator/public-menu-audio", "/stand/operator/settings", "/stand/operator/venue-context",
                     "/stand/simulator/state", "/stand/simulator/journal",
                     "/stand/simulator/action", "/stand/simulator/fault",
@@ -7604,6 +7688,45 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
             return JSONResponse({"error":{"code":"auth_failure"}}, status_code=401,
                                 headers={"Cache-Control":"no-store"})
         return JSONResponse(stand.usb_recovery_guard_snapshot(), headers={"Cache-Control":"no-store"})
+    def lighting_recovery_auth(request):
+        tokens=request.headers.getlist("x-stand-token")
+        return bool(mutation_policy=="token_required" and access_token and len(tokens)==1
+                and secrets.compare_digest(tokens[0],access_token)
+                and getattr(request.state,"operator_auth_mode",None) in {None,"api"})
+
+    @api.get("/stand/lighting-recovery-guard", include_in_schema=False)
+    async def operational_lighting_recovery_guard(request: Request):
+        if not lighting_recovery_auth(request):
+            return JSONResponse({"error":{"code":"auth_failure"}},status_code=401,headers={"Cache-Control":"no-store"})
+        return JSONResponse(stand.lighting_recovery_guard_snapshot(),headers={"Cache-Control":"no-store"})
+
+    async def lighting_recovery_action(request,complete):
+        headers={"Cache-Control":"no-store"}
+        if not lighting_recovery_auth(request):return JSONResponse({"error":{"code":"auth_failure"}},status_code=401,headers=headers)
+        try:
+            from .runtime_settings_control import _unique_object
+            raw=bytearray()
+            async with asyncio.timeout(1):
+                async for part in request.stream():
+                    raw.extend(part)
+                    if len(raw)>1024:raise ValueError
+            body=json.loads(raw,object_pairs_hook=_unique_object)
+            # This mutation only records local owner hold/completion; no
+            # device command or generated evidence is performed here.
+            result=await stand.lighting_recovery_transition(body,complete=complete)
+        except (ValueError,TypeError,TimeoutError,RecursionError):
+            return JSONResponse({"error":{"code":"invalid_request"}},status_code=422,headers=headers)
+        return JSONResponse(result if result is not None else {"error":{"code":"role_recovery_denied"}},
+                            status_code=200 if result is not None else 409,headers=headers)
+
+    @api.post("/stand/lighting-recovery-guard/reserve", include_in_schema=False)
+    async def operational_lighting_recovery_reserve(request: Request):
+        return await lighting_recovery_action(request,False)
+
+    @api.post("/stand/lighting-recovery-guard/complete", include_in_schema=False)
+    async def operational_lighting_recovery_complete(request: Request):
+        return await lighting_recovery_action(request,True)
+
     @api.get("/stand/diagnostics")
     def operational_diagnostics():
         diagnostics = stand.diagnostics_snapshot()

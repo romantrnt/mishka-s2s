@@ -2307,8 +2307,16 @@ class PhysicalLightingOutput:
             else:
                 already_closed = False
                 self._closing = True
+                # The sole bounded terminal dark already attempted this failed
+                # owner. An extra close-time write is not a new recovery and
+                # starves durable release on a present-but-stalled CDC.
+                from .lighting_role_recovery import terminal_settled
+                terminal_done = (self._fault_latched and self._pending_recovery is None and not self._draining
+                    and terminal_settled({"dark_recovery_attempts":self._dark_recovery_attempts,
+                         "dark_recovery":self._dark_recovery,"pending_batches":len(self._pending),"in_flight":self._in_flight}))
                 self._invalidate_locked()
-                self._enqueue_locked(tuple(LightingCommand(element_id, 0) for element_id in LIGHTING_ELEMENT_IDS))
+                if not terminal_done:
+                    self._enqueue_locked(tuple(LightingCommand(element_id, 0) for element_id in LIGHTING_ELEMENT_IDS))
         try:
             self.flush(timeout_s)
         finally:

@@ -20,10 +20,12 @@ def value(path):
     return path.read_text().strip()
 
 
+DEFAULT_LIGHTING_ID = "0000:0004"
+
 class ClinicalUSB:
     # An alternative requires an explicit role ID and the operator's device
     # link (HID/tty) or exact USB product (duplex audio). Never match keys.
-    ids = dict(hid="0000:0003", lighting="0000:0004", audio="0d8c:0014", rfid="0000:0001")
+    ids = dict(hid="0000:0003", lighting=DEFAULT_LIGHTING_ID, audio="0d8c:0014", rfid="0000:0001")
 
     def __init__(self, settings, *, sys=Path("/sys"), dev=Path("/dev"), clock=None):
         self.sys, self.dev = sys, dev
