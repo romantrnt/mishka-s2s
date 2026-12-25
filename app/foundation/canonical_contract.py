@@ -1481,6 +1481,17 @@ def _distinct_joined_self_name(value: str, candidate: str) -> bool:
 
 
 def _exhibition_name_with_greeting(value: str, *, for_identity: bool) -> str | None:
+    # A complete attribution to a fictional speaker can follow an otherwise
+    # name-shaped introduction. Check the original utterance before either
+    # direct parsing or the greeting fallback truncates its next sentence.
+    # The explicit attribution remains recognizable if ASR omits a period.
+    # This identity-only denial is not a new conversation or safety filter.
+    if for_identity and re.search(
+            r"\bэто(?:\s+был[аио])?\s+(?:только\s+)?"
+            r"(?:слова|реплика|цитата)\s+(?:героя|героини|персонажа|"
+            r"из\s+(?:сказки|рассказа|книги|мультфильма))\b",
+            str(value or ""), re.I):
+        return None
     # Preserve previously admitted syntax except an explicit conflicting
     # joined self-name. Only a failed parse can use the additional closed
     # greeting sentence boundary. Crucially,
