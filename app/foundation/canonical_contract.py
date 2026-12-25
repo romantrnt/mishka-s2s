@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 from .help_commands import HELP_AUDIO, HELP_PROMPTS, owns_prompt
 from .clinic_content import DEFAULT_DIALOGUE_INTRO, ChatInvitations, free_chat_hint, DEFAULT_DIALOGUE_RETURN, STORY_PAUSE_GUIDE
 
-from .game_engine import GameState, AVAILABLE_GAME_SPECS, EXIT_RECOGNITION_S, start as start_game, advance as advance_game, desired_buttons, pause as pause_game, arm_wait, next_deadline, timer_step, begin_demonstration, IMMERSIVE_GAME_SPECS, ONHOOK_GAME_SPECS, ALL_GAME_SPECS, current_challenge, game_answer_buttons, finish_prompt, cancel_exit_gesture
+from .game_engine import GameState, AVAILABLE_GAME_SPECS, EXIT_RECOGNITION_S, DEMONSTRATION_LEAD_IN_S, start as start_game, advance as advance_game, desired_buttons, pause as pause_game, arm_wait, next_deadline, timer_step, begin_demonstration, IMMERSIVE_GAME_SPECS, ONHOOK_GAME_SPECS, ALL_GAME_SPECS, current_challenge, game_answer_buttons, finish_prompt, cancel_exit_gesture
 from .age_policy import age_details, policy_for, policy_for_band
 from .lighting import BUTTON_FILL_ELEMENTS, BUTTON_WAVE_ELEMENTS
 from .visit_profile import VisitProfile, infer_grammatical_gender, normalize_interests
@@ -56,6 +56,26 @@ QUIET_EXPIRABLE_MENU_MODES = frozenset({
     "root_menu", "menu_ready", "game_menu", "fixed_story_menu", "fixed_story_choice_wave",
     "personal_story_theme", "support_menu", "schedule_weather", "awaiting_handset",
 })
+
+
+def repeat_praise_pending(state) -> bool:
+    """The current spoken reward owns the next, not-yet-started memory demo."""
+    engine = state.game_engine_state
+    return bool(state.mode == "game_active" and state.active_audio_id == "GAME_PRAISE"
+                and state.playback_lease and engine is not None
+                and engine.game_id == "repeat_pattern" and engine.phase == "demonstrate"
+                and engine.demonstration_index == -1 and not engine.demonstration_on
+                and engine.demonstration_deadline is not None)
+
+
+def _resume_repeat_praise_demo(state, now):
+    if repeat_praise_pending(state):
+        engine = state.game_engine_state
+        # Keep the whole original acknowledgement/fade allowance for fast
+        # praise, and give a full dark lead after a slow owned disposition.
+        deadline = max(engine.demonstration_deadline, now + DEMONSTRATION_LEAD_IN_S)
+        state.game_engine_state = replace(engine, demonstration_deadline=deadline,
+                                          timer_generation=engine.timer_generation + 1)
 
 
 def is_information_dialogue(mode: str | None, safety_severity: str | None) -> bool:
@@ -4087,6 +4107,9 @@ class CanonicalRuntime(SceneMenuMixin):
                     # A sequence instruction may be repeated by voice; it has not
                     # completed and cannot start a demonstration on interruption.
                     state.game_audio_stage = 'playing'
+                # A genuinely admitted interruption retires this praise; the
+                # subsequent visual cue gets a fresh lead, not its old overdue clock.
+                _resume_repeat_praise_demo(state, monotonic_now)
                 state.expected_inputs = ['button', 'speech', 'handset_down']
             if state.mode == 'exhibition_name_question':
                 state.mode = 'exhibition_name_capture'
@@ -4725,6 +4748,8 @@ class CanonicalRuntime(SceneMenuMixin):
                     or event.payload.get('gesture_generation', 0) != engine.seven_gesture_generation
                     or event.payload.get("deadline") != next_deadline(engine)):
                 return self._decision(state, [], "game_timer_stale")
+            if state.audio_open and repeat_praise_pending(state) and engine.seven_exit_phase == "idle":
+                return self._session_action_noop(state, "game_praise_waiting")
             outcome = timer_step(engine, monotonic_now)
             if (not state.audio_open and outcome.speech_text and outcome.state.phase == "awaiting_prompt"):
                 outcome = replace(outcome, state=finish_prompt(outcome.state, monotonic_now).state)
@@ -5341,6 +5366,10 @@ class CanonicalRuntime(SceneMenuMixin):
                         or event.payload.get("playback_lease") != state.playback_lease):
                     return self._session_action_noop(state, feedback + "_stale")
                 failed = event.event_type == "AudioFailed"
+                if response_id == "GAME_PRAISE":
+                    # Only this matching natural/failure terminal transfers
+                    # the spoken reward floor back to the next demonstration.
+                    _resume_repeat_praise_demo(state, monotonic_now)
                 state.audio_status = "failed" if failed else "finished"
                 state.state_version += 1
                 effects = [{"type": "capture_open"}] if state.interaction_open else []
@@ -5940,6 +5969,9 @@ class CanonicalRuntime(SceneMenuMixin):
                            {"type": "lighting_preset", "preset": "ROOT_MENU"}]
             elif state.mode == "game_active":
                 effects = [{"type": "audio_stop"}, {"type": "capture_close"}, {"type": "game_continue_visual"}]
+                # Hanging up legitimately retires this reward. Continue the
+                # same memory pattern visually, with a fresh dark lead.
+                _resume_repeat_praise_demo(state, monotonic_now)
                 if state.game_engine_state is not None and state.game_engine_state.seven_exit_phase != 'idle':
                     state.game_engine_state = cancel_exit_gesture(state.game_engine_state)
                     state.game_audio_stage = 'prompt' if state.game_engine_state.phase == 'awaiting_prompt' else 'playing'

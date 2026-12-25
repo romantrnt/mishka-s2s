@@ -27,7 +27,7 @@ from .config import settings_from_compat_env
 from .identity import IdentityDecision, IdentityValidationError, validate_identity_decision, can_adopt_profile_in_visit
 from .input_safety import InputSafetyGate
 from .lifecycle import RuntimeBusyError
-from .canonical_contract import CLINICAL_INTRO_SECONDS, INITIATIVE_CONTROLS, CanonicalEvent, CanonicalRuntime, FixedStoryManifest, is_information_dialogue
+from .canonical_contract import CLINICAL_INTRO_SECONDS, INITIATIVE_CONTROLS, CanonicalEvent, CanonicalRuntime, FixedStoryManifest, is_information_dialogue, repeat_praise_pending
 from .clinic_content import STORY_PAUSE_GUIDE
 from .help_commands import HELP_AUDIO
 from .system_prompt import build_system_prompt
@@ -2068,6 +2068,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         if engine.seven_exit_phase != 'idle':
             return (self._session_epochs.get(session_id, 0), engine.run_id, engine.round_generation,
                     engine.timer_generation, deadline, engine.seven_gesture_generation, wakeup)
+        # Do not let a slow, still-owned spoken reward swallow the next
+        # sequence instruction. Exit holds retain their independent clock.
+        if state.audio_open and repeat_praise_pending(state):
+            return None
         speech_wait = owner is not None and owner in self._game_speech_checks.values()
         if speech_wait or audio_wait is not None:
             mechanics = []
