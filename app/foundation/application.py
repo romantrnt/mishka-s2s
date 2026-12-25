@@ -6233,11 +6233,23 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         self.conversation_contexts[session_id] = fresh
         return fresh
 
+    def _canonical_capture_context(self, session_id: str):
+        # Native canonical STT forwards only a transcript to SpeechReceived;
+        # the later, authorized dialogue turn creates its own full context.
+        # Retain the former context builder's immediate identity revocation
+        # and information expiry checks, without snapshotting private state.
+        from .s2s import _CanonicalCaptureContext
+        state = self.canonical_runtime.sessions.get(session_id)
+        mode = state.mode if state is not None else None
+        if self.optional_identity and state is not None and state.identity_request_id:
+            self._identity_scope_live(session_id, "personalize")
+        self._approved_information_facts(session_id)
+        return _CanonicalCaptureContext(str(mode or "bear_dialogue"))
+
     def _canonical_audio_context(self, session_id: str):
-        # LocalS2SPipeline needs a bounded context object for VAD/STT
-        # bookkeeping. Canonical voice turns never pass through its LLM/TTS
-        # conversation path; the STT transcript is re-ingressed as a
-        # canonical SpeechReceived event below.
+        # Full context for authorized bounded dialogue and adapted ingress.
+        # Built-in canonical VAD/STT uses only the capture routing descriptor;
+        # it cannot invoke a model before canonical SpeechReceived admission.
         from .s2s import ConversationContext, ProfileContext
         state = self.canonical_runtime.sessions.get(session_id)
         profile = (self._canonical_profiles.get(session_id)
@@ -6525,16 +6537,20 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         cursors["uart_pcm_frame"] = sequence
         epoch = self._session_epochs.get(session_id, 0)
         session.last_sequence, session.last_activity_at = sequence, self.now()
-        context = self._canonical_audio_context(session_id)
-        from .s2s import TurnResult, AudioIngressPipeline, LocalS2SPipeline
+        from .s2s import TurnResult, LocalS2SPipeline
+        # An adapted/overridden feed may have its own full-context contract.
+        # Only the built-in implementation is known to need just routing labels.
+        native_feed = (type(self.s2s_audio) is LocalS2SPipeline
+                       and "feed_audio" not in vars(self.s2s_audio))
+        context = (self._canonical_capture_context(session_id) if native_feed
+                   else self._canonical_audio_context(session_id))
         # An utterance can span several uploads and a retry phase boundary.
         # Keep its first private-listener owner on the bounded VAD instance,
         # not on the final (possibly fresh-phase silence) transport frame.
         utterance_guard = _ingress_guard
         pipeline = None
         if isinstance(self.s2s_audio, LocalS2SPipeline):
-            pipeline = self.s2s_audio.ingress.setdefault(session_id,
-                AudioIngressPipeline(self.s2s_audio.vad, self.s2s_audio.config))
+            pipeline = self.s2s_audio._get_or_create_ingress(session_id)
             age_origin = getattr(_ingress_guard, 'age_capture_origin', None)
             if age_origin is not None and age_origin[0] is None:
                 _ingress_guard.age_capture_origin = (pipeline, pipeline.speech_confirmations, age_origin[2])

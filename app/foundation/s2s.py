@@ -635,6 +635,14 @@ class ConversationContext:
     guided_conversation: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class _CanonicalCaptureContext:
+    """Routing labels for canonical VAD/STT; never a model prompt or visitor context."""
+
+    node_id: str
+    scenario_id: str = field(default="canonical_product", init=False)
+
+
 def dialogue_exit_requested(text):
     """Only a complete current command grants ordinary dialogue navigation."""
     from .voice_controls import explicit_root_requested
@@ -4328,7 +4336,17 @@ class LocalS2SPipeline:
                 "retired_jobs": sum(not job.done() for job in self._retired_recognizer_jobs),
                 "queued_jobs": 0, "job_limit": self._MAX_RECOGNIZER_JOBS}
 
-    async def _recognize_turn(self, session_id: str, audio: AudioChunk, context: ConversationContext, generation: int, status: str, barge_in: bool, turn_handler=None, trace_key=None) -> AudioTurnResult:
+    def _get_or_create_ingress(self, session_id: str) -> AudioIngressPipeline:
+        # Avoid constructing and discarding a VAD buffer/owner on every frame.
+        # No await: a capture retains the exact same ingress until close/reset.
+        try:
+            return self.ingress[session_id]
+        except KeyError:
+            # Keep the original setdefault winner semantics for initial
+            # creation, even if an adapted caller supplies concurrent input.
+            return self.ingress.setdefault(session_id, AudioIngressPipeline(self.vad, self.config))
+
+    async def _recognize_turn(self, session_id: str, audio: AudioChunk, context: ConversationContext | _CanonicalCaptureContext, generation: int, status: str, barge_in: bool, turn_handler=None, trace_key=None) -> AudioTurnResult:
         """Run the expensive part after VAD has released the ingress loop."""
         metric_generation = trace_key if trace_key is not None else generation
         loop = asyncio.get_running_loop()
@@ -4459,13 +4477,15 @@ class LocalS2SPipeline:
 
         task.add_done_callback(forget)
 
-    async def feed_audio(self, session_id: str, samples: tuple[float, ...], context: ConversationContext, *, wait_for_turn: bool = True, turn_handler=None, _speech_started=None, _on_ingress_end=None, playback_active: bool = False, expo_voice_policy: str | None = None, _background_predecessors=(), _native_chat_floor=False, _native_chat_capture_current=None, _on_queued_decode=None) -> AudioTurnResult:
+    async def feed_audio(self, session_id: str, samples: tuple[float, ...], context: ConversationContext | _CanonicalCaptureContext, *, wait_for_turn: bool = True, turn_handler=None, _speech_started=None, _on_ingress_end=None, playback_active: bool = False, expo_voice_policy: str | None = None, _background_predecessors=(), _native_chat_floor=False, _native_chat_capture_current=None, _on_queued_decode=None) -> AudioTurnResult:
+        if isinstance(context, _CanonicalCaptureContext) and turn_handler is None:
+            raise ValueError("canonical capture requires an application turn handler")
         generation = self.generations.get(session_id, 0)
         canonical_trace = turn_handler is not None and context.scenario_id == "canonical_product"
         if not canonical_trace:
             self.conversation.metrics.begin_voice_turn(session_id, generation_id=generation)
             self.conversation.metrics.mark_voice(session_id, "ingress", generation_id=generation)
-        pipeline = self.ingress.setdefault(session_id, AudioIngressPipeline(self.vad, self.config))
+        pipeline = self._get_or_create_ingress(session_id)
         cut_before = pipeline._dialogue_cut
         native_chat = bool(_native_chat_floor and expo_voice_policy == "chat"
             and context.scenario_id == "canonical_product" and context.node_id == "bear_dialogue")
