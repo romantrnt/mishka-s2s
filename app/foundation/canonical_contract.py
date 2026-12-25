@@ -7420,6 +7420,16 @@ class CanonicalRuntime(SceneMenuMixin):
                     mic_unavailable = bool(event.payload.get("mic_unavailable"))
                     if not mic_unavailable and state.voice_retry_count < 2:
                         state.voice_retry_count += 1
+                        if (event.source == "uart_audio" and personal_welcome_answer_verified
+                                and event.payload.get("_name_confident") is True
+                                and not event.payload.get("_chat_partial_audio") and not newer_name_input
+                                and not state.pending_name and state.audio_open and state.handset == "up"
+                                and state.safety_severity == severity == "none"):
+                            # We did recognize a reliable utterance, but it did not
+                            # establish the child's own name. Use the existing
+                            # optional name prompt rather than claiming an acoustic miss.
+                            return self._exhibition_name_hint(
+                                state, "exhibition_name_unrecognized", NAME_FRAGMENT_HINT)
                         state.state_version += 1
                         return self._decision(state, [
                             {"type": "speak", "phrase_id": "PHRASE_074"},

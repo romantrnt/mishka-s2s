@@ -345,7 +345,8 @@ async def test_echo_protected_late_speech_owns_hint_callback_even_during_ack(tex
             assert h.state.display_name=='Ира' and h.state.active_audio_id==PROMPT
         elif text:
             empty(h)
-            assert h.state.active_audio_id=='PHRASE_074'
+            from app.foundation.canonical_contract import NAME_FRAGMENT_HINT
+            assert h.state.active_audio_id=='NAME_BUTTON_HINT' and h.render.texts[-1]==NAME_FRAGMENT_HINT
             cursor(h,stand)
             await h.complete()
             await tick(h,8.01)

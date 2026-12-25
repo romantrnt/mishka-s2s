@@ -8,7 +8,7 @@ from test_name_native_retry import cursor,drain,frames
 from test_game_prompt_capture_continuity import complete
 
 async def first_semantic_rejection(h,stand,tail=.0,initial='Я люблю рисовать',
-                                   confidence=.99,expected='PHRASE_074',
+                                   confidence=.70,expected='PHRASE_074',
                                    reason='exhibition_name_unrecognized'):
     entered,release=asyncio.Event(),asyncio.Event()
     entered_pcm=[];reasons=[]
@@ -77,7 +77,7 @@ async def second(h,stand,text,phase,quiet=0,amplitude=.25):
     print(json.dumps({'phase':phase,'quiet_frames':quiet,'initial_buffer':proof,
         'actual_reasons':reasons,'reject':rejected,'decoded':len(samples),'mode':h.state.mode,
         'assigned':bool(h.state.display_name)},ensure_ascii=False))
-    assert len(samples)==1 and samples[0].count(amplitude)>=6144
+    assert len(samples)==1 and samples[0].count(amplitude)>=6144 and .125 not in samples[0]
     return reasons,rejected,proof
 
 @pytest.mark.asyncio
@@ -110,7 +110,7 @@ async def test_clipped_name_prompt_owns_fresh_distinct_answer(phase):
     async with name_capture(hint=False) as (h,stand,_):
         await start(h,stand)
         old=await first_semantic_rejection(h,stand,initial='Привет. Меня зовут',
-            expected='NAME_BUTTON_HINT',reason='exhibition_name_fragment_clarification')
+            confidence=.99,expected='NAME_BUTTON_HINT',reason='exhibition_name_fragment_clarification')
         # A generated fragment hint may have opened a new ingress instance.
         # Neither an empty old buffer nor fresh same-source digital padding
         # can authorize a different already-spoken answer.

@@ -124,7 +124,11 @@ async def test_actual_stt_result_admission_stays_independent_of_identity_suitabi
         await h.app.receive_audio_async(h.sid,SPEECH+SILENCE,h.seq)
         assert h.state.display_name is None and not h.state.dialogue_memory.bounded_turns
         assert h.state.pending_name is None
-        assert (h.state.active_audio_id=='PHRASE_074')==admitted
+        assert h.state.active_audio_id == (
+            ('NAME_BUTTON_HINT' if confidence >= .75 else 'PHRASE_074') if admitted else None)
+        if admitted and confidence >= .75:
+            from app.foundation.canonical_contract import NAME_FRAGMENT_HINT
+            assert h.render.texts[-1]==NAME_FRAGMENT_HINT
     finally:await h.close()
 
 

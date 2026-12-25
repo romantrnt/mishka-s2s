@@ -106,7 +106,7 @@ async def test_never_skip_help_or_valid_answer(first,second,reason,name):
 @pytest.mark.asyncio
 async def test_without_overlap_original_retry_and_quiet_capture_still_work():
     r,decoded,checked,dropped=await run('postretry','Саша или Андрей')
-    assert r[2][2:4]==['exhibition_name_unrecognized','PHRASE_074']
+    assert r[2][2:4]==['exhibition_name_unrecognized','NAME_BUTTON_HINT']
     assert r[-1][1:5]==['exhibition_age_prompt','exhibition_age_question_started','PHRASE_108','Андрюша']
 
 @pytest.mark.asyncio

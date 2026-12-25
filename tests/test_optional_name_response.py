@@ -48,7 +48,8 @@ async def begin(h,p):
             if p=='candidate':await h.complete()
         elif p=='retry':
             await speech(h,'recognized_pcm','А как тебя зовут?')
-            assert h.state.active_audio_id=='PHRASE_074'
+            from app.foundation.canonical_contract import NAME_FRAGMENT_HINT
+            assert h.state.active_audio_id=='NAME_BUTTON_HINT' and h.render.texts[-1]==NAME_FRAGMENT_HINT
             old=dict(h.app._active_audio[h.sid])
     return {**{k:old[k] for k in ('token','generation','playback_id','playback_lease')},
             'response_id':old['content_id']}
