@@ -85,6 +85,8 @@ async def test_game_return_and_story_cancel_keep_heard_menu_memory(tmp_path):
         await h.button(7); await h.release(7)
         assert h.state.mode == 'fixed_story_choice_wave'
         await h.send('StoryChoiceWaveComplete')
+        assert h.state.mode == 'fixed_story_choice_wave' and h.state.active_audio_id == 'PHRASE_066'
+        await h.complete()  # The visual terminal cannot retire the question.
         assert h.state.mode == 'fixed_story_menu'
         assert h.state.active_audio_id == 'SECTION_FIXED_STORY'
         await h.complete()

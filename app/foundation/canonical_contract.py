@@ -2973,6 +2973,13 @@ class CanonicalRuntime(SceneMenuMixin):
             {"type":"play_fixed_story", "story_id":story_id, "asset":verified['audio_file'], "duration_ms":verified['duration_ms']}],
             'fixed_story_started', clear_audio=True)
 
+    def _finish_story_choice_wave(self, state):
+        state.mode, state.substate = "fixed_story_menu", "story_choice_ready"
+        state.expected_inputs = [f"button_{item}" for item in range(1, 6)] + ["button_7", "handset_down"]
+        state.state_version += 1
+        return self._decision(state, [{"type": "lighting_preset", "preset": "STORY_MENU"}],
+                              "story_choice_wave_complete", clear_audio=True)
+
     @staticmethod
     def _confirmed_story_checkpoint(state):
         checkpoint = state.dialogue_memory.story_checkpoint
@@ -3696,6 +3703,11 @@ class CanonicalRuntime(SceneMenuMixin):
                 'story_resume_announcement', 'personal_story_generating', 'personal_story_validating',
                 'personal_story_playing', 'awaiting_handset'}):
             self._finish_story_memory(state, 'failed' if 'failed' in reason or 'unavailable' in reason else 'cancelled')
+        if (getattr(state, '_story_choice_visual_ready_lease', None) is not None
+                and (state.mode != 'fixed_story_choice_wave'
+                     or any(item.get('pattern') == 'story_choice_wave' for item in effects))):
+            # A visual receipt belongs to one exact question, never a later story.
+            state._story_choice_visual_ready_lease = None
         if state.mode == 'fixed_story_choice_wave':
             # The completed or stopped recording lives only in last_story.
             # Neither the next chooser nor Home can resume its old position.
@@ -5836,10 +5848,27 @@ class CanonicalRuntime(SceneMenuMixin):
             return self._decision(state, [{"type": "audio_stop"}, {"type": "capture_open"}],
                                   "story_choice_prompt_failed", clear_audio=True)
         if event.event_type == "StoryChoiceWaveComplete" and state.mode == "fixed_story_choice_wave":
-            state.mode, state.substate = "fixed_story_menu", "story_choice_ready"
-            state.expected_inputs = [f"button_{item}" for item in range(1, 6)] + ["button_7", "handset_down"]
-            state.state_version += 1
-            return self._decision(state, [{"type": "lighting_preset", "preset": "STORY_MENU"}], "story_choice_wave_complete", clear_audio=True)
+            if (state.audio_open and state.safety_severity == "none"
+                    and state.active_audio_id == "PHRASE_066" and state.playback_lease):
+                # The wave's final frame already holds the real choice digits.
+                # Keep their early presses available, but a visual receipt is
+                # not a speech terminal and must not replace this question.
+                state._story_choice_visual_ready_lease = state.playback_lease
+                return self._session_action_noop(state, "story_choice_wave_waiting_question")
+            return self._finish_story_choice_wave(state)
+        if (event.event_type == "AudioCompleted" and state.mode == "fixed_story_choice_wave"
+                and state.audio_open and state.safety_severity == "none"
+                and response_id == state.active_audio_id == "PHRASE_066" and state.playback_lease
+                and event.payload.get("playback_lease") == state.playback_lease):
+            if getattr(state, "_story_choice_visual_ready_lease", None) == state.playback_lease:
+                # Both independently owned boundaries have now completed, in
+                # the opposite order. The chooser may take its next audio.
+                return self._finish_story_choice_wave(state)
+            # Natural speech ended first. Clear this canonical lease as well
+            # as the application's playback receipt; otherwise the later wave
+            # callback would mistake an already-finished question for a live one.
+            # Do not replace the independently running visual generation.
+            return self._decision(state, [], "story_choice_question_finished", clear_audio=True)
         if event.event_type == "AudioCompleted" and state.mode in {"fixed_story_playing", "story_speech_analysis"}:
             if (not state.active_story_id or state.active_audio_id != state.active_story_id
                     or response_id != state.active_story_id or not state.playback_lease

@@ -307,6 +307,8 @@ def _is_explicitly_allowed(current: str, target: str, event_type: str, *,
             or (current in {"exhibition_menu_tutorial_buttons", "exhibition_menu_replay_buttons"} and target == "exhibition_menu_wave")
             or (current == "exhibition_menu_repeat_prompt" and target == "exhibition_menu_repeat_listen")
             or (current in {"fixed_story_playing", "story_speech_analysis"} and target == "fixed_story_choice_wave")
+            or (current == "fixed_story_choice_wave" and target == "fixed_story_menu"
+                and intent == "story_choice_question_terminal" and safety_level == "none")
             or (current == "story_pause_announcement" and target in {"story_paused", "fixed_story_choice_wave"})
             or (current == "story_resume_announcement" and target in {"fixed_story_playing", "fixed_story_choice_wave", "story_paused"})
         )

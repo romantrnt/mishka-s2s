@@ -3286,6 +3286,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             # Never grant a transition on a caller-supplied audio intent.
             auth_intent = ("dialogue_goodbye_terminal" if previous_state.active_audio_id in {"DIALOGUE_GOODBYE", "PHRASE_012"}
                            and decision["reason"] in {"dialogue_goodbye_finished", "dialogue_goodbye_failed"} else "")
+        if event_type == "AudioCompleted" and previous_state and previous_state.mode == "fixed_story_choice_wave":
+            auth_intent = ("story_choice_question_terminal"
+                           if decision["reason"] == "story_choice_wave_complete"
+                           and previous_state.active_audio_id == str(payload.get("response_id") or payload.get("content_id") or "") == "PHRASE_066"
+                           and previous_state.playback_lease
+                           and getattr(previous_state, "_story_choice_visual_ready_lease", None) == previous_state.playback_lease
+                           and previous_state.playback_lease == payload.get("playback_lease") else "")
         if event_type in {"AudioCompleted", "AudioFailed"} and previous_state and previous_state.mode == "awaiting_handset":
             # This menu return belongs only to the matched pickup terminal
             # that failed its second verification, not a caller's audio intent.
