@@ -61,7 +61,8 @@ pauseButton.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.repeat)e.preven
 function ignoreHandsetSpace(e){
  if(e.key!==' '&&e.key!=='Spacebar'&&e.code!=='Space')return;
  const target=e.target;if(target?.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName||''))return;
- e.preventDefault(); // keep explicit pointer/touch or focused Enter activation
+ const button=target?.closest?.('button');if(button&&button!==pauseButton)return; // other explicit controls keep native keyboard accessibility
+ e.preventDefault(); // only the pause control is intentionally Enter-only; no scrolling/global hold
 }
 document.addEventListener('keydown',ignoreHandsetSpace,true);
 document.addEventListener('keyup',ignoreHandsetSpace,true);
