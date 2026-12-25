@@ -15,7 +15,7 @@ else:
 TASK='MISHKA-Clinical-Healer-Observe-Standard-Native'
 PROBE='MISHKA-Clinical-Healer-Observe-Standard-Probe'
 ROOT='MISHKA-Clinical-Observer-Standard-Native'
-MAX_COMMAND=32000
+MAX_COMMAND=32500
 # Compact read-only Win32 interop, compiled by built-in Windows PowerShell .NET.
 CS=r'''using System;using System.Runtime.InteropServices;using System.Security.Principal;
 public static class NativeObservation{
@@ -61,15 +61,15 @@ try{
   $acl=Get-Acl -LiteralPath $path;$r=[Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(),0)
   if($null -eq $r.Owner -or $null -eq $r.DiscretionaryAcl -or $r.DiscretionaryAcl.Count -gt 256 -or -not ([int]$r.ControlFlags -band 4)){return $false}
   $own=@($admins);if($kind -eq 'anchor'){$own+=@($ti)}elseif($kind -eq 'file'){$own+=@($c.observer_sid)}
-  if($own -notcontains $r.Owner.Value){return $false};$grant=0L;$allowed=0x1200a9L;if($kind -eq 'state' -or $kind -eq 'file'){$allowed=0x1301ffL}
+  if($own -notcontains $r.Owner.Value -or ($kind -in @('root','state') -and -not ([int]$r.ControlFlags -band 4096))){return $false};$grant=0L;$full=@{};$allowed=0x1200a9L;if($kind -eq 'state' -or $kind -eq 'file'){$allowed=0x1301ffL}
   foreach($ace in $r.DiscretionaryAcl){
    if($ace -isnot [Security.AccessControl.CommonAce] -or $ace.IsCallback -or $null -eq $ace.SecurityIdentifier){return $false}
    $a=$ace.SecurityIdentifier.Value;$mask=([int64]$ace.AccessMask) -band 4294967295L;$allow=$ace.AceQualifier -eq 'AccessAllowed';$inh=[int]$ace.AceFlags -band 8
    if($kind -eq 'anchor'){if($allow -and -not $inh -and $own -notcontains $a -and ($mask -band 0x500d0040L)){return $false};continue}
-   if(-not $allow){return $false};if($admins -contains $a){continue}
+   if(-not $allow){return $false};if($admins -contains $a){if($mask -eq 0x1f01ff -and -not $inh){$full[$a]=$true};continue}
    if($a -cne $c.observer_sid -or ($mask -band (-bnot $allowed))){return $false};if(-not $inh){$grant=$grant -bor $mask}
   }
-  if($kind -eq 'anchor'){return $true};$must=0x1200a9L;if($kind -eq 'state' -or $kind -eq 'file'){$must=0x1301bfL};return (($grant -band $must) -eq $must)
+  if($kind -eq 'anchor'){return $true};$must=0x1200a9L;if($kind -eq 'state' -or $kind -eq 'file'){$must=0x1301bfL};return ($full.Count -eq 2 -and ($grant -band $must) -eq $must)
  }
  if(-not (Safe ([IO.Path]::GetPathRoot($c.root)) 'anchor') -or -not (Safe ([IO.Path]::GetDirectoryName($c.root)) 'anchor') -or -not (Safe $c.root 'root') -or -not (Safe $state 'state')){exit 24}
  $lock=Join-Path $state 'native-observer.lock';if((Test-Path -LiteralPath $lock) -and -not (Safe $lock 'file')){exit 24}
