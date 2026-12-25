@@ -199,12 +199,18 @@ def test_added_quiz_material_is_grounded_in_one_exact_answer_and_age_appropriate
     expected = {
         '1-3': (1,2,3,4,5,6,7,1),
         '4-5': (3+1, 2-1, 2+3, 3+3, 2+1, 4-2, 5,7),
-        '6-7': (3+2, 7-1, 4, 3*2, 3-1, 3, 1,2),
+        '6-7': (3+2, 7-1, 1+1+4, 3*2, 3-1, 3, 1,2),  # die: top, bottom, four side faces
     }
     for band in BANDS:
         added = sorted((q for q in _primary('quiz',band)
                         if int(q.id.rsplit('-',1)[1]) >= 25), key=lambda q:q.id)
         assert tuple(q.answer for q in added) == expected[band]
         assert all(len(q.options)==7 and q.hints for q in added)
+        if band == '6-7':
+            die=next(q for q in added if q.id=='quiz-6-7-27')
+            assert die.prompt=='Сколько граней у игрального кубика?'
+            assert die.hints[0]=='Одна грань сверху, одна снизу и четыре по бокам.'
+            assert die.phrase_id is None  # never play a stale recording of the old question
+            assert dict(die.options)[die.answer]=='шесть'
         if band == '1-3':
             assert all(q.display=='colors' and len(q.prompt.split())<=8 for q in added)

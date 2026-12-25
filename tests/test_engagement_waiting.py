@@ -45,19 +45,28 @@ async def test_owned_instruction_busy_then_full_wait_and_real_button_restart():
 async def test_clinical_committed_ram_soft_idle_and_exact_expiry():
     h=Harness()
     try:
-        await h.send('HandsetLifted');await h.send('ButtonPressed',{'button_id':6});await h.send('ButtonReleased',{'button_id':6});await terminal(h)
+        await h.send('HandsetLifted');await h.send('ButtonPressed',{'button_id':6});await h.send('ButtonReleased',{'button_id':6})
+        receipt=h.state.dialogue_memory.pending_spoken_prompt
+        assert receipt.playback_id==h.app._active_audio['memory']['playback_id']
+        spoken_intro=receipt.text
+        await terminal(h)
+        assert h.app.conversation_contexts['memory'].history==[('',spoken_intro)]
+        assert h.app.conversation_contexts['memory'].turns==0
         await h.say('первый вопрос')
-        assert h.app.conversation_contexts['memory'].history==[('первый вопрос','ответ')]
+        history=[('',spoken_intro),('первый вопрос','ответ')]
+        assert h.app.conversation_contexts['memory'].history==history and h.seen==[[('',spoken_intro)]]
+        assert h.app.conversation_contexts['memory'].turns==1
         # Mock bounded response has no outstanding recorded lease.
         if 'memory' in h.app._active_audio: await terminal(h)
         h.clock[0]=160
         assert (await h.app.expire_engagement_sessions())[0]['reason']=='dialogue_idle_menu'
+        assert h.app.conversation_contexts['memory'].history==history
         while 'memory' in h.app._active_audio: await terminal(h)
         h.clock[0]=220
         await h.app.expire_engagement_sessions()
         assert h.state.interaction_idle
         context=h.app.conversation_contexts['memory']
-        assert context._ram_expires_at==520
+        assert context._ram_expires_at==520 and context.history==history and context.turns==1
         assert h.state.handset=='up'
         h.clock[0]=519.999;h.app.expire_dialogue_memory();assert 'memory' in h.app.conversation_contexts
         h.clock[0]=520;h.app.expire_dialogue_memory();assert 'memory' not in h.app.conversation_contexts
