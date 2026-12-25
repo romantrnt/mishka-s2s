@@ -344,8 +344,8 @@ _QUIZ_OLDER = (
             'К трём вагонам добавь два.'),
     _digits('26', '6-7', 'Мишка выложил семь кубиков. Один убрал. Сколько кубиков осталось?', 6,
             'От семи отними один.'),
-    _digits('27', '6-7', 'Какое число находится между тремя и пятью?', 4,
-            'Три, затем нужное число, потом пять.'),
+    _digits('27', '6-7', 'Сколько граней у игрального кубика?', 6,
+            'Одна грань сверху, одна снизу и четыре по бокам.'),
     _digits('28', '6-7', 'Сколько всего колёс у трёх двухколёсных самокатов?', 6,
             'Два плюс два плюс два.'),
     _digits('29', '6-7', 'Какое число на один меньше трёх?', 2,
@@ -393,7 +393,25 @@ def build_deck(kind: str, age_band: str, *, seed: int) -> tuple[GameChallenge, .
     primary = _BANKS[kind][band]
     adjacent = _adjacent_pool(kind, band)
     count = min(len(adjacent), max(1, round(len(primary) / 5)))
-    deck = [*primary, *rng.sample(adjacent, count)]
+    sampled = rng.sample(adjacent, count)
+    if kind == 'quiz':
+        # Adjacent age material must not ask the identical question again
+        # before the primary deck is exhausted (e.g. days in a week). Keep
+        # every primary challenge/recorded phrase and the same adjacent count.
+        # Preserve the old deterministic sample/order for unaffected seeds.
+        seen = {item.prompt for item in primary}
+        reserved_ids = {item.id for item in sampled}
+        for slot, item in enumerate(sampled):
+            if item.prompt in seen:
+                replacements = [q for q in adjacent
+                                if q.id not in reserved_ids and q.prompt not in seen]
+                if not replacements:
+                    raise ValueError('quiz has insufficient distinct adjacent material')
+                item = random.Random(seed + 65537 * (slot + 1)).choice(replacements)
+                sampled[slot] = item
+                reserved_ids.add(item.id)
+            seen.add(item.prompt)
+    deck = [*primary, *sampled]
     if kind == 'odd_one_out':
         randomized = []
         for item in deck:

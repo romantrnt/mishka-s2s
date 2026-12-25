@@ -408,6 +408,7 @@ class CanonicalState:
     game_progress: dict[str, int] = field(default_factory=dict)
     game_entry_seed: int = 0
     question_deck_seeds: dict[str, int] = field(default_factory=dict)
+    quiet_pattern_seed: int | None = None
     word_deck_seed: int | None = None
     word_openers_seen: tuple[str, ...] = ()
     game_audio_stage: str = "idle"
@@ -504,7 +505,7 @@ class CanonicalState:
         value.pop("schedule_ref", None)
         value.pop("history_tail", None)
         value.pop("game_offer_id", None)
-        for internal_game_key in ("question_deck_seeds", "word_deck_seed", "word_openers_seen", "game_intro_mode"):
+        for internal_game_key in ("question_deck_seeds", "quiet_pattern_seed", "word_deck_seed", "word_openers_seen", "game_intro_mode"):
             value.pop(internal_game_key, None)
         value.pop("scene_menu_generation", None)
         value.pop("non_critical_alert_episode_id", None)
@@ -2196,6 +2197,7 @@ class CanonicalRuntime(SceneMenuMixin):
         state.quiz_rules_spoken = False
         state.last_praise_text = None
         state.game_entry_seed = 0
+        state.quiet_pattern_seed = None
         state.word_deck_seed = None
         state.word_openers_seen = ()
         state.game_audio_stage = "idle"
@@ -3012,6 +3014,13 @@ class CanonicalRuntime(SceneMenuMixin):
         game_seed = state.game_entry_seed
         if selected.game_id in {"quiz", "odd_one_out"}:
             game_seed = state.question_deck_seeds.setdefault(selected.game_id, game_seed)
+        elif selected.game_id == "repeat_pattern" and not state.audio_open:
+            # Keep a visit-local starter deck while menu entries themselves
+            # continue to receive fresh seeds for other activities. Only actual
+            # completed rounds advance this deck; no inferred child ability.
+            if state.quiet_pattern_seed is None:
+                state.quiet_pattern_seed = game_seed
+            game_seed = state.quiet_pattern_seed
         policy = policy_for_band(state.age_band)
         engine = start_game(selected.game_id, sequence=0, now=now, selection_button=selection_button,
             held_buttons=tuple(state.accepted_buttons_down), run_id=uuid.uuid4().hex,
@@ -3324,13 +3333,24 @@ class CanonicalRuntime(SceneMenuMixin):
                           or (engine.seven_exit_down_at is not None and now >= engine.seven_exit_down_at + EXIT_RECOGNITION_S))
             if not recognized:
                 return self._decision(state, [], 'game_exit_aborted')
+            remaining_index = 0
+            if engine.game_id == 'repeat_pattern':
+                # A released Back preview is not a wrong answer. Retain the
+                # accepted prefix, replay the unfinished suffix, and restore
+                # the same run with fresh timing. This also covers aborting
+                # while a previous suffix reminder was being demonstrated.
+                remaining_index = (engine.answer_index if engine.phase == 'playing'
+                                   else engine.demonstration_resume_index)
             state.game_engine_state = replace(pause_game(outcome.state),
-                phase='instruction' if engine.game_id == 'repeat_pattern' else 'awaiting_prompt')
+                phase='instruction' if engine.game_id == 'repeat_pattern' else 'awaiting_prompt',
+                demonstration_resume_index=remaining_index)
             state.state_version += 1
             effects = [{'type':'audio_stop'}, {'type':'capture_close'}, self._game_lighting(state.game_engine_state)]
             if state.audio_open:
                 prompt = self._game_prompt(state)
-                prompt.update(prompt='Продолжаем игру. ' + prompt['prompt'], phrase_id=None, exit_hint=None)
+                continuation = ('Посмотри на оставшиеся огоньки, потом повтори их.'
+                                if remaining_index else 'Продолжаем игру. ' + prompt['prompt'])
+                prompt.update(prompt=continuation, phrase_id=None, exit_hint=None)
                 effects.append(prompt)
             else:
                 state.game_engine_state = finish_prompt(state.game_engine_state, now).state

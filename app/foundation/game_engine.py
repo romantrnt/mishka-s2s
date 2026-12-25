@@ -400,7 +400,8 @@ def cancel_exit_gesture(state: GameState) -> GameState:
 
 
 def _apply_game_button(state: GameState, button: int, now: float,
-                       held: set[int], down: dict[int, float]) -> GameTransition:
+                       held: set[int], down: dict[int, float], *,
+                       contact_at: float | None = None) -> GameTransition:
     """Apply a validated in-game button press across all supported game mechanics."""
     if button not in game_answer_buttons(state):
         return GameTransition(state, desired_buttons(state), 'ignored')
@@ -442,7 +443,8 @@ def _apply_game_button(state: GameState, button: int, now: float,
     if state.game_id == 'hold_light':
         return GameTransition(state, desired_buttons(state), 'holding' if button == state.target else 'retry')
     if button != state.target and not (state.quiet_start and state.game_id == 'catch_light'
-                                       and button == state.previous_target and now <= state.previous_until):
+                                       and button == state.previous_target
+                                       and (now if contact_at is None else contact_at) <= state.previous_until):
         return GameTransition(replace(state, hop_at=None), desired_buttons(state), 'retry')
     return _progress(state)
 
@@ -528,7 +530,10 @@ def advance(state: GameState, *, edge: str, button: int, sequence: int, now: flo
         if not held and (phase == 'ready' or now >= started + EXIT_READY_S):
             return GameTransition(state, desired_buttons(state), 'exit_requested')
         if phase == 'pending' and now < started + _exit_recognition_s(state) and not paused and answer_generation == state.round_generation and 7 in game_answer_buttons(state):
-            return _apply_game_button(state, 7, now, held, down)
+            # Seven is recognized only on a short release, but a catch uses
+            # the same admitted contact-time grace as the other six keys.
+            # Keep scoring/next deadlines on the actual release boundary.
+            return _apply_game_button(state, 7, now, held, down, contact_at=started)
         return GameTransition(state, desired_buttons(state), 'exit_aborted')
     if edge == 'ButtonReleased':
         started = down.pop(button, None)
@@ -688,6 +693,20 @@ def timer_step(state: GameState, now: float) -> GameTransition:
     return GameTransition(state, desired_buttons(state), 'wait_hint' if hint else 'response_window_elapsed', phrase)
 
 
+def _quiet_pattern_prefix(pool: tuple[int, ...], seed: int, index: int) -> tuple[int, int]:
+    # All ordered, distinct starter pairs; a fixed authored-size deck, seeded
+    # per visit. Keep the original first draw and use every other pair before
+    # returning to it. Each later cycle reshuffles the remaining pairs; its
+    # first pair differs from the preceding cycle's last by construction.
+    rng = random.Random(seed)
+    first = rng.choice(pool)
+    opening = (first, rng.choice(tuple(b for b in pool if b != first)))
+    others = [(a, b) for a in pool for b in pool if a != b and (a, b) != opening]
+    cycle, slot = divmod(index, len(others) + 1)
+    random.Random(seed + 65537 * cycle).shuffle(others)
+    return (opening, *others)[slot]
+
+
 def begin_demonstration(state: GameState, now: float, *, resume_index: int | None = None) -> GameState:
     """Bounded demonstrations. The timings are UI choices, not age norms."""
     # The voice route may first own PHRASE_041 before showing the reminder.
@@ -704,12 +723,22 @@ def begin_demonstration(state: GameState, now: float, *, resume_index: int | Non
             # begin a fresh two-light phrase. Mistakes replay the exact phrase.
             group, offset = divmod(state.round, cap - 1)
             length = 2 + offset
-            rng = random.Random(state.seed + group * 104729)
+            # level-round is the number of genuinely completed rounds at
+            # entry. It stays constant throughout this run, including retries
+            # and partial reminders. A learned visit gets a fresh starter on
+            # re-entry but still starts with two cues, not a difficult test.
+            phrase_index = max(0, state.level - state.round) + group
+            rng = random.Random(state.seed + phrase_index * 104729)
+            pattern = list(_quiet_pattern_prefix(pool, state.seed, phrase_index))
+            if phrase_index == 0:
+                # Preserve the established initial seed stream for extension.
+                rng.choice(pool)
+                rng.choice(tuple(b for b in pool if b != pattern[0]))
         else:
             length = min(cap, 2 + state.level // 2)
             rng = random.Random(state.seed + state.level * 104729)
-        pattern = []
-        for _ in range(length):
+            pattern = []
+        for _ in range(length - len(pattern)):
             choices = tuple(b for b in pool if not pattern or b != pattern[-1])
             pattern.append(rng.choice(choices))
         pattern = tuple(pattern)
