@@ -3695,10 +3695,37 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             elif engagement is not None:
                 engagement['scope'] = self._engagement_scope(event.session_id)
         else:
-            # Free-light play owns even a tiny ripple, but deliberately does
-            # not replace the semantic revision or the narrated turn. Count
-            # that admitted physical answer as real engagement independently.
-            game_play = (
+            # Free-light play owns even a tiny ripple without replacing
+            # the semantic revision. Other contextual releases (short seven,
+            # measured hold, exact current-owner chord) can genuinely commit
+            # a round or one accepted prefix. Renew the existing inactivity
+            # clock only after that same-run before/after evidence; a normal,
+            # cancelled, stale or already-collected release is not activity.
+            before_game = getattr(previous_state, 'game_engine_state', None)
+            after_game = getattr(next_owner, 'game_engine_state', None)
+            release_progress = bool(
+                takes_ownership and event.event_type == "ButtonReleased"
+                and event.payload.get("cancelled") is not True
+                and previous_state is not None and previous_state.mode == "game_active"
+                and previous_state.safety_severity == "none"
+                and next_owner is not None and next_owner.safety_severity == "none"
+                and before_game is not None and after_game is not None
+                and before_game.run_id and before_game.run_id == after_game.run_id
+                and before_game.game_id == after_game.game_id
+                and (
+                    (decision["reason"] in {"game_progress", "game_completed"}
+                     and after_game.round == before_game.round + 1)
+                    or (decision["reason"] == "game_pair_partial"
+                        and after_game.round == before_game.round
+                        and len(after_game.found) == len(before_game.found) + 1
+                        and set(before_game.found) < set(after_game.found))
+                    or (decision["reason"] == "game_sequence_partial"
+                        and after_game.round == before_game.round
+                        and after_game.pattern == before_game.pattern
+                        and after_game.answer_index == before_game.answer_index + 1)
+                )
+            )
+            game_play = release_progress or (
                 decision["reason"] == "game_free_play"
                 and (event.event_type == "ButtonPressed" or (
                     event.event_type == "ButtonReleased" and event.payload.get("button_id") == 7))
