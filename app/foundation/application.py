@@ -4001,7 +4001,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             elif kind in {"standby_started", "standby_dark_started"}:
                 start_standby = getattr(self.led, "start_standby", None)
                 if callable(start_standby):
-                    effect["lighting_effect"] = dict(start_standby(now=accepted_monotonic))
+                    effect["lighting_effect"] = dict(start_standby(now=self.monotonic_now()))
                     effect["resolution"] = "canonical_standby_started"
                 else:
                     cancel_effects = getattr(self.led, "cancel_effects", None)
@@ -4020,14 +4020,14 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             elif kind == "rfid_reading_lighting":
                 start_reading = getattr(self.led, "start_rfid_reading", None)
                 if callable(start_reading):
-                    effect["lighting_effect"] = dict(start_reading(now=accepted_monotonic))
+                    effect["lighting_effect"] = dict(start_reading(now=self.monotonic_now()))
                     effect["resolution"] = "rfid_reading_lighting_started"
                 else:
                     effect["resolution"] = "rfid_reading_lighting_unavailable"
             elif kind == "rfid_rejected_lighting":
                 start_rejected = getattr(self.led, "start_rfid_rejected", None)
                 if callable(start_rejected):
-                    effect["lighting_effect"] = dict(start_rejected(now=accepted_monotonic))
+                    effect["lighting_effect"] = dict(start_rejected(now=self.monotonic_now()))
                     effect["resolution"] = "rfid_rejected_lighting_started"
                 else:
                     effect["resolution"] = "rfid_rejected_lighting_unavailable"
@@ -4035,10 +4035,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 start_accepted = getattr(self.led, "start_rfid_accepted", None)
                 start_ready = getattr(self.led, "start_profile_ready", None)
                 if callable(start_accepted):
-                    effect["lighting_effect"] = dict(start_accepted(tuple(range(1, 8)), now=accepted_monotonic))
+                    effect["lighting_effect"] = dict(start_accepted(tuple(range(1, 8)), now=self.monotonic_now()))
                     effect["resolution"] = "canonical_rfid_standby_started"
                 elif callable(start_ready):
-                    effect["lighting_effect"] = dict(start_ready(now=accepted_monotonic))
+                    effect["lighting_effect"] = dict(start_ready(now=self.monotonic_now()))
                     effect["resolution"] = "canonical_profile_ready_started"
                 else:
                     effect["resolution"] = "profile_ready_lighting_unavailable"
@@ -4071,15 +4071,15 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     wave_groups = None
                     selected_stage_ms = None
                     if pattern == "age_digits_wave" and callable(start_age_wave):
-                        lighting = start_age_wave(now=accepted_monotonic,
+                        lighting = start_age_wave(now=self.monotonic_now(),
                             **({"preserve_current": True} if effect.get("preserve_current") else {}))
                     elif pattern == "age_digits_wave":
                         wave_groups = EXHIBITION_DIGIT_WAVE_GROUPS
-                        lighting = start_wave(now=accepted_monotonic, groups=wave_groups, hold_on_complete=True)
+                        lighting = start_wave(now=self.monotonic_now(), groups=wave_groups, hold_on_complete=True)
                     elif pattern == "menu_buttons_wave":
                         wave_groups = EXHIBITION_MENU_WAVE_GROUPS
                         selected_stage_ms = self._runtime_effect_value("lighting.menu_wave_stage_ms", EXHIBITION_WAVE_STAGE_MS)
-                        lighting = start_wave(now=accepted_monotonic, groups=wave_groups, hold_on_complete=True,
+                        lighting = start_wave(now=self.monotonic_now(), groups=wave_groups, hold_on_complete=True,
                             stage_duration_ms=selected_stage_ms)
                     elif pattern == "story_preparing_wave":
                         if event.event_type == "PersonalStoryReady":
@@ -4090,7 +4090,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         selected = effect.get('button_id', 3)
                         selected = selected if type(selected) is int and 1 <= selected <= 5 else 3
                         order = [selected] + [b for b in range(1,7) if b != selected]
-                        lighting = start_wave(now=accepted_monotonic,
+                        lighting = start_wave(now=self.monotonic_now(),
                             groups=tuple((BUTTON_FILL_ELEMENTS[b],) for b in order),
                             base_elements=(),
                             hold_on_complete=False, loop=True, stage_duration_ms=self._runtime_effect_value("lighting.story_wait_stage_ms", 900),
@@ -4105,13 +4105,13 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                 loop=True, follow_fill=False, stage_duration_ms=self._runtime_effect_value(
                                     "lighting.story_playback_stage_ms", int(effect.get("stage_ms") or 620)))
                         try:
-                            lighting = dict(start_wave(now=accepted_monotonic, **options))
+                            lighting = dict(start_wave(now=self.monotonic_now(), **options))
                         except Exception as exc:
                             effect["resolution"] = "story_wave_unavailable"
                             logger.warning("Story wave unavailable: %s", type(exc).__name__)
                             continue
                     else:
-                        lighting = start_wave(now=accepted_monotonic, hold_on_complete=bool(effect.get("hold_on_complete", True)), preserve_current=bool(effect.get("preserve_current", False)))
+                        lighting = start_wave(now=self.monotonic_now(), hold_on_complete=bool(effect.get("hold_on_complete", True)), preserve_current=bool(effect.get("preserve_current", False)))
                     effect["lighting_effect"] = dict(lighting)
                     effect["generation"] = lighting.get("generation")
                     effect["resolution"] = "canonical_exhibition_wave_started"
@@ -4238,12 +4238,12 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             elif kind == "lighting_wave_pause":
                 engine = getattr(self.led, "exhibition_effects", None)
                 pause_effect = getattr(engine, "pause_effect", None)
-                effect["lighting_effect"] = dict(pause_effect(now=accepted_monotonic)) if callable(pause_effect) else {"effect": "unavailable"}
+                effect["lighting_effect"] = dict(pause_effect(now=self.monotonic_now())) if callable(pause_effect) else {"effect": "unavailable"}
                 effect["resolution"] = "story_wave_paused"
             elif kind == "lighting_wave_resume":
                 engine = getattr(self.led, "exhibition_effects", None)
                 resume_effect = getattr(engine, "resume_effect", None)
-                effect["lighting_effect"] = dict(resume_effect(now=accepted_monotonic)) if callable(resume_effect) else {"effect": "unavailable"}
+                effect["lighting_effect"] = dict(resume_effect(now=self.monotonic_now())) if callable(resume_effect) else {"effect": "unavailable"}
                 effect["resolution"] = "story_wave_resumed"
             elif kind == "lighting_story_pause_flash":
                 resume_ready = self.canonical_runtime._confirmed_story_checkpoint(state_owner)
@@ -4287,7 +4287,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                         and state_owner.mode == "exhibition_age_complete")
                     start_ack = getattr(self.led, "start_age_confirmation", None)
                     if age_confirmation and target and callable(start_ack):
-                        start_ack(button, now=accepted_monotonic)
+                        start_ack(button, now=self.monotonic_now())
                     else:
                         cancel_effects = getattr(self.led, "cancel_effects", None)
                         if callable(cancel_effects):
@@ -4344,7 +4344,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             elif kind == "standby_breathing_started":
                 start_standby = getattr(self.led, "start_standby", None)
                 if callable(start_standby):
-                    effect["lighting_effect"] = dict(start_standby(now=accepted_monotonic))
+                    effect["lighting_effect"] = dict(start_standby(now=self.monotonic_now()))
                     effect["resolution"] = "canonical_standby_started"
                 else:
                     self.led.clear_all()
@@ -4459,7 +4459,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     if callable(cancel_effects):
                         cancel_effects(clear=False)
                     active_set = set(elements)
-                    transition_ms = effect.get("transition_ms", 0)
+                    default_fade = 140 if state_owner.safety_severity == "none" else 0
+                    transition_ms = effect.get("transition_ms", default_fade)
                     transition_ms = max(0, min(500, transition_ms)) if type(transition_ms) is int else 0
                     self.led.set_elements(tuple(
                         LightingCommand(
@@ -4556,8 +4557,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         else BUTTON_ELEMENTS.get(int(button), ())
                     )
                 }
+                default_fade = 160 if state_owner.safety_severity == 'none' else 0
                 frame = tuple(LightingCommand(element, int(element in lit),
-                    int(effect.get('transition_ms', 0)) if element != BUTTON_DIGIT_ELEMENTS[7][1] else 0)
+                    int(effect.get('transition_ms', default_fade)) if element != BUTTON_DIGIT_ELEMENTS[7][1] else 0)
                     for element in LIGHTING_ELEMENT_IDS)
                 if after_wave:
                     story_frame(frame, effect)
@@ -4809,6 +4811,11 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         else:
                             next_cmds = ()
                         kwargs = {"next_commands": next_cmds, "now": self.monotonic_now()}
+                        engine = getattr(state_owner, "game_engine_state", None)
+                        if (not next_preset and engine and engine.quiet_start and not state_owner.audio_open
+                                and state_owner.handset == "down" and engine.game_id in
+                                {"catch_light", "find_pair", "press_together", "repeat_pattern"}):
+                            kwargs["quiet_target_feedback"] = True
                         if getattr(self, "runtime_controls", None) is not None:
                             kwargs["stage_duration_ms"] = self._runtime_effect_value("lighting.game_success_stage_ms", 80)
                         if effect.get("next_pattern") == "simultaneous":
@@ -4846,6 +4853,11 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         next_cmds = game_light_frame(effect.get("next_buttons", ()), effect.get("display", "colors"),
                                                      collected=effect.get("collected", ()))
                         kwargs = {"next_commands": next_cmds, "now": self.monotonic_now()}
+                        engine = getattr(state_owner, "game_engine_state", None)
+                        if (engine and engine.quiet_start and not state_owner.audio_open
+                                and state_owner.handset == "down" and engine.game_id in
+                                {"catch_light", "find_pair", "press_together"}):
+                            kwargs["quiet_target_feedback"] = True
                         if getattr(self, "runtime_controls", None) is not None:
                             kwargs["stage_duration_ms"] = self._runtime_effect_value("lighting.game_retry_stage_ms", 90)
                         if effect.get("next_pattern") == "simultaneous":
@@ -5001,10 +5013,18 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 desired = {element_id: 0 for element_id in LIGHTING_ELEMENT_IDS}
                 for element_id, state in commands:
                     desired[int(element_id)] = int(state)
+                # Ordinary navigation is a physical crossfade, not a series
+                # of instantaneous CSV writes. Safety and terminal dark frames
+                # are deliberately excluded; logical authority remains immediate.
+                ordinary_menu = preset in {"ROOT_MENU", "GAME_MENU", "STORY_MENU", "STORY_PLAYBACK",
+                    "PERSONAL_STORY", "GAME_OFFER", "SCHEDULE_WEATHER", "MOOD_CHOICES",
+                    "EXHIBITION_AGE_CHOICES", "EXHIBITION_MENU_TUTORIAL", "EXHIBITION_MENU_TUTORIAL_DIGIT",
+                    "PAUSED", "READY", "THINKING"}
+                fade_ms = (140 if preset == "GAME_EXIT_HOLD" else
+                           160 if ordinary_menu and state_owner.safety_severity == "none" else 0)
                 frame = (game_light_frame(effect.get("buttons", ()), effect.get("display", "digits"),
                                           collected=effect.get("collected", ()))
-                    if preset == "GAME_OUTPUT" else preset_frame(
-                        preset, desired, 140 if preset == "GAME_EXIT_HOLD" else 0))
+                    if preset == "GAME_OUTPUT" else preset_frame(preset, desired, fade_ms))
                 if choice_frame or back_frame:
                     story_frame(frame, effect)
                 elif preset == "GAME_OUTPUT" and effect.get("initial_quiet_sequence_lead") is True:

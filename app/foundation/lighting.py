@@ -332,13 +332,13 @@ class ExhibitionLightingEngine:
         self._breathing_phase_ms = EXHIBITION_BREATHING_PHASE_MS
         self.breathing_phase = "breathing"
         self._breathing_follow_fill = True
-        self._wave_follow_fill = True
-        self._breathing_follow_fill = True
         self._wave_groups: tuple[tuple[int, ...], ...] = EXHIBITION_WAVE_GROUPS
         self._follow_up_groups: tuple[tuple[int, ...], ...] | None = None
         self._wave_base_elements: frozenset[int] = frozenset()
         self._wave_loop = False
         self._wave_stage_ms = EXHIBITION_WAVE_STAGE_MS
+        self._wave_fade_ms: int | None = None
+        self._wave_base_transition_ms: int | None = None
         self.wave_phase = "idle"
         self._wave_hold_on_complete = True
         self._wave_follow_fill = True
@@ -453,8 +453,18 @@ class ExhibitionLightingEngine:
         targets; only the handset pictogram pulses over those targets.
         """
         saved_breathing = None
+        last_frame = {}
         if keep_controls:
-            last = self.output.snapshot()
+            # Keep the complete current target, including the independent
+            # indicator policy and its fade. Recreating it from binary state
+            # made fill_color indicators disappear and reset active fades.
+            desired_frame = getattr(self.output, "desired_frame", None)
+            if callable(desired_frame):
+                last_frame = {c.element_id: c for c in desired_frame()}
+            else:
+                last = self.output.snapshot()
+                last_frame = {e: LightingCommand(e, int(last[str(e)]), 140, follow_fill=False)
+                              for e in LIGHTING_ELEMENT_IDS}
             if self.effect == "breathing" and self._breathing_elements:
                 saved_breathing = (
                     self._breathing_elements,
@@ -462,6 +472,7 @@ class ExhibitionLightingEngine:
                     self.breathing_phase,
                     self._breathing_phase_ms,
                     self._breathing_follow_fill,
+                    self.started_at_monotonic,
                 )
         self.cancel_effects(clear=False)
         self._pickup_at = now
@@ -475,8 +486,8 @@ class ExhibitionLightingEngine:
         else:
             anchor = (BUTTON_FILL_ELEMENTS[button] if button in range(1, 7) else PICTOGRAM_ELEMENTS[6])
             fallback = (anchor,)
-        self._pickup_target = {e: LightingCommand(e, int(last[str(e)] if keep_controls else e in fallback),
-                                                   0, follow_fill=False) for e in LIGHTING_ELEMENT_IDS}
+        self._pickup_target = {e: last_frame.get(e, LightingCommand(e, int(e in fallback),
+                                                   140, follow_fill=False)) for e in LIGHTING_ELEMENT_IDS}
         self._advance_pickup(now)
         self._schedule(self.generation)
         return self.snapshot()
@@ -490,7 +501,7 @@ class ExhibitionLightingEngine:
         self._pickup_saved_breathing = None
         if restore:
             if saved_breathing is not None:
-                elems, base, phase, phase_ms, follow_fill = saved_breathing
+                elems, base, phase, phase_ms, follow_fill, phase_origin = saved_breathing
                 self.start_breathing(
                     now=self.monotonic_now(),
                     elements=elems,
@@ -498,6 +509,7 @@ class ExhibitionLightingEngine:
                     phase=phase,
                     phase_duration_ms=phase_ms,
                     follow_fill=follow_fill,
+                    _phase_origin=phase_origin,
                 )
             else:
                 self.output.set_elements(tuple(target.values()))
@@ -623,6 +635,8 @@ class ExhibitionLightingEngine:
         self._wave_base_elements = frozenset()
         self._wave_loop = False
         self._wave_stage_ms = EXHIBITION_WAVE_STAGE_MS
+        self._wave_fade_ms: int | None = None
+        self._wave_base_transition_ms: int | None = None
         self._breathing_elements = frozenset(LIGHTING_ELEMENT_IDS)
         self._breathing_base_elements = frozenset()
         self._breathing_phase_ms = EXHIBITION_BREATHING_PHASE_MS
@@ -695,6 +709,7 @@ class ExhibitionLightingEngine:
         preserve_current: bool = False,
         phase_duration_ms: int = EXHIBITION_BREATHING_PHASE_MS,
         follow_fill: bool = True, entry_rise_ms: int | None = None,
+        _phase_origin: float | None = None,
     ) -> dict[str, object]:
         if entry_rise_ms is not None and (type(entry_rise_ms) is not int or not 1 <= entry_rise_ms <= 500):
             raise ValueError("breathing entry rise must be an integer in [1, 500]")
@@ -729,7 +744,7 @@ class ExhibitionLightingEngine:
                 self.advance(now, force=True)
             self._schedule(self.generation)
             return self.snapshot()
-        generation = self._start_generation("breathing", now)
+        generation = self._start_generation("breathing", now if _phase_origin is None else _phase_origin)
         self._breathing_elements = normalized_elements
         self._breathing_base_elements = normalized_base
         self._breathing_phase_ms = phase_duration_ms
@@ -754,6 +769,11 @@ class ExhibitionLightingEngine:
         stage_duration_ms: int | None = None,
         preserve_current: bool = False,
         follow_fill: bool = True,
+        _phase: str = "primary",
+        _final_commands: Sequence[LightingCommand] | None = None,
+        _final_breathing: tuple | None = None,
+        _fade_ms: int | None = None,
+        _base_transition_ms: int | None = None,
     ) -> dict[str, object]:
         now = self.monotonic_now() if now is None else float(now)
         normalized = tuple(tuple(_element_id(int(element_id)) for element_id in group) for group in (groups or EXHIBITION_WAVE_GROUPS))
@@ -769,8 +789,12 @@ class ExhibitionLightingEngine:
         self._wave_loop = bool(loop)
         self._wave_stage_ms = max(20, int(stage_duration_ms or EXHIBITION_WAVE_STAGE_MS))
         self._wave_follow_fill = bool(follow_fill)
-        self.wave_phase = "primary"
+        self.wave_phase = _phase
         self._wave_hold_on_complete = bool(hold_on_complete)
+        self._wave_final_commands = tuple(_final_commands) if _final_commands is not None else None
+        self._wave_final_breathing = _final_breathing
+        self._wave_fade_ms = _fade_ms
+        self._wave_base_transition_ms = _base_transition_ms
         self.advance(now, force=True)
         self._schedule(generation)
         return self.snapshot()
@@ -791,11 +815,9 @@ class ExhibitionLightingEngine:
         # Retain the child's drawing underneath the moving front. A new game,
         # standby or another press owns a new generation and cancels this return.
         painted = tuple(c.element_id for c in next_commands if c.state and c.element_id in EXHIBITION_FILL_ELEMENTS)
-        self.start_wave(now=now, groups=groups, hold_on_complete=False, base_elements=painted,
-                        stage_duration_ms=stage_duration_ms, preserve_current=True, follow_fill=False)
-        self._wave_final_commands = tuple(next_commands) or None
-        self.wave_phase = "game_ripple"
-        return self.snapshot()
+        return self.start_wave(now=now, groups=groups, hold_on_complete=False, base_elements=painted,
+                        stage_duration_ms=stage_duration_ms, preserve_current=True, follow_fill=False,
+                        _phase="game_ripple", _final_commands=tuple(next_commands) or None)
 
     def start_game_success_wave(
         self,
@@ -809,8 +831,15 @@ class ExhibitionLightingEngine:
         now: float | None = None,
         stage_duration_ms: int = 80,
         final_breathing_phase_duration_ms: int = EXHIBITION_BREATHING_PHASE_MS,
+        quiet_target_feedback: bool = False,
     ) -> dict[str, object]:
-        """Acknowledge the answer locally, then land on the next owned frame."""
+        """Acknowledge the answer locally, then land on the next owned frame.
+
+        In silent light games the reducer has already advanced. Show those
+        exact colour targets immediately, acknowledging the past answer with
+        its own white numeral rather than inventing neighbouring targets.
+        An overlapping next target remains purely its actual colour.
+        """
         if type(stage_duration_ms) is not int or not 40 <= stage_duration_ms <= 240:
             raise ValueError("success stage must be an integer in [40, 240]")
         if type(final_breathing_phase_duration_ms) is not int or not 500 <= final_breathing_phase_duration_ms <= 3000:
@@ -819,23 +848,27 @@ class ExhibitionLightingEngine:
         local = (BUTTON_FILL_ELEMENTS[origin],)
         spread = tuple(BUTTON_FILL_ELEMENTS[button] for button in range(max(1, origin - 1), min(7, origin + 1) + 1))
         groups = (local, spread, spread, local)
-        self.start_wave(
-            now=now,
-            groups=groups,
-            hold_on_complete=False,
-            stage_duration_ms=stage_duration_ms,
-            preserve_current=True,
-            follow_fill=False,
-        )
-        self.wave_phase = "game_success"
-        self._wave_final_commands = tuple(next_commands) if next_commands else None
+        anchors = ()
+        fade_ms = None
+        if quiet_target_feedback and next_commands:
+            anchors = tuple(c.element_id for c in next_commands if c.state)
+            mark = () if local[0] in anchors else (BUTTON_DIGIT_ELEMENTS[origin][1],)
+            groups = (mark, mark, mark, ())
+            fade_ms = max(120, stage_duration_ms)
         elems = tuple(_element_id(int(eid)) for eid in final_breathing_elements)
         base = tuple(_element_id(int(eid)) for eid in final_breathing_base_elements)
-        self._wave_final_breathing = (
+        final_breathing = (
             (elems, str(final_breathing_phase or "breathing"), final_breathing_phase_duration_ms, bool(final_breathing_follow_fill), base)
             if elems else None
         )
-        return self.snapshot()
+        return self.start_wave(
+            now=now, groups=groups, base_elements=anchors,
+            hold_on_complete=False, stage_duration_ms=stage_duration_ms,
+            preserve_current=True, follow_fill=False,
+            _phase="game_success", _final_commands=tuple(next_commands) or None,
+            _final_breathing=final_breathing, _fade_ms=fade_ms,
+            _base_transition_ms=140 if quiet_target_feedback and next_commands else None,
+        )
 
     def start_game_retry_blink(
         self,
@@ -848,8 +881,14 @@ class ExhibitionLightingEngine:
         stage_duration_ms: int = 90,
         final_breathing_phase_duration_ms: int = EXHIBITION_BREATHING_PHASE_MS,
         final_breathing_follow_fill: bool = True,
+        quiet_target_feedback: bool = False,
     ) -> dict[str, object]:
-        """Show one local retry cue, then restore the active target buttons."""
+        """Show one retry cue, then restore the active target buttons.
+
+        Silent games gently reaffirm actual target fills: one short reversal
+        inside a substantially longer fade, leaving found numerals steady.
+        Never present the wrong press as a new coloured (or found) answer.
+        """
         if type(stage_duration_ms) is not int or not 40 <= stage_duration_ms <= 270:
             raise ValueError("retry stage must be an integer in [40, 270]")
         if type(final_breathing_phase_duration_ms) is not int or not 500 <= final_breathing_phase_duration_ms <= 3000:
@@ -857,19 +896,23 @@ class ExhibitionLightingEngine:
         origin = int(wrong_button) if wrong_button in BUTTON_FILL_ELEMENTS else 4
         elements = (BUTTON_FILL_ELEMENTS[origin],)
         groups = (elements, elements, elements, ())
-        self.start_wave(
-            now=now,
-            groups=groups,
-            hold_on_complete=False,
-            stage_duration_ms=stage_duration_ms,
-            preserve_current=True,
-            follow_fill=False,
-        )
-        self.wave_phase = "game_retry"
-        self._wave_final_commands = tuple(next_commands) if next_commands else None
+        anchors = ()
+        fade_ms = None
+        if quiet_target_feedback and next_commands:
+            targets = tuple(c.element_id for c in next_commands if c.state and c.element_id in EXHIBITION_FILL_ELEMENTS)
+            anchors = tuple(c.element_id for c in next_commands if c.state and c.element_id not in EXHIBITION_FILL_ELEMENTS)
+            groups = (targets, (), targets, targets)
+            fade_ms = max(240, stage_duration_ms * 3)
         elems = tuple(_element_id(int(eid)) for eid in final_breathing_elements)
-        self._wave_final_breathing = (elems, str(final_breathing_phase or "breathing"), final_breathing_phase_duration_ms, bool(final_breathing_follow_fill)) if elems else None
-        return self.snapshot()
+        final_breathing = (elems, str(final_breathing_phase or "breathing"), final_breathing_phase_duration_ms, bool(final_breathing_follow_fill)) if elems else None
+        return self.start_wave(
+            now=now, groups=groups, base_elements=anchors,
+            hold_on_complete=False, stage_duration_ms=stage_duration_ms,
+            preserve_current=True, follow_fill=False,
+            _phase="game_retry", _final_commands=tuple(next_commands) or None,
+            _final_breathing=final_breathing, _fade_ms=fade_ms,
+            _base_transition_ms=140 if quiet_target_feedback and next_commands else None,
+        )
 
     def start_profile_ready(self, *, now: float | None = None) -> dict[str, object]:
         """Own the acknowledgement wave and continuous breathing as one effect.
@@ -907,6 +950,8 @@ class ExhibitionLightingEngine:
         self._wave_base_elements = frozenset()
         self._wave_loop = False
         self._wave_stage_ms = EXHIBITION_WAVE_STAGE_MS
+        self._wave_fade_ms: int | None = None
+        self._wave_base_transition_ms: int | None = None
         self._breathing_elements = frozenset(LIGHTING_ELEMENT_IDS)
         self._breathing_base_elements = frozenset()
         self._breathing_phase_ms = EXHIBITION_BREATHING_PHASE_MS
@@ -1356,7 +1401,8 @@ class ExhibitionLightingEngine:
             LightingCommand(
                 element_id,
                 1 if element_id in active or element_id in self._wave_base_elements else 0,
-                self._wave_stage_ms,
+                (self._wave_base_transition_ms if self._wave_base_transition_ms is not None
+                 and element_id in self._wave_base_elements else self._wave_fade_ms or self._wave_stage_ms),
                 follow_fill=(self._wave_follow_fill or element_id in active or element_id in self._wave_base_elements or element_id not in INDICATOR_ELEMENTS),
             )
             for element_id in LIGHTING_ELEMENT_IDS
