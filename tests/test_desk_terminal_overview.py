@@ -139,3 +139,13 @@ def test_last_provider_report_and_transport_are_present_only_when_known():
     assert 'Slow fallback' in paint(view(h,4,120,34,now=10.1),False)
     out=paint(view(h,4,192,56,now=20),False)
     assert 'STALE' in out and 'Realtime link' not in out and 'Slow fallback' not in out and 'Prefill 184t' not in out
+
+
+def test_tiny_terminal_preserves_missing_and_partial_led_counts():
+    h=History();d=data();d['led']=[None]*18;h.update(d,None,10)
+    out=paint(view(h,4,50,11,now=10.1),False)
+    assert 'LED 0/18 known' in out
+    d['led']=[1,0]+[None]*16;h.update(d,None,11)
+    assert 'LED 2/18 known' in paint(view(h,4,50,11,now=11.1),False)
+    d['led']=[0]*18;h.update(d,None,12)
+    assert 'LED 0/18' in paint(view(h,4,50,11,now=12.1),False)

@@ -266,3 +266,7 @@ header #themeMode{display:inline-flex;align-items:center;justify-content:center;
 /* At narrow mobile widths, the memory rings and their units must fit the
    natural pane height instead of clipping the final line beneath the header. */
 @media(max-width:1099px){.memory{display:flex;flex-direction:column}.memory #capacity{height:auto;flex:1;min-height:0;padding:5px 0}}
+
+/* Unknown commands must look different from a measured binary zero. */
+#lamps i.unknown{background:transparent;border-style:dotted}
+#lamps i.unknown:not(.unsent){border-color:#a6a6a6}

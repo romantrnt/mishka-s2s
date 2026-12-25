@@ -29,6 +29,13 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await pg.locator('#pause').click();await pg.waitForFunction(()=>document.querySelector('#hdrHook').textContent==='HANDSET ↑');
   await cmd('drop');await pg.waitForFunction(()=>!isFastLive(),null,{timeout:3500});
   await cmd('resume');await pg.waitForFunction(()=>isFastLive()&&document.querySelector('#hdrHook').textContent==='HANDSET ↑',null,{timeout:5000});
+  // Archive and realtime are independent; header must report each actual lane.
+  await cmd('archive-drop');await pg.waitForFunction(()=>document.querySelector('#state').textContent==='Archive unavailable'&&document.querySelector('#fastState').dataset.live==='true');
+  assert.equal(await pg.locator('#onlineDot').evaluate(e=>e.classList.contains('on')),true);
+  await cmd('drop');await pg.waitForFunction(()=>document.querySelector('#state').textContent==='Feed offline'&&document.querySelector('#fastState').textContent==='Unavailable');
+  assert.equal(await pg.locator('#onlineDot').evaluate(e=>e.classList.contains('on')),false);
+  await cmd('archive-resume');await pg.waitForFunction(()=>document.querySelector('#state').textContent==='Feed live'&&document.querySelector('#fastState').textContent==='Slow fallback');
+  await cmd('resume');await pg.waitForFunction(()=>isFastLive());
   assert.deepEqual(errors,[]);
   const sorted=times.slice().sort((a,b)=>a-b);
   console.log(JSON.stringify({samples:times.map(x=>Math.round(x)),p50_ms:Math.round((sorted[3]+sorted[4])/2),max_ms:Math.round(sorted.at(-1)),hold:'pass',disconnect:'pass',reconnect:'pass',page_errors:errors}));

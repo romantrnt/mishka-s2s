@@ -14,13 +14,15 @@ from scripts.desk_web.live_feed import LiveFeed, LiveSource
 from test_server_desk import stand
 
 fixture=stand();fixture.application.last_canonical_state['handset']='down'
-lock=threading.Lock();enabled=True;stop=threading.Event();upstream_connections=0
+lock=threading.Lock();enabled=True;archive_enabled=True;stop=threading.Event();upstream_connections=0
 fixture.graph['nodes']=['dialogue_listening']
 # A full archive is deliberately slow/immutable to expose any mistaken coupling.
 slow_start=time.time();slow=projection(fixture)
 slow['handset']='down';slow['led']=[0]*18;slow['sampled_unix']=slow_start
 class SlowFeed:
-    def read(self):return {'seq':1,'now':slow_start,'data':slow,'host':None,'error':None}
+    def read(self):
+        with lock:
+            return {'seq':1,'now':slow_start,'data':slow if archive_enabled else None,'host':None,'error':None if archive_enabled else 'Feed offline'}
 
 class Upstream(BaseHTTPRequestHandler):
     def log_message(self,*a):pass
@@ -60,6 +62,9 @@ try:
                 fixture.lighting_output.snapshot=lambda: {str(i):int(command=='up' and i in {3,4}) for i in range(18)}
             elif command=='drop':enabled=False
             elif command=='resume':enabled=True
+            elif command=='archive-drop':archive_enabled=False
+            elif command=='archive-resume':
+                archive_enabled=True;slow['sampled_unix']=time.time()
             else:continue
             event_time=time.time()
         print(json.dumps({'command':command,'event_ms':event_time*1000,'frames':broker.receipt.status()['live_frames']}),flush=True)

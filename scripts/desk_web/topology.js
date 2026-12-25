@@ -19,7 +19,7 @@ const positions={
 };
 const def={
  mic:['Microphone','USB audio input'],capture:['Audio ingress','PCM frames'],aec:['AEC','Input → clean RMS'],vad:['VAD','Speech endpoint'],asr:['ASR','Transcription'],
- llm:['LLM','Stream generation'],validate:['Validator','Spoken text'],tts:['TTS','Voice synthesis'],pcm:['PCM','Generated buffer'],playback:['Playback','Host write'],speaker:['Receiver','Physical output'],
+ llm:['LLM','Stream generation'],validate:['Validator','Spoken text'],tts:['TTS','Voice synthesis'],pcm:['PCM','Generated buffer'],playback:['Playback','Host playback start'],speaker:['Receiver','Physical output'],
  hid:['Keys + hook','USB HID'],input:['Input router','Button / hook events'],fsm:['Session','Canonical state'],writer:['LED writer','Serial output'],led:['7 keys / 18 LEDs','Command state'],rfid:['RFID','USB reader'],brain:['Dialogue','Request owner'],
  echo:['AEC reference','Playback reference']
 };
@@ -49,10 +49,11 @@ function colorrole(d,r){if(!isDataLive())return 'unknown';let t=d.usb?.[r];if(t?
 function point(a,b,u){return [a[0]+(b[0]-a[0])*u,a[1]+(b[1]-a[1])*u]}
 function signode(d,p,name){
  let c=d.capture||{},t=p.times_ms||{},o=p.optional_ms||{},z=d.writer||{},latest=(p.routes||[]).at(-1)?.points||[],present=isDataLive();
- let source={mic:c.source?fmt(db(c.rms),' dB',1):'RMS —',capture:yn(c.frames)?fmt(c.frames)+' fr':'no frames',aec:fmt(db(c.clean_rms),' dB',1),vad:c.heartbeat_s==null?'—':fmt(c.heartbeat_s*1000,'ms')+' HB',
- asr:fmt(t.asr,' ms'),llm:fmt(p.gen_tok_s,' t/s',1)+' · '+fmt(t.ttft,' ms'),validate:fmt(o.validation,' ms'),tts:fmt(t.ttfa,' ms'),pcm:fmt(p.tasks?.queued_chunks)+' chunks',playback:fmt(t.host_play,' ms'),speaker:colorrole(d,'audio')==='bound'?'acoustics unmeasured':colorrole(d,'audio'),
+ const vadAge=Object.hasOwn(p.boundary_ages_s||{},'vad_decision')?p.boundary_ages_s.vad_decision:(p.trace!=='active'?latest[0]:null);
+ let source={mic:c.source?fmt(db(c.rms),' dB',1):'RMS —',capture:yn(c.frames)?fmt(c.frames)+' fr':'— fr',aec:fmt(db(c.clean_rms),' dB',1),vad:yn(vadAge)&&vadAge>=0?fmt(vadAge,'s',1)+' ago':'—',
+ asr:fmt(t.asr,' ms'),llm:'last '+fmt(p.gen_tok_s,' t/s',1)+' · '+fmt(t.ttft,' ms'),validate:fmt(o.validation,' ms'),tts:fmt(t.ttfa,' ms'),pcm:fmt(p.tasks?.queued_chunks)+' chunks',playback:fmt(t.host_play,' ms'),speaker:colorrole(d,'audio')==='bound'?'acoustics unmeasured':colorrole(d,'audio'),
  hid:!present?'—':Array.isArray(d.hid?.pressed)?(d.hid.pressed.length?'pressed '+d.hid.pressed.join(','):'keys released'):'unknown',input:fmt(d.hid?.events)+' events',
- fsm:short(d.mode),writer:fmt(z.pending_batches)+' queued',led:Array.isArray(d.led)?d.led.filter(x=>x===1).length+'/18 wanted':'—',
+ fsm:short(d.mode),writer:fmt(z.pending_batches)+' queued',led:lightCommandCount(d.led),
  rfid:colorrole(d,'rfid'),brain:fmt(p.tasks?.active_tasks)+' tasks',echo:fmt(db(c.ref_rms),' dB',1)};
  return source[name]||'—'
 }

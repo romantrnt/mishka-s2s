@@ -555,7 +555,10 @@ def overview(history,cols,rows,host,now,paused=False):
         g.put(1,3,'ASR '+q((p.get('times_ms') or {}).get('asr'),'ms')+'  Last LLM '+q(p.get('gen_tok_s'),' tok/s',1),'base',width-2)
         g.put(1,4,'IN '+(f'{db(c.get("rms")):.1f} dBFS' if db(c.get('rms')) is not None else UNKNOWN),'base',width-2)
         g.marker(0,5,width,'DEVICE')
-        g.put(1,6,'HOOK '+safe(d.get('handset'))+'  LED '+q(sum(v==1 for v in d.get('led',[]) if type(v) is int) if d.get('led') else None),'base',width-2)
+        cells=d.get('led'); cells=cells[:18] if isinstance(cells,list) else []
+        known=sum(type(v) is int and v in (0,1) for v in cells)
+        commands=f'{sum(type(v) is int and v==1 for v in cells)}/18' if known==18 else f'{known}/18 known'
+        g.put(1,6,'HOOK '+safe(d.get('handset'))+'  LED '+commands,'base',width-2)
         g.put(1,7,'USB '+(str(sum((d.get('usb') or {}).get(k,{}).get('bound') is True for k in ROLE_NAMES))+'/4' if live else UNKNOWN),'base' if live else 'dim',width-2)
         g.marker(0,8,width,'HOST')
         g.put(1,9,safe(host),'quiet',width-2)
