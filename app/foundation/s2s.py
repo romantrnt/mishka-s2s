@@ -5197,7 +5197,8 @@ class BoundedConversationEngine:
         spoken_starter = (history[-1][1] if context.node_id == 'bear_dialogue'
             and not context.guided_conversation and not getattr(context, '_game_id', None)
             and history and not history[-1][0] and history[-1][1] else None)
-        from .system_prompt import SPOKEN_STARTER_CONTINUATION, repeated_spoken_starter
+        from .system_prompt import (SPOKEN_STARTER_CONTINUATION, repeated_spoken_starter,
+                                     ANSWERED_FOLLOWUP_CONTINUATION, answered_followup_question)
         rephrase = (initiative_semantics and not current_inline and not inline_kind
                     and not game_offer_repair and simpler_reply_requested(text, history))
         short_reference = (initiative_semantics and not current_inline and not inline_kind
@@ -5205,6 +5206,14 @@ class BoundedConversationEngine:
         opening_topic = getattr(context, "_opening_topic", None)
         prior_playback = getattr(context, "_interrupted_chat_prefix", None) if initiative_semantics else None
         clarify_reference = short_reference and not (opening_topic or prior_playback)
+        # Only naturally committed ordinary dialogue, never a partial
+        # playback, live initiative, urgent/help or rephrasing route.
+        answered_followup = None
+        if (initiative_semantics and not spoken_starter and not context.guided_conversation and not previous_initiative
+                and not (attention_turn or greeting_turn or inline_kind or inline_stop or current_inline
+                         or return_allowed or game_offer_repair or rephrase or short_reference or prior_playback is not None
+                         or execution_required or opening_topic)):
+            answered_followup = answered_followup_question(history, text, context.profile.display_name)
         focus = None
         if (initiative_semantics and not context.guided_conversation and not previous_initiative
                 and not (attention_turn or greeting_turn or inline_kind or inline_stop
@@ -5331,6 +5340,8 @@ class BoundedConversationEngine:
         output_format += greeting_instruction
         if spoken_starter:
             output_format += SPOKEN_STARTER_CONTINUATION
+        elif answered_followup:
+            output_format += ANSWERED_FOLLOWUP_CONTINUATION
         native_streaming = _native_audio_stream_method(turn_tts) is not None
         profile_context=context.profile.prompt_fields()
         messages=[{"role":"system","content":policy+f" Scenario={context.scenario_id}/{context.node_id}. Profile={profile_context}.\nNON_NEGOTIABLE_RUNTIME_OUTPUT: "+output_format}]
@@ -5814,6 +5825,9 @@ class BoundedConversationEngine:
                 if spoken_starter and repeated_spoken_starter(spoken_starter, text, raw_spoken,
                                                              context.profile.display_name):
                     raise ResponseValidationError("dialogue_repeated_starter")
+                if answered_followup and repeated_spoken_starter(answered_followup, text, raw_spoken,
+                                                                 context.profile.display_name):
+                    raise ResponseValidationError("dialogue_repeated_followup")
                 if (empty_agreement(raw_spoken, context.profile.display_name)
                         or ungrounded_address(raw_spoken, text, history)
                         or (unsupported_sound_claim(focus, raw_spoken)
@@ -5939,6 +5953,10 @@ class BoundedConversationEngine:
                         and repeated_spoken_starter(spoken_starter, text, " ".join(deferred_chunks),
                                                      context.profile.display_name)):
                     raise ResponseValidationError("dialogue_repeated_starter")
+                if (answered_followup and all(a.value == "led" for a in actions) and not initiative_output and deferred_chunks
+                        and repeated_spoken_starter(answered_followup, text, " ".join(deferred_chunks),
+                                                     context.profile.display_name)):
+                    raise ResponseValidationError("dialogue_repeated_followup")
                 await close_chunks(tuple(deferred_chunks))
             if not chunks and not actions:
                 raise ValueError("empty_model_speech")
@@ -5997,16 +6015,17 @@ class BoundedConversationEngine:
                     activities_allowed=False, expected_repair_token=token, inline_stop=inline_stop,
                     quality_repair=True, initiative_input_scope=initiative_input_scope,
                     initiative_button_nonce=initiative_button_nonce, _output_observer=_output_observer)
-            repair_continuation = attention_turn or exc.reason in {"dialogue_greeting_mismatch", "dialogue_unbound_game_offer", "dialogue_empty_or_unclear", "dialogue_repeated_starter"}
+            repair_continuation = attention_turn or exc.reason in {"dialogue_greeting_mismatch", "dialogue_unbound_game_offer", "dialogue_empty_or_unclear", "dialogue_repeated_starter", "dialogue_repeated_followup"}
             if repair_continuation and current_inline and context.initiative is None:
                 context.initiative = current_inline  # Preserve heard active content, never an offered consent.
             if repair_continuation and expected_repair_token is None:
                 if self.cancel.cancelled(context.session_id, token):
                     raise asyncio.CancelledError
                 self.metrics.event("starter_response_repair" if exc.reason == "dialogue_repeated_starter"
+                                   else "followup_question_repair" if exc.reason == "dialogue_repeated_followup"
                                    else "attention_response_repair", generation_id=trace_generation_id)
                 return await self._run_text_turn(text, context, trace_generation_id=trace_generation_id,
-                    activities_allowed=activities_allowed and not attention_turn and exc.reason != "dialogue_empty_or_unclear", expected_repair_token=token,
+                    activities_allowed=activities_allowed and not attention_turn and exc.reason not in {"dialogue_empty_or_unclear", "dialogue_repeated_followup"}, expected_repair_token=token,
                     inline_stop=inline_stop, continuation_repair=True,
                     game_offer_repair=exc.reason == "dialogue_unbound_game_offer",
                     initiative_input_scope=initiative_input_scope, initiative_button_nonce=initiative_button_nonce,

@@ -781,6 +781,90 @@ SPOKEN_STARTER_CONTINUATION = (
 )
 
 
+ANSWERED_FOLLOWUP_CONTINUATION = (
+    " The last complete assistant question already has a plausible current answer. "
+    "Продолжи услышанное: коротко откликнись на ответ или добавь одну полезную деталь. "
+    "Не задавай снова тот же вопрос. Если нужно уточнение, задай один другой конкретный вопрос, "
+    "не выдумывай факты и не требуй нового ответа. "
+)
+
+
+def _dialogue_question_text(value, name=None):
+    """Discard only a known current vocative or a closed neutral filler."""
+    value = value.strip()
+    if name:
+        value = re.sub(r'^' + re.escape(name) + r'[, ]+','',value,flags=re.I)
+    value = re.sub(r'^(?:здорово|хорошо|да|ага|интересно|отлично|класс|'
+                   r'я слушаю|я тут|я здесь|я тебя слушаю)[!.,… ]+', '', value, flags=re.I)
+    if name:
+        value = re.sub(r'^' + re.escape(name) + r'[, ]+','',value,flags=re.I)
+    return value
+
+
+def answered_followup_question(history, request, name=None):
+    """A conservative, local cue from an actually committed ordinary turn.
+
+    Never treat an action, uncertainty, reported speech, repeated input, or
+    an interrupted question as evidence of an answer. Open declarative
+    answers must share a substantive word, or match a closed interrogative
+    and answer form (e.g. «из чего?» → «из фанеры»). No persistent interest,
+    factual inference, private identity, or new dialogue state is produced.
+    """
+    if not history or not isinstance(request, str) or not isinstance(history[-1], (tuple, list)) or len(history[-1]) != 2:
+        return None
+    prior_input, spoken = history[-1]
+    if (not prior_input or not spoken or not isinstance(prior_input, str) or not isinstance(spoken, str)
+            or prior_input.startswith('[Событие приложения:')):
+        return None
+    question = _dialogue_question_text(spoken, name)
+    if not re.fullmatch(r'[А-Яа-яЁё0-9\s,;:—–-]+\?[.!…]*', question):
+        return None
+    if not re.fullmatch(r'[А-Яа-яЁё0-9\s,.;:!…—–-]{1,200}', request.strip()):
+        return None
+    q = _reply_words(question)
+    value = _reply_words(request)
+    if q.startswith('а '):
+        q = q[2:]
+    if value.startswith('а '):
+        value = value[2:]
+    if len(q.split()) < 2 or not value or value in {q, _reply_words(prior_input)}:
+        return None
+    # Safety, identity and care clarifications are not language-style repair.
+    if re.search(r'\b(?:больно|боль\w*|страшно|страх\w*|дыш\w*|врач\w*|медсестр\w*|'
+                 r'помощ\w*|взросл\w*|лекарств\w*|укол\w*|кровь|тошнит|'
+                 r'зовут|имя|адрес|телефон|лет|годик\w*)\b', q):
+        return None
+    if re.match(r'^(?:что|как|где|когда|почему|зачем|кто|какой|какая|какие|сколько|'
+                r'чего|кого|кому|чем|куда|откуда|разве|неужели)\b', value):
+        return None
+    if re.search(r'\b(?:повтори\w*|повторишь|расскаж\w*|объясн\w*|покаж\w*|'
+                 r'произнес\w*|спроси\w*|скажи\w*|помог\w*|позов\w*|'
+                 r'не зна(?:ю|ешь|ет|ем|ете|ют)|не помн(?:ю|ишь|ит|им|ите|ят)|не понял\w*|не понима\w*|не уверен\w*|не расслышал\w*|не услышал\w*|не слышал\w*|'
+                 r'сказал\w*|сказали|говорил\w*|прочитал\w*|другом|другое|вместо)\b', value):
+        return None
+    # Short concrete answers are common with younger visitors. Only the
+    # matching grammatical question form permits them without word overlap.
+    def head(value):
+        return q == value or q.startswith(value + ' ')
+    if ((head('из чего') and re.fullmatch(r'(?:(?:он|она|оно|они|это) )?из (?!чего\b)[а-я]+(?: [а-я]+){0,3}', value))
+            or (head('с кем') and re.fullmatch(r'с(?:о)? (?!кем\b)[а-я]+(?: [а-я]+){0,3}', value))
+            or (head('где') and re.fullmatch(r'(?:в|на|у) (?!чем\b|кого\b|каком\b|какой\b)[а-я]+(?: [а-я]+){0,3}', value))
+            or ((head('почему') or head('зачем')) and re.fullmatch(r'(?:потому что|чтобы) [а-я]+(?: [а-я]+){0,10}', value))
+            or (head('когда') and re.fullmatch(r'(?:вчера|сегодня|завтра|утром|вечером|днем)(?: [а-я]+){0,3}', value))
+            or (head('сколько') and re.fullmatch(r'(?:[0-9]{1,3}|один|одна|два|две|три|четыре|пять|шесть|семь|восемь|девять|десять)(?: [а-я]+){0,3}', value))):
+        return spoken
+    if len(value.split()) < 3 or not re.match(r'^(?:(?:да|нет) )?(?:я|мы|мне|нам|у меня|у нас|мой|моя|мое|мои|наш|наша|наше|наши|он|она|они|это)\b', value):
+        return None
+    common = {'а','и','на','в','с','со','у','из','о','об','про','это','эти','этот','эта',
+              'я','мы','ты','вы','он','она','оно','они','мне','нам','тебе','вам','его','ее','их',
+              'мое','моя','мой','наше','наш','наша','твой','твоя','ваш','ваша','что','как','чем',
+              'какой','какая','какие','когда','где','кто','почему','зачем','куда','сколько','да','нет',
+              'не','уже','тоже','очень','бы','еще','был','была','были','будет','будут','есть'}
+    a = {x for x in q.split() if len(x) >= 4 and x not in common}
+    b = {x for x in value.split() if len(x) >= 4 and x not in common}
+    return spoken if a & b else None
+
+
 def repeated_spoken_starter(starter, request, response, name=None):
     """Only a complete repeated invitation, not a substantive follow-up.
 
@@ -792,18 +876,7 @@ def repeated_spoken_starter(starter, request, response, name=None):
             or re.search(r"\b(?:повтори|повторишь|не расслышал[аи]?|не услышал[аи]?|не слышал[аи]?|"
                          r"что ты (?:сказал[аи]?|спросил[аи]?)|скажи еще раз|скажи ещё раз)\b", request, re.I)):
         return False
-    def invitation_text(value):
-        value = value.strip()
-        # Only strip an actual current-name address and closed neutral fillers,
-        # never an arbitrary first word or additional substantive sentence.
-        if name:
-            value = re.sub(r'^' + re.escape(name) + r'[, ]+','',value,flags=re.I)
-        value = re.sub(r'^(?:здорово|хорошо|да|ага|интересно|отлично|класс|'
-                       r'я слушаю|я тут|я здесь|я тебя слушаю)[!.,… ]+', '', value, flags=re.I)
-        if name:
-            value = re.sub(r'^' + re.escape(name) + r'[, ]+','',value,flags=re.I)
-        return value
-    a_text, b_text = invitation_text(starter), invitation_text(response)
+    a_text, b_text = _dialogue_question_text(starter, name), _dialogue_question_text(response, name)
     a, b = _reply_words(a_text), _reply_words(b_text)
     if not a or not b:
         return False
