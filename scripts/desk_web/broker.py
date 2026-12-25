@@ -259,6 +259,39 @@ def request_status(address=None,timeout=2,scope=ROOT_SCOPE):
     return result if _validate_receipt(result) else {'available':False}
 
 
+def watch_status(address=None,scope=ROOT_SCOPE,timeout=2):
+    """Fixed read-only companion check-in; no authentication token or content.
+
+    A missing/status-denied response is NOT absence. Only a short successful
+    bind of this exact per-UID singleton address proves vacancy at this instant.
+    The actual broker launch still competes atomically for that same address.
+    """
+    address=control_address() if address is None else address
+    out=dict(v=1,broker='unknown',browser='unknown',follow_age_s=None,live_age_s=None)
+    try:_control_packet('status',scope)
+    except ValueError:return out
+    receipt=request_status(address=address,scope=scope,timeout=timeout)
+    if _validate_receipt(receipt):
+        out['broker']='own_responding'
+        if not receipt['page_gets'] or not receipt['snapshot_follow_gets']:
+            out['browser']='no_follow'
+        elif (receipt['snapshot_client_state_seen'] and not receipt['snapshot_client_bootstrap']
+                and receipt['snapshot_age_s']>=0):
+            out['browser']='hidden' if receipt['snapshot_client_hidden'] else 'visible'
+            out['follow_age_s']=receipt['snapshot_age_s']
+        if receipt['live_frames'] and receipt['live_age_s']>=0:
+            out['live_age_s']=receipt['live_age_s']
+        return out
+    try:
+        with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as guard:
+            guard.bind(address)
+            out['broker']='singleton_absent'
+    except OSError as e:
+        import errno
+        if e.errno==errno.EADDRINUSE:out['broker']='occupied_or_unresponsive'
+    return out
+
+
 def request_action(action,scope=ROOT_SCOPE,address=None,timeout=2):
     if action not in ('open','ensure','retire'):return False
     value=_request_control(action,scope,address,timeout)
@@ -699,6 +732,7 @@ def main(argv=None):
     mode=parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--installed',action='store_true')
     mode.add_argument('--status',action='store_true',help='Read fixed delivery counts from this exact installed observer')
+    mode.add_argument('--watch-status',action='store_true',help='Read exact singleton check-in for the Windows companion')
     mode.add_argument('--retire',action='store_true',help='Explicitly retire only this installed observer (not the clinical server)')
     mode.add_argument('--adopt-window',nargs=5,metavar=('PID','FILETIME','HWND','SETUP_BEFORE','SETUP_AFTER'),help='One-time exact pre-lease observer adoption; broker must be stopped')
     parser.add_argument('--automatic',action='store_true',help='Managed display: no periodic foreground steal')
@@ -711,6 +745,9 @@ def main(argv=None):
         except (OSError,ValueError,TypeError,RuntimeError,subprocess.SubprocessError):ok=False
         print('adopted' if ok else 'not adopted')
         return 0 if ok else 2
+    if args.watch_status:
+        print(json.dumps(watch_status(),allow_nan=False,separators=(',',':')))
+        return 0
     if args.status:
         result=request_status()
         print(json.dumps(result,allow_nan=False))

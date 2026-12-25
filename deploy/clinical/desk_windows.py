@@ -340,31 +340,211 @@ class BootObserver:
     def opened(self,stamp): self.stopped=False; self.prior=stamp
 
 
-class WatchChild:
-    """One owned windowless WSL broker child; no inferred readiness or focus.
+WATCH_BROKERS=('unknown','own_responding','singleton_absent','occupied_or_unresponsive')
+WATCH_BROWSERS=('unknown','no_follow','visible','hidden')
+WATCH_SAMPLE_TTL=20.
 
-    Task Running is only permission to attempt the independent read-only
-    viewer. The broker gates its browser on fresh authenticated own telemetry.
-    A failed or exited child does not permanently consume a boot stamp. If
-    another exact broker owns the singleton, an accepted automatic ensure
-    exits quickly and is rechecked slowly, never opening a duplicate window.
+
+def watch_sample(value):
+    """Untrusted subprocess output: accept only the fixed scoped projection."""
+    if not isinstance(value,dict) or set(value)!={'v','broker','browser','follow_age_s','live_age_s'}:return None
+    if type(value['v']) is not int or value['v']!=1:return None
+    if value['broker'] not in WATCH_BROKERS or value['browser'] not in WATCH_BROWSERS:return None
+    for k in ('follow_age_s','live_age_s'):
+        age=value[k]
+        if age is not None and not (type(age) in (int,float) and math.isfinite(age) and 0<=age<2**53):return None
+    if value['broker']!='own_responding':
+        if value['browser']!='unknown' or value['follow_age_s'] is not None or value['live_age_s'] is not None:return None
+    if (value['browser'] in ('visible','hidden'))!=(value['follow_age_s'] is not None):return None
+    return value
+
+
+class WatchProbe:
+    """One read-only WSL child, no pipe/thread backlog or timeout termination."""
+    def __init__(self):
+        # A private temporary file, not a pipe that could block on a forgotten
+        # writer or cause communicate() to wait on a remote inherited handle.
+        self.output=tempfile.TemporaryFile(mode='w+b')
+        try:
+            wsl=str(Path(os.environ["WINDIR"])/"System32/wsl.exe")
+            self.child=subprocess.Popen([wsl,"-d","Ubuntu-24.04","-u","server","--exec","python3",
+                "/home/server/mishka-clinical/scripts/desk_web/broker.py","--watch-status"],
+                creationflags=subprocess.CREATE_NO_WINDOW,stdout=self.output,stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL)
+        except BaseException:
+            self.output.close();raise
+    def poll(self):
+        return self.child.poll()
+    def result(self,status):
+        # Only after the exact Popen handle reports exit. Never signal a
+        # wrapper: its relation to a running guest broker is not proved.
+        try:
+            if status!=0:return None
+            self.output.seek(0);raw=self.output.read(2049)
+            if len(raw)>2048:return None
+            def unique(rows):
+                out={}
+                for k,v in rows:
+                    if k in out:raise ValueError('duplicate key')
+                    out[k]=v
+                return out
+            return watch_sample(json.loads(raw,object_pairs_hook=unique))
+        except (OSError,ValueError,TypeError,UnicodeError,OverflowError,RecursionError):return None
+        finally:self.output.close()
+
+
+class WatchChild:
+    """Separate wrapper lifetime, exact broker response and browser delivery.
+
+    A healthy foreground WSL broker normally never exits. A hung wrapper with
+    no independently observed broker can look identical to it at Popen.poll().
+    Keep exactly one unresolved launch and one read-only probe; never kill,
+    overlap, or assume vacancy from a timeout. Retry only after prior launch
+    exit and a fresh positively observed vacancy under the current Boot state.
     """
     BACKOFF=(2.,5.,10.,20.,45.)
-    def __init__(self):self.child=None;self.started=0.;self.due=0.;self.failures=0
-    def tick(self,running,now,spawn):
+    WRAPPER_GRACE=25.
+    PROBE_BUDGET=12.
+    PROBE_INTERVAL=5.
+    ACK_INTERVAL=10.
+    ABSENCE_TTL=12.
+    def __init__(self):
+        self.child=None;self.started=0.;self.due=0.;self.failures=0
+        self.probe=None;self.probe_started=0.;self.probe_due=0.;self.probe_epoch=0
+        self.boot=None;self.epoch=0;self.sample=None;self.probe_last='not_started'
+        self.wrapper_poll='not_present'
+    def invalidate(self,now):
+        self.epoch+=1;self.sample=None;self.probe_due=now
+    def backoff(self,now):
+        self.due=now+self.BACKOFF[min(self.failures,len(self.BACKOFF)-1)];self.failures+=1
+    def current(self,now,max_age=WATCH_SAMPLE_TTL):
+        if self.sample is None:return None,None
+        value,at=self.sample;age=now-at
+        return (value,age) if 0<=age<=max_age else (None,None)
+    def tick(self,running,now,spawn,probe_spawn,stamp=None):
+        current_boot=(running,stamp if running is True else None)
+        if current_boot!=self.boot:
+            self.boot=current_boot;self.invalidate(now)
         if self.child is not None:
-            status=self.child.poll()
-            if status is None:return False
-            duration=max(0.,now-self.started);self.child=None
-            if status==0 and duration<15:
-                self.failures=0;self.due=now+45. # existing same-scope broker accepted ensure
-            else:
+            try:status=self.child.poll();self.wrapper_poll='present' if status is None else 'not_present'
+            except (OSError,ValueError,subprocess.SubprocessError):status=None;self.wrapper_poll='unknown'
+            if status is not None:
+                duration=max(0.,now-self.started);self.child=None
                 if duration>=30:self.failures=0
-                self.due=now+self.BACKOFF[min(self.failures,len(self.BACKOFF)-1)];self.failures+=1
-        if running is not True or now<self.due:return False
-        try:self.child=spawn();self.started=now;return True
-        except (OSError,ValueError,subprocess.SubprocessError):
-            self.due=now+self.BACKOFF[min(self.failures,len(self.BACKOFF)-1)];self.failures+=1;return False
+                self.backoff(now);self.invalidate(now)
+        if self.probe is not None:
+            try:status=self.probe.poll()
+            except (OSError,ValueError,subprocess.SubprocessError):status=None
+            elapsed=now-self.probe_started
+            if status is None:
+                self.probe_last='stalled' if elapsed>=self.PROBE_BUDGET else 'pending'
+                if self.probe_last=='stalled':self.sample=None
+            else:
+                value=self.probe.result(status);self.probe=None
+                # A result from before an exit/Boot change cannot authorize a
+                # launch, and a delayed child is not a fresh observation.
+                valid=(running is True and self.probe_epoch==self.epoch and
+                       0<=elapsed<self.PROBE_BUDGET and watch_sample(value) is not None)
+                self.sample=(value,self.probe_started) if valid else None
+                self.probe_last='observed' if valid else 'unavailable'
+                self.probe_due=now+self.PROBE_INTERVAL
+                if self.probe_epoch!=self.epoch:self.probe_due=now
+                if valid and value['broker']=='own_responding':
+                    self.failures=0;self.due=now;self.probe_due=now+self.ACK_INTERVAL
+        if running is not True:
+            # Do not let a diagnostic invoke wsl.exe merely to wake a stopped
+            # or unknown distribution. Still poll existing handles to completion.
+            return False
+        value,age=self.current(now,self.ABSENCE_TTL)
+        if self.child is None and self.probe is None and now>=self.due and value and value['broker']=='singleton_absent':
+            self.invalidate(now)
+            try:
+                self.child=spawn();self.started=now;self.wrapper_poll='present'
+                self.probe_due=now+self.PROBE_INTERVAL
+                return True
+            except (OSError,ValueError,subprocess.SubprocessError):
+                self.backoff(now)
+        if self.probe is None and now>=self.probe_due:
+            # A probe is never an opener and a stuck probe never starts more
+            # diagnostic children. Completion is reconciled on the next tick.
+            try:self.probe=probe_spawn();self.probe_started=now;self.probe_epoch=self.epoch;self.probe_last='pending'
+            except (OSError,ValueError,subprocess.SubprocessError):
+                self.sample=None;self.probe_due=now+self.PROBE_INTERVAL;self.probe_last='unavailable'
+        return False
+
+    def snapshot(self,now):
+        value,age=self.current(now)
+        broker=value['broker'] if value else 'unknown'
+        wrapper='none'
+        elapsed=max(0.,now-self.started) if self.child is not None else None
+        if self.child is not None:
+            if self.wrapper_poll=='unknown':wrapper='unknown'
+            elif broker=='own_responding':wrapper='present_with_scope_response'
+            elif elapsed<self.WRAPPER_GRACE:wrapper='starting_unconfirmed'
+            else:wrapper='stalled_unresolved'
+        browser='unknown';telemetry='unknown'
+        if broker=='own_responding':
+            marker=value['browser'];follow=value['follow_age_s'];live=value['live_age_s']
+            if marker=='no_follow':browser='no_follow_observed'
+            elif marker in ('visible','hidden'):
+                browser='following_'+marker if follow+age<=12 else 'follow_stale'
+            # Last successful authenticated SSE write, not proof of current
+            # foreground, browser paint, core readiness or physical acceptance.
+            telemetry='recent_live_delivery_at_checkin' if live is not None and live<=2 else 'no_recent_live_delivery_at_checkin'
+        running=self.boot[0] if self.boot else None
+        return dict(v=1,boot='running' if running is True else 'not_running' if running is False else 'unknown',
+                    wrapper=wrapper,wrapper_age_s=round(elapsed,3) if elapsed is not None else None,
+                    probe=self.probe_last,broker=broker,broker_sample_age_s=round(age,3) if age is not None else None,
+                    browser=browser,telemetry=telemetry)
+
+
+_WATCH_FIELDS={'v','boot','wrapper','wrapper_age_s','probe','broker','broker_sample_age_s','browser','telemetry',
+               'sampled_wall_ms','sampled_monotonic_ms'}
+_WATCH_ENUMS=dict(boot=('running','not_running','unknown'),
+                  wrapper=('none','unknown','starting_unconfirmed','present_with_scope_response','stalled_unresolved'),
+                  probe=('not_started','pending','stalled','observed','unavailable'),
+                  broker=WATCH_BROKERS,
+                  browser=('unknown','no_follow_observed','following_visible','following_hidden','follow_stale'),
+                  telemetry=('unknown','recent_live_delivery_at_checkin','no_recent_live_delivery_at_checkin'))
+
+
+def _watch_path():
+    root=companion_dir()
+    if not root.is_dir() or reparse(root):raise OSError('observer profile unavailable')
+    return root/'watch-status.json'
+
+
+def write_watch_status(observer,now):
+    """Private native observer receipt, no IDs, command line, patient data or secrets."""
+    try:
+        value=observer.snapshot(now)
+        value.update(sampled_wall_ms=int(time.time()*1000),sampled_monotonic_ms=int(now*1000))
+        atomic_write(_watch_path(),json.dumps(value,separators=(',',':'),allow_nan=False).encode('ascii'))
+    except (OSError,ValueError,TypeError,SystemExit):pass
+
+
+def read_watch_status(path=None,wall=None,mono=None):
+    """A read-only historical sample, explicitly stale if its two clocks expire."""
+    try:
+        path=_watch_path() if path is None else path
+        if reparse(path) or reparse(path.parent):raise OSError('unverified observer receipt')
+        with path.open('rb') as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):raise OSError('invalid receipt')
+            raw=f.read(4097)
+        if len(raw)>4096:raise ValueError('oversize receipt')
+        value=json.loads(raw)
+        if not isinstance(value,dict) or set(value)!=_WATCH_FIELDS or type(value['v']) is not int or value['v']!=1:raise ValueError('schema')
+        if any(value[k] not in allowed for k,allowed in _WATCH_ENUMS.items()):raise ValueError('enum')
+        for k in ('wrapper_age_s','broker_sample_age_s'):
+            age=value[k]
+            if age is not None and not (type(age) in (int,float) and math.isfinite(age) and 0<=age<2**53):raise ValueError('age')
+        stamps=[value[k] for k in ('sampled_wall_ms','sampled_monotonic_ms')]
+        if any(type(x) is not int or x<0 for x in stamps):raise ValueError('stamp')
+        now=[int((time.time() if wall is None else wall)*1000),int((time.monotonic() if mono is None else mono)*1000)]
+        ages=[(n-x)/1000 for n,x in zip(now,stamps)]
+        if any(a<0 or a>WATCH_SAMPLE_TTL for a in ages) or abs(ages[0]-ages[1])>2:
+            return {'state':'stale'}
+        return {'state':'recent_sample','age_s':round(max(ages),3),'sample':value}
+    except (OSError,ValueError,TypeError,SystemExit,OverflowError,RecursionError):return {'state':'unavailable'}
 
 
 def native_identity():
@@ -523,17 +703,21 @@ def main():
     if args.action=='show':show();return
     if args.action=='terminal':terminal();return
     if args.action in {'status','dry-run'}:
-        print(json.dumps({**dict(zip(('running','started'),boot_state())),
+        try:boot=boot_state()
+        except (OSError,ValueError,subprocess.SubprocessError):boot=(None,None)
+        print(json.dumps({**dict(zip(('running','started'),boot)),
                 'windows_terminal':bool(shutil.which("wt.exe")),
-                'font':choose_font(),'python':sys.version.split()[0], 'companion':TASK, 'companion_location':'user_profile','store_runtime':store_runtime(),'terminal_profile_verified':usable_profile(),'writes':False}))
+                'font':choose_font(),'python':sys.version.split()[0], 'companion':TASK, 'companion_location':'user_profile','store_runtime':store_runtime(),'terminal_profile_verified':usable_profile(),'watch_observation':read_watch_status(),'writes':False}))
         return
     if args.action=='watch':
         observer=WatchChild()
         while True:
+            try:live,stamp=boot_state()
+            except (OSError,ValueError,subprocess.SubprocessError):live,stamp=None,None
             try:
-                live,_=boot_state()
-                observer.tick(live,time.monotonic(),lambda:show(automatic=True))
+                observer.tick(live,time.monotonic(),lambda:show(automatic=True),WatchProbe,stamp=stamp)
             except (OSError,ValueError,subprocess.SubprocessError):pass
+            write_watch_status(observer,time.monotonic())
             time.sleep(5)
     h=Host()
     try:

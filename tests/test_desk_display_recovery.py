@@ -115,21 +115,31 @@ def test_single_unconfirmed_unknown_window_only_zero_deliveries_expired_bootstra
 
 
 def test_watch_one_owned_hidden_child_exit_retry_and_boot_absent():
-    w=WatchChild();children=[]
+    w=WatchChild();children=[];probes=[]
     class Child:
         status=None
         def poll(self):return self.status
+    class Probe(Child):
+        def result(self,status):
+            assert status==0
+            return dict(v=1,broker='singleton_absent',browser='unknown',follow_age_s=None,live_age_s=None)
     def spawn():children.append(Child());return children[-1]
-    assert not w.tick(None,0,spawn) and not children
-    assert w.tick(True,1,spawn) and len(children)==1
-    assert not w.tick(True,10,spawn) and len(children)==1
+    def probe():probes.append(Probe());return probes[-1]
+    def tick(r,t):return w.tick(r,t,spawn,probe)
+    assert not tick(None,0) and not children and not probes
+    assert not tick(True,1) and len(probes)==1 and not children
+    probes[0].status=0
+    assert tick(True,2) and len(children)==1
+    assert not tick(True,7) and len(children)==1 and len(probes)==2
+    probes[1].status=0
+    assert not tick(True,8) and len(children)==1 # live wrapper + vacancy cannot retry
     children[0].status=1
-    assert not w.tick(True,11,spawn) and not w.tick(True,12,spawn)
-    assert w.tick(True,13,spawn) and len(children)==2
-    children[1].status=0 # exact same-scope ensure returned quickly
-    assert not w.tick(True,14,spawn) and not w.tick(True,58,spawn)
-    assert w.tick(True,59,spawn) and len(children)==3
-    assert not w.tick(False,60,spawn) and len(children)==3 # no interruption or second owner
+    assert not tick(True,11) and len(probes)==3
+    probes[2].status=0
+    assert not tick(True,12) and tick(True,13) and len(children)==2
+    assert not tick(False,14) and len(children)==2 and len(probes)==3
+    children[1].status=0
+    assert not tick(False,15) and len(children)==2 and len(probes)==3
 
 
 def test_exact_native_transport_same_broker_epoch_no_data():
