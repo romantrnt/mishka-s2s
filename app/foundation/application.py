@@ -4851,11 +4851,18 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                             next_cmds = ()
                         kwargs = {"next_commands": next_cmds, "now": self.monotonic_now()}
                         engine = getattr(state_owner, "game_engine_state", None)
-                        if (not next_preset and engine and engine.quiet_start and not state_owner.audio_open
+                        if not next_preset and engine:
+                            # Memory uses the same accepted-digit cue with
+                            # or without speech. A voiced final tap must not
+                            # switch to a neighboring fill-only spread while
+                            # its owned praise and next dark lead are pending.
+                            memory = engine.game_id == "repeat_pattern"
+                            quiet_targets = (engine.quiet_start and not state_owner.audio_open
                                 and state_owner.handset == "down" and engine.game_id in
-                                {"catch_light", "find_pair", "press_together", "repeat_pattern"}):
-                            kwargs["quiet_target_feedback"] = True
-                            if engine.game_id == "repeat_pattern":
+                                {"catch_light", "find_pair", "press_together"})
+                            if memory or quiet_targets:
+                                kwargs["quiet_target_feedback"] = True
+                            if memory:
                                 kwargs["quiet_sequence_feedback"] = True
                         if getattr(self, "runtime_controls", None) is not None:
                             kwargs["stage_duration_ms"] = self._runtime_effect_value("lighting.game_success_stage_ms", 80)
