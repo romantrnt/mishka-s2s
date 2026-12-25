@@ -3496,13 +3496,37 @@ class CanonicalRuntime(SceneMenuMixin):
         staged = immersive and engine.game_id != 'free_lights' and state.game_audio_stage in {'starting', 'prompt', 'prompt_failed'}
         sweep = (not voice_answer and event.event_type == "ButtonPressed"
                  and current_challenge(engine) is not None and self._question_sweep(state, event, now, staged=staged))
+        # _track_button_gesture has already admitted this normal release
+        # and removed its physical/virtual level. An extra released key can
+        # make two genuinely held correct targets become the exact chord.
+        # Both remaining levels must still belong to this current ingress;
+        # never merge owners, inherited targets, stale/recovery cleanup,
+        # cancelled contacts or keys under a prompt.
+        release_overlap = False
+        if (not voice_answer and not staged and not sweep and
+                event.event_type == 'ButtonReleased' and event.payload.get('cancelled') is not True
+                and engine.quiet_start and engine.game_id == 'press_together'
+                and engine.phase == 'playing' and state.safety_severity == 'none'):
+            pair = set(desired_buttons(engine))
+            ingress = self._button_ingress.get()
+            owners = getattr(state, '_button_gesture_owners', {})
+            release_overlap = bool(ingress and len(pair) == 2 and button_id not in pair
+                and set(state.accepted_buttons_down) == pair
+                and all(owners.get(b, (None,))[0] == ingress[0] for b in pair))
         if voice_answer:
             from .game_engine import answer_by_voice
             outcome = answer_by_voice(engine, button=button_id, sequence=engine.last_sequence + 1, now=now)
         else:
             outcome = advance_game(engine, edge=event.event_type, button=button_id,
                                    sequence=engine.last_sequence + 1, now=now, paused=staged or sweep,
-                                   cancelled=event.payload.get('cancelled') is True)
+                                   cancelled=event.payload.get('cancelled') is True,
+                                   allow_release_overlap=release_overlap)
+        # A successful chord release acknowledges the latest actual correct
+        # down edge, not the extraneous key just removed from the chord.
+        success_origin = button_id
+        if release_overlap and outcome.status == 'progress':
+            anchors = dict(engine.down_times)
+            success_origin = max(desired_buttons(engine), key=lambda b: (anchors[b], b))
         state.game_engine_state = outcome.state
         overlap_aborted = (button_id != 7 and engine.seven_exit_phase in {'pending', 'progress', 'ready'}
                            and outcome.state.seven_exit_phase == 'idle')
@@ -3673,7 +3697,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 eff = {
                     "type": "game_lighting",
                     "animation": "success",
-                    "origin_button": button_id,
+                    "origin_button": success_origin,
                     "next_buttons": nxt,
                     "display": getattr(ch, "display", "digits") if ch else "colors",
                 }

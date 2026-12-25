@@ -473,8 +473,24 @@ def answer_by_voice(state: GameState, *, button: int, sequence: int, now: float)
     return _apply_game_button(state, button, now, set(state.held), dict(state.down_times))
 
 
+def _extra_chord_release(state: GameState, button: int, *, was_held: bool,
+                         held: set[int], down: dict[int, float], paused: bool,
+                         cancelled: bool, accepted_owner: bool) -> GameTransition | None:
+    # The canonical ingress opts in only for an accepted same-owner release
+    # and exactly the target pair physically remaining. The wrong key itself
+    # never counts as a target. Preserve the actual fresh two down intervals.
+    if (not accepted_owner or not was_held or paused or cancelled or
+            not state.quiet_start or state.game_id != 'press_together' or
+            state.phase != 'playing' or state.seven_exit_phase != 'idle'):
+        return None
+    pair = set(desired_buttons(state))
+    if len(pair) == 2 and button not in pair and held == pair and pair <= down.keys():
+        return _progress(state)
+    return None
+
+
 def advance(state: GameState, *, edge: str, button: int, sequence: int, now: float, paused: bool = False,
-            cancelled: bool = False) -> GameTransition:
+            cancelled: bool = False, allow_release_overlap: bool = False) -> GameTransition:
     if (not math.isfinite(now) or now < state.last_time or sequence <= state.last_sequence
             or edge not in {'ButtonPressed', 'ButtonReleased', 'ButtonHeld', 'ButtonLongHeld'}):
         return GameTransition(state, desired_buttons(state), 'stale')
@@ -519,11 +535,17 @@ def advance(state: GameState, *, edge: str, button: int, sequence: int, now: flo
         if edge != 'ButtonReleased':
             return GameTransition(state, desired_buttons(state), 'held')
         started, answer_generation, phase = state.seven_exit_down_at, state.seven_answer_generation, state.seven_exit_phase
+        was_held = button in held
         held.discard(button); actual_press = down.pop(button, None)
         paint_at = state.seven_overlap_paint_at
         state = replace(state, held=tuple(sorted(held)), down_times=tuple(sorted(down.items())),
                         seven_overlap_paint_at=None)
         if started is None:
+            chord = _extra_chord_release(state, button, was_held=was_held, held=held,
+                                         down=down, paused=paused, cancelled=cancelled,
+                                         accepted_owner=allow_release_overlap)
+            if chord is not None:
+                return chord
             # When seven was the first of two overlapping islands, the second
             # press cancelled exit. Still credit its fresh release in this round.
             if (not cancelled and not paused and actual_press is not None
@@ -548,11 +570,17 @@ def advance(state: GameState, *, edge: str, button: int, sequence: int, now: flo
             return _apply_game_button(state, 7, now, held, down, contact_at=started)
         return GameTransition(state, desired_buttons(state), 'exit_aborted')
     if edge == 'ButtonReleased':
+        was_held = button in held
         started = down.pop(button, None)
         held.discard(button)
         state = replace(state, held=tuple(sorted(held)), down_times=tuple(sorted(down.items())))
         if cancelled:
             return GameTransition(state, desired_buttons(state), 'released_cancelled')
+        chord = _extra_chord_release(state, button, was_held=was_held, held=held,
+                                     down=down, paused=paused, cancelled=cancelled,
+                                     accepted_owner=allow_release_overlap)
+        if chord is not None:
+            return chord
         if not paused and state.game_id == 'hold_light' and button == state.target and started is not None:
             if now - started >= state.hold_seconds:
                 return _progress(state)
