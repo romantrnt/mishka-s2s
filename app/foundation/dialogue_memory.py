@@ -245,12 +245,13 @@ class DialogueMemoryMixin:
             # A declared, bounded topic is not a persistent interest. When the
             # visitor redirects before answering, remove only that already-spoken
             # introductory referent, not any completed conversational exchange.
-            from .public_chat_topics import spoken_topic_opening
+            from .public_chat_topics import spoken_topic_opening, topic_opening_variants
             context = self.conversation_contexts.get(sid)
             old_prompt = spoken_topic_opening(previous[1])
             if context is not None and old_prompt and context.history:
-                exact = self.bounded_s2s.normalizer.normalize(old_prompt)
-                if context.history[-1] == ('', exact):
+                approved = (old_prompt, *topic_opening_variants(previous[1]))
+                visitor, spoken = context.history[-1]
+                if visitor == '' and any(spoken == self.bounded_s2s.normalizer.normalize(line) for line in approved):
                     context.history.pop()
         return None
 

@@ -114,7 +114,156 @@ _OPENING_LINES = {
     'сикс-севен': 'Сикс-севен! Как ты понимаешь эту шутку?',
     'моггать': 'Моггать. Что ты имеешь в виду?',
 }
-PUBLIC_TOPIC_INTROS = frozenset(_OPENING_LINES.values())
+# Each family has three independently authored, short discussion questions.
+# Group membership only selects copy for the already admitted label; it does
+# not extend PUBLIC_NOUNS, title aliases, or the speech/navigation classifier.
+# Keep category grammar neutral (including noun gender and number), with no
+# claims about the visitor, no recall of earlier input, and no new facts.
+_ANIMAL_TOPICS = frozenset((*ANIMALS, 'капибара', 'звери', 'животные', *"""
+    зверёк зубр птенец китёнок лисята лисёнок медуза осьминог попугайчик
+    совёнок мышонок зайчонок ласточка грач журавль жирафёнок крокодильчик
+    выдра бобр улитка гусеница светлячок жучок жук червяк белочка ежонок
+    щеночек тигрёнок пингвинёнок слонёнок
+""".split()))
+_FRESH_FOOD = frozenset("""
+    абрикос апельсин арбуз банан вишня груша дыня капуста картофель малина
+    морковь огурец персик помидор яблоко ягода брокколи виноград горох
+    клубника кукуруза лимон орех свёкла тыква фасоль ананас
+""".split())
+_NATURE_TOPICS = frozenset("""
+    лес море река ручей озеро водопад гора остров пещера вулкан пустыня
+    океан песок камешек лед лёд лужа гриб капля
+""".split())
+_WEATHER_TOPICS = frozenset("""
+    радуга снег снежинка дождь ветер облако облачко туча гроза солнце небо
+""".split())
+_PLANT_TOPICS = frozenset("""
+    ель ёлка листик дерево куст одуванчик подсолнух трава цветок
+""".split())
+_SPACE_TOPICS = frozenset("""
+    космос планета звезда звёздочка комета спутник галактика телескоп
+""".split())
+_VEHICLES = frozenset("""
+    автобус автомобиль велосипед лодка поезд самолёт корабль парус кораблик
+    подлодка лодочка пароход вертолёт машинка грузовик самосвал экскаватор
+    трактор паровоз трамвай метро троллейбус самокат санки сани коньки лыжи
+    машины машинки
+""".split())
+_TRAVEL_TOPICS = frozenset('аэропорт поездка мост дорога путешествие'.split())
+_FANTASY_TOPICS = frozenset("""
+    дракон дракончик единорог фея принцесса волшебник волшебство приключение
+    сокровище сказочник супергерой сказки истории новая сказка
+""".split())
+_MUSIC_TOPICS = frozenset('музыка песня песенка гитара флейта пианино скрипка барабан нота'.split())
+_ART_TOPICS = frozenset("""
+    рисунок картинка рисование краска кисточка мелок пластилин лепка оригами
+    карандаш альбом
+""".split())
+_PLAY_TOPICS = frozenset("""
+    игрушка игрушки кубик мозаика конструктор головоломка пазл мяч мячик
+    кукла карусель качели горка шар шарик пузырь робот юла
+""".split())
+_ACTIVITY_TOPICS = frozenset("""
+    игры игры и сказки игра в слова прятки футбол хоккей плавание танец
+    цирк фокус загадка считалка скороговорка
+""".split())
+_STORY_MEDIA = frozenset('мультфильм мультик книжка стихотворение'.split())
+
+
+def _topic_questions(label: str) -> tuple[str, str, str]:
+    if label == 'моггать':
+        # Do not invite comparisons or judgements about someone's appearance.
+        return ('Что значит это слово?', 'Как объяснить это слово?', 'Что хочешь об этом узнать?')
+    if label == 'сикс-севен':
+        return ('Что значит эта шутка?', 'Как её объяснить?', 'Что в ней смешного?')
+    if label in _CARTOONS:
+        return ('Кто там главный герой?', 'Что происходит в мультфильме?', 'Что там интересно?')
+    if label in _GAMES:
+        return ('Какие там бывают задания?', 'Что интересно в игре?', 'Как там всё устроено?')
+    if label in {'динозавр', 'динозаврик'}:
+        return ('Когда жили динозавры?', 'Как выглядели динозавры?', 'Чем они питались?')
+    if label == 'рыба':
+        return ('Какие бывают рыбы?', 'Как выглядит рыба?', 'Что интересного знаешь о рыбах?')
+    if label in _ANIMAL_TOPICS:
+        return ('Где живут такие животные?', 'Чем питаются такие животные?', 'Как они выглядят?')
+    if label in _FRESH_FOOD:
+        return ('Как это растёт?', 'Как можно описать вкус?', 'Какого цвета это бывает?')
+    if label in FOOD or label == 'эскимо':
+        return ('Как это готовят?', 'Как можно описать вкус?', 'Как это выглядит?')
+    if label in _WEATHER_TOPICS:
+        return ('Когда такое бывает?', 'Как это появляется?', 'Как это выглядит?')
+    if label in _PLANT_TOPICS:
+        return ('Как это растёт?', 'Где можно такое увидеть?', 'Как это выглядит?')
+    if label in _NATURE_TOPICS:
+        return ('Где можно такое увидеть?', 'Что бывает рядом?', 'Как это выглядит?')
+    if label in _SPACE_TOPICS:
+        return ('Что можно увидеть в космосе?', 'Как это выглядит?', 'Что интересно про космос?')
+    if label in {'ракета', 'космонавт'}:
+        return ('Как летают в космос?', 'Что можно увидеть в космосе?', 'Что нужно для полёта?')
+    if label in {'машины', 'машинки'}:
+        return ('Как они ездят?', 'Как они устроены?', 'Где можно их увидеть?')
+    if label in _VEHICLES:
+        return ('Как это движется?', 'Для чего это нужно?', 'Где такое можно увидеть?')
+    if label in _TRAVEL_TOPICS:
+        return ('Куда можно отправиться?', 'Что можно увидеть по дороге?', 'Что интересного бывает в пути?')
+    if label in _FANTASY_TOPICS:
+        return ('Какие бывают герои сказок?', 'Какие бывают волшебные истории?', 'Что случается в сказках?')
+    if label == 'дружба':
+        return ('Как люди дружат?', 'Что можно делать вместе?', 'Какие бывают добрые поступки?')
+    if label in _MUSIC_TOPICS:
+        return ('Как это звучит?', 'Как получается звук?', 'Какие бывают мелодии?')
+    if label in {'пластилин', 'лепка'}:
+        return ('Что можно слепить?', 'Как это делают?', 'Какие бывают фигурки?')
+    if label == 'оригами':
+        return ('Что можно сложить из бумаги?', 'Как складывают фигурки?', 'Какие бывают фигурки?')
+    if label in _ART_TOPICS:
+        return ('Как это делают?', 'Что можно нарисовать?', 'Что можно придумать?')
+    if label in _STORY_MEDIA:
+        return ('Какие бывают истории?', 'Кто там может быть героем?', 'Что можно придумать?')
+    if label == 'цирк':
+        return ('Что можно увидеть в цирке?', 'Кто выступает в цирке?', 'Что там интересно?')
+    if label == 'игра в слова':
+        return ('Какие слова бывают?', 'Что в этом интересно?', 'Какие бывают правила?')
+    if label in {'игры и сказки', 'новая сказка'}:
+        return ('Какие бывают герои?', 'Что в этом интересно?', 'Какие бывают истории?')
+    if label in _ACTIVITY_TOPICS:
+        return ('Как это делают?', 'Что в этом интересно?', 'Какие бывают правила?')
+    if label in {'карусель', 'качели', 'горка'}:
+        return ('Как это устроено?', 'Где такое можно увидеть?', 'Что в этом интересно?')
+    if label in _PLAY_TOPICS or label in _PLAY:
+        return ('Как с этим играют?', 'Как это устроено?', 'Что можно придумать?')
+    # All other labels are admitted concrete everyday objects. No free text
+    # can reach this branch; it is evaluated only over the finite registry.
+    return ('Для чего это нужно?', 'Как это выглядит?', 'Где такое можно увидеть?')
+
+
+def _topic_pool(label, original):
+    if label == 'блин':
+        # A bare singular «блин!» is also an exclamation, classified as
+        # an attention request. The food discussion uses the reviewed noun
+        # in plural and never offers another activity. Preserve old exact
+        # copy only for the already-dispatched receipt/echo-repair set.
+        return ('Блины. Что хочешь узнать?', 'Блины. Как их готовят?',
+                'Блины. Как можно описать вкус?', 'Блины. Как они выглядят?')
+    prefix = original.split('!', 1)[0].split('.', 1)[0]
+    # The longest English title would otherwise exceed the same eight-word
+    # budget as the general chat invitations. Keep legacy copy callable for
+    # exact echo repair, but don't pick that long line as a new introduction.
+    if len(original.split()) > 8:
+        original = f'{prefix}. Что тебе интересно?'
+    return (original, *(f'{prefix}. {question}' for question in _topic_questions(label)))
+
+
+_TOPIC_OPENINGS = {label: _topic_pool(label, line) for label, line in _OPENING_LINES.items()}
+# Exact old public copy remains valid for already-dispatched receipts and
+# deterministic echo recovery. New native intros use this same closed set.
+PUBLIC_TOPIC_INTROS = frozenset((*_OPENING_LINES.values(),
+                                *(line for pool in _TOPIC_OPENINGS.values() for line in pool)))
+
+
+def topic_opening_variants(verified_label):
+    """Four authored choices for an exact admitted canonical label, or none."""
+    return _TOPIC_OPENINGS.get(verified_label, ())
 
 
 def spoken_topic_opening(verified_label):

@@ -2,7 +2,7 @@
 import re
 from random import choice
 
-from .public_chat_topics import PUBLIC_TOPIC_INTROS, spoken_topic_opening
+from .public_chat_topics import PUBLIC_TOPIC_INTROS, spoken_topic_opening, topic_opening_variants
 
 MENU_BACK_GUIDE = 'Чтобы вернуться, нажми стрелочку.'
 SUPPORT_SECTION_TEXT = 'Клиника и полезные фразы.'
@@ -56,12 +56,15 @@ def opening_cue(intro, request=None):
     return intro if intro in _CHAT_INVITATIONS else None
 
 
-def declared_topic_intro(request, *, unknown=_CHAT_CLARIFY_TOPIC):
+def declared_topic_intro(request, *, unknown=_CHAT_CLARIFY_TOPIC, choose_variant=None):
     """The only spoken names here are reviewed public labels."""
     from .voice_controls import opening_subject, restricted_opening_subject
     label = opening_subject(request)
     if not label:
         return _CHAT_PRIVATE_TOPIC if restricted_opening_subject(request) else unknown
+    variants = topic_opening_variants(label)
+    if variants and choose_variant is not None:
+        return choose_variant(variants)
     return spoken_topic_opening(label) or _CHAT_TOPIC
 
 
@@ -71,10 +74,24 @@ class ChatInvitations:
     def __init__(self):
         self._recent = {}
         self._last = {}
+        # A separate bag of four slots, not a per-topic history. Neither a
+        # label nor an ASR string survives the selection here. Slot zero is
+        # the established opener on the first entry; subsequent entries use
+        # the existing random choice on the remaining authored positions.
+        self._topic_remaining = ()
+        self._topic_last = None
+
+    def _choose_topic(self, variants):
+        remaining = self._topic_remaining or tuple(range(len(variants)))
+        allowed = tuple(slot for slot in remaining if slot != self._topic_last)
+        slot = 0 if self._topic_last is None else choice(allowed or remaining)
+        self._topic_remaining = tuple(i for i in remaining if i != slot)
+        self._topic_last = slot
+        return variants[slot]
 
     def select(self, state, request=None):
         if re.search(r'\b(?:о|об|про)\s+\w', request or '', re.I):
-            return declared_topic_intro(request)
+            return declared_topic_intro(request, choose_variant=self._choose_topic)
         memory = state.dialogue_memory
         if (memory.named_interest or memory.story_context_notes
                 or any(isinstance(t, dict) and 'intent' in t for t in memory.bounded_turns)):
