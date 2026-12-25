@@ -50,7 +50,7 @@
   const clock = value => localClock.format(new Date(value * 1000));
   let cursor=0,stream='',items=[],stopped=false,healthSignature=null;
   const statusPoll={timer:null,request:null,waitRevision:null},journalPoll={timer:null,request:null};
-  let journalSignature='',journalVisit='',journalEventsSignature='',journalFilter='all',lastSampledAt=null;
+  let journalSignature='',journalVisit='',journalEventsSignature='',journalNameRenderKey='',journalFilter='all',lastSampledAt=null;
   const journalRows=new Map();
   const journalKinds=new Set(['input','decision','output','playback','game','lifecycle','error']);
   const outputStates={planned:'Запланировано',queued:'В очереди',dispatch_started:'Начата передача на воспроизведение',started:'Началось',completed:'Завершилось',cancelled:'Отменено',failed:'Ошибка'};
@@ -94,7 +94,7 @@
     if($('operator-journal-latest')) $('operator-journal-latest').hidden=true;
     setText('operator-journal-count','');
     journalRows.clear();
-    journalSignature='';journalVisit='';journalEventsSignature='';
+    journalSignature='';journalVisit='';journalEventsSignature='';journalNameRenderKey='';
   }
 
   function extractSignificant(ordered) {
@@ -125,8 +125,41 @@
     return {bySequence,list};
   }
 
-  function feedCategory(item, sig) {
+  // An accepted engine event means the handler consumed it, not that a
+  // name was recognized/confirmed. Project only committed, fixed outcomes.
+  const nameOutcomeTitles={
+    exhibition_name_unrecognized:['Имя не определено','Name could not be determined','未能确定姓名'],
+    exhibition_name_fragment_clarification:['Нужно уточнить имя','Name needs clarification','需要澄清姓名'],
+    exhibition_name_confirmation_started:['Имя требует подтверждения','Name needs confirmation','需要确认姓名'],
+    exhibition_name_confirmation_unrecognized:['Ответ на подтверждение имени не определён','Confirmation answer unclear','姓名确认回答不明确'],
+    exhibition_name_correction_requested:['Имя не подтверждено; нужен повтор','Name not confirmed; try again','姓名未确认，需要重试'],
+    exhibition_name_confirmation_waiting:['Ожидается вопрос-подтверждение имени','Waiting for the name confirmation prompt','等待姓名确认提示'],
+  };
+  const journalLocale=()=>({ru:0,en:1,zh:2})[document.documentElement?.lang]??0;
+  function nameDecisionTitle(item,confirmed,locale=journalLocale()){
+    if(item.kind!=='decision')return null;
+    if(confirmed&&item.accepted===true) return (item.reason==='exhibition_name_corrected'?
+      ['Имя изменено','Name corrected','姓名已更正']:['Имя принято','Name accepted','姓名已接受'])[locale];
+    if(item.action!=='SpeechReceived')return null;
+    if(item.accepted===true&&Object.hasOwn(nameOutcomeTitles,item.reason))return nameOutcomeTitles[item.reason][locale];
+    if(item.accepted===false&&item.code==='stt_low_confidence'&&
+       ['exhibition_name_question','exhibition_name_capture'].includes(item.from_mode))
+      return ['ASR: недостаточная уверенность','ASR: confidence too low','语音识别置信度过低'][locale];
+    return null;
+  }
+  function acceptedNameDecisions(data,visit,ordered){
+    const a=data.addressing,byId=new Map(ordered.map(e=>[e.sequence,e]));
+    // Do not infer identity from a transcript, ASR score, or age transition.
+    // Only the existing same-visit authorized acceptance receipt suffices.
+    return new Set((a&&visit&&a.visit_id===visit&&Array.isArray(a.changes)?a.changes:[]).slice(0,2048)
+      .filter(v=>{const e=byId.get(v?.after);return typeof v?.name==='string'&&v.name.length<=64&&
+        /^[\p{L}][\p{L} ’'-]*$/u.test(v.name)&&e?.kind==='decision'&&e.accepted===true&&
+        ['exhibition_age_question_started','exhibition_name_corrected'].includes(e.reason);})
+      .map(v=>v.after));
+  }
+  function feedCategory(item, sig, confirmed=false) {
     if(sig) return 'significant';
+    if(nameDecisionTitle(item,confirmed))return 'speech';
     if(item.kind==='input'&&['voice','text'].includes(item.source)) return 'speech';
     if(item.kind==='output') return (item.source==='authored'||item.source==='recorded')?'activities':'speech';
     if(item.kind==='game') return 'activities';
@@ -163,7 +196,8 @@
     }
   }
 
-  function journalRow(item, sig) {
+  function journalRow(item, sig, confirmed=false) {
+    const nameTitle=nameDecisionTitle(item,confirmed);
     // A timer reaching its deadline is not a session ending. Only a
     // committed decision carries the outcome; the raw monitor event does not.
     const committedIdle=item.kind==='decision'&&item.action==='InteractionIdleExpired'&&item.accepted===true;
@@ -193,7 +227,7 @@
       }
     } else if(item.kind==='decision') {
       sourceBadge=makeBadge('Событие','event');
-      title.textContent=idleTitle||(item.accepted===true?'Действие принято':item.accepted===false?'Действие не принято':'Решение системы');
+      title.textContent=nameTitle||idleTitle||(item.accepted===true?'Действие принято':item.accepted===false?'Действие не принято':'Решение системы');
       if(item.from_mode||item.to_mode) field('Переход',`${label(modes,item.from_mode,item.from_mode||'Неизвестно')} → ${label(modes,item.to_mode,item.to_mode||'Неизвестно')}`);
       field('Действие',label(events,item.action,item.action));field('Причина',item.reason);field('Код',item.code);
     } else if(item.kind==='output') {
@@ -229,7 +263,7 @@
     if(typeof item.label==='string'&&item.label&&item.label!==title.textContent) {const detail=document.createElement('div');detail.className='operator-row-detail';detail.textContent=item.label;body.append(detail);}
     body.append(sigSlot,fields);
     li.append(time,body);
-    li.dataset.category=feedCategory(item,sig);
+    li.dataset.category=feedCategory(item,sig,confirmed);
     updateRowSignificance(li,sig);
     li.hidden=!matchesJournalFilter(li);
     journalRows.set(item.sequence,li);
@@ -287,28 +321,30 @@
     if(new Set(data.events.map(item=>item.sequence)).size!==data.events.length) throw new Error('invalid_journal');
     const ordered=data.events.slice().sort((a,b)=>a.sequence-b.sequence);
     const nextVisit=typeof data.visit_id==='string'?data.visit_id:(ordered[0]?.at||'');
-    const signature=JSON.stringify([data.mode,nextVisit,ordered,data.error,data.unsaved]);
+    const confirmed=acceptedNameDecisions(data,nextVisit,ordered);
+    const nameRenderKey=JSON.stringify([journalLocale(),[...confirmed].sort((a,b)=>a-b)]);
+    const signature=JSON.stringify([data.mode,nextVisit,ordered,data.error,data.unsaved,nameRenderKey]);
     if(signature===journalSignature) return;
     const {bySequence,list}=extractSignificant(ordered);
     const feed=$('operator-journal-feed'),follow=journalAtBottom()||nextVisit!==journalVisit,priorScroll=feed.scrollTop;
     const priorCount=feed.children.length;
-    if(nextVisit===journalVisit&&ordered.length>=priorCount&&JSON.stringify(ordered.slice(0,priorCount))===journalEventsSignature) {
+    if(nextVisit===journalVisit&&nameRenderKey===journalNameRenderKey&&ordered.length>=priorCount&&JSON.stringify(ordered.slice(0,priorCount))===journalEventsSignature) {
       for(const item of ordered.slice(0,priorCount)) {
         const existing=journalRows.get(item.sequence);
         if(existing) {
           const sig=bySequence.get(item.sequence);
-          existing.dataset.category=feedCategory(item,sig);
+          existing.dataset.category=feedCategory(item,sig,confirmed.has(item.sequence));
           updateRowSignificance(existing,sig);
           existing.hidden=!matchesJournalFilter(existing);
         }
       }
-      feed.append(...ordered.slice(priorCount).map(item=>journalRow(item,bySequence.get(item.sequence))));
+      feed.append(...ordered.slice(priorCount).map(item=>journalRow(item,bySequence.get(item.sequence),confirmed.has(item.sequence))));
     } else {
       journalRows.clear();
-      feed.replaceChildren(...ordered.map(item=>journalRow(item,bySequence.get(item.sequence))));
+      feed.replaceChildren(...ordered.map(item=>journalRow(item,bySequence.get(item.sequence),confirmed.has(item.sequence))));
     }
     renderSignificantList(list);
-    journalSignature=signature;journalVisit=nextVisit;journalEventsSignature=JSON.stringify(ordered);
+    journalSignature=signature;journalVisit=nextVisit;journalEventsSignature=JSON.stringify(ordered);journalNameRenderKey=nameRenderKey;
     $('operator-journal-content').hidden=false;$('operator-journal-empty').hidden=ordered.length>0;
     setText('operator-journal-count',`Событий: ${ordered.length}`);
     const unsaved=data.unsaved===true||data.error?.code==='file_unavailable';
