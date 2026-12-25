@@ -145,7 +145,14 @@ _PROCEDURE_RE = re.compile(
     r"кров\w+\s+из\s+(?:пальц\w*|вен\w*)|(?:сда(?:ть|вать)|берут|брать)\s+кровь)\b",
     re.IGNORECASE,
 )
-_PAIN_RE = re.compile(r"\b(?:больн\w*|болит)\b", re.IGNORECASE)
+# Only explicit pain predicates in the actual procedure dialogue. The
+# generic historical stem also matches «больница», «больничный» and
+# «больной», which do not by themselves mean the procedure hurts.
+_PAIN_RE = re.compile(r"\b(?:больно|больнее|больновато|больненько|болит)\b", re.IGNORECASE)
+# Preserve the existing generic blood-draw vocabulary scope; this does not
+# determine the actual dialogue response or lower any active bleeding/urgent
+# disclosure. The caller separately fences active bleeding and other danger.
+_BLOOD_SCOPE_PAIN_RE = re.compile(r"\b(?:больн\w*|болит)\b", re.IGNORECASE)
 _EXPERIENCE_MARKERS_RE = re.compile(
     r"\b(?:мне|у\s+меня|было\s+больно|сделали|делали|поставили|укололи|сейчас\s+больно|очень\s+больно|я\s+боюсь|боюсь)\b",
     re.IGNORECASE,
@@ -205,7 +212,8 @@ def classify_procedure_pain_utterance(
       - 'ambiguous': neither lexical, contextual, nor prosodic cues resolve it.
     """
     clean = " ".join(re.sub(r"[?!.,…:;«»\"'()]+", " ", str(text or "")).split()).casefold()
-    if not clean or not _PROCEDURE_RE.search(clean) or not _PAIN_RE.search(clean):
+    pain = _BLOOD_SCOPE_PAIN_RE if blood_procedure_scope_only else _PAIN_RE
+    if not clean or not _PROCEDURE_RE.search(clean) or not pain.search(clean):
         return None
 
     # A separate current disclosure dominates an informational question.
