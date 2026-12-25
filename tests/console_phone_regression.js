@@ -446,6 +446,8 @@ function snapshotFences(phoneSource=phone){
   renderLog:()=>{},renderHumanLog:()=>{},eventSummary:()=>{},resultSummary:()=>{},renderAudioStatus:()=>{},renderStoryStatus:()=>{},renderRuntimeStatus:()=>{},
   deriveLEDState:()=>({}),normalizeLightingState:()=>({valid:true,state:{}}),renderButtons:()=>{},renderLightingElements:()=>{},renderLiveDialogue:()=>{},speakCommands:value=>speeches.push(value),
  });
+ // Load the actual button/LED contract alongside isolated render functions.
+ vm.runInContext(source.slice(source.indexOf('const BUTTON_IDS'),source.indexOf('const LED_COLORS =')),context);
  const interactionStart=source.indexOf('function interactionActive(');
  vm.runInContext(source.slice(source.indexOf('function audioRetryText('),source.indexOf('function outputLiveEntries(')),context);
  if(interactionStart>=0)vm.runInContext(source.slice(interactionStart,source.indexOf('function personalStoryCancelAvailable(',interactionStart)),context);
@@ -704,6 +706,7 @@ function gameGuidance(){
  const silent=show('find_pair');
  silent.canonical_state.game_light_rules=true;
  silent.canonical_state.game_seven_action='back';
+ silent.session.enabled_buttons=[1,2,3,4,7];
  silent.session.handset_up=false;
  silent.simulator.session.interaction_active=true;
  silent.simulator.prompt={text:'Старое меню'};

@@ -2211,7 +2211,7 @@ function currentLightPair(state) {
       || fx?.effect!=='breathing' || fx.phase!=='press_together') return [];
   const steady=fx.breathing_base_elements, pulse=fx.breathing_elements;
   if (!Array.isArray(steady) || !Array.isArray(pulse) || !pulse.length || steady.length+pulse.length!==2) return [];
-  const pair=[...steady,...pulse].map(e=>[14,13,10,9].indexOf(e)+1);
+  const pair=[...steady,...pulse].map(e=>BUTTON_IDS.find(id=>ELEMENTS_BY_BUTTON[id].fill===e));
   const enabled=state.session.enabled_buttons;
   if (pair[0]===pair[1] || !pair.every(b=>b && (enabled===undefined || (Array.isArray(enabled) && enabled.includes(b))))) return [];
   // Physical channel IDs run in the opposite direction. Read the two
@@ -2223,24 +2223,26 @@ function lightGameStep(state,game) {
   // Read only public light channels. Don't infer an unseen pair or a future sequence.
   const frame=state.simulator ? state.simulator.devices?.lighting : state.physical_lighting;
   const fx=state.lighting_effects;
-  const slots=ids=>ids.map((element,i)=>frame?.[element]===1?i+1:null).filter(Boolean);
+  const slots=kind=>BUTTON_IDS.filter(id=>frame?.[ELEMENTS_BY_BUTTON[id][kind]]===1);
+  const enabled=state.session?.enabled_buttons;
+  const available=id=>enabled===undefined || (Array.isArray(enabled) && enabled.includes(id));
   if (game.active_game_id==='find_pair' && fx?.effect==='idle') {
-    const marks=slots([15,12,11,8]), fills=slots([14,13,10,9]);
-    if (marks.length===1 && fills.length===1 && marks[0]!==fills[0])
+    const marks=slots('digit'), fills=slots('fill');
+    if (marks.length===1 && fills.length===1 && marks[0]!==fills[0] && available(marks[0]) && available(fills[0]))
       return 'Один есть! Нажми на оставшийся огонёк.';
   }
   const [first,second]=currentLightPair(state);
   if (first) {
     if (!fx.breathing_base_elements.length)
       return 'Кнопки '+first+' и '+second+'. Держи один огонёк. Появится цифра. Не отпуская, нажми второй.';
-    const digit=[15,12,11,8][first-1];
+    const digit=ELEMENTS_BY_BUTTON[first].digit;
     const marked=frame?.[digit]===1 && frame?.[fx.breathing_base_elements[0]]===1;
     return (marked ? 'Не отпускай кнопку с цифрой!' : 'Не отпускай!')
       + ' Другим пальцем нажми '+second+'.';
   }
   if (game.active_game_id==='catch_light' && game.game_round===1)
     return 'Поймали! Теперь лови следующий огонёк. Он подождёт.';
-  if (game.active_game_id==='free_lights' && fx?.effect==='idle' && slots([14,13,10,9,6,3,1]).length)
+  if (game.active_game_id==='free_lights' && fx?.effect==='idle' && slots('fill').length)
     return 'Добавь ещё огонёк. Чтобы стереть, нажми на него ещё раз.';
   return '';
 }
