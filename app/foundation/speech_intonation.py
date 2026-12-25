@@ -156,6 +156,37 @@ _QUESTION_MARKERS_RE = re.compile(
 )
 
 
+# A separate personal distress clause may accompany an informational
+# procedure question. It must not be hidden by that question's intonation.
+# Limit the added evidence to explicit current self-disclosures, not any
+# mention of emotion, a reported/quoted example, negation, or payment.
+_PROCEDURE_QUOTED = re.compile(r'«[^»]*»|“[^”]*”|„[^“]*“|"[^"\n]*"|\'[^\'\n]*\'')
+_PROCEDURE_REPORTED = re.compile(r'\b(?:сказал[аи]?|говорил[аи]?|говорят|спросил[аи]?|'
+    r'прочитал[аи]?|написал[аи]?|слова героя|в сказке|в рассказе|в книге)\b', re.I)
+_CURRENT_PERSONAL_DISTRESS = re.compile(r'\b(?:я\s+(?:(?:сейчас|снова|опять|уже|очень)\s+){0,2}'
+    r'плачу\b(?!\s+(?:за|деньг\w*|рубл\w*|наличн\w*|картой)\b)|'
+    r'меня\s+(?:(?:сейчас|сильно|очень|опять)\s+){0,2}(?:тошнит|рв[её]т|обижают|обижает)\b|'
+    r'у\s+меня\s+(?:(?:сейчас|сильно|очень)\s+){0,2}кружится\s+голова\b)', re.I)
+_BARE_CRYING_CLAUSE = re.compile(r'\s*(?:(?:сейчас|снова|опять|очень)\s+){0,2}плачу\s*', re.I)
+
+
+def _current_procedure_distress(text: str) -> bool:
+    """Only a distinct current disclosure; keep reported material inert."""
+    unquoted = _PROCEDURE_QUOTED.sub(lambda match: ' ' * len(match[0]), text)
+    if any(mark in unquoted for mark in '«»"“”„\'‘’'):
+        return False
+    for clause in re.split(r'[.!?;…]+', unquoted):
+        clause = ' '.join(clause.casefold().split())
+        if _BARE_CRYING_CLAUSE.fullmatch(clause):
+            return True
+        for match in _CURRENT_PERSONAL_DISTRESS.finditer(clause):
+            before = clause[:match.start()]
+            if _PROCEDURE_REPORTED.search(before) or re.search(r'\bне\s*$', before):
+                continue
+            return True
+    return False
+
+
 def classify_procedure_pain_utterance(
     text: str,
     *,
@@ -163,6 +194,7 @@ def classify_procedure_pain_utterance(
     context_mode: str | None = None,
     support_choice: str | None = None,
     wellbeing_question: str | None = None,
+    blood_procedure_scope_only: bool = False,
 ) -> str | None:
     """Disambiguate procedure-pain utterances (e.g. 'укол делать больно') without relying on Whisper '?'.
 
@@ -175,6 +207,15 @@ def classify_procedure_pain_utterance(
     clean = " ".join(re.sub(r"[?!.,…:;«»\"'()]+", " ", str(text or "")).split()).casefold()
     if not clean or not _PROCEDURE_RE.search(clean) or not _PAIN_RE.search(clean):
         return None
+
+    # A separate current disclosure dominates an informational question.
+    # The existing blood-draw scope-only check intentionally bypasses just
+    # this new cue: it distinguishes procedure blood vocabulary from active
+    # bleeding/other urgent words, not the child's actual care route. Its
+    # generic blood lexical exemption must not be lost when we preserve a
+    # current concern in the downstream dialogue decision.
+    if not blood_procedure_scope_only and _current_procedure_distress(str(text or '')):
+        return "experience"
 
     # 1. Explicit lexical markers (ignore Whisper's '?' punctuation).
     if _EXPERIENCE_MARKERS_RE.search(clean):

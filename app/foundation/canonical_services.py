@@ -237,6 +237,10 @@ class SafetyClassifier:
             context_mode=context_mode,
             support_choice=support_choice,
             wellbeing_question=wellbeing_question,
+            # This check scopes the ordinary blood-draw vocabulary only.
+            # The actual dialogue route must separately prioritize a current
+            # personal disclosure over an informational procedure question.
+            blood_procedure_scope_only=True,
         )
         if pain_kind in {"question", "ambiguous"}:
             return True
