@@ -6586,6 +6586,14 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 # alone is not a pending answer: retain the padding, not its obsolete
                 # age-prompt lease. A single nonzero sample keeps the original owner.
                 buffered = False
+            if (buffered and not pipeline.active
+                    and self._native_name_padding_successor(session_id, state, prior_owner, _ingress_guard)
+                    and not any(pipeline._pre_roll) and not any(pipeline._vad_pending)):
+                # Endpoint silence retained while a decoder was busy is not a
+                # spoken name. Preserve the digital padding but admit the fresh
+                # onset under the actual following retry owner. Any nonzero
+                # old sample retains its original authority.
+                buffered = False
             if buffered and prior_owner is not None:
                 utterance_guard = prior_owner
                 if (hasattr(prior_owner, 'game_capture_admitted') and not prior_owner()
@@ -6837,6 +6845,31 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             self.sessions.save(session)
             return {**self._result(session, barge_outputs, audio_result.ingress_status), "audio_status": audio_result.ingress_status, "pending": False, "barge_in": audio_result.barge_in}
 
+    def _native_name_padding_successor(self, session_id, state, prior, incoming):
+        """Recognize the adjacent native retry lease without transferring speech."""
+        old = getattr(prior, 'native_name_padding_origin', None)
+        new = getattr(incoming, 'native_name_padding_origin', None)
+        if not (old is not None and new is not None and state is not None
+                and old[0] is new[0] is state and new[1] == state.state_version
+                and old[2:] == new[2:]
+                and state.mode == 'exhibition_name_capture' and state.handset == 'up'
+                and state.audio_open and state.safety_severity == 'none' and not state.pending_name
+                and not prior() and prior.lifecycle_current() and prior.capture_current()
+                and incoming() and incoming.lifecycle_current() and incoming.capture_current()):
+            return False
+        active = self._active_audio.get(session_id)
+        if state.active_audio_id == 'PHRASE_074':
+            return bool(old[1] + 1 == new[1] and state.playback_lease and active is not None
+                and active.get('content_id') == state.active_audio_id
+                and active.get('playback_lease') == state.playback_lease
+                and active.get('generation') == self._session_epochs.get(session_id, 0)
+                and incoming.name_capture_current())
+        receipt = (getattr(state, '_name_retry_completed', None)
+                   if state.substate == 'exhibition_name_retry_ready' else None)
+        return bool(active is None and state.active_audio_id is None and state.playback_lease is None
+            and receipt is not None and receipt[0] == old[1] + 1 and receipt[1]
+            and receipt[2] == new[1] == receipt[0] + 1)
+
     def _age_retry_capture_current(self, session_id, origin):
         state = self.canonical_runtime.sessions.get(session_id)
         retry = getattr(state, '_age_retry_started', None)
@@ -6971,6 +7004,12 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         # Never terminate that transport at the prefix.
         phase_guard.live_menu_input = (hasattr(transport_guard, 'capture_token')
                                        and getattr(transport_guard, 'collection_owner', None) is None)
+        padding_origin = getattr(transport_guard, 'native_name_padding_origin', None)
+        if (getattr(transport_guard, 'headless_worker_pcm', False) and phase_guard.live_menu_input
+                and padding_origin is not None and padding_origin[0] is state
+                and padding_origin[1] == version and hasattr(phase_guard, 'chat_capture_marker')):
+            phase_guard.native_name_padding_origin = (
+                state, version, phase_guard.chat_capture_marker, transport_guard.collection_epoch)
         if game_phase:
             capture_scope = self._game_capture_scope(session_id)
             game_capture_current = getattr(transport_guard, 'game_capture_current',
