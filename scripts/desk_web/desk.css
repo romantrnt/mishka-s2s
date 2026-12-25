@@ -283,3 +283,10 @@ header #themeMode{display:inline-flex;align-items:center;justify-content:center;
 #deviceArt{display:flex;flex-direction:column;justify-content:center;min-height:0;max-height:100%;align-self:stretch;overflow:hidden}
 #deviceArt .cad-diagram{flex:1 1 auto;min-height:0}
 #deviceArt .hid-observation{flex:0 0 auto}
+
+/* The extra observed-held-key row must not displace any USB recovery row. */
+@media(min-width:1100px) and (min-height:901px) and (max-height:1000px){
+ .right .device>div:nth-child(2) .mini{gap:1px;margin:0 0 3px}
+ .right .device #usb .row,.right .device #usbRecovery .row{line-height:13px}
+ .right #usbRecovery{padding-top:1px}
+}
