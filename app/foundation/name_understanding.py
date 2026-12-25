@@ -10,6 +10,31 @@ NAME_ANSWER_MODES = frozenset({"root_menu", "menu_ready", "bear_dialogue", "exhi
     "exhibition_name_capture", "exhibition_age_prompt", "exhibition_age_selection"})
 
 
+# ASR often puts a sentence boundary after a greeting or an explicit
+# address. A closed greeting prefix may precede an existing self-name cue;
+# do not erase arbitrary prior speech, question marks, or a bare name.
+_SELF_GREETING = rf"(?:привет(?:ик)?|здравствуй(?:те)?|хай|алло|добр(?:ое|ый)\s+(?:утро|день|вечер)|{_ADDRESS})"
+_PUNCTUATED_SELF_GREETING = re.compile(
+    rf"^(?:{_SELF_GREETING}(?:[\s,;:.!…—–-]+)){{1,4}}"
+    r"(?=(?:меня\s*зовут|мо[её]\s+имя|зови\s+меня|это\s+я|я)\b)", re.I)
+
+
+def punctuated_self_name_reply(value: str) -> str | None:
+    """Only strip closed greeting/vocative sentence boundaries before a self cue.
+
+    This is syntax normalization for an already admitted name reply, not
+    identity proof. The full original utterance still meets the existing
+    quote, report, conflicting-speaker, safety and confidence policies.
+    """
+    text = " ".join(str(value or "").split())
+    if not text or len(text) > 320 or any(c in text for c in '"«»“”‘’\x27⟪⟫' + chr(96)):
+        return None
+    match = _PUNCTUATED_SELF_GREETING.match(text)
+    if not match or not any(c in match[0] for c in '.!…'):
+        return None
+    return text[match.end():]
+
+
 def name_question(value: str) -> bool:
     text = " ".join(str(value or "").casefold().replace("ё", "е").split())
     if not text or len(text) > 160 or any(mark in text for mark in ('"', "'", '«', '»', '“', '”', '‘', '’', '`')):

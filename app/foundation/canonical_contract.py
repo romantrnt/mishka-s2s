@@ -31,7 +31,7 @@ from .visit_profile import VisitProfile, infer_grammatical_gender, normalize_int
 from .voice_catalog import load_phrase_catalog
 from .name_understanding import (
     NAME_ANSWER_MODES, focused_name_reply, guest_names_caller, guest_names_someone_else,
-    name_question, reversed_name_declaration,
+    name_question, reversed_name_declaration, punctuated_self_name_reply,
 )
 from .identity import can_adopt_profile_in_visit
 
@@ -1291,6 +1291,7 @@ def _exhibition_name_body(value: str) -> tuple[str, str, bool]:
 def exhibition_name_uncertain(value: str) -> bool:
     """Only observable name-reply content; ASR score is not identity confidence."""
     text = " ".join(str(value or "").strip().split())
+    text = punctuated_self_name_reply(text) or text
     focused = focused_name_reply(text)
     if focused:
         text = focused
@@ -1313,6 +1314,7 @@ def exhibition_name_uncertain(value: str) -> bool:
 def exhibition_name_cue_only(value: str) -> bool:
     """A naming cue with no name span, never a guessed missing name."""
     text = " ".join(str(value or "").strip().split())
+    text = punctuated_self_name_reply(text) or text
     if not text or len(text) > 160 or onboarding_declined(text):
         return False
     body, cue, _ = _exhibition_name_body(text)
@@ -1430,7 +1432,7 @@ def normalize_exhibition_name(value: str) -> str | None:
     """The only return path that may propose a name for a guest."""
     # The same bounded syntax must be visible to the active-question intent
     # gate before dispatch. The caller still verifies safety/ASR ownership.
-    return _exhibition_name_candidate(_explicit_self_contrast_name_reply(value) or value, for_identity=True)
+    return _exhibition_name_with_greeting(_explicit_self_contrast_name_reply(value) or value, for_identity=True)
 
 
 def has_onboarding_name_clause(value: str) -> bool:
@@ -1439,7 +1441,36 @@ def has_onboarding_name_clause(value: str) -> bool:
     A failed identity parse must not silently revoke safety routing. This
     boolean never grants a name or changes the classifier's other conditions.
     """
-    return _exhibition_name_candidate(value, for_identity=False) is not None
+    return _exhibition_name_with_greeting(value, for_identity=False) is not None
+
+
+def _exhibition_name_with_greeting(value: str, *, for_identity: bool) -> str | None:
+    # Preserve all previously admitted syntax exactly; only a failed parse
+    # can use the additional closed greeting sentence boundary. Crucially,
+    # rerun the WHOLE existing guarded short parser, not merely its final
+    # token stage: two-speaker and quoted declaration vetoes must still run.
+    existing = _exhibition_name_candidate(value, for_identity=for_identity)
+    if existing is not None:
+        return existing
+    tail = punctuated_self_name_reply(value)
+    if tail is None:
+        return None
+    candidate = _exhibition_name_candidate(tail, for_identity=for_identity)
+    if candidate is None:
+        return None
+    # This additional route cannot use a later denial of the same literal
+    # or a separate complete self-name clause to choose the first speaker.
+    literal = re.escape(candidate)
+    if re.search(rf"\b(?:я\s+не|меня\s+не\s+зовут)\s+{literal}\b", tail, re.I):
+        return None
+    for clause in re.split(r"[,.;!?…]", tail)[1:]:
+        reply = clause.strip()
+        if re.fullmatch(r"(?:а\s+)?(?:я|это\s+я|меня\s+зовут)\s+"
+                        r"[^\W\d_]+(?:[-‐‑][^\W\d_]+){0,2}", reply, re.I):
+            other = _exhibition_name_candidate(reply, for_identity=for_identity)
+            if other and other.casefold() != candidate.casefold():
+                return None
+    return candidate
 
 
 def _exhibition_name_candidate(value: str, *, for_identity: bool) -> str | None:
@@ -7334,6 +7365,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 if (exhibition_name_uncertain(transient_text or "")
                         or (event.source == "uart_audio" and event.payload.get("_name_confident") is not True
                             and (explicit_name_contrast or focused_name_reply(transient_text or "")
+                                 or punctuated_self_name_reply(transient_text or "")
                                  or reversed_name_declaration(_strip_explicit_name_reply_prefix(transient_text or ""))))):
                     if state.name_confirmation_attempts >= 1:
                         return self._start_exhibition_age(state, "exhibition_name_skipped_to_age")
