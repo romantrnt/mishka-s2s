@@ -37,6 +37,26 @@ async def choose(slot, tap, advance):
     assert (await tap(slot))[0]['reason'] == 'game_started'
 
 
+async def advance_chord_phase(h, advance, origin, *, rising):
+    # The unpressed partner keeps its original physical breath. Wait at a
+    # stable interior of the intended half-cycle, not a duration since the
+    # other key was pressed (which used to reset the entire pulse).
+    led = h.stand.application.led.exhibition_effects
+    duration = led._breathing_phase_ms / 1000
+    now = h.clock.now()
+    stage = int((now - origin) / duration)
+    wanted = 0 if rising else 1
+    if stage % 2 == wanted and origin + (stage + 1) * duration - now > .25:
+        at = max(now, origin + stage * duration + .15)
+    else:
+        stage += 1
+        if stage % 2 != wanted:
+            stage += 1
+        at = origin + stage * duration + .15
+    await advance(max(0., at - now))
+    assert led.started_at_monotonic == origin
+
+
 @pytest.mark.parametrize('protocol', ['legacy', 'fill_color'])
 @pytest.mark.parametrize('runtime', ['clinical', 'exhibition'])
 async def test_quiet_paint_is_visible_after_ripple_and_owned_by_one_game(protocol, runtime):
@@ -138,14 +158,17 @@ async def test_together_shows_anchor_and_pulsing_partner_no_sequential_score(pro
             await tap(a)
             await tap(b)
             assert state().game_engine_state.round == i and not digits(wire)
+            led = h.stand.application.led.exhibition_effects
+            origin = led.started_at_monotonic
             await edge(a, True)
-            assert digits(wire) == {a}
-            await advance(1.15)
+            assert digits(wire) == {a} and led.started_at_monotonic == origin
+            await advance_chord_phase(h, advance, origin, rising=False)
             assert fills(wire) == {a} and digits(wire) == {a}
             if not i:
                 await tap(3)
                 assert fills(wire) == {a} and state().game_engine_state.round == 0
-            await advance(1.05)
+            assert led.started_at_monotonic == origin
+            await advance_chord_phase(h, advance, origin, rising=True)
             assert fills(wire) == {a, b}
             assert (await edge(b, True))['reason'] == 'game_progress'
             await advance(.08)
@@ -356,12 +379,16 @@ async def test_short_chord_has_a_wire_ack_both_on_rise_and_fall(protocol, runtim
             await advance(.06)
             assert state().game_engine_state.round == 0 and state().game_engine_state.run_id == game.run_id
             await silence()
+        led = h.stand.application.led.exhibition_effects
+        origin = led.started_at_monotonic
         await edge(1, True)
-        await advance(1.15)
+        assert led.started_at_monotonic == origin
+        await advance_chord_phase(h, advance, origin, rising=False)
         assert fills(wire) == {1} and digits(wire) == {1}
         await tap(4)
         assert fills(wire) == {1} and digits(wire) == {1}
-        await advance(1.05)
+        assert led.started_at_monotonic == origin
+        await advance_chord_phase(h, advance, origin, rising=True)
         assert fills(wire) == {1, 2} and digits(wire) == {1}
         assert (await edge(2, True))['reason'] == 'game_progress'
         await edge(2, False)

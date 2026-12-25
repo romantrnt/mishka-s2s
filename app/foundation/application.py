@@ -4993,7 +4993,23 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 cancel_effects = getattr(self.led, "cancel_effects", None)
                 choice_frame = preset == "STORY_MENU" and state_owner.mode == "fixed_story_choice_wave"
                 back_frame = preset == "ROOT_MENU" and decision["reason"] == "story_menu_back"
-                if callable(cancel_effects) and not (choice_frame or back_frame):
+                # A contact/release on the same live chord changes its
+                # steady anchor, not the unpressed partner's breathing owner.
+                # Clearing the engine here erased the phase origin, causing
+                # the partner to flash on immediately during its falling
+                # phase. A different pair, effect or scene still takes a new
+                # owner and its own full entry transition.
+                same_chord = False
+                if (preset == "GAME_OUTPUT" and effect.get("pattern") == "simultaneous"
+                        and getattr(effects_engine, "effect", None) == "breathing"
+                        and getattr(effects_engine, "breathing_phase", None) == "press_together"):
+                    pair = {BUTTON_FILL_ELEMENTS[b] for b in effect.get("buttons", ())
+                            if type(b) is int and b in BUTTON_FILL_ELEMENTS}
+                    current_pair = effects_engine.snapshot()
+                    previous = set(current_pair.get("breathing_elements", ())) | set(
+                        current_pair.get("breathing_base_elements", ()))
+                    same_chord = len(pair) == 2 and pair == previous
+                if callable(cancel_effects) and not (choice_frame or back_frame or same_chord):
                     cancel_effects(clear=False)
                 if choice_frame:
                     commands = tuple((BUTTON_DIGIT_ELEMENTS[item["slot"]][1], 1)
