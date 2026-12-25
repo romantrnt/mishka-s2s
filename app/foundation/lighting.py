@@ -616,7 +616,16 @@ class ExhibitionLightingEngine:
         if held_digit is not None:
             active = active | {held_digit}
 
-        previous = self.output.snapshot() if entry and self.breathing_phase == "handset_required" else {}
+        previous = {}
+        if entry and self.breathing_phase == "handset_required":
+            snapshot = getattr(self.output, "snapshot", None)
+            if callable(snapshot):
+                observed = snapshot()
+                if isinstance(observed, Mapping):
+                    previous = observed
+            # LightingOutput only guarantees writes; without an observed
+            # previous frame preserve the original steady fallback, do not
+            # invent a lit channel or require a new adapter capability.
         previous_follow = {}
         desired_frame = getattr(self.output, "desired_frame", None)
         if previous and callable(desired_frame):

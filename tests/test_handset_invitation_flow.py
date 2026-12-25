@@ -147,7 +147,8 @@ async def test_game_menu_down_starts_the_three_silent_games_without_ringing(tmp_
 
 
 
-def test_invitation_frame_only_fades_digits_and_keeps_back_steady_then_cancels():
+@pytest.mark.parametrize('snapshot_capability',['missing','non_callable','unknown'])
+def test_invitation_frame_only_fades_digits_and_keeps_back_steady_then_cancels(snapshot_capability):
  from app.foundation.lighting import ExhibitionLightingEngine,LightingState
  class Output:
   def __init__(self):self.state=LightingState();self.frames=[]
@@ -155,7 +156,10 @@ def test_invitation_frame_only_fades_digits_and_keeps_back_steady_then_cancels()
   def set_elements(self,commands):
    self.frames.append(tuple(commands))
    for c in commands:self.state.elements[c.element_id]=c.state
- out=Output();engine=ExhibitionLightingEngine(out,background_scheduler=False,monotonic_now=lambda:0.)
+ out=Output()
+ if snapshot_capability=='non_callable':out.snapshot=None
+ elif snapshot_capability=='unknown':out.snapshot=lambda:None
+ engine=ExhibitionLightingEngine(out,background_scheduler=False,monotonic_now=lambda:0.)
  engine.start_breathing(now=0.,elements=(12,11),base_elements=(0,),phase='handset_required')
  for at,on in [(0.,1),(.66,0),(2.11,1),(2.8,0)]:
   engine.advance(at,force=True);commands={c.element_id:c for c in out.frames[-1]}
