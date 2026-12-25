@@ -71,7 +71,7 @@ _ABBREVIATION_REPLACEMENTS = (
 # Silero's automatic accentor is good, but these high-frequency product
 # words benefit from the explicit spelling used by the Russian voice model.
 _YO_REPLACEMENTS = {
-    "еще": "ещё", "ее": "её", "нем": "нём",
+    "еще": "ещё", "ее": "её",
     "идет": "идёт", "пойдет": "пойдёт", "придет": "придёт", "найдет": "найдёт",
     "пройдет": "пройдёт", "уйдет": "уйдёт", "ждет": "ждёт", "поет": "поёт",
     "живет": "живёт", "зовет": "зовёт", "дает": "даёт",
@@ -110,7 +110,16 @@ def _prepare_clean_text(text: str, *, clock_units: bool = False) -> str:
         return target.capitalize() if word[0].isupper() else target
 
     yo_pattern = re.compile(r"(?<![\w+\u0301])(" + "|".join(map(re.escape, _YO_REPLACEMENTS)) + r")(?![\w+\u0301])", re.IGNORECASE)
-    return yo_pattern.sub(restore_yo, value)
+    value = yo_pattern.sub(restore_yo, value)
+    # «нем» is also a short adjective («он нем от удивления»).
+    # Restore the pronoun only when its governing preposition is explicit.
+    def restore_nyom(match: re.Match[str]) -> str:
+        source = match.group(2)
+        word = "НЁМ" if source.isupper() else "Нём" if source[0].isupper() else "нём"
+        return match.group(1) + word
+
+    return re.sub(r"(?<![\w+\u0301])((?:в|во|на|о|об|обо|при)\s+)(нем)(?![\w+\u0301])",
+                  restore_nyom, value, flags=re.IGNORECASE)
 
 
 def normalize_text(text: str) -> str:

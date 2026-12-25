@@ -569,6 +569,51 @@ def _disambiguate_homograph(
 # A bare word or a cut chunk is not enough to choose a reading. Retain the
 # original spelling in that case, even if the dictionary has a punctuated alias.
 _LOCAL_READINGS = {"дома", "плачу", "мою", "моем", "берет", "стоит", "поем"}
+
+# Explicit amount + currency outranks a nearby object's location («этот дом
+# стоит пять рублей»). Only consume a direct, bounded monetary complement in
+# the same clause, not an arbitrary mention of money farther away.
+_PRICE_NUMERALS = frozenset({
+    "ноль", "один", "одна", "одно", "одного", "одной", "два", "две", "двух",
+    "три", "трёх", "трех", "четыре", "четырёх", "четырех", "пять", "пяти",
+    "шесть", "шести", "семь", "семи", "восемь", "восьми", "девять", "девяти",
+    "десять", "десяти", "одиннадцать", "одиннадцати", "двенадцать", "двенадцати",
+    "тринадцать", "тринадцати", "четырнадцать", "четырнадцати", "пятнадцать", "пятнадцати",
+    "шестнадцать", "шестнадцати", "семнадцать", "семнадцати", "восемнадцать", "восемнадцати",
+    "девятнадцать", "девятнадцати", "двадцать", "двадцати", "тридцать", "тридцати",
+    "сорок", "сорока", "пятьдесят", "пятидесяти", "шестьдесят", "шестидесяти",
+    "семьдесят", "семидесяти", "восемьдесят", "восьмидесяти", "девяносто", "девяноста",
+    "сто", "ста", "двести", "двухсот", "триста", "трёхсот", "трехсот",
+    "четыреста", "четырёхсот", "четырехсот", "пятьсот", "пятисот",
+    "шестьсот", "шестисот", "семьсот", "семисот", "восемьсот", "восьмисот",
+    "девятьсот", "девятисот", "тысяча", "тысячи", "тысяч", "миллион", "миллиона", "миллионов",
+    "полтора", "полторы", "полутора",
+})
+_PRICE_CURRENCY = frozenset({"рубль", "рубля", "рублей", "копейка", "копейки", "копеек",
+                            "доллар", "доллара", "долларов", "евро"})
+_PRICE_PARTICLES = frozenset({"всего", "ровно", "примерно", "около", "почти", "только", "лишь",
+                             "целых", "аж", "порядка"})
+
+
+def _explicit_price(words: list[str], i: int, end: int) -> bool:
+    # Immediate currency or a cardinal amount followed by currency; never
+    # skip a noun/verb/preposition to reach a distant price.
+    j = i + 1
+    while j < min(end, i + 3) and words[j] in _PRICE_PARTICLES:
+        j += 1
+    if j + 1 < end and words[j:j + 2] in (["не", "более"], ["не", "меньше"], ["не", "больше"]):
+        j += 2
+    for _ in range(9):
+        if j >= end:
+            return False
+        word = words[j]
+        if word in _PRICE_CURRENCY:
+            return True
+        if word not in _PRICE_NUMERALS and not re.fullmatch(r"[0-9]{1,12}", word):
+            return False
+        j += 1
+    return False
+
 # A local adjective is stronger than a remote «дверь» in a comparison:
 # «Чем дворцовый замок отличается от замка на двери?». Do not add a
 # sentence-wide дворц* cue or assume that a bare «замок» names a palace.
@@ -848,6 +893,9 @@ def apply_stress(
         # In "ели белки и жиры" the verb is not evidence for squirrels.
         if key == "белки" and re.match(r"(?:,\s*|\s+и\s+)(?:жиры|углеводы)\b", text[matches[idx].end():], re.I):
             resolved[idx] = fmt(_match_case(tok, "белк+и"))
+            continue
+        if key in {"стоит", "стоят"} and _explicit_price(words, idx, clause_bounds[idx][1]):
+            resolved[idx] = fmt(_match_case(tok, "ст+оит" if key == "стоит" else "ст+оят"))
             continue
         if key in _LOCAL_READINGS:
             end = matches[idx].end()
