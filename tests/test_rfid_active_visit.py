@@ -504,7 +504,8 @@ async def test_same_card_game_transition_still_preserves_a_delayed_help_disclosu
 
 
 @pytest.mark.asyncio
-async def test_game_called_from_guest_dialogue_returns_to_the_same_caller_with_card_profile(visit):
+@pytest.mark.parametrize('return_terminal',['AudioCompleted','AudioFailed'])
+async def test_game_called_from_guest_dialogue_returns_to_the_same_caller_with_card_profile(visit,return_terminal):
     from test_contextual_game_flow import Model, ApprovedActivityRequests
     from app.foundation.activity_requests import ActivityRequestGate
     h = visit
@@ -516,19 +517,64 @@ async def test_game_called_from_guest_dialogue_returns_to_the_same_caller_with_c
     assert (await h.send('SpeechReceived', text='Предложи игру'))['reason'] == 'game_offered'
     await settle(h)
     await key(h, 1)
+    old_game=dict(h.app._active_audio['software'])
     await settle(h)
     assert h.state.active_game_id == 'quiz' and h.state.game_return_mode == 'bear_dialogue'
     caller = h.app._game_callers['software']['context']
     history = deepcopy(caller.history)
+    turns=caller.turns
+    assert history[0][0]=='' and 'Тестик' in history[0][1]
+    actual_guest_exchange=history[1:]
+    assert actual_guest_exchange==[('Я люблю рисовать кота','У кота мягкая шерсть.'),('Предложи игру','')]
+    old_generation=h.app._profile_context_generations.get('software',0)
     h.client.ready(first_name='Карточноеимя')
     assert (await h.boundary.step())['reason'] == 'profile_adopted'
+    assert h.app._profile_context_generations['software']>old_generation
+    # The same parked guest conversation remains, under the new authorized
+    # card identity. The old private name opener is not re-used by that owner.
+    assert h.app._game_callers['software']['context'] is caller
+    assert caller.history==actual_guest_exchange and caller.turns==turns
+    assert caller.profile.display_name == 'Карточноеимя' and caller.profile.age == 6
     await h.send('ButtonPressed', {'button_id': 7})
     h.clock.value += 6
     await h.send('ButtonReleased', {'button_id': 7})
-    await settle(h)
-    assert h.state.mode == 'bear_dialogue' and h.app.conversation_contexts['software'] is caller
-    assert caller.history == history
-    assert caller.profile.display_name == 'Карточноеимя' and caller.profile.age == 6
+    assert h.state.mode=='bear_dialogue' and h.state.active_audio_id=='DIALOGUE_RETURN'
+    returned=dict(h.app._active_audio['software'])
+    receipt=h.state.dialogue_memory.pending_spoken_prompt
+    spoken_return=h.render.texts[-1]
+    assert receipt.text==spoken_return and receipt.playback_id==returned['playback_id']
+    assert h.app.conversation_contexts['software'] is caller and caller.history==actual_guest_exchange
+    for terminal in ('AudioCompleted','AudioFailed'):
+        await h.send(terminal,{**old_game,'response_id':old_game['content_id']})
+        assert h.app._active_audio['software']==returned and caller.history==actual_guest_exchange
+    await h.send(return_terminal,{**returned,'response_id':'DIALOGUE_RETURN'})
+    after=actual_guest_exchange+([('',spoken_return)] if return_terminal=='AudioCompleted' else [])
+    assert caller.history==after and caller.turns==turns
+    for terminal in ('AudioCompleted','AudioFailed'):
+        await h.send(terminal,{**returned,'response_id':'DIALOGUE_RETURN'})
+        assert caller.history==after and caller.turns==turns
+    # Instrument the actual generated audio port without bypassing its normal
+    # owner check. This is a mock PCM sink, not an acoustic assertion.
+    playback=h.app.bounded_s2s.playback
+    sent=[]
+    original_play=playback.play
+    async def observe_pcm(audio):
+        sent.append((audio.token,audio.session_id))
+        return await original_play(audio)
+    playback.play=observe_pcm
+    rendered=len(h.render.texts)
+    model.answers.append('<say>Я слушаю тебя.</say>')
+    await h.send('SpeechReceived',text='Давай поговорим о космосе')
+    assert sent and all(sid=='software' and not h.app.bounded_s2s.cancel.cancelled(sid,token) for token,sid in sent)
+    assert h.render.texts[rendered:]==['Я слушаю тебя.']
+    assert not h.app.bounded_s2s.active_queues
+    current=h.app.conversation_contexts['software']
+    assert current.history==after+[('Давай поговорим о космосе','Я слушаю тебя.')]
+    assert current.profile.display_name=='Карточноеимя' and current.profile.age==6 and current.turns==turns+1
+    messages=model.calls[-1]
+    assert 'Тестик' not in str(messages) and 'Я люблю рисовать кота' in str(messages)
+    assert ({'role':'assistant','content':spoken_return} in messages)==(return_terminal=='AudioCompleted')
+    assert current._owner[1]==h.state.profile_ref
 
 
 @pytest.mark.asyncio

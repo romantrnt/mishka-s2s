@@ -847,11 +847,22 @@ async def test_six_pcm_sound_question_reply_why_and_fresh_turn(monkeypatch, tmp_
             await h.simulator.action({'action': 'handset', 'state': 'down'})
             await start(h, card)
             await h.key(6)
+            receipt=h.state.dialogue_memory.pending_spoken_prompt
+            assert receipt.playback_id==h.app._active_audio[h.state.session_id]['playback_id']
+            fresh_intro=receipt.text
+            if card:
+                assert h.app._identity_scope_live(h.state.session_id,'personalize') and h.state.display_name in fresh_intro
             await drain(h)
+            fresh=h.app.conversation_contexts[h.state.session_id]
+            assert fresh.history==[('',fresh_intro)] and fresh.turns==0
             result = await pcm(h, 'А почему?', .99)
             assert result['reason'] == 'dialogue_turn' and not events(h)
             assert len(requests) == 3 and 'барабан' not in str(requests[-1]['messages'][-3:]).lower()
-            assert h.app.conversation_contexts[h.state.session_id].history == [('А почему?', fallback)]
+            fresh=h.app.conversation_contexts[h.state.session_id]
+            assert fresh.history==[('',fresh_intro),('А почему?', fallback)] and fresh.turns==1
+            messages=requests[-1]['messages']
+            assert [m['content'] for m in messages if m['role']=='user']==['А почему?']
+            assert {'role':'assistant','content':fresh_intro} in messages
         else:
             message, kind = (('Мне трудно дышать!', 'urgent_safety') if end == 'urgent' else
                              ('Позови взрослого!', 'help_requested'))

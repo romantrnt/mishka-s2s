@@ -157,7 +157,12 @@ async def test_handset_six_real_pcm_and_operator_boundary(tmp_path, monkeypatch,
             await h.simulator.action({"action": "handset", "state": "down"})
             await start(h, False)
             await h.key(6)
+            receipt=h.state.dialogue_memory.pending_spoken_prompt
+            assert receipt.playback_id==h.app._active_audio[h.state.session_id]['playback_id']
+            fresh_intro=receipt.text
             await drain(h)
+            fresh=h.app.conversation_contexts[h.state.session_id]
+            assert fresh.history==[('',fresh_intro)] and fresh.turns==0
         result = await pcm(h, answer or "Да.", .99)
         assert result["reason"] == expected
         if expected != "dialogue_turn":
@@ -172,8 +177,11 @@ async def test_handset_six_real_pcm_and_operator_boundary(tmp_path, monkeypatch,
         else:
             assert len(requests[-1]["format"]["oneOf"]) > 1
             if answer is None:
-                assert ctx.history == [("Да.", "Я слушаю.")]
-                assert "Они друзья" not in str(requests[-1]["messages"][1:])
+                assert ctx.history == [('',fresh_intro),("Да.", "Я слушаю.")] and ctx.turns==1
+                messages=requests[-1]['messages']
+                assert [m['content'] for m in messages if m['role']=='user']==['Да.']
+                assert {'role':'assistant','content':fresh_intro} in messages
+                assert "Они друзья" not in str(messages[1:]) and question not in str(messages[1:])
     finally:
         await h.close()
 
