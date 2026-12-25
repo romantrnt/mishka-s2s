@@ -1,0 +1,28 @@
+{
+  "v": 1,
+  "name": "mishka-clinical-healer-guest-observe.service",
+  "status": "source_only_proposed_uninstalled",
+  "effective_owner": "server",
+  "distro": "Ubuntu-24.04",
+  "root": "/home/server/mishka-clinical",
+  "independent_of_clinical_api_and_boot_process": true,
+  "can_start_wsl": false,
+  "uses_existing_boot_profile": true,
+  "source_sha256": {
+    "healer_policy.py": "bfbf5107067f269151b89f78428810ead75311ce4e29b1e73f0427bd1a344b97",
+    "healer_probe.py": "053d69cf41f0ef33f6fdf5bc14688f67b9a125683f0842ed468f1f2a83360a16",
+    "healer_supervisor.py": "4e2ae1e2f133e0813ca1d0547897caf01be0f317d98ba9e5e91cbfd224974f9b"
+  },
+  "guest_receipt_directory": "/home/server/.mishka-clinical-healer/guest",
+  "receipt": "healer-guest.json",
+  "cadence_seconds": 20,
+  "diagnostic_child_timeout_seconds": 12,
+  "max_receipt_age_seconds": 45,
+  "restart_limit_per_10_minutes": 3,
+  "receipt_transport": "separate_existing_approved_private_local_channel_not_installed",
+  "windows_receiver": "healer_supervisor.py ingest-guest --receipt-dir <verified Windows owner's .mishka-clinical-healer/guest>",
+  "absence_of_channel": "host_observer_continues_unknown_then_escalates",
+  "systemd_actual_support_verified": false,
+  "actual_acl_or_transport_verified": false,
+  "installed": false
+}

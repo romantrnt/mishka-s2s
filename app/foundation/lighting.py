@@ -1918,7 +1918,8 @@ class PhysicalLightingOutput:
     """
 
     def __init__(self, adapter: SerialLightingAdapter, *, max_pending_batches: int = 32,
-                 auto_dark_recovery: bool = False, on_fault=None, require_initial_dark: bool = False) -> None:
+                 auto_dark_recovery: bool = False, on_fault=None, require_initial_dark: bool = False,
+                 write_permitted=None) -> None:
         if isinstance(max_pending_batches, bool) or not isinstance(max_pending_batches, int) or max_pending_batches < 2:
             raise ValueError("max_pending_batches must be an integer of at least two")
         self.adapter = adapter
@@ -1945,6 +1946,7 @@ class PhysicalLightingOutput:
         self._auto_dark_recovery = bool(auto_dark_recovery)
         self._required_dark_generation = 0 if require_initial_dark else None
         self._on_fault = on_fault
+        self._write_permitted = write_permitted
         self._fault_latched = False
         self._dark_recovery_attempts = 0
         self._dark_recovery: dict[str, object] | None = None
@@ -1997,9 +1999,19 @@ class PhysicalLightingOutput:
         with self._lock:
             return generation == self._generation
 
+    def _guardian_write_allowed(self, commands) -> bool:
+        guard = self._write_permitted
+        if guard is None:
+            return True
+        try:
+            return guard(all(command.state == 0 for command in commands)) is True
+        except Exception:
+            return False
+
     def _write_batch(self, generation: int, commands: tuple[LightingCommand, ...], *, deadline=None) -> bool:
         def current():
-            return self._is_current(generation) and (deadline is None or time.monotonic() < deadline)
+            return (self._is_current(generation) and self._guardian_write_allowed(commands)
+                    and (deadline is None or time.monotonic() < deadline))
         if not current():
             return False
         if hasattr(self.adapter, "is_ready") and not self.adapter.is_ready():
@@ -2069,7 +2081,9 @@ class PhysicalLightingOutput:
                            and {c.element_id for c in commands if c.state == 0} == set(LIGHTING_ELEMENT_IDS))
                 if initial and not self._closing and self._is_current(generation):
                     written = self.adapter.transport.wait_output_empty(
-                        current=lambda: self._is_current(generation), timeout_s=.5)
+                        current=lambda: (self._is_current(generation)
+                                         and self._guardian_write_allowed(commands)), timeout_s=.5)
+                written = written and self._guardian_write_allowed(commands)
                 with self._condition:
                     if written:
                         if (initial and generation == self._generation and not self._closing
@@ -2113,6 +2127,18 @@ class PhysicalLightingOutput:
                     self._condition.notify_all()
 
     def _enqueue_locked(self, commands: tuple[LightingCommand, ...], receipt: Future[bool] | None = None) -> None:
+        if not self._guardian_write_allowed(commands):
+            # A revoked owner may still need closing. Its desired dark can
+            # be recorded, but never claim a physical write or wait on it.
+            if any(command.state for command in commands):
+                raise LightingFaultLatchedError("guardian output fenced")
+            for command in commands:
+                self.state.apply(command)
+                self._desired_commands[command.element_id] = command
+            self._dropped_batches += 1
+            if receipt is not None:
+                receipt.set_result(False)
+            return
         if len(self._pending) + int(self._in_flight) >= self._max_pending_batches:
             self._overflow_batches += 1
             raise BufferError("lighting output queue is full")
@@ -2215,7 +2241,8 @@ class PhysicalLightingOutput:
 
     def dark_receipt_current(self, generation: int) -> bool:
         with self._lock:
-            return generation == self._generation and not (self._closed or self._closing or self._fault_latched)
+            return (generation == self._generation and self._guardian_write_allowed(())
+                    and not (self._closed or self._closing or self._fault_latched))
 
     def clear_all(self, transition_ms: int = 0) -> None:
         commands = tuple(
@@ -2291,7 +2318,8 @@ class PhysicalLightingOutput:
                 "dark_recovery_attempts": self._dark_recovery_attempts,
                 "dark_recovery": dict(self._dark_recovery) if self._dark_recovery else None,
                 "initial_dark_pending": self._required_dark_generation is not None,
-                "output_ready": not (self._closed or self._closing or self._fault_latched or self._generation_error is not None),
+                "output_ready": (self._guardian_write_allowed(())
+                                 and not (self._closed or self._closing or self._fault_latched or self._generation_error is not None)),
                 "generation_failed": self._fault_latched or self._generation_error is not None,
                 "fault_latched": self._fault_latched,
                 "firmware_acknowledged": False,

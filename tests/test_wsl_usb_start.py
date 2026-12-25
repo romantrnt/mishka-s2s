@@ -179,3 +179,13 @@ def test_clinical_missing_usb_starts_application_in_best_effort(checkout):
     assert result.returncode == 0 and json.loads(result.stdout)["MISHKA_ROOT"] == str(root)
     assert "0d8c:0014" in result.stderr
     assert [json.loads(line) for line in calls.read_text().splitlines()] == [["state"]]
+
+
+def test_guardian_required_plain_boot_never_runs_usbipd_even_when_shared(checkout):
+    root,env=checkout
+    calls=install_cli(root,env,[device()])
+    env.update(MISHKA_USB_IDS="1234:abcd",MISHKA_GUARDIAN_REQUIRED="1",MISHKA_USB_BEST_EFFORT="true")
+    result=launch(root,env)
+    assert result.returncode==0 and json.loads(result.stdout)["MISHKA_ROOT"]==str(root)
+    assert "guardian_attach_owned" in result.stderr
+    assert not calls.exists()

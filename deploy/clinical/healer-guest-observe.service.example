@@ -1,0 +1,35 @@
+# SOURCE-ONLY EXAMPLE. Not installed. Only evaluate after verifying actual WSL
+# systemd/support, service account, private receipt directory, exact repo/source
+# hashes and existing approved receipt channel. Does not launch WSL or Boot.
+[Unit]
+Description=MISHKA Clinical independent read-only guest diagnostic publisher
+After=local-fs.target
+StartLimitIntervalSec=600
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=server
+Group=server
+WorkingDirectory=/home/server/mishka-clinical
+# This is the explicitly enrolled distro, already running. A global Linux
+# installation cannot become the Clinical WSL instance merely by setting env.
+Environment=WSL_DISTRO_NAME=Ubuntu-24.04
+UnsetEnvironment=PYTHONPATH PYTHONHOME
+ExecCondition=/usr/bin/grep -qi microsoft /proc/sys/kernel/osrelease
+ExecStart=/home/server/mishka-clinical/.venv/bin/python -E -s -B /home/server/mishka-clinical/deploy/clinical/healer_supervisor.py watch-guest --receipt-dir /home/server/.mishka-clinical-healer/guest
+Restart=on-failure
+RestartSec=30s
+TimeoutStopSec=15s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/server/.mishka-clinical-healer/guest
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target
