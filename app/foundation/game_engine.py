@@ -180,9 +180,21 @@ def _light_pair(state: GameState) -> tuple[int, int]:
         # introduce wider two-hand reaches. The youngest path stays adjacent.
         adjacent = ((1, 2), (3, 4), (2, 3))
         if state.age_band == '1-3':
-            # Keep easy reaches but vary the seam between cycles.
+            # All three familiar neighbouring reaches stay exactly the same;
+            # the first teaching cycle is fixed. Subsequent cycles shuffle
+            # their order, never their distance, duration or overlap rule.
             cycle, index = divmod(step, len(adjacent))
-            return adjacent[(cycle + index) % len(adjacent)]
+            def order(number):
+                pairs = list(adjacent)
+                if number:
+                    random.Random(state.seed + 101 * number).shuffle(pairs)
+                return pairs
+            pairs = order(cycle)
+            # Swapping the first two preserves the raw last pair, so the
+            # previous seam is computable without replaying older cycles.
+            if cycle and pairs[0] == order(cycle - 1)[-1]:
+                pairs[0], pairs[1] = pairs[1], pairs[0]
+            return pairs[index]
         distant = ((1, 3), (2, 4), (1, 4))
         chords = adjacent + distant
         cycle, index = divmod(step, len(chords))

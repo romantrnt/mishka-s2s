@@ -409,6 +409,7 @@ class CanonicalState:
     game_entry_seed: int = 0
     question_deck_seeds: dict[str, int] = field(default_factory=dict)
     quiet_pattern_seed: int | None = None
+    quiet_pair_seeds: dict[str, int] = field(default_factory=dict)
     word_deck_seed: int | None = None
     word_openers_seen: tuple[str, ...] = ()
     game_audio_stage: str = "idle"
@@ -505,7 +506,7 @@ class CanonicalState:
         value.pop("schedule_ref", None)
         value.pop("history_tail", None)
         value.pop("game_offer_id", None)
-        for internal_game_key in ("question_deck_seeds", "quiet_pattern_seed", "word_deck_seed", "word_openers_seen", "game_intro_mode"):
+        for internal_game_key in ("question_deck_seeds", "quiet_pattern_seed", "quiet_pair_seeds", "word_deck_seed", "word_openers_seen", "game_intro_mode"):
             value.pop(internal_game_key, None)
         value.pop("scene_menu_generation", None)
         value.pop("non_critical_alert_episode_id", None)
@@ -2198,6 +2199,7 @@ class CanonicalRuntime(SceneMenuMixin):
         state.last_praise_text = None
         state.game_entry_seed = 0
         state.quiet_pattern_seed = None
+        state.quiet_pair_seeds.clear()
         state.word_deck_seed = None
         state.word_openers_seen = ()
         state.game_audio_stage = "idle"
@@ -3021,6 +3023,11 @@ class CanonicalRuntime(SceneMenuMixin):
             if state.quiet_pattern_seed is None:
                 state.quiet_pattern_seed = game_seed
             game_seed = state.quiet_pattern_seed
+        elif selected.game_id in {"find_pair", "press_together"} and not state.audio_open:
+            # The actual earned round cursor crosses menu re-entry. Keep its
+            # same private public-cue deck until the visit ends, rather than
+            # reshuffling a half-finished cycle and repeating old pairs.
+            game_seed = state.quiet_pair_seeds.setdefault(selected.game_id, game_seed)
         policy = policy_for_band(state.age_band)
         engine = start_game(selected.game_id, sequence=0, now=now, selection_button=selection_button,
             held_buttons=tuple(state.accepted_buttons_down), run_id=uuid.uuid4().hex,
