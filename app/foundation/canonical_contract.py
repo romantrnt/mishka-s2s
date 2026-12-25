@@ -6217,7 +6217,34 @@ class CanonicalRuntime(SceneMenuMixin):
                 elif (state.game_engine_state is not None
                         and state.game_engine_state.game_id == 'free_lights'):
                     state.game_audio_stage = 'playing'
-                elif state.game_engine_state is not None and state.game_engine_state.waiting_quiet_first_frame:
+                elif (state.game_engine_state is not None
+                        and state.game_engine_state.waiting_quiet_first_frame):
+                    effects.append(self._game_lighting(state.game_engine_state))
+                elif (state.interaction_open and not state.interaction_idle
+                        and state.safety_severity == 'none'
+                        and state.substate != 'game_exit_confirmation'
+                        and state.game_engine_state is not None
+                        and state.game_engine_state.quiet_start
+                        and state.active_game_id == state.game_engine_state.game_id
+                        and state.active_game_id in {'catch_light', 'find_pair', 'press_together'}
+                        and state.game_engine_state.phase == 'awaiting_prompt'
+                        and ((state.game_audio_stage == 'prompt'
+                              and state.active_audio_id == 'GAME_PROMPT' and state.playback_lease)
+                             or (state.game_audio_stage == 'prompt_failed'
+                                 and state.active_audio_id is None and state.playback_lease is None))):
+                    # Clinical on-hook continuation of the same originally
+                    # visual game does not need its now-retired spoken recap
+                    # to hear the current light clue. Arm a fresh visual wait
+                    # without scoring, inventing an audio terminal, changing
+                    # its targets, or making any inherited contact an answer.
+                    # Spoken questions and exhibition hard resets never enter
+                    # this branch.
+                    state.game_engine_state = finish_prompt(state.game_engine_state, monotonic_now).state
+                    state.game_audio_stage = 'playing'
+                    state.game_prompt_retry_count = 0
+                    state.game_prompt_is_hint = state.game_prompt_audible = False
+                    state._game_prompt_completed = None
+                    state.expected_inputs = ['button', 'handset_down', 'handset_up']
                     effects.append(self._game_lighting(state.game_engine_state))
             elif state.mode == "fixed_story_playing":
                 state.dialogue_memory.story_checkpoint = {"story_id": state.active_story_id, "offset_ms": int(event.payload.get("offset_ms", 0))}
