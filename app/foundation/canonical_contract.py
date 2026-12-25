@@ -2489,8 +2489,9 @@ class CanonicalRuntime(SceneMenuMixin):
             # silent and voice modes. Seven commits on release, so no unconfirmed tap reveals a cue.
             last = engine.pattern[engine.answer_index - 1]
             effect["collected"] = [last]
-            if engine.quiet_start and last in dict(engine.down_times):
-                effect["buttons"] = [last]
+            # The selectable color frame stays steady. The last accepted
+            # numeral alone changes; releasing the key must not flash every
+            # other candidate off/on or reset their hardware fades.
         if engine and engine.quiet_start:
             if engine.game_id == "find_pair" and engine.found:
                 effect["collected"] = list(engine.found)

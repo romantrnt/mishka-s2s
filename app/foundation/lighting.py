@@ -878,6 +878,7 @@ class ExhibitionLightingEngine:
         stage_duration_ms: int = 80,
         final_breathing_phase_duration_ms: int = EXHIBITION_BREATHING_PHASE_MS,
         quiet_target_feedback: bool = False,
+        quiet_sequence_feedback: bool = False,
     ) -> dict[str, object]:
         """Acknowledge the answer locally, then land on the next owned frame.
 
@@ -899,6 +900,11 @@ class ExhibitionLightingEngine:
         if quiet_target_feedback and next_commands:
             anchors = tuple(c.element_id for c in next_commands if c.state)
             mark = () if local[0] in anchors else (BUTTON_DIGIT_ELEMENTS[origin][1],)
+            if quiet_sequence_feedback and not anchors:
+                # The last accepted memory input precedes a dark demonstration
+                # lead: keep its own color AND its white numeral, like the
+                # previous accepted input. Do not light invented neighbors.
+                mark = (*local, *mark)
             groups = (mark, mark, mark, ())
             fade_ms = max(140, stage_duration_ms)
         elems = tuple(_element_id(int(eid)) for eid in final_breathing_elements)

@@ -4817,6 +4817,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                 and state_owner.handset == "down" and engine.game_id in
                                 {"catch_light", "find_pair", "press_together", "repeat_pattern"}):
                             kwargs["quiet_target_feedback"] = True
+                            if engine.game_id == "repeat_pattern":
+                                kwargs["quiet_sequence_feedback"] = True
                         if getattr(self, "runtime_controls", None) is not None:
                             kwargs["stage_duration_ms"] = self._runtime_effect_value("lighting.game_success_stage_ms", 80)
                         if effect.get("next_pattern") == "simultaneous":

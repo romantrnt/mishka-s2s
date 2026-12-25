@@ -185,7 +185,7 @@ async def test_sequence_grows_from_previous_cues_and_retry_replays_without_new_a
         if pair[0] == 7:
             assert state().game_engine_state.answer_index == 0 and not digits(wire)
         else:
-            assert fills(wire) == {pair[0]}
+            assert fills(wire) == set(range(1,8)) and digits(wire) == {pair[0]}
         await edge(pair[0], False)
         await advance(.1)
         assert fills(wire) == set(range(1, 8)) and digits(wire) == {pair[0]}
