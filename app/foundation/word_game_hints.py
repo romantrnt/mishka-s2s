@@ -37,15 +37,15 @@ def hint_for(state, band: str, level: int = 0, *, reason: str | None = None) -> 
     if level:
         example = example_for(state, band)
         if example is None:
-            text = 'Не могу проверить пример, для выхода удерживай стрелочку.'
+            text = 'Не нашёл примера; чтобы выйти, удерживай стрелочку.'
         elif required:
-            text = (f'На {required.upper()}, например {example}; выход — удерживай стрелочку.' if level == 2
-                    else f'Например, {example}, тебе на {required.upper()}.')
+            text = (f'На {required.upper()}, например, {example}; чтобы выйти, удерживай стрелочку.' if level == 2
+                    else f'Например, {example}, а теперь твоё слово на {required.upper()}.')
         else:
-            text = (f'Например, {example}; для выхода удерживай стрелочку.' if level == 2
-                    else f'Например, {example}, теперь твоя очередь.')
+            text = (f'Например, {example}; чтобы выйти, удерживай стрелочку.' if level == 2
+                    else f'Например, {example}, а теперь твоя очередь.')
     elif reason == 'repeat':
-        text = (f'Это уже было, вспомни на букву {required.upper()}.' if required
+        text = (f'Это уже было, назови слово на букву {required.upper()}.' if required
                 else 'Это уже было, вспомни другое знакомое слово.')
     elif required:
         letter = required.upper()

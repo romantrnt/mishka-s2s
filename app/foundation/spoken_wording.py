@@ -17,16 +17,43 @@ _WORD = r"(?<![\w\u0301])о\u0301?г[+]?о\u0301?(?:[-‑]го\u0301?)*(?![\w\u0
 _INTERJECTION = re.compile(_WORD, re.IGNORECASE)
 _START = re.compile(r"^(\s*)" + _WORD + r"(?:\s*[,!.…:;?—–-]+\s*|\s+)(?=[А-Яа-яЁё])", re.I)
 
+# Only an actual unquoted invitation, with either a terminal mark or a
+# small known conversational continuation. Never replace a general noun,
+# proper name, quoted title or unrecognized language fragment.
 _LIGHT_INVITATION = re.compile(
-    r"(?P<lead>^(?:[Дд]авай )?|(?<=[.!?])\s+(?:[Дд]авай )?)"
-    r"(?P<verb>[Пп]оиграем|[Сс]ыграем) в света(?=[.!?…]|$)"
+    r"(?P<lead>^\s*(?:[Дд]авай\s+)?|(?<=[.!?])\s+(?:[Дд]авай\s+)?)"
+    r"(?P<verb>[Пп]оиграем|[Сс]ыграем)\s+в\s+света"
+    r"(?=[.!?…]|$|(?:,\s*|\s+[—–-]\s+)(?:хорошо|ладно|хочешь)(?:[.!?…]|$)"
+    r"|\s+(?:прямо сейчас|сейчас|вместе|ещ[её] немного|ещ[её] раз)(?:[.!?…]|$))"
 )
+_QUOTE_END = {'«': '»', '„': '“', '“': '”', '‘': '’', '"': '"', "'": "'"}
+
+
+def _inside_quote(text: str, position: int) -> bool:
+    pending: list[str] = []
+    for i, char in enumerate(text[:position]):
+        # A foreign-language apostrophe within a name/word is not a quote.
+        if (char in {"'", "’"} and i > 0 and i + 1 < len(text)
+                and text[i - 1].isalnum() and text[i + 1].isalnum()):
+            continue
+        if pending and char == pending[-1]:
+            pending.pop()
+        elif char in _QUOTE_END:
+            pending.append(_QUOTE_END[char])
+    return bool(pending)
+
 
 def dialogue_wording(text: str) -> str:
-    # Correct only an unambiguous game invitation, never someone's name, a
-    # quoted title, a story, the child's ASR input or a genitive noun phrase.
-    return _LIGHT_INVITATION.sub(lambda m: m['lead'] + m['verb'] + ' со светом',
-                                without_interjection(text))
+    value = without_interjection(text)
+
+    def invitation(match: re.Match[str]) -> str:
+        # A sentence boundary inside a quote is not an invitation to the child.
+        if _inside_quote(value, match.start("verb")):
+            return match.group(0)
+        verb = "Поиграем" if match["verb"][0].isupper() else "поиграем"
+        return match["lead"] + verb + " со светом"
+
+    return _LIGHT_INVITATION.sub(invitation, value)
 
 def uses_disallowed_interjection(s: str) -> bool:
     return bool(_INTERJECTION.search(s))

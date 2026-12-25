@@ -27,10 +27,10 @@ OPENING_WORD = "кот"
 # Put the rule reminder before the cue so a child can answer immediately.
 OPENING_CUE = f"Моё слово — {OPENING_WORD}. Теперь твоё слово на букву Т."
 INTRO_WORD_RULES = "Играем в слова на последнюю букву. Не повторяем слова."
-INTRO_CHAIN_RULES = "Называем обычные слова на последнюю букву, без имён и повторов. Мягкий и твёрдый знак, ы пропускаем."
+INTRO_CHAIN_RULES = "Называем обычные слова на последнюю букву, без имён и повторов. В конце пропускаем мягкий знак, твёрдый знак и ы."
 INTRO_WORDS = f"{INTRO_WORD_RULES} {OPENING_CUE}"
 INTRO_CHAIN = f"{INTRO_CHAIN_RULES} {OPENING_CUE}"
-CONTINUE_WORDS = "Продолжаем цепочку, слово на последнюю букву."
+CONTINUE_WORDS = "Продолжаем: назови слово на последнюю букву моего слова."
 
 
 # Only authored, familiar concrete nouns, each with several familiar continuations.
