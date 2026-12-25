@@ -1030,6 +1030,15 @@ class HardwareIntegrationStand:
         self._guardian_probe_task = None
         self._guardian_probe_scope = None
         self._guardian_probe_receipt = None
+        # Explicit garage bench interlock; no new native reset authority.
+        self._bench_admission_required = (self.hardware_mode == "physical" and
+            os.getenv("MISHKA_BENCH_RESTART_ADMISSION_REQUIRED", "").strip().lower()
+                not in {"", "0", "false", "no"})
+        self._bench_admission_owner = self._bench_dark_owner = None
+        self._bench_admission_lock = threading.Lock()
+        self._bench_admission_revision = 0
+        self._bench_hook_task = self._bench_hook_scope = None
+        self._bench_hook_stamp = None
         self.lighting_serial = None
         self.input_adapter = None
         self._physical_loop = None
@@ -1165,7 +1174,8 @@ class HardwareIntegrationStand:
                         raise
                 self.lighting_output = PhysicalLightingOutput(
                     self.lighting_serial, auto_dark_recovery=True, on_fault=self._on_lighting_fault,
-                    require_initial_dark=bool(self._usb) and (uses_dark_standby() or self._guardian is not None),
+                    require_initial_dark=bool(self._usb) and (uses_dark_standby() or self._guardian is not None
+                                                            or self._bench_admission_required),
                     **self._guardian_writer_options(guardian_key))
                 self._guardian_lighting_key = guardian_key
                 self._lighting_status = {"state": "available", "backend": "physical_serial_lighting"}
@@ -2276,6 +2286,13 @@ class HardwareIntegrationStand:
         # One native fault invalidates the previously admitted generation;
         # a later normal rebind needs a fresh host closed/rebind-dark epoch.
         # An old callback cannot revoke a newer guardian permit.
+        if getattr(self,"_bench_admission_required",False):
+            # Native callback and loop-owned open are serialized. A fault
+            # cannot land just before opening the same sampled generation.
+            with self._bench_admission_lock:
+                self._bench_admission_revision += 1
+                self._bench_admission_owner = self._bench_dark_owner = None
+                self._bench_hook_stamp = None
         if gate is not None and key is not None and gate.owner_key()==key:
             gate.revoke_local()
 
@@ -2294,9 +2311,114 @@ class HardwareIntegrationStand:
         gate = getattr(self, "_guardian", None)
         return {} if gate is None else {"write_permitted": lambda dark: gate.permits_wire(key, dark=dark)}
 
+    def _bench_owner_key(self):
+        return (self.input_adapter, self.lighting_output, self._hid_generation,
+                self._lighting_fault_generation, getattr(self, "_capture_generation", 0),
+                self._bench_admission_revision)
+
+    def _bench_admission_permitted(self):
+        if not getattr(self,"_bench_admission_required",False):
+            return True
+        with self._bench_admission_lock:
+            return (not self._closed and self._bench_admission_owner is not None
+                    and self._bench_admission_owner == self._bench_owner_key())
+
+    def _bench_hook_released(self):
+        task = getattr(self,"_bench_hook_task",None)
+        if task is None:
+            return True
+        if not task.done() or task.cancelled():
+            return False
+        try:
+            return task.result().fd_closed is True
+        except Exception:
+            return False
+
+    def _bench_dark_current(self):
+        diag = self._lighting_diagnostics()
+        return (diag.get("wire_targets_known") == len(LIGHTING_ELEMENT_IDS)
+                and set(diag.get("wire_state",{})) == {str(i) for i in LIGHTING_ELEMENT_IDS}
+                and not any(diag["wire_state"].values()) and diag.get("initial_dark_pending") is False
+                and not diag.get("owner_fault_latched") and diag.get("pending_batches") == 0
+                and diag.get("in_flight") is False)
+
+    def _bench_clean_before_open(self):
+        # Do not clear/consume an existing alert or unresolved visit. This
+        # gate is not a prior-protected-state receipt for an unreachable guest.
+        app = self.application
+        manager = getattr(self,"_manual_control_owner",None)
+        return bool(self._usb and uses_dark_standby() and manager is not None
+            and all(s.handset == "down" and not s.interaction_open and s.safety_severity == "none"
+                    and not s.support_alert_kind and not s.non_critical_alert_kind
+                    for s in app.canonical_runtime.sessions.values())
+            and not self.operator.has_active_alerts() and manager.overlay is None and manager.lease is None
+            and not manager.busy and not manager.lock.locked()
+            and (manager.worker is None or manager.worker.done())
+            and (manager.speech_receipt or {}).get("status") not in {"generating","playing"}
+            and not app._active_audio and not self._headless_output_owners
+            and not app.bounded_s2s.active_tasks and not app.bounded_s2s.active_queues
+            and not self._physical_pending_count and not self._physical_pending
+            and self._handset_down_timer is None and self._physical_endpoints_ready())
+
+    async def _bench_reconsider_admission(self):
+        if self._bench_admission_permitted():
+            return True
+        if not self._bench_hook_released() or not self._bench_clean_before_open():
+            return False
+        key = self._bench_owner_key()
+        if self._bench_dark_owner != key or not self._bench_dark_current():
+            # New HID/audio owner also needs a fresh actual full-frame dark
+            # drain even if the existing light controller never disappeared.
+            output = self.lighting_output
+            output.require_next_dark()
+            self.application.led.reset_to_standby(now=self.application.monotonic_now())
+            if (not await self._settle_clinical_lighting(output) or key != self._bench_owner_key()
+                    or not self._bench_clean_before_open() or not self._bench_dark_current()):
+                return False
+            with self._bench_admission_lock:
+                if key != self._bench_owner_key():
+                    return False
+                self._bench_dark_owner = key
+        observe = getattr(self.input_adapter,"observe_admission_on_hook",None)
+        if not callable(observe):
+            return False
+        scope = (key,self._handset_physical_edge_serial)
+        task = self._bench_hook_task = asyncio.create_task(asyncio.to_thread(observe),
+                                                          name="bench-current-hook-observation")
+        self._bench_hook_scope = scope
+        await asyncio.wait((task,),timeout=.45)  # retain unreturned native worker
+        if not self._bench_hook_released():
+            return False
+        receipt = task.result()
+        stamp = receipt.observed_monotonic
+        if (receipt.status != "onhook" or type(stamp) not in (int,float)
+                or not 0<=time.monotonic()-stamp<=.5 or not self._bench_clean_before_open()
+                or not self._bench_dark_current()):
+            return False
+        # No await or semantic edge between exact owner/edge recheck and open.
+        with self._physical_ingress_lock,self._bench_admission_lock:
+            if (scope != (self._bench_owner_key(),self._handset_physical_edge_serial)
+                    or self._bench_dark_owner != key or self._physical_pending_count or self._physical_pending):
+                return False
+            self._bench_hook_stamp = stamp
+            self._bench_admission_owner = key
+        return True
+
+    def _bench_admission_status(self):
+        with self._bench_admission_lock:
+            key = self._bench_owner_key()
+            opened = not self._closed and self._bench_admission_owner == key
+            return {"schema":1,"required":True,"open":opened,
+                    "phase":"open" if opened else "awaiting_current_hook_dark_owner",
+                    "hid_generation":key[2],"lighting_fault_generation":key[3],"capture_generation":key[4],
+                    "hook_sample_mono_us":int(self._bench_hook_stamp*1000000) if opened and self._bench_hook_stamp is not None else None,
+                    "dark_host_written":bool(opened and self._bench_dark_owner == key),
+                    "firmware_acknowledged":False}
+
     def _guardian_admission_permitted(self):
         gate = getattr(self, "_guardian", None)
-        return gate is None or gate.permit_open(getattr(self, "_guardian_lighting_key", None))
+        return ((gate is None or gate.permit_open(getattr(self, "_guardian_lighting_key", None)))
+                and self._bench_admission_permitted())
 
     async def _guardian_receipt_loop(self):
         gate = self._guardian
@@ -2443,7 +2565,8 @@ class HardwareIntegrationStand:
                     raise
             new_output = PhysicalLightingOutput(
                 serial_adapter, auto_dark_recovery=True, on_fault=self._on_lighting_fault,
-                require_initial_dark=bool(usb) and (uses_dark_standby() or gate is not None),
+                require_initial_dark=bool(usb) and (uses_dark_standby() or gate is not None
+                                                     or getattr(self,"_bench_admission_required",False)),
                 **self._guardian_writer_options(guardian_key))
             self._guardian_lighting_key = guardian_key
             self.lighting_output = new_output
@@ -2664,7 +2787,7 @@ class HardwareIntegrationStand:
         # Only the existing lifecycle lock holder calls this. Ingress has
         # already been fenced for an absent HID, and this closes its reader
         # without touching capture or creating a new generation.
-        if ("hid" in missing and not self._clinical_host_role_released("hid")
+        if ("hid" in missing and self._bench_hook_released() and not self._clinical_host_role_released("hid")
                 and self._capture_hid_fault == self._hid_generation):
             reader = self.input_adapter
             if reader is not None:
@@ -2772,6 +2895,8 @@ class HardwareIntegrationStand:
                     or self._audio_cleanup_due)
 
     def _guardian_probe_released(self):
+        if not self._bench_hook_released():
+            return False
         task = getattr(self,"_guardian_probe_task",None)
         if task is None:
             return True
@@ -2952,6 +3077,9 @@ class HardwareIntegrationStand:
             return
         if self._closed:
             return
+        if not self._bench_hook_released():
+            self._startup_state = "degraded"
+            return
         if gate is not None:
             # A timed-out observation-only fd still owns this role.
             # Do not let any subsequent native open get behind it.
@@ -2994,16 +3122,19 @@ class HardwareIntegrationStand:
             if not await self._settle_interrupted_visit(missing=missing):
                 self._startup_state = "degraded"
                 return
-        if gate is not None and not self._guardian_admission_permitted():
+        if gate is not None and not gate.permit_open(guardian_key):
             if self._guardian_new_owner_candidate(guardian_key):
                 self._guardian_candidate_key = guardian_key
                 self._guardian_candidate_at = time.monotonic()
                 gate.confirm_local_open(guardian_key)
             else:
                 self._guardian_candidate_key = self._guardian_candidate_at = None
-            if not self._guardian_admission_permitted():
+            if not gate.permit_open(guardian_key):
                 self._startup_state = "degraded"
                 return
+        if not await self._bench_reconsider_admission():
+            self._startup_state = "degraded"
+            return
         self._startup_state = "ready"
 
     async def _hardware_hotplug_loop(self) -> None:
@@ -3074,6 +3205,9 @@ class HardwareIntegrationStand:
 
     async def _start_hardware_locked(self):
         if self.hardware_mode != "physical":
+            return
+        if not self._bench_hook_released():
+            self._startup_state = "degraded"
             return
         gate = getattr(self, "_guardian", None)
         guardian_key=gate.owner_key() if gate is not None else None
@@ -3218,9 +3352,10 @@ class HardwareIntegrationStand:
             return cancel(clear=not (same and self._shutdown_lighting_already_retired()))
 
     async def _stop_hardware_locked(self):
-        probe=getattr(self,"_guardian_probe_task",None)
-        if probe is not None and not probe.done():
-            await asyncio.wait((probe,),timeout=.5)
+        probes = (getattr(self,"_guardian_probe_task",None),getattr(self,"_bench_hook_task",None))
+        pending_probes = tuple(p for p in probes if p is not None and not p.done())
+        if pending_probes:
+            await asyncio.wait(pending_probes,timeout=.5)
         if not self._guardian_probe_released():
             raise RuntimeError("guardian HID observation owner release unproven")
         pending = getattr(self, "_clinical_cleanup_task", None)
@@ -4736,6 +4871,10 @@ class HardwareIntegrationStand:
                 else:
                     self._handset_physical_down_generation = None
                 edge_serial = self._handset_physical_edge_serial
+        # Observe hook edges above to invalidate any pending boot sample, but
+        # do not queue a pre-admission lift/key and replay it after reopening.
+        if not cleanup and not self._bench_admission_permitted():
+            return
         if cleanup and getattr(self, "_capture_hid_fault", None) is None and getattr(self, "HANDSET_DOWN_SETTLE_S", 0.0) > 0:
             try:
                 loop.call_soon_threadsafe(self._schedule_handset_down, loop, owner,
@@ -6302,6 +6441,8 @@ class HardwareIntegrationStand:
             "phone_connected": hardware_ready,
             "physical_hardware_ready": hardware_ready,
             **({"guardian":self._guardian_status()} if getattr(self,"_guardian",None) is not None else {}),
+            **({"bench_restart_admission":self._bench_admission_status()}
+               if getattr(self,"_bench_admission_required",False) else {}),
             **({"software_runtime_usable": runtime_admitted,
                 "production_ready": False,
                 "identity": self.application.identity_status(),
@@ -6953,12 +7094,13 @@ class HardwareIntegrationStand:
             remote.connected = False
             remote.invalidate("shutdown_started")
         failures = []
-        if getattr(self,"_guardian",None) is not None:
+        if getattr(self,"_guardian",None) is not None or getattr(self,"_bench_admission_required",False):
             try:
                 await self._stop_hardware_hotplug_monitor()
-                probe=self._guardian_probe_task
-                if probe is not None and not probe.done():
-                    await asyncio.wait((probe,),timeout=.5)
+                probes=(self._guardian_probe_task,self._bench_hook_task)
+                pending_probes=tuple(p for p in probes if p is not None and not p.done())
+                if pending_probes:
+                    await asyncio.wait(pending_probes,timeout=.5)
                 if not self._guardian_probe_released():
                     raise RuntimeError("guardian HID observation owner release unproven")
             except BaseException as exc:
@@ -7029,7 +7171,7 @@ class HardwareIntegrationStand:
         if remote is not None:
             remote.invalidate("shutdown")
         failures = []
-        if gate is not None and not self._guardian_probe_released():
+        if not self._guardian_probe_released():
             failures.append(RuntimeError("guardian HID observation owner release unproven"))
         def attempt(operation, action):
             try:

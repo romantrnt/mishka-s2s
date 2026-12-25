@@ -175,6 +175,71 @@ class KeyboardHIDInputAdapter:
                     and {code for code in self.SUPPORTED_KEY_CODES
                          if bitmap[code // 8] & (1 << (code % 8))} == {self.KEY_SPACE})
 
+    def observe_admission_on_hook(self) -> HookObservation:
+        """Fresh two-sample current reader proof, without semantic input.
+
+        Unlike missed-hangup cleanup, a real later placement is eligible.
+        Use one duplicated verified reader FD; the lifecycle retains the
+        worker and bars replacement if its native close is unproved. Never
+        hold the reader lock across a potentially blocked kernel ioctl.
+        """
+        fd = None
+        stamp = None
+        status = "unavailable"
+        closed = True
+        try:
+            with self._lock:
+                if (not self.is_ready() or self._fd is None or self._desynchronized
+                        or self._unknown_level_blocked or self._initial_level_sync.get("status") != "synced"
+                        or self._pressed != {self.KEY_SPACE} or not callable(getattr(self, "verify_fd", None))):
+                    return HookObservation("not_onhook", None, True)
+                original, thread = self._fd, self._thread
+                # The physical Space remains held on-hook. Evdev autorepeat
+                # is not an edge and cannot starve this stable proof.
+                def edge_epoch():
+                    return (self._reader_stats["raw_presses"], self._reader_stats["raw_releases"])
+                raw_epoch = edge_epoch()
+                fd = os.dup(original)
+
+            def current():
+                with self._lock:
+                    return (self._fd == original and self._thread is thread and self.is_ready()
+                            and thread is not None and thread.is_alive() and not self._desynchronized
+                            and not self._unknown_level_blocked and edge_epoch() == raw_epoch
+                            and self._pressed == {self.KEY_SPACE})
+
+            request, size = self._ev_iocgkey()
+            for i in range(2):
+                if not current():
+                    status = "stale"
+                    break
+                self.verify_fd(fd)
+                bitmap = bytearray(size)
+                fcntl.ioctl(fd, request, bitmap, True)
+                self.verify_fd(fd)
+                if not current():
+                    status = "stale"
+                    break
+                stamp = time.monotonic()
+                if {code for code in self.SUPPORTED_KEY_CODES
+                        if bitmap[code//8] & (1 << (code%8))} != {self.KEY_SPACE}:
+                    status = "not_onhook"
+                    break
+                if i == 0:
+                    time.sleep(.12)
+            else:
+                status = "onhook"
+        except Exception:
+            status, stamp = "unavailable", None
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    closed = False
+        return HookObservation(status if closed else "close_unverified",
+                               stamp if closed and status == "onhook" else None, closed)
+
     def _sync_initial_levels(self) -> None:
         fd = self._fd
         if fd is None:
