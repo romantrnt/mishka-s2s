@@ -370,6 +370,58 @@ def postposed_chat_output_echo_keys(authored):
     return tuple(keys + [key for key in omission_keys if key not in keys])
 
 
+def _greeted_personal_account(text):
+    """An explicit greeting to Mishka followed by one simple past account.
+
+    This is only used after the caller has proved a natural prompt terminal
+    and clean continuing native voiced samples. Do not extend the general
+    wake/barge-in rule or treat a reported command as an answer.
+    """
+    # command_text removes terminal punctuation and a trailing "пожалуйста".
+    # Neither grants this particular statement-only seam admission.
+    value = ' '.join(str(text or '').casefold().replace('ё', 'е').split())
+    if '?' in value or re.search(r'\bпожалуйста\b', value):
+        return False
+    match = re.fullmatch(
+        r'(?:привет(?:ик)?|здравствуй)(?:[,!:.…]+\s*|\s+)'
+        r'(?:мишка|здоровяк)(?:[,!:.…]+\s*|\s+)(.+)', value)
+    if not match:
+        return False
+    body = command_text(match[1])
+    if (not body or '?' in match[1] or addressed_elsewhere(body) or named_other_address(body)
+            or not re.fullmatch(r'(?:я|мы)(?: [а-я0-9]+(?:-[а-я0-9]+)?){2,20}', body)
+            or re.search(r'\b(?:хочу|давай|можно|пожалуйста|надо|нужно|мишка|здоровяк|что|чтобы)\b', body)
+            or navigation_intent(body, mode='bear_dialogue') is not None):
+        return False
+    # Require evidence of ordinary first-person past action, not an arbitrary
+    # token following a greeting. Unknown morphology is a conservative decline.
+    from .word_game import _morphology
+    try:
+        morph = _morphology()
+        if morph is None:
+            return False
+        number = 'plur' if body.startswith('мы ') else 'sing'
+        reported = {'сказать','говорить','спросить','попросить','крикнуть','прокричать','шепнуть','прочитать'}
+        past = False
+        for word in body.split()[1:]:
+            for parse in morph.parse(word):
+                if not parse.is_known:
+                    continue
+                # A trailing bare infinitive may be an unpunctuated command.
+                # This narrow bridge requires a complete simple past account;
+                # ordinary unconstrained speech admission elsewhere is intact.
+                if parse.tag.POS == 'INFN':
+                    return False
+                if parse.tag.POS != 'VERB':
+                    continue
+                if 'impr' in parse.tag or parse.normal_form in reported:
+                    return False
+                past = past or ('past' in parse.tag and number in parse.tag)
+        return past
+    except (ImportError, OSError, TypeError, ValueError, AttributeError):
+        return False
+
+
 def resumed_public_chat_reply(text, finished_prompt):
     """Treat continuing speech as ordinary input, not as a playback stop cue."""
     value = command_text(text)
@@ -409,7 +461,7 @@ def resumed_public_chat_reply(text, finished_prompt):
     topic = _declared_topic(text)
     explicit_topic = (topic and not _PAST_OR_NEG_RE.search(topic) and not _DESIRE_CUE_RE.search(topic)
                       and re.fullmatch(r"[а-яa-z-]+(?: [а-яa-z-]+){0,4}", topic))
-    return bool((reply or explicit_topic) and words != prompt
+    return bool((reply or explicit_topic or _greeted_personal_account(text)) and words != prompt
         and SequenceMatcher(a=words, b=prompt, autojunk=False).ratio() < .75)
 
 
