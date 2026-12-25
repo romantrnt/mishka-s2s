@@ -37,11 +37,10 @@ be absent, replaced by an active stub. Restarting the absent original does not
 demonstrate recovery. Generic stub VID/PID 80ee:cafe may represent multiple
 distinct roles. Never restart by a hardware ID, class, wildcard, or hub.
 
-On this deployment a read-only Windows PnP inspection verified three specific
-roles on one hub, direct present children exactly matching all three unique
-`usbipd state` StubInstanceId values; original and stub location and parent
-match per role, originals not present. Their common port ancestry does NOT
-authorize an entire hub reset. A future host guardian must positively attest
+A read-only Windows PnP inspection must verify the individual present role stub,
+its exact `usbipd state` StubInstanceId, and the original-to-stub location and
+parent mapping per role. Common port ancestry does NOT authorize an entire
+hub reset. A future host guardian must positively attest
 one unique present stub mapped to the exact enrolled original physical
 instance/VID:PID, location path, parent hash, bus and current claim generation.
 The planner accepts only that exact full present stub instance and builds

@@ -17,11 +17,11 @@ from app.foundation.usb_healer import (
 NOW=100_000
 
 def data(role="audio", now=NOW, seq=20, nonce="lease-1"):
-    ids={"audio":"0d8c:0014","hid":"17ef:602d","lighting":"2341:8037","rfid":"0483:5750"}
-    ports={"audio":"3","hid":"2","lighting":"4","rfid":"1"}
+    ids={"audio":"f0f0:0101","hid":"f0f0:0102","lighting":"f0f0:0103","rfid":"f0f0:0104"}
+    ports={"audio":"7","hid":"8","lighting":"9","rfid":"6"}
     v,p=ids[role].upper().split(":"); port=ports[role]
     enrolled=Enrollment(role,ids[role],fr"USB\VID_{v}&PID_{p}\SYNTHETIC&{port}",
-         fr"PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(3)#USB({port})",f"5-{port}",
+         fr"PCIROOT(2)#PCI(7B00)#USBROOT(2)#USB(8)#USB({port})",f"12-{port}",
          "enrolled-1","clinical-owner",True,True,True,True,"f"*64)
     lease=RecoveryLease(ACTION,role,enrolled.fingerprint(),enrolled.owner_key,4,
          f"incident-{role}",nonce,now-90,now+1000,"boot-1","claim-4","guest-4",
@@ -58,12 +58,12 @@ def test_exact_pnp_command_has_only_pinned_instance_and_never_grants_ready():
     assert h.plan(en,lease,obs,NOW).reason=="retired_incident"
 
 @pytest.mark.parametrize("change",[
-    {"instance_id":r"USB\VID_0D8C&PID_0014\*"},
+    {"instance_id":r"USB\VID_F0F0&PID_0101\*"},
     {"instance_id":r"USB\VID_0000&PID_0002\UNKNOWN"},
-    {"instance_id":r"USB\VID_0D8C&PID_0014&MI_00\CHILD"},
-    {"instance_id":'USB\\VID_0D8C&PID_0014\\X /reboot'},
-    {"vid_pid":"dead:beef"},{"location_path":"USBROOT(0)#USB(3)"},
-    {"bus_id":"5-3 /force"},{"dedicated_port":False},{"exclusive_wsl":False},
+    {"instance_id":r"USB\VID_F0F0&PID_0101&MI_00\CHILD"},
+    {"instance_id":'USB\\VID_F0F0&PID_0101\\X /reboot'},
+    {"vid_pid":"dead:beef"},{"location_path":"USBROOT(2)#USB(8)"},
+    {"bus_id":"12-7 /force"},{"dedicated_port":False},{"exclusive_wsl":False},
     {"dedicated_port":1},{"owner_key":""},{"role":"other"},
     {"single_role_device":False},{"parent_hub_attested":False},
     {"parent_fingerprint":""},
@@ -78,16 +78,16 @@ def test_bad_enrollment_never_plans_command(change):
     {"foreign_owner":True},{"guest_absent":False},{"old_owner_released":False},
     {"unknown_descriptor":True},{"consecutive":2},{"observed_mono_ms":NOW-3001},
     {"observed_mono_ms":NOW+1},{"state":"detached"},{"state":"interface_missing"},
-    {"location_path":"PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(3)#USB(4)"},
-    {"instance_id":r"USB\VID_0D8C&PID_0014\SYNTHETIC&OTHER"},
-    {"bus_id":"5-2"},{"host_epoch":"other-boot"},{"claim_generation":"other-claim"},
+    {"location_path":"PCIROOT(2)#PCI(7B00)#USBROOT(2)#USB(8)#USB(9)"},
+    {"instance_id":r"USB\VID_F0F0&PID_0101\SYNTHETIC&OTHER"},
+    {"bus_id":"12-8"},{"host_epoch":"other-boot"},{"claim_generation":"other-claim"},
     {"owner_key":"foreign-owner"},{"role":"hid"},
     {"single_role_scope":False},{"parent_location_attested":False},
     {"target_kind":"original"},{"target_pnp_present":False},{"original_pnp_present":True},
     {"target_instance_id":"80ee:cafe"},{"target_instance_id":r"USB\VID_80EE&PID_CAFE\*"},
-    {"target_instance_id":r"USB\VID_0D8C&PID_0014\SYNTHETIC&3"},
+    {"target_instance_id":r"USB\VID_F0F0&PID_0101\SYNTHETIC&7"},
     {"target_claim_matches":False},{"target_match_count":2},
-    {"target_parent_fingerprint":"e"*64},{"target_location_path":"PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(3)#USB(4)"},
+    {"target_parent_fingerprint":"e"*64},{"target_location_path":"PCIROOT(2)#PCI(7B00)#USBROOT(2)#USB(8)#USB(9)"},
 ])
 def test_bad_host_observation_blocks(change):
     en,l,o,again,_=data(); fake=SyntheticWindowsExecutor(); h=RoleHealer()
