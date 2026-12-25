@@ -34,7 +34,7 @@ from .events import EventValidationError, parse_event
 from .domain import EVENT_TYPES, Event, Lifecycle, PlaybackHandle
 from .hardware import (HardwareFrame, PTYUARTSimulator, PosixSerialTransport,
                        SerialHardwareAdapter, decode_frame, encode_frame)
-from .canonical_contract import CLINICAL_INTRO_SECONDS, FixedStoryManifest, canonical_state_nodes, is_information_dialogue
+from .canonical_contract import CLINICAL_INTRO_SECONDS, FixedStoryManifest, canonical_state_nodes, is_information_dialogue, CanonicalEvent
 from .s2s import (AudioChunk, PCMSourceError, SoundDeviceCaptureController, SoundDevicePlaybackController,
                   AUDIO_FAILURE_STAGES, AUDIO_FAILURE_EXCEPTION_CLASSES, AUDIO_FAILURE_CODES,
                   _AUDIO_OWNER_CANCELLED)
@@ -65,6 +65,7 @@ AUDIO_SAMPLE_RATES = {16000, 22050, 24000, 48000}
 MAX_AUDIO_SECONDS = 15
 HEADLESS_OUTPUT_TAIL_S = 0.550
 _PHYSICAL_LIFT_RECEIPT = object()
+_PHYSICAL_RELEASE_RECEIPT = object()
 _SETTLED_DOWN_RECEIPT = object()
 MAX_AUDIO_WAV_BYTES = 6 * 1024 * 1024
 HEADLESS_AUDIO_NODES = frozenset({
@@ -4238,6 +4239,11 @@ class HardwareIntegrationStand:
                        _hid_generation=owner)
         if receipt is not None:
             payload["_physical_lift_receipt"] = receipt
+        if event.type == "ButtonReleased":
+            # Internal reader callback receipt; an untrusted source label or a
+            # direct injected payload cannot author a blocked-gate cleanup.
+            payload["_physical_release_receipt"] = (_PHYSICAL_RELEASE_RECEIPT, owner,
+                sequence, event.payload.get("button_id"))
         try:
             loop.call_soon_threadsafe(self._dispatch_physical_payload, loop, owner, payload, cleanup)
         except RuntimeError:
@@ -4318,11 +4324,43 @@ class HardwareIntegrationStand:
             lifted["handset_recovery"] = {"kind": "idle_stale_up", "previous_visit_reset": True}
         return lifted
 
+    def _retire_blocked_physical_release(self, event, input_generation, receipt):
+        # The active reader must actually have delivered this exact edge. A
+        # dead HID reader, other source, old generation or forged source label
+        # is NOT evidence that the formerly held key has physically released.
+        if (self._closed or event.event_type != "ButtonReleased"
+                or event.source != "physical_hid" or type(input_generation) is not int
+                or input_generation != self._hid_generation
+                or getattr(self, "_capture_hid_fault", None) is not None
+                or type(receipt) is not tuple or len(receipt) != 4
+                or receipt[0] is not _PHYSICAL_RELEASE_RECEIPT
+                or receipt[1:] != (input_generation, event.sequence, event.payload.get("button_id"))):
+            return False
+        app = self.application
+        runtime = app.canonical_runtime if app is not None else None
+        state = runtime.sessions.get(event.session_id) if runtime is not None else None
+        if state is None or event.session_id != self.active_session_id:
+            return False
+        scope = (input_generation, app._session_epochs.get(event.session_id, 0),
+                 app._profile_context_generations.get(event.session_id, 0))
+        candidate = CanonicalEvent(event.event_type, event.session_id, event.sequence,
+            state.state_version, event.source, dict(event.payload), event.correlation_id,
+            event.timestamp, event.monotonic_timestamp)
+        with runtime.button_input_scope(f'physical:{input_generation}:physical_hid',
+                                        physical_menu_scope=scope):
+            retired = runtime.retire_blocked_physical_release(candidate)
+        if retired:
+            # Retire only that actual key. No new engagement owner, activity
+            # deadline, journal event, audio/lighting action or timer callback.
+            app._engagement_pressed.get(event.session_id, set()).discard(event.payload["button_id"])
+        return retired
+
     async def inject_physical(self, payload: dict):
         normalized = dict(payload)
         source = str(normalized.pop("_source", "hid"))
         input_generation = normalized.pop("_hid_generation", None)
         lift_receipt = normalized.pop("_physical_lift_receipt", None)
+        release_receipt = normalized.pop("_physical_release_receipt", None)
         settled_receipt = normalized.pop("_settled_down_disposition", None)
         down_disposition = (settled_receipt[1] if type(settled_receipt) is tuple
             and len(settled_receipt) == 2 and settled_receipt[0] is _SETTLED_DOWN_RECEIPT else None)
@@ -4343,11 +4381,18 @@ class HardwareIntegrationStand:
         if event.event_type not in {"HandsetPlaced", "HardwareDisconnected"}:
             if getattr(self, "_capture_hid_fault", None) is not None:
                 return {"state": "idle", "reason": "hid_unavailable", "outputs": []}
+            reason = None
             if self._physical_output_faulted():
-                return {"state": "idle", "reason": "lighting_unavailable", "outputs": []}
-            admits = self._admits_physical_users
-            if admits is None or not admits():
-                return {"state": "idle", "reason": "runtime_unavailable", "outputs": []}
+                reason = "lighting_unavailable"
+            else:
+                admits = self._admits_physical_users
+                if admits is None or not admits():
+                    reason = "runtime_unavailable"
+            if reason is not None:
+                result = {"state": "idle", "reason": reason, "outputs": []}
+                if self._retire_blocked_physical_release(event, input_generation, release_receipt):
+                    result["button_release_retired"] = True
+                return result
         try:
             if event.event_type in {'ButtonPressed', 'ButtonReleased', 'ButtonHeld', 'ButtonLongHeld'}:
                 # Numeric, visit-local epochs only: not a device serial or visitor ID.

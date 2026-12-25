@@ -2061,6 +2061,70 @@ class CanonicalRuntime(SceneMenuMixin):
             owners[button] = (owner, gesture or str(self._button_gesture_counter), gesture is not None)
         return fresh, None
 
+    def retire_blocked_physical_release(self, event: CanonicalEvent) -> bool:
+        """Retire an already-admitted physical level without a scenario transition.
+
+        Only the stand's current reader receipt can enter this private ingress
+        scope. The gate which denied gameplay stays closed. No result/effects,
+        activity, audio, timer execution or fresh contact is authorized here.
+        """
+        state = self.sessions.get(event.session_id)
+        ingress = self._button_ingress.get()
+        if (state is None or event.event_type != 'ButtonReleased'
+                or event.source != 'physical_hid' or ingress is None):
+            return False
+        owner, gesture, guard, scope = ingress
+        if (gesture is not None or guard is not None or type(scope) is not tuple
+                or len(scope) != 3 or type(scope[0]) is not int
+                or owner != f'physical:{scope[0]}:physical_hid'):
+            return False
+        event.validate()
+        button = event.payload['button_id']
+        held = getattr(state, '_button_gesture_owners', {}).get(button)
+        if (held is None or held[0] != owner or held[2]
+                or button not in state.accepted_buttons_down):
+            return False
+        # The same-source high-water already covers the actual accepted down.
+        # Never let a delayed release retire a newer same-reader gesture.
+        if self._admit(event, state) is not None:
+            return False
+        _, rejected = self._track_button_gesture(state, event)
+        if rejected:
+            return False
+        for levels in (state.scene_menu_held, state.readiness_held_buttons,
+                       state.menu_pressed_buttons):
+            if button in levels:
+                levels.remove(button)
+        if state.menu_early_choice_button == button:
+            state.menu_early_choice_button = None
+        if state.story_menu_skip_button == button:
+            state.story_menu_skip_button = None
+        if button == 6:
+            state.silent_entry_completed = False
+            if state.silent_hold_active:
+                state.silent_hold_active = False
+                state.silent_hold_started_monotonic = None
+                state.silent_hold_next_deadline = None
+                state.silent_hold_step = 0
+                # Only invalidate the old gesture. Never run or start a timer.
+                state.silent_hold_generation += 1
+        engine = state.game_engine_state
+        if state.mode == 'game_active' and engine is not None:
+            # Removing physical contact evidence is not a game answer, early
+            # release, completed hold, or short/long Back. In particular do
+            # not call advance_game, which may award or change the next cue.
+            engine = replace(engine,
+                held=tuple(key for key in engine.held if key != button),
+                down_times=tuple(pair for pair in engine.down_times if pair[0] != button),
+                hold_ready=False if engine.game_id == 'hold_light' and engine.target == button else engine.hold_ready)
+            if button == 7:
+                if engine.seven_exit_phase != 'idle' or engine.seven_exit_down_at is not None:
+                    engine = cancel_exit_gesture(engine)
+                else:
+                    engine = replace(engine, seven_overlap_paint_at=None, seven_answer_generation=None)
+            state.game_engine_state = engine
+        return True
+
     @staticmethod
     def _story_id_for_button(button: int) -> str | None:
         return {
