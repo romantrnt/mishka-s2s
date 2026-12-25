@@ -147,17 +147,41 @@ async def test_live_finished_file_lease_protects_buffer_and_shared_vad(monkeypat
 @pytest.mark.asyncio
 async def test_normal_abort_successor_keeps_continuous_pcm(monkeypatch):
     async with capture(monkeypatch, text='') as (stand, recognized):
-        await frames(stand, .125, 4)
-        _, guard = stand._headless_frame_owner()
-        guard.accept_interruption(SimpleNamespace(current=lambda: True))
-        stand.native_echo.ready = False
-        stand.native_echo.continuation_ready = True
-        assert guard()
-        await frames(stand, .25, 12)
-        await frames(stand, 0., 18)
+        app, sid = stand.application, stand.active_session_id
+        entered, release = asyncio.Event(), asyncio.Event()
+        recognizer = app.s2s_audio.recognizer
+        original = recognizer.transcribe
+
+        async def hold(audio, cancelled):
+            assert not cancelled()
+            entered.set()
+            await release.wait()
+            assert not cancelled()
+            return await original(audio, cancelled)
+
+        monkeypatch.setattr(recognizer, 'transcribe', hold)
+        try:
+            await frames(stand, .125, 4)
+            _, guard = stand._headless_frame_owner()
+            guard.accept_interruption(SimpleNamespace(current=lambda: True))
+            stand.native_echo.ready = False
+            stand.native_echo.continuation_ready = True
+            assert guard()
+            await frames(stand, .25, 12)
+            await frames(stand, 0., 18)
+            # Queue settlement observes ingress, not the native ASR return.
+            canonical_owner, = app._audio_completions[sid]
+            await asyncio.wait_for(entered.wait(), 5)
+            assert not recognized and not canonical_owner.done()
+        finally:
+            release.set()
+        done, _ = await asyncio.wait({canonical_owner}, timeout=5)
+        assert canonical_owner in done, 'owned native decoder did not settle'
+        await canonical_owner
         assert len(recognized) == 1
         assert recognized[0][:2048] == (.125,) * 2048
         assert recognized[0][2048:8192] == (.25,) * 6144
+
 
 
 @pytest.mark.asyncio
