@@ -2,6 +2,7 @@
 from collections import deque
 from copy import deepcopy
 from hashlib import blake2b
+import asyncio
 import secrets
 import threading
 import time
@@ -30,10 +31,15 @@ def enum(value, allowed, default="unknown"):
 
 
 class OperatorMonitor:
+    MAX_WAITERS = 8
+    MAX_WAIT_MS = 800
+
     def __init__(self, capacity=240):
         self._lock = threading.Lock()
         self._items = deque(maxlen=capacity)
         self._cursor = 0
+        self._revision = 0
+        self._waiters = {}
         self._stream = secrets.token_hex(8)  # Process identity, never a visitor identifier.
         self._mode = "idle"
         # Process-private lookup only. Never store a visitor ID in a timeline
@@ -50,7 +56,47 @@ class OperatorMonitor:
         self._cursor += 1
         item = {"cursor": self._cursor, "at": time.time(), "kind": kind, "level": level, "data": data}
         self._items.append(item)
+        self._changed_locked()
         return item
+
+    def _changed_locked(self):
+        """Coalesce each observer wake. No waiting, snapshot or I/O in publication."""
+        self._revision += 1
+        if not self._waiters:
+            return
+        waiters, self._waiters = self._waiters, {}
+        for event, loop in waiters.items():
+            try:
+                loop.call_soon_threadsafe(event.set)
+            except RuntimeError:  # client loop has already shut down
+                pass
+
+    async def wait_for_change(self, *, stream, after, revision, wait_ms):
+        """Bounded full-operator wait; health changes still get a periodic poll.
+
+        Return False on saturation so the client uses its ordinary poll cadence.
+        An already changed process/cursor/revision never sleeps. Cancellation
+        removes its registration, without retaining session content or a thread.
+        """
+        if not 0 < wait_ms <= self.MAX_WAIT_MS:
+            return False
+        loop = asyncio.get_running_loop()
+        event = asyncio.Event()
+        with self._lock:
+            if stream != self._stream or after != self._cursor or revision != self._revision:
+                return True
+            if len(self._waiters) >= self.MAX_WAITERS:
+                return False
+            self._waiters[event] = loop
+        try:
+            try:
+                await asyncio.wait_for(event.wait(), wait_ms / 1000)
+            except asyncio.TimeoutError:
+                pass
+        finally:
+            with self._lock:
+                self._waiters.pop(event, None)
+        return True
 
     def event(self, event):
         if not isinstance(event, dict):
@@ -82,7 +128,8 @@ class OperatorMonitor:
         with self._lock:
             owner = self._scope(session_id)
             self._end_locked(owner)
-            self._notices.pop(owner, None)
+            if self._notices.pop(owner, None) is not None:
+                self._changed_locked()
 
     def observe(self, state, event):
         self.state(state, session_id=event.session_id)
@@ -114,7 +161,8 @@ class OperatorMonitor:
                                        "episode": item["episode"], "adult_acknowledged": False,
                                        "delivery_confirmed": False}
             if nc_kind is None or mode in {"idle", "session_closed", "soft_end"}:
-                self._notices.pop(owner, None)
+                if self._notices.pop(owner, None) is not None:
+                    self._changed_locked()
             elif nc_seq > self._notices.get(owner, {}).get("seq", 0):
                 item = self._append("support_notice", {
                     "kind": nc_kind, "seq": nc_seq, "level": "non_critical",
@@ -178,7 +226,8 @@ class OperatorMonitor:
             active = sorted(self._alerts.values(), key=lambda a: (priority.get(a["kind"], 2), a["episode"]))
             notice = max(self._notices.values(), default=None,
                          key=lambda n: (n["kind"] != "help_shared", n["cursor"]))
-            return {"stream": self._stream, "cursor": self._cursor, "gap": gap, "sampled_at": time.time(),
+            return {"stream": self._stream, "cursor": self._cursor, "observation_revision": self._revision,
+                    "gap": gap, "sampled_at": time.time(),
                     "oldest_cursor": oldest, "capacity": self._items.maxlen,
                     "items": deepcopy([item for item in self._items if item["cursor"] > since]),
                     "alert": dict(active[0]) if active else None, "alerts": deepcopy(active),

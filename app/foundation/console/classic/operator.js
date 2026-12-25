@@ -48,8 +48,8 @@
     timeZone:'Europe/Moscow', hour:'2-digit',minute:'2-digit',second:'2-digit'
   });
   const clock = value => localClock.format(new Date(value * 1000));
-  let cursor=0,stream='',items=[],stopped=false;
-  const statusPoll={timer:null,request:null},journalPoll={timer:null,request:null};
+  let cursor=0,stream='',items=[],stopped=false,healthSignature=null;
+  const statusPoll={timer:null,request:null,waitRevision:null},journalPoll={timer:null,request:null};
   let journalSignature='',journalVisit='',journalEventsSignature='',journalFilter='all',lastSampledAt=null;
   const journalRows=new Map();
   const journalKinds=new Set(['input','decision','output','playback','game','lifecycle','error']);
@@ -76,6 +76,12 @@
   };
   const idleModes = new Set(['idle','session_closed','awaiting_handset','profile_ready','unknown']);
   const setText=(id,value)=>{const el=$(id);if(el&&el.textContent!==value) el.textContent=value;};
+  // Locale translation may change the displayed string. Compare the last
+  // source value, not translated DOM text, to avoid repeatedly reannouncing
+  // the same urgent alert or replacing it while faster status polls arrive.
+  const statusCopies=new WeakMap();
+  const statusText=(id,value)=>{const el=$(id);if(!el||statusCopies.get(el)===value)return;
+    statusCopies.set(el,value);if(el.textContent!==value)el.textContent=value;};
   const makeBadge=(text,tone)=>{const b=document.createElement('span');b.className='badge';if(tone)b.dataset.tone=tone;b.textContent=text;return b;};
 
   function clearJournal() {
@@ -396,10 +402,11 @@
     // An incomplete poll must never clear a previously visible alert.
     if(!Object.hasOwn(data,'alert') || (data.alert!==null &&
        !['help_button','help_voice','help_requested','urgent_safety'].includes(data.alert?.kind))) throw new Error('invalid');
-    if(stream!==data.stream||data.gap) items=[];
+    let itemsChanged=stream!==data.stream||data.gap;
+    if(itemsChanged) items=[];
     const prior=new Set(items.map(i=>i.cursor));
     for(const item of data.items.slice(-240)) {
-      if(Number.isSafeInteger(item.cursor)&&Number.isFinite(item.at)&&item.at>0&&item.at<1e12&&!prior.has(item.cursor)) {items.push(item);prior.add(item.cursor);}
+      if(Number.isSafeInteger(item.cursor)&&Number.isFinite(item.at)&&item.at>0&&item.at<1e12&&!prior.has(item.cursor)) {items.push(item);prior.add(item.cursor);itemsChanged=true;}
     }
     items=items.slice(-240);cursor=data.cursor;stream=data.stream;
     $('operator-gap').hidden=!data.gap;
@@ -409,21 +416,22 @@
     const alertEl=$('operator-alert');
     alertEl.dataset.active=String(Boolean(active));alertEl.dataset.stale='false';
     alertEl.dataset.level=provisional?'provisional':active?'urgent':(ncActive?'non_critical':'');
-    if(typeof alertEl.setAttribute==='function') alertEl.setAttribute('aria-live', active && !provisional ? 'assertive' : 'polite');
+    const urgency=active&&!provisional?'assertive':'polite';
+    if(typeof alertEl.setAttribute==='function'&&alertEl.getAttribute?.('aria-live')!==urgency) alertEl.setAttribute('aria-live',urgency);
     const badgeEl=$('operator-alert-badge'),boundaryEl=$('operator-alert-boundary');
     if(badgeEl) {
       badgeEl.hidden=!active&&!ncActive;
       badgeEl.dataset.tone=active?'urgent':'notice';
-      badgeEl.textContent=provisional?'РАЗДЕЛ ПОМОЩИ':active?'СРОЧНЫЙ СИГНАЛ':'ОБРАЩЕНИЕ';
+      statusText('operator-alert-badge',provisional?'РАЗДЕЛ ПОМОЩИ':active?'СРОЧНЫЙ СИГНАЛ':'ОБРАЩЕНИЕ');
     }
     if(boundaryEl) boundaryEl.hidden=!active&&!ncActive;
-    $('operator-alert-title').textContent=provisional?helpLabel(alert.kind):active
+    statusText('operator-alert-title',provisional?helpLabel(alert.kind):active
       ?(alert.kind==='urgent_safety'?'Подойдите к ребёнку — сигнал безопасности':'Подойдите к ребёнку — запрос помощи')
-      :(ncActive?noticeLabel(nc.kind):'Сигналов внимания нет');
+      :(ncActive?noticeLabel(nc.kind):'Сигналов внимания нет'));
     const episodes=(Array.isArray(data.alerts)?data.alerts:[])
       .filter(a=>Number.isSafeInteger(a?.episode)&&['help_requested','urgent_safety'].includes(a.kind))
       .map(a=>'№'+a.episode+(a.kind==='urgent_safety'?' — безопасность':' — помощь'));
-    $('operator-alert-text').textContent=provisional
+    let alertText=provisional
       ?'Телефон не заблокирован. Обратите внимание: запроса взрослого пока нет.'
       :active
       ?((episodes.length ? episodes.join(', ')+'. ' : '')+
@@ -464,8 +472,12 @@
       if(directions.length===2)fields.splice(3,1,...directions);
       else fields.splice(4,0,...directions);
     }
-    $('operator-health').replaceChildren(...fields.map(([a,b])=>{const div=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=a;dd.textContent=b;div.append(dt,dd);return div;}));
-    const put=(id,val)=>{const el=$(id);if(el&&el.textContent!==val)el.textContent=val;};
+    const nextHealthSignature=JSON.stringify(fields);
+    if(healthSignature!==nextHealthSignature) {
+      $('operator-health').replaceChildren(...fields.map(([a,b])=>{const div=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=a;dd.textContent=b;div.append(dt,dd);return div;}));
+      healthSignature=nextHealthSignature;
+    }
+    const put=(id,val)=>{if(id==='operator-alert-text')alertText=val;else statusText(id,val);};
     put('operator-health-title','Состояние компонентов');
     const isIdleMode=m=>['idle','session_closed','awaiting_handset','profile_ready','unknown'].includes(m);
     const sessionActive=h.handset==='up'||(typeof data.mode==='string'&&!isIdleMode(data.mode));
@@ -485,7 +497,7 @@
     alertEl.dataset.device=(!active&&!ncActive&&physical&&(lightIssue||stopped||(!warming&&limited)))?'limited':'';
     const primaryEl=$('operator-primary-state');
     if(primaryEl) {
-      primaryEl.textContent=lightPending?'Проверяем подсветку':lightIssue?'Сбой подсветки':
+      statusText('operator-primary-state',lightPending?'Проверяем подсветку':lightIssue?'Сбой подсветки':
         needsHangup?'Сеанс остановлен':stopped&&disconnected?'Телефон не подключён':
         stopped&&!missing&&limited?'Телефон не готов':
         warming?'Идёт запуск':reseat?'Проверьте трубку':
@@ -493,7 +505,7 @@
         disconnected&&!sessionActive?'Телефон не подключён':
         limited&&physical&&!sessionActive&&h.phone_connected===false?'Телефон не готов':
         limited?(sessionActive?'Сессия активна · есть ограничения':'Проверьте готовность'):
-        sessionActive?'Сессия активна':'Ожидание';
+        sessionActive?'Сессия активна':'Ожидание');
       primaryEl.dataset.state=lightIssue||stopped?'disconnected':warming?'idle':
         (reseat||disconnected||missing||limited)?'disconnected':sessionActive||waiting?'active':'idle';
       if(lightIssue) {
@@ -513,13 +525,14 @@
       reseat?'Положите трубку на 2–3 с, затем снимите снова':
       legacyIdle?'Если трубка уже снята, положите её на 2–3 с и снимите снова':
       h.handset==='up'?'Трубка поднята':h.handset==='down'?'Трубка положена':'Трубка: неизвестно');
-    $('operator-mode').textContent=`Режим: ${label(modes,data.mode,'другой режим')}`;
+    statusText('operator-alert-text',alertText);
+    statusText('operator-mode',`Режим: ${label(modes,data.mode,'другой режим')}`);
     put('operator-venue-badge','Клиника «Наше Здоровье» · Санкт-Петербург');
-    if($('operator-status-bar')) $('operator-status-bar').dataset.stale='false';
+    if($('operator-status-bar')&&$('operator-status-bar').dataset.stale!=='false') $('operator-status-bar').dataset.stale='false';
     lastSampledAt=Number.isFinite(data.sampled_at)&&data.sampled_at>0&&data.sampled_at<1e12?data.sampled_at:null;
-    $('operator-updated').textContent=lastSampledAt?`Обновлено ${clock(lastSampledAt)} МСК`:'Время снимка неизвестно';
-    $('operator-connection').textContent='На связи';$('operator-connection').classList.remove('offline');$('operator-error').hidden=true;
-    renderItems();
+    statusText('operator-updated',lastSampledAt?`Обновлено ${clock(lastSampledAt)} МСК`:'Время снимка неизвестно');
+    statusText('operator-connection','На связи');$('operator-connection').classList.remove('offline');$('operator-error').hidden=true;
+    if(itemsChanged)renderItems();
   }
   async function refresh() {
     if(document.body?.dataset?.operatorView==='status') {
@@ -532,27 +545,40 @@
   }
   async function refreshStatus(signal,current) {
     const params=new URLSearchParams({after:String(cursor),stream});
+    const full=document.body?.dataset?.operatorView!=='status';
+    if(full&&statusPoll.waitRevision!==null) {
+      params.set('observation_revision',String(statusPoll.waitRevision));
+      params.set('wait_ms','800');
+    }
     const response=await fetch(`/stand/operator?${params}`,{cache:'no-store',credentials:'same-origin',signal});
     if(!response.ok) throw new Error(response.status===401?'auth':'connection');
-    const data=await response.json();if(current()) render(data);
+    const data=await response.json();if(current()) {
+      render(data);
+      // Negotiate on every response. Previous servers and a saturated wait
+      // queue retain the original independent one-second poll cadence.
+      statusPoll.waitRevision=full&&response.headers?.get('X-Operator-Wait')==='1'
+        &&Number.isSafeInteger(data.observation_revision)&&data.observation_revision>=0
+          ?data.observation_revision:null;
+    }
   }
   function statusUnavailable(error) {
+    statusPoll.waitRevision=null;
     showStoryDeadline(null, false);
-    $('operator-connection').textContent='Нет связи';$('operator-connection').classList.add('offline');
-    if($('operator-primary-state')) {$('operator-primary-state').textContent='Нет связи';$('operator-primary-state').dataset.state='offline';}
-    if($('operator-status-bar')) $('operator-status-bar').dataset.stale='true';
-    setText('operator-updated',lastSampledAt?`Последний снимок ${clock(lastSampledAt)} МСК · данные устарели`:'Нет свежих данных');
+    statusText('operator-connection','Нет связи');$('operator-connection').classList.add('offline');
+    if($('operator-primary-state')) {statusText('operator-primary-state','Нет связи');$('operator-primary-state').dataset.state='offline';}
+    if($('operator-status-bar')&&$('operator-status-bar').dataset.stale!=='true') $('operator-status-bar').dataset.stale='true';
+    statusText('operator-updated',lastSampledAt?`Последний снимок ${clock(lastSampledAt)} МСК · данные устарели`:'Нет свежих данных');
     const alert=$('operator-alert');
     alert.dataset.stale='true';alert.dataset.device='';
-    setText('operator-health-title',lastSampledAt?'Состояние компонентов · данные устарели':'Состояние компонентов · нет свежих данных');
-    setText('operator-handset-state','Положение трубки неизвестно');
-    setText('operator-mode','Режим неизвестен');
+    statusText('operator-health-title',lastSampledAt?'Состояние компонентов · данные устарели':'Состояние компонентов · нет свежих данных');
+    statusText('operator-handset-state','Положение трубки неизвестно');
+    statusText('operator-mode','Режим неизвестен');
     if(alert.dataset.level) {
       // Keep the last call visible until a valid sample resolves it.
-      setText('operator-alert-text','Последний известный сигнал. Проверьте состояние на месте.');
+      statusText('operator-alert-text','Последний известный сигнал. Проверьте состояние на месте.');
     } else {
-      setText('operator-alert-title','Нет свежих данных о сигналах');
-      setText('operator-alert-text','Проверьте телефон на месте и обновите панель.');
+      statusText('operator-alert-title','Нет свежих данных о сигналах');
+      statusText('operator-alert-text','Проверьте телефон на месте и обновите панель.');
     }
     $('operator-error').hidden=false;
     $('operator-error').textContent=error.message==='auth'?'Нет доступа. Откройте панель и войдите, затем обновите эту страницу.':'Нет связи с сервером. Последние данные могут быть устаревшими; актуальность сигналов не подтверждена.';
@@ -571,7 +597,9 @@
       clearTimeout(request.timeout);
       if(poll.request!==request) return;
       poll.request=null;
-      if(!stopped&&!document.hidden) poll.timer=setTimeout(()=>pollIndependently(poll,read,unavailable),1000);
+      // Status-only and journal polling never inherit the negotiated wait.
+      const delay=poll===statusPoll&&poll.waitRevision!==null?200:1000;
+      if(!stopped&&!document.hidden) poll.timer=setTimeout(()=>pollIndependently(poll,read,unavailable),delay);
     };
     request.timeout=setTimeout(()=>{
       if(!current()) return;
@@ -586,7 +614,7 @@
       finally {finish();}
     })();
   }
-  $('operator-refresh').addEventListener('click',refresh);
+  $('operator-refresh').addEventListener('click',()=>{statusPoll.waitRevision=null;stopPoll(statusPoll);refresh();});
   $('operator-filter').addEventListener('change',renderItems);
   if(typeof document.querySelectorAll==='function') {
     for(const btn of document.querySelectorAll('[data-journal-filter]')) {
@@ -595,7 +623,7 @@
   }
   $('operator-journal-feed').addEventListener('scroll',journalLatest);
   $('operator-journal-latest').addEventListener('click',()=>{const feed=$('operator-journal-feed');feed.scrollTop=feed.scrollHeight;feed.focus();journalLatest();});
-  const stopPolls=()=>{stopPoll(statusPoll);stopPoll(journalPoll);};
+  const stopPolls=()=>{statusPoll.waitRevision=null;stopPoll(statusPoll);stopPoll(journalPoll);};
   document.addEventListener('visibilitychange',()=>{if(document.hidden) stopPolls();else refresh();});
   window.addEventListener('pagehide',()=>{stopped=true;stopPolls();clearJournal();});
   window.addEventListener('pageshow',()=>{stopped=false;refresh();});

@@ -6,6 +6,9 @@ const vm = require('vm');
 const source = fs.readFileSync('app/foundation/console/operator.js', 'utf8');
 const describeStart = source.indexOf('const helpOpen =');
 const renderEnd = source.indexOf('async function refresh()');
+const helperStart=source.indexOf('const statusCopies=');
+const helperEnd=source.indexOf('const makeBadge=',helperStart);
+assert(helperStart>=0&&helperEnd>helperStart);
 assert(describeStart >= 0 && renderEnd > describeStart);
 
 const els = {};
@@ -26,8 +29,9 @@ const context = vm.createContext({
   items: [],
   cursor: 0,
   stream: '',
+  healthSignature: null,
 });
-vm.runInContext(source.slice(describeStart, renderEnd), context);
+vm.runInContext(source.slice(helperStart,helperEnd)+source.slice(describeStart, renderEnd), context);
 
 context.render({
   stream: 's1',
@@ -75,4 +79,16 @@ context.render({stream:'s1',cursor:5,gap:false,alert:null,non_critical_alert:{ki
 assert.strictEqual(els['operator-alert'].dataset.level,'non_critical');
 assert.match(els['operator-alert-title'].textContent,/заговорил/);
 assert(!els['operator-alert-title'].textContent.includes('дискомфорт'));
+// A locale translator may replace displayed text after the raw source is
+// first painted. The next identical status must preserve this, not repeatedly
+// announce or recreate an unchanged health/event row.
+const last={stream:'s1',cursor:5,gap:false,alert:null,non_critical_alert:{kind:'help_shared'},mode:'support_intake',health:{},items:[]};
+const healthRows=els['operator-health'].children,timeline=els['operator-timeline'].children;
+els['operator-alert-title'].textContent='Translated fixture';
+context.render(last);
+assert.equal(els['operator-alert-title'].textContent,'Translated fixture');
+assert.equal(els['operator-health'].children,healthRows);
+assert.equal(els['operator-timeline'].children,timeline);
+context.render({...last,alert:{kind:'urgent_safety'},non_critical_alert:null});
+assert.match(els['operator-alert-title'].textContent,/Подойдите/);
 console.log('console_operator_non_critical_regression: PASS');

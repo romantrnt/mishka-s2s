@@ -6623,21 +6623,42 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
     @api.get("/stand/state")
     def state(): return stand.panel_snapshot()
     @api.get("/stand/operator")
-    def operator_state(request: Request, after: int = 0, stream: str = ""):
-        if after < 0 or after > 2**63 - 1 or len(stream) > 64:
-            raise HTTPException(status_code=422, detail="invalid operator cursor")
-        value = stand.operator.snapshot(
-            after=after, stream=stream, health=stand.health_snapshot(),
-            runtime=api.state.lifecycle.snapshot().get("state"),
-            lighting=stand.lighting_output.snapshot())
-        value["health"]["pickup_hint"] = _operator_pickup_hint(value, stand._input_diagnostics, time.monotonic())
-        if getattr(request.state, "operator_auth_mode", None) == "operator_view":
-            from .operator_view_auth import public_view_snapshot
-            value = public_view_snapshot(value)
-        elif mutation_policy == "token_required" and access_token and access_token.strip():
-            from .personal_story import story_renewal_window
-            value["health"]["story_renewal"] = story_renewal_window(stand.application)
-        return JSONResponse(value, headers={"Cache-Control": "no-store"})
+    async def operator_state(request: Request, after: int = 0, stream: str = "",
+                             observation_revision: int = -1, wait_ms: int = 0):
+        if (after < 0 or after > 2**63 - 1 or len(stream) > 64
+                or not -1 <= observation_revision <= 2**53 - 1
+                or not 0 <= wait_ms <= OperatorMonitor.MAX_WAIT_MS):
+            raise HTTPException(status_code=422, detail="invalid operator cursor or wait")
+        viewer = getattr(request.state, "operator_auth_mode", None) == "operator_view"
+        # Status-only viewers do not receive technical revisions or event
+        # timing. Keep their original projection and request cadence.
+        wait_supported = not viewer
+        if wait_ms and not viewer:
+            wait_supported = await stand.operator.wait_for_change(
+                stream=stream, after=after, revision=observation_revision, wait_ms=wait_ms)
+
+        def snapshot():
+            value = stand.operator.snapshot(
+                after=after, stream=stream, health=stand.health_snapshot(),
+                runtime=api.state.lifecycle.snapshot().get("state"),
+                lighting=stand.lighting_output.snapshot())
+            value["health"]["pickup_hint"] = _operator_pickup_hint(value, stand._input_diagnostics, time.monotonic())
+            headers = {"Cache-Control": "no-store"}
+            if viewer:
+                from .operator_view_auth import public_view_snapshot
+                value = public_view_snapshot(value)
+            else:
+                headers["X-Operator-Wait"] = "1" if wait_supported else "0"
+                if mutation_policy == "token_required" and access_token and access_token.strip():
+                    from .personal_story import story_renewal_window
+                    value["health"]["story_renewal"] = story_renewal_window(stand.application)
+            return JSONResponse(value, headers=headers)
+
+        # Exactly as with the previous sync endpoint, readiness, projection
+        # and serialization stay in the worker pool. No thread/health probe is
+        # held while waiting for an observation to be committed.
+        from starlette.concurrency import run_in_threadpool
+        return await run_in_threadpool(snapshot)
     @api.post("/stand/operator/venue-context", include_in_schema=False)
     async def operator_set_venue_context(request: Request):
         try:

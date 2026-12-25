@@ -47,23 +47,23 @@ function replay(role,journalMS,kind='urgent',code=original,override=null){
   getElementById:id=>els.get(id)??null, createElement:()=>new Element('',onText),
   querySelectorAll:()=>[], addEventListener:(k,v)=>pageEvents[k]=v};
  const window={addEventListener:(k,v)=>winEvents[k]=v};
- const load=(ms,value,signal,code=200,ignoreAbort=false)=>new Promise((resolve,reject)=>{
+ const load=(ms,value,signal,code=200,ignoreAbort=false,waitSupport=null)=>new Promise((resolve,reject)=>{
   const error=()=>Object.assign(new Error('aborted'),{name:'AbortError'});
   if(signal.aborted){reject(error());return;}
   let id=null;
   const abort=()=>{if(id!==null)clock.clear(id);reject(error());};
   if(!ignoreAbort)signal.addEventListener('abort',abort,{once:true});
-  if(Number.isFinite(ms))id=clock.set(()=>{signal.removeEventListener('abort',abort);resolve({ok:code>=200&&code<300,status:code,json:async()=>structuredClone(value)});},ms);
+  if(Number.isFinite(ms))id=clock.set(()=>{signal.removeEventListener('abort',abort);resolve({ok:code>=200&&code<300,status:code,headers:{get:k=>k==='X-Operator-Wait'?waitSupport:null},json:async()=>structuredClone(value)});},ms);
  });
  const call=async(raw,opt)=>{
   const url=new URL(raw,'http://synthetic.invalid');
   assert.equal(url.origin,'http://synthetic.invalid');assert.equal(opt.method,undefined);
   assert.equal(opt.credentials,'same-origin');assert.equal(opt.cache,'no-store');
-  requests.push({at:clock.at,path:url.pathname,hidden:document.hidden,signal:opt.signal});
+  requests.push({at:clock.at,path:url.pathname,hidden:document.hidden,signal:opt.signal,wait:url.searchParams.get('wait_ms'),revision:url.searchParams.get('observation_revision')});
   const seq=requests.filter(r=>r.path===url.pathname).length;
   const respond=(delay,sample)=>{
     const o=override?.({path:url.pathname,seq,at:clock.at,sample})||{};
-    return load(o.delay??delay,o.value??sample,opt.signal,o.status??200,o.ignoreAbort??false);
+    return load(o.delay??delay,o.value??sample,opt.signal,o.status??200,o.ignoreAbort??false,o.waitSupport??null);
   };
   if(url.pathname==='/stand/operator/session-journal')return respond(journalMS,data.journal);
   assert.equal(url.pathname,'/stand/operator');
@@ -177,4 +177,36 @@ async function lifecycle(code){
  console.log('lifecycle: old status+private journal resolve/401 ignored, hide/resume and page cache, isolated 401/timeout and recovery passed');
 }
 
-(async()=>{await matrix(original);await lifecycle(original);})().catch(e=>{console.error(e);process.exitCode=1;});
+async function negotiated(code){
+ // The server-side wait itself is covered through the authenticated ASGI/API
+ // and actual Chromium gate; this clock proves request-owner mechanics alone.
+ const reply=(state,revision,waitSupport='1')=>({value:{...structuredClone(state),observation_revision:revision},waitSupport});
+ const full=replay('full',Infinity,'urgent',code,({path,seq,sample})=>{
+   if(path!=='/stand/operator')return {};
+   if(seq===1)return reply(data.full.base,1);
+   if(seq===2)return {...reply(data.full.urgent,2),delay:100};
+   return reply(sample,2,'0');
+ });
+ await full.clock.until(324);assert.equal(full.alert().active,'false');
+ assert.deepEqual(full.status(),[0,225]);
+ const wait=full.requests.filter(r=>r.path==='/stand/operator')[1];assert.equal(wait.wait,'800');assert.equal(wait.revision,'1');
+ await full.clock.until(325);assert.equal(full.alert().level,'urgent');
+ assert.equal(full.paints.find(x=>x.t.includes('Подойдите')).at,325);
+ await full.clock.until(1549);assert.deepEqual(full.status(),[0,225,525]);
+ await full.clock.until(1550);assert.deepEqual(full.status(),[0,225,525,1550]);
+ assert.equal(full.requests.filter(r=>r.path==='/stand/operator').at(-1).wait,null,'saturated or old server falls back');
+ const hidden=replay('full',Infinity,'urgent',code,({path,seq,sample})=>{
+   if(path!=='/stand/operator')return {};
+   return seq===1?reply(data.full.base,1):seq===2?{...reply(data.full.base,1),delay:500,ignoreAbort:true}:reply(data.full.urgent,2);
+ });
+ await hidden.clock.until(250);hidden.visibility(true);
+ const abandoned=hidden.requests.filter(r=>r.path==='/stand/operator').at(-1);assert.equal(abandoned.wait,'800');assert(abandoned.signal.aborted);
+ await hidden.clock.until(400);hidden.visibility(false);
+ await hidden.clock.until(425);assert.equal(hidden.alert().level,'urgent');assert.equal(hidden.requests.filter(r=>r.path==='/stand/operator').find(r=>r.at===400).wait,null,'resume must be immediate');
+ await hidden.clock.until(725);assert.equal(hidden.alert().level,'urgent','late suspended wait must not clear current signal');
+ const viewer=replay('status',Infinity,'urgent',code,({path,sample})=>path==='/stand/operator'?reply(sample,9):{});
+ await viewer.clock.until(1100);assert.deepEqual(viewer.status(),[0,1025]);assert(viewer.requests.every(r=>r.wait===null&&r.revision===null));
+ assert.equal(viewer.journal().length,0);
+ console.log('negotiated actual UI owner: 25ms simulated post-commit, saturation fallback, hidden/resume/late-owner fence, viewer privacy');
+}
+(async()=>{await matrix(original);await lifecycle(original);await negotiated(original);await negotiated(fs.readFileSync('app/foundation/console/classic/operator.js','utf8'));})().catch(e=>{console.error(e);process.exitCode=1;});
