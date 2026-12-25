@@ -343,7 +343,7 @@ class ExhibitionLightingEngine:
         self._wave_hold_on_complete = True
         self._wave_follow_fill = True
         self._wave_final_commands: tuple[LightingCommand, ...] | None = None
-        self._wave_final_breathing: tuple[tuple[int, ...], str, int, bool] | None = None
+        self._wave_final_breathing: tuple | None = None
         self._profile_ready = False
         self._profile_stage_at: float | None = None
         self._pickup_frames: tuple[tuple[int, ...], ...] = ()
@@ -454,12 +454,27 @@ class ExhibitionLightingEngine:
         """
         saved_breathing = None
         last_frame = {}
+        replacing_pickup = self.pickup_active
         if keep_controls:
             # Keep the complete current target, including the independent
             # indicator policy and its fade. Recreating it from binary state
             # made fill_color indicators disappear and reset active fades.
             desired_frame = getattr(self.output, "desired_frame", None)
-            if callable(desired_frame):
+            if replacing_pickup:
+                # A second pickup request must not capture the first pickup's
+                # temporary white bear as its permanent destination.
+                last_frame = dict(self._pickup_target)
+                saved_breathing = getattr(self, "_pickup_saved_breathing", None)
+            elif self.effect == "wave" and self._wave_final_commands:
+                # A success or paint ripple has a different terminal frame
+                # from its travelling decoration. Preserve that actual target.
+                last_frame = {c.element_id: c for c in self._wave_final_commands}
+                if self._wave_final_breathing is not None:
+                    elems, phase, duration, *options = self._wave_final_breathing
+                    follow = options[0] if options else True
+                    base = options[1] if len(options) > 1 else ()
+                    saved_breathing = (elems, base, phase, duration, follow, now)
+            elif callable(desired_frame):
                 last_frame = {c.element_id: c for c in desired_frame()}
             else:
                 last = self.output.snapshot()
@@ -475,6 +490,10 @@ class ExhibitionLightingEngine:
                     self.started_at_monotonic,
                 )
         self.cancel_effects(clear=False)
+        if replacing_pickup:
+            invalidate = getattr(self.output, "invalidate_pending", None)
+            if callable(invalidate):
+                invalidate()
         self._pickup_at = now
         self._pickup_stage = -1
         self._pickup_preserve = keep_controls
@@ -591,15 +610,32 @@ class ExhibitionLightingEngine:
     def _binary_commands(
         self, elements: frozenset[int], base_elements: frozenset[int], state: int, transition_ms: int,
         *, follow_fill: bool = True, held_digit: int | None = None, overrides: Mapping[int, int] | None = None,
+        entry: bool = False,
     ) -> tuple[LightingCommand, ...]:
         active = base_elements if state == 0 else elements | base_elements
         if held_digit is not None:
             active = active | {held_digit}
 
+        previous = self.output.snapshot() if entry and self.breathing_phase == "handset_required" else {}
+        previous_follow = {}
+        desired_frame = getattr(self.output, "desired_frame", None)
+        if previous and callable(desired_frame):
+            previous_follow = {c.element_id: c.follow_fill for c in desired_frame()}
+
         def duration(element_id: int) -> int:
             if overrides and element_id in overrides:
                 return overrides[element_id]
             if self.breathing_phase == "handset_required" and element_id not in elements:
+                # At the chooser-to-invitation seam only, fade away the old
+                # valid controls instead of instant blanking. The existing
+                # optional-channel gate still removes unavailable controls
+                # immediately at later phase boundaries.
+                # A wire-colour indicator is logically zero but may have
+                # followed a lit fill. Fade that same derived output too.
+                followed = (element_id in INDICATOR_ELEMENTS and previous_follow.get(element_id, False)
+                            and previous.get(str(BUTTON_FILL_ELEMENTS[ELEMENT_TO_BUTTON[element_id]]), 0))
+                if previous and (previous.get(str(element_id), 0) or element_id in active or followed):
+                    return 180
                 return 0
             return transition_ms
 
@@ -635,8 +671,8 @@ class ExhibitionLightingEngine:
         self._wave_base_elements = frozenset()
         self._wave_loop = False
         self._wave_stage_ms = EXHIBITION_WAVE_STAGE_MS
-        self._wave_fade_ms: int | None = None
-        self._wave_base_transition_ms: int | None = None
+        self._wave_fade_ms = None
+        self._wave_base_transition_ms = None
         self._breathing_elements = frozenset(LIGHTING_ELEMENT_IDS)
         self._breathing_base_elements = frozenset()
         self._breathing_phase_ms = EXHIBITION_BREATHING_PHASE_MS
@@ -710,6 +746,7 @@ class ExhibitionLightingEngine:
         phase_duration_ms: int = EXHIBITION_BREATHING_PHASE_MS,
         follow_fill: bool = True, entry_rise_ms: int | None = None,
         _phase_origin: float | None = None,
+        restart_phase: bool = False,
     ) -> dict[str, object]:
         if entry_rise_ms is not None and (type(entry_rise_ms) is not int or not 1 <= entry_rise_ms <= 500):
             raise ValueError("breathing entry rise must be an integer in [1, 500]")
@@ -725,14 +762,14 @@ class ExhibitionLightingEngine:
         self._breathing_gate = None
         if self.effect == "breathing" and self.started_at_monotonic is not None:
             duration_changed = phase_duration_ms != self._breathing_phase_ms
-            changed = (normalized_elements != self._breathing_elements
+            changed = (restart_phase or normalized_elements != self._breathing_elements
                        or normalized_base != self._breathing_base_elements
                        or duration_changed
                        or follow_fill != self._breathing_follow_fill
                        or phase != self.breathing_phase)
             if changed:
                 new_pair = phase == "press_together" and self.breathing_phase != phase
-                self._start_generation("breathing", now if duration_changed or new_pair else self.started_at_monotonic)
+                self._start_generation("breathing", now if restart_phase or duration_changed or new_pair else self.started_at_monotonic)
             self._breathing_elements = normalized_elements
             self._breathing_base_elements = normalized_base
             self._breathing_phase_ms = phase_duration_ms
@@ -854,7 +891,7 @@ class ExhibitionLightingEngine:
             anchors = tuple(c.element_id for c in next_commands if c.state)
             mark = () if local[0] in anchors else (BUTTON_DIGIT_ELEMENTS[origin][1],)
             groups = (mark, mark, mark, ())
-            fade_ms = max(120, stage_duration_ms)
+            fade_ms = max(140, stage_duration_ms)
         elems = tuple(_element_id(int(eid)) for eid in final_breathing_elements)
         base = tuple(_element_id(int(eid)) for eid in final_breathing_base_elements)
         final_breathing = (
@@ -950,8 +987,8 @@ class ExhibitionLightingEngine:
         self._wave_base_elements = frozenset()
         self._wave_loop = False
         self._wave_stage_ms = EXHIBITION_WAVE_STAGE_MS
-        self._wave_fade_ms: int | None = None
-        self._wave_base_transition_ms: int | None = None
+        self._wave_fade_ms = None
+        self._wave_base_transition_ms = None
         self._breathing_elements = frozenset(LIGHTING_ELEMENT_IDS)
         self._breathing_base_elements = frozenset()
         self._breathing_phase_ms = EXHIBITION_BREATHING_PHASE_MS
@@ -1261,13 +1298,14 @@ class ExhibitionLightingEngine:
                     self._breathing_elements |= {element}
                 else:
                     self._breathing_elements -= {element}
+            entry = self.last_emit_key is None
             held_digit, overrides = self._pair_transitions(key)
             self._pair_held_digit, self._pair_overrides = held_digit, overrides
             self.last_emit_key = key
             return self._emit(
                 self._binary_commands(
                     self._breathing_elements, self._breathing_base_elements, state, transition_ms,
-                    follow_fill=self._breathing_follow_fill, held_digit=held_digit, overrides=overrides,
+                    follow_fill=self._breathing_follow_fill, held_digit=held_digit, overrides=overrides, entry=entry,
                 ),
                 {
                     **({"held_digit": held_digit} if held_digit is not None else {}),
@@ -1397,12 +1435,14 @@ class ExhibitionLightingEngine:
             return None
         self.wave_stage = stage
         active = set(groups[stage])
+        animated = {ch for group in groups for ch in group} if self._wave_base_transition_ms is not None else set()
         commands = tuple(
             LightingCommand(
                 element_id,
                 1 if element_id in active or element_id in self._wave_base_elements else 0,
                 (self._wave_base_transition_ms if self._wave_base_transition_ms is not None
-                 and element_id in self._wave_base_elements else self._wave_fade_ms or self._wave_stage_ms),
+                 and (element_id in self._wave_base_elements or element_id not in animated)
+                 else self._wave_fade_ms or self._wave_stage_ms),
                 follow_fill=(self._wave_follow_fill or element_id in active or element_id in self._wave_base_elements or element_id not in INDICATOR_ELEMENTS),
             )
             for element_id in LIGHTING_ELEMENT_IDS

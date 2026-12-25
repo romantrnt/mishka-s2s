@@ -127,3 +127,113 @@ async def test_delayed_physical_event_starts_visual_wave_at_actual_emission():
         assert led.wave_stage==1
     finally:
         await h.stand.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('protocol',['legacy','fill_color'])
+async def test_quiet_day_selection_restarts_invitation_when_old_menu_is_dark(protocol):
+    async with phone(protocol) as (h, wire, state, edge, advance, tap, silence):
+        await tap(7)
+        assert state().mode=='schedule_weather'
+        engine=h.stand.application.led.exhibition_effects
+        assert engine.breathing_phase=='handset_required'
+        item=next(i for i in state().scene_menu_descriptor['items'] if i['id']=='date')
+        selected=item['slot']
+        await advance(.78)
+        assert selected not in digits(wire), 'fixture must present the actual dark trough'
+        await edge(selected, True)
+        assert state().pending_tool=='date' and state().active_audio_id=='RINGTONE'
+        assert engine.breathing_phase=='handset_required'
+        assert engine.started_at_monotonic == pytest.approx(h.clock.now())
+        assert digits(wire)=={selected}
+        # Exactly the existing slow invitation ramp/period, restarted only
+        # for the fresh chosen mode, not for each later timer/UI update.
+        for dt in (.2,.2,.2):
+            await advance(dt)
+            assert digits(wire)=={selected}
+        await advance(.06)
+        assert not digits(wire)
+
+
+@pytest.mark.parametrize('protocol',['legacy','fill_color'])
+def test_repeated_handset_join_never_captures_its_own_overlay_as_destination(protocol):
+    wire=Wire(); serial=SerialLightingAdapter('/synthetic-only',transport=wire,digit_mode=protocol);serial.open()
+    output=PhysicalLightingOutput(serial); clock=[100.]
+    try:
+        effect=ExhibitionLightingEngine(output,monotonic_now=lambda:clock[0],background_scheduler=False)
+        frame=tuple(LightingCommand(ch,int(ch==13),140,follow_fill=False) for ch in LIGHTING_ELEMENT_IDS)
+        output.set_elements(frame);output.flush()
+        effect.start_pickup(now=clock[0],keep_controls=True);output.flush()
+        assert levels(wire)[4]==1
+        clock[0]+=.05
+        effect.start_pickup(now=clock[0],keep_controls=True);output.flush()
+        clock[0]+=.361;effect.advance(clock[0]);output.flush()
+        assert {ch for ch,v in levels(wire).items() if v}=={13}
+        assert output.desired_frame()==frame
+    finally:
+        output.close();serial.close()
+
+
+def test_handset_join_restores_the_original_breathing_phase_not_a_new_rise():
+    from app.foundation.lighting import FakeLightingOutput
+    clock=[100.]; output=FakeLightingOutput()
+    effect=ExhibitionLightingEngine(output,monotonic_now=lambda:clock[0],background_scheduler=False)
+    effect.start_breathing(now=clock[0],elements=(13,9),phase='press_together',follow_fill=False)
+    clock[0]+=1.2;effect.advance(clock[0])
+    assert output.snapshot()['13']==0
+    effect.start_pickup(now=clock[0],keep_controls=True)
+    clock[0]+=.361;effect.advance(clock[0])
+    assert effect.started_at_monotonic==100.
+    assert output.snapshot()['13']==0 and output.snapshot()['9']==0
+    clock[0]=102.001;effect.advance(clock[0])
+    assert output.snapshot()['13']==1 and output.snapshot()['9']==1
+
+
+@pytest.mark.parametrize('protocol',['legacy','fill_color'])
+def test_pickup_mid_success_restores_exact_next_target_without_prior_numeral(protocol):
+    wire=Wire(); serial=SerialLightingAdapter('/synthetic-only',transport=wire,digit_mode=protocol);serial.open()
+    output=PhysicalLightingOutput(serial); clock=[100.]
+    try:
+        effect=ExhibitionLightingEngine(output,monotonic_now=lambda:clock[0],background_scheduler=False)
+        frame=tuple(LightingCommand(ch,int(ch==13),140,follow_fill=False) for ch in LIGHTING_ELEMENT_IDS)
+        effect.start_game_success_wave(1,now=clock[0],next_commands=frame,quiet_target_feedback=True)
+        output.flush(); assert levels(wire)[15]==1 and fills(wire)=={2}
+        clock[0]+=.05;effect.start_pickup(now=clock[0],keep_controls=True);output.flush()
+        assert levels(wire)[15]==0 and fills(wire)=={2}
+        clock[0]+=.361;effect.advance(clock[0]);output.flush()
+        assert {ch for ch,v in levels(wire).items() if v}=={13}
+        assert output.desired_frame()==frame
+    finally:
+        output.close();serial.close()
+
+
+def test_retry_reversal_is_at_least_three_times_shorter_than_its_hardware_fade():
+    from app.foundation.lighting import FakeLightingOutput
+    clock=[100.];output=FakeLightingOutput();engine=ExhibitionLightingEngine(output,monotonic_now=lambda:clock[0],background_scheduler=False)
+    frame=tuple(LightingCommand(ch,int(ch in (13,15)),140,follow_fill=False) for ch in LIGHTING_ELEMENT_IDS)
+    engine.start_game_retry_blink(3,now=clock[0],next_commands=frame,quiet_target_feedback=True)
+    assert output.snapshot()['13']==1 and output.snapshot()['15']==1
+    clock[0]+=.091;engine.advance(clock[0]);assert output.snapshot()['13']==0
+    assert output.batches[-1][13].transition_ms>=270
+    assert output.snapshot()['15']==1 and output.batches[-1][15].transition_ms==140
+    clock[0]+=.09;engine.advance(clock[0]);assert output.snapshot()['13']==1
+    assert output.batches[-1][13].transition_ms>=270
+    clock[0]+=.18;engine.advance(clock[0]);assert output.desired_frame()==frame
+
+
+def test_invitation_fades_former_fill_and_its_implicitly_coloured_indicator_together():
+    wire=Wire(); serial=SerialLightingAdapter('/synthetic-only',transport=wire,digit_mode='fill_color');serial.open()
+    output=PhysicalLightingOutput(serial); clock=[100.]
+    try:
+        effect=ExhibitionLightingEngine(output,monotonic_now=lambda:clock[0],background_scheduler=False)
+        frame=tuple(LightingCommand(ch,int(ch==13),140,follow_fill=True) for ch in LIGHTING_ELEMENT_IDS)
+        output.set_elements(frame);output.flush()
+        assert levels(wire)[13]==1 and levels(wire)[12]==2
+        cursor=len(wire.lines)
+        effect.start_breathing(now=clock[0],elements=(2,4),phase='handset_required',restart_phase=True)
+        output.flush(); commands={ch:(state,ms) for ch,state,ms in (map(int,line.split(b',')) for line in wire.lines[cursor:])}
+        assert commands[13]==(0,180) and commands[12]==(0,180)
+        assert commands[2]==(1,5000) and commands[4]==(1,5000)
+        assert not levels(wire)[5] and not levels(wire)[16]
+    finally:
+        output.close();serial.close()

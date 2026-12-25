@@ -590,10 +590,12 @@ class UARTLEDController:
         )
 
     def start_breathing(self, *, now: float | None = None, elements=None, base_elements=None, phase: str = "breathing", preserve_current: bool = False,
-                        phase_duration_ms: int = 1000, follow_fill: bool = True, entry_rise_ms: int | None = None):
+                        phase_duration_ms: int = 1000, follow_fill: bool = True, entry_rise_ms: int | None = None,
+                        restart_phase: bool = False):
         return self.exhibition_effects.start_breathing(
             now=now, elements=elements, base_elements=base_elements, phase=phase, preserve_current=preserve_current,
             phase_duration_ms=phase_duration_ms, follow_fill=follow_fill, entry_rise_ms=entry_rise_ms,
+            restart_phase=restart_phase,
         )
 
     def start_wave(self, *, now: float | None = None, groups=None, follow_up_groups=None,

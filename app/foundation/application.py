@@ -4481,7 +4481,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     elements += (PICTOGRAM_ELEMENTS[6],)
                 effect["lighting_effect"] = self.led.start_breathing(
                     now=self.monotonic_now(), elements=elements, base_elements=(),
-                    phase="handset_required", preserve_current=False, **self._runtime_breathing_options())
+                    phase="handset_required", preserve_current=False, restart_phase=True,
+                    **self._runtime_breathing_options())
             elif kind == "scene_menu_page":
                 descriptor=effect["descriptor"]
                 if (snapshot.get("mode") == "game_menu"
