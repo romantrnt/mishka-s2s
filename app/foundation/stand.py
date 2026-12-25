@@ -1031,6 +1031,13 @@ class HardwareIntegrationStand:
         self._lighting_fault = None
         self._lighting_fault_generation = 0
         self._lighting_fault_future = None
+        self._lighting_fault_cleanup_scope = None
+        self._lighting_fault_cleanup_state = None
+        self._lighting_device_stop_task = None
+        self._clinical_cleanup_task = None
+        self._clinical_cleanup_failures = 0
+        self._clinical_cleanup_failed_task = None
+        self._clinical_cleanup_retry_after = 0.0
         self._physical_sequence = 0
         self._physical_ingress_lock = threading.Lock()
         self._physical_pending = {}
@@ -2265,27 +2272,9 @@ class HardwareIntegrationStand:
                 and not self._lighting_diagnostics().get("initial_dark_pending")
                 and self._usb.live("lighting"))
 
-    async def _recover_lighting_locked(self) -> bool:
-        if self.hardware_mode != "physical":
-            return True
-        lighting_ready = (
-            self.lighting_serial is not None
-            and getattr(self, "_lighting_status", {}).get("state") == "available"
-            and getattr(self, "_lighting_fault", None) is None
-            and not self._physical_output_faulted()
-        )
+    async def _retire_lighting_ports(self, old_output, old_serial) -> bool:
+        """Retire only the captured writer/descriptor; never open a replacement."""
         usb = getattr(self, "_usb", None)
-        if lighting_ready and (not usb or usb.live("lighting")):
-            if usb and self._lighting_diagnostics().get("initial_dark_pending"):
-                output = self.lighting_output
-                output.retry_missing_dark()
-                return await self._settle_clinical_lighting(output)
-            return True
-        device_path = getattr(self.settings, "lighting_device", "")
-        if not device_path or not Path(device_path).exists():
-            return False
-        old_output = getattr(self, "lighting_output", None)
-        old_serial = getattr(self, "lighting_serial", None)
         try:
             if old_output is not None and hasattr(old_output, "close"):
                 await asyncio.to_thread(old_output.close)
@@ -2307,6 +2296,31 @@ class HardwareIntegrationStand:
         except Exception:
             if usb:
                 return False
+        return True
+
+    async def _recover_lighting_locked(self) -> bool:
+        if self.hardware_mode != "physical":
+            return True
+        lighting_ready = (
+            self.lighting_serial is not None
+            and getattr(self, "_lighting_status", {}).get("state") == "available"
+            and getattr(self, "_lighting_fault", None) is None
+            and not self._physical_output_faulted()
+        )
+        usb = getattr(self, "_usb", None)
+        if lighting_ready and (not usb or usb.live("lighting")):
+            if usb and self._lighting_diagnostics().get("initial_dark_pending"):
+                output = self.lighting_output
+                output.retry_missing_dark()
+                return await self._settle_clinical_lighting(output)
+            return True
+        device_path = getattr(self.settings, "lighting_device", "")
+        if not device_path or not Path(device_path).exists():
+            return False
+        old_output = getattr(self, "lighting_output", None)
+        old_serial = getattr(self, "lighting_serial", None)
+        if not await self._retire_lighting_ports(old_output, old_serial):
+            return False
         self.lighting_serial = None
         self._lighting_fault = None
         new_output = None
@@ -2503,6 +2517,163 @@ class HardwareIntegrationStand:
         self._lost_hook = None
         return await self._settle_clinical_lighting(output)
 
+    def _clinical_host_role_released(self, role: str) -> bool:
+        """Local owner barrier for the existing allowlisted attach, NOT reset authority.
+
+        A missing guest role does not itself close an old native descriptor.
+        In particular, capture.stop detaches its Python stream pointer before
+        its native abort/close finishes. Check those retained owners as well.
+        """
+        try:
+            if role == "hid":
+                reader = self.input_adapter
+                return reader is None or (not reader.is_ready()
+                    and getattr(reader, "_fd", None) is None
+                    and not _hid_diagnostics(reader).get("reader_alive"))
+            if role == "lighting":
+                serial = self.lighting_serial
+                diagnostics = getattr(self.lighting_output, "diagnostics", None)
+                status = diagnostics() if callable(diagnostics) else {}
+                if status.get("in_flight") or status.get("pending_batches"):
+                    return False
+                if serial is None:
+                    return status.get("backend") != "serial" or status.get("closed") is True
+                return (not serial.is_ready()
+                    and getattr(getattr(serial, "transport", None), "fd", None) is None
+                    and (status.get("closed") is True or status.get("backend") != "serial"))
+            if role == "audio":
+                capture, playback = self.audio_input, self.playback
+                tasks = (getattr(self, "_headless_audio_task", None),
+                    getattr(self, "_capture_stop_task", None),
+                    getattr(self, "_lighting_device_stop_task", None))
+                return (not self._audio_bound and all(task is None or task.done() for task in tasks)
+                    and (capture is None or getattr(capture, "_stream", None) is None)
+                    and playback._stream is None and playback._io_future is None
+                    and not playback._play_lock.locked())
+            # The optional RFID vendor reader owns its own attachment; this
+            # helper cannot confer any identity or visitor authority.
+            return role == "rfid"
+        except Exception:
+            return False
+
+    def _observe_clinical_host_attach(self, missing):
+        if self._closed:
+            return
+        self._usb_host.observe(self._usb, [role for role in missing
+                                          if self._clinical_host_role_released(role)])
+        self._usb_attach_task = self._usb_host.task
+
+    async def _retire_missing_clinical_ports(self, missing):
+        # Only the existing lifecycle lock holder calls this. Ingress has
+        # already been fenced for an absent HID, and this closes its reader
+        # without touching capture or creating a new generation.
+        if ("hid" in missing and not self._clinical_host_role_released("hid")
+                and self._capture_hid_fault == self._hid_generation):
+            reader = self.input_adapter
+            if reader is not None:
+                try:
+                    await asyncio.to_thread(reader.close)
+                except Exception:
+                    pass  # keep the descriptor gate closed
+        # Do not close the light object while its old canonical fault handler
+        # may still address it. Never try to detach or reset a host device.
+        future = self._lighting_fault_future
+        light_settled = (future is None or (future.done() and not future.cancelled()
+                                            and future.exception() is None))
+        if ("lighting" in missing and self._lighting_fault is not None and light_settled
+                and self._clinical_cleanup_task is None and self._hid_loss_future is None
+                and not self._audio_cleanup_due
+                and not self._clinical_host_role_released("lighting")):
+            await self._retire_lighting_ports(self.lighting_output, self.lighting_serial)
+
+    async def _settle_clinical_cleanup(self):
+        pending = self._lighting_fault_future
+        if pending is not None:
+            try:
+                await asyncio.shield(asyncio.wrap_future(pending))
+            except Exception:
+                # A completed failed future must not poison every later
+                # monitor pass. Retry only its exact original fault owner,
+                # never a newer output, session or urgent acknowledgment.
+                scope = self._lighting_fault_cleanup_scope
+                def owns_retry():
+                    return (scope is not None and self._lighting_fault_cleanup_scope is scope
+                            and self._lighting_fault_future is pending and self.lighting_output is scope[0]
+                            and self._lighting_fault is scope[1] and self.active_session_id == scope[2]
+                            and not self._closed and self._lighting_fault_session_current(scope[2]))
+                if not owns_retry():
+                    raise
+                stop = self._lighting_device_stop_task
+                if stop is not None and not stop.done():
+                    await asyncio.shield(stop)
+                if not owns_retry():
+                    raise RuntimeError("stale lighting cleanup owner")
+                await self._handle_lighting_fault(*scope)
+            if self._lighting_fault_future is pending:
+                self._lighting_fault_future = None
+                self._lighting_fault_cleanup_scope = None
+                self._lighting_fault_cleanup_state = None
+        stop = self._lighting_device_stop_task
+        if stop is not None and not stop.done():
+            await asyncio.shield(stop)
+        if self._hid_loss_future is not None:
+            await self._settle_hid_loss(self._hid_loss_future)
+        if self._audio_bound and not self._clinical_audio_live():
+            self._audio_cleanup_due = True
+        if self._audio_cleanup_due:
+            await self._clinical_audio_loss()
+
+    def _record_clinical_cleanup_failure(self, task):
+        if self._clinical_cleanup_failed_task is task:
+            return
+        self._clinical_cleanup_failed_task = task
+        self._clinical_cleanup_failures += 1
+        self._clinical_cleanup_retry_after = time.monotonic() + min(
+            30., 5. * (2 ** min(3, self._clinical_cleanup_failures - 1)))
+        self.errors.append({"at": time.time(), "stage": "physical_hotplug",
+                            "error_code": "old_owner_cleanup_failed"})
+
+    def _clear_clinical_cleanup_receipt(self):
+        self._clinical_cleanup_task = None
+        self._clinical_cleanup_failed_task = None
+        self._clinical_cleanup_failures = 0
+        self._clinical_cleanup_retry_after = 0.0
+
+    async def _await_clinical_cleanup(self) -> bool:
+        # Keep a single retained task, even if the native driver stalls.
+        # The five-second monitor may observe other released roles without
+        # cancelling it or accumulating additional cleanup/fd owners.
+        task = self._clinical_cleanup_task
+        if task is not None and task.done():
+            if not task.cancelled() and task.exception() is None:
+                self._clear_clinical_cleanup_receipt()
+                task = None
+            else:
+                # A failure may complete *after* a prior bounded wait.
+                # Account for it once, before scheduling any retry.
+                self._record_clinical_cleanup_failure(task)
+                if time.monotonic() < self._clinical_cleanup_retry_after:
+                    return False
+                task = None
+        stop = self._lighting_device_stop_task
+        needs_cleanup = (self._lighting_fault_future is not None or self._hid_loss_future is not None
+                         or self._audio_cleanup_due or (stop is not None and not stop.done()))
+        if task is None and not needs_cleanup and self._clinical_cleanup_task is None:
+            return True
+        if task is None:
+            task = self._clinical_cleanup_task = asyncio.create_task(
+                self._settle_clinical_cleanup(), name="clinical-old-owner-cleanup")
+            task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+        done, _ = await asyncio.wait((task,), timeout=1.6)
+        if not done:
+            return False
+        if task.cancelled() or task.exception() is not None:
+            self._record_clinical_cleanup_failure(task)
+            return False
+        self._clear_clinical_cleanup_receipt()
+        return not (self._lighting_fault_future is not None or self._hid_loss_future is not None
+                    or self._audio_cleanup_due)
+
     async def _clinical_hardware_once(self):
         usb = self._usb
         # A Windows attachment is not proof of a usable Linux endpoint.
@@ -2517,19 +2688,23 @@ class HardwareIntegrationStand:
             self._on_lighting_fault(self.lighting_output, {})
         if not hid_ok and self._hid_status.get("state") == "active":
             self._on_hid_error({"kind": "device_disconnected"}, self._hid_generation)
-        if self._lighting_fault_future is not None:
-            await asyncio.shield(asyncio.wrap_future(self._lighting_fault_future))
-            self._lighting_fault_future = None
-        if self._hid_loss_future is not None:
-            await self._settle_hid_loss(self._hid_loss_future)
         if self._audio_bound and not self._clinical_audio_live():
             self._audio_cleanup_due = True
-        if self._audio_cleanup_due:
-            await self._clinical_audio_loss()
-        self._usb_host.observe(usb, missing)
-        self._usb_attach_task = self._usb_host.task
+        # The independent host attach request is deliberately ahead of old
+        # cleanup waits, but only for demonstrably retired role owners.
+        self._observe_clinical_host_attach(missing)
+        await self._retire_missing_clinical_ports(missing)
+        self._observe_clinical_host_attach(missing)
+        if not await self._await_clinical_cleanup():
+            self._startup_state = "degraded"
+            return
         if self._closed:
             return
+        # Cleanup can release another exact role (or the guest can enumerate
+        # again). Select from a new discovery, never the pre-cleanup list.
+        missing = [role for role in usb.roles if usb.inspect(role) is None]
+        await self._retire_missing_clinical_ports(missing)
+        self._observe_clinical_host_attach(missing)
         lighting_ok = await self._recover_lighting_locked()
         if not lighting_ok and self._physical_output_faulted():
             # No new capture or speaker owner on a failed light generation.
@@ -2613,6 +2788,13 @@ class HardwareIntegrationStand:
     async def _start_hardware_locked(self):
         if self.hardware_mode != "physical":
             return
+        pending = getattr(self, "_clinical_cleanup_task", None)
+        if pending is not None:
+            if (not pending.done() or pending.cancelled() or pending.exception() is not None
+                    or self._lighting_fault_future is not None or self._hid_loss_future is not None
+                    or self._audio_cleanup_due):
+                raise RuntimeError("clinical old-owner cleanup is still pending")
+            self._clear_clinical_cleanup_receipt()
         if getattr(self, "_lighting_fault", None) is not None:
             # The first dark write is asynchronous. It can fail between
             # constructing the physical stand and the ASGI lifespan. Keep
@@ -2714,6 +2896,13 @@ class HardwareIntegrationStand:
             await self._stop_hardware_locked()
 
     async def _stop_hardware_locked(self):
+        pending = getattr(self, "_clinical_cleanup_task", None)
+        if pending is not None and not pending.done():
+            done, _ = await asyncio.wait((pending,), timeout=1.6)
+            if not done:
+                raise RuntimeError("clinical old-owner cleanup is still pending")
+        if pending is not None and not pending.cancelled() and pending.exception() is None:
+            self._clear_clinical_cleanup_receipt()
         failures = []
         if getattr(self, "_usb", None):
             self._audio_bound = self.playback.usb_confirmed = False
@@ -3942,9 +4131,18 @@ class HardwareIntegrationStand:
         loop = getattr(self, "_physical_loop", None) or getattr(self, "_lighting_owner_loop", None)
         if loop is None or loop.is_closed():
             return
+        scope = self._lighting_fault_cleanup_scope = (output, fault, self.active_session_id)
+        runtime = getattr(getattr(self, "application", None), "canonical_runtime", None)
+        state = runtime.sessions.get(scope[2]) if runtime is not None else None
+        self._lighting_fault_cleanup_state = weakref.ref(state) if state is not None else None
         self._lighting_fault_future = asyncio.run_coroutine_threadsafe(
-            self._handle_lighting_fault(output, fault, self.active_session_id), loop)
+            self._handle_lighting_fault(*scope), loop)
         self._lighting_fault_future.add_done_callback(self._observe_lighting_fault_cleanup)
+
+    def _lighting_fault_session_current(self, sid) -> bool:
+        current = self.application.canonical_runtime.sessions.get(sid)
+        ref = self._lighting_fault_cleanup_state
+        return current is None if ref is None else ref() is not None and ref() is current
 
     def _observe_lighting_fault_cleanup(self, done) -> None:
         if done.cancelled():
@@ -4020,6 +4218,7 @@ class HardwareIntegrationStand:
                 await asyncio.gather(stop_resource("playback"), stop_resource("capture"),
                                      return_exceptions=True)
             stop = asyncio.create_task(stop_owned(), name="mishka-lighting-fault-stop")
+            self._lighting_device_stop_task = stop
             stop.add_done_callback(lambda t: None if t.cancelled() else t.exception())
             try:
                 await asyncio.wait_for(asyncio.shield(stop), timeout=1.0)
@@ -5579,7 +5778,8 @@ class HardwareIntegrationStand:
         return self._physical_endpoints_ready()
 
     def _physical_endpoints_ready(self) -> bool:
-        if self.hardware_mode != "physical" or self._closed or self._physical_output_faulted():
+        if (self.hardware_mode != "physical" or self._closed or self._physical_output_faulted()
+                or getattr(self, "_clinical_cleanup_task", None) is not None):
             return False
         try:
             usb = getattr(self, "_usb", None)
