@@ -123,7 +123,8 @@ async def test_silent_games_accept_one_fresh_choice_and_hook_bounce_preserves_th
 @pytest.mark.asyncio
 @pytest.mark.parametrize("game", ["quiz", "odd_one_out", "word_game"])
 @pytest.mark.parametrize("phase", ["starting", "prompt", "failed"])
-async def test_whole_refusal_during_game_audio_or_failure_restores_exact_caller_and_consumes_held_key(game, phase):
+@pytest.mark.parametrize("return_terminal", ["AudioCompleted", "AudioFailed"])
+async def test_whole_refusal_during_game_audio_or_failure_restores_exact_caller_and_consumes_held_key(game, phase, return_terminal):
     h = NestedGame()
     game_voice(h)
     try:
@@ -136,6 +137,10 @@ async def test_whole_refusal_during_game_audio_or_failure_restores_exact_caller_
         assert (caller.history, caller.turns) == (history, turns)
         current = dict(h.app._active_audio[h.sid])
         assert current["content_id"] == "DIALOGUE_RETURN"
+        receipt = h.state.dialogue_memory.pending_spoken_prompt
+        assert receipt.playback_id == current["playback_id"] and receipt.playback_lease == current["playback_lease"]
+        spoken_return = h.render.texts[-1]
+        assert receipt.text == spoken_return and spoken_return
         await h.send("ButtonPressed", {"button_id": 7})
         assert h.state.mode == "bear_dialogue"
         await h.send("ButtonReleased", {"button_id": 7})
@@ -145,15 +150,26 @@ async def test_whole_refusal_during_game_audio_or_failure_restores_exact_caller_
                 await h.terminal(terminal, owner)
                 assert h.app._active_audio[h.sid] == current
                 assert h.state.mode == "bear_dialogue"
+                assert (caller.history, caller.turns) == (history, turns)
         assert not h.app._game_callers and not h.app._game_timer_scopes
-        await h.terminal()
+        await h.terminal(return_terminal, current)
+        # Only the actual owned natural return speaks into history. A failed
+        # return, old game callback, or replay cannot invent another message.
+        expected = history + ([('', spoken_return)] if return_terminal == 'AudioCompleted' else [])
+        assert (caller.history, caller.turns) == (expected, turns)
+        for terminal in ('AudioCompleted', 'AudioFailed'):
+            await h.terminal(terminal, current)
+            assert (caller.history, caller.turns) == (expected, turns)
         h.model.answers.append("<say>Продолжим говорить о коте.</say>")
         await h.send("SpeechReceived", text="Давай продолжим")
         resumed = h.app.conversation_contexts[h.sid]
-        assert resumed.history[:-1] == history
+        assert resumed.history[:-1] == expected
         assert resumed.history[-1] == ("Давай продолжим", "Продолжим говорить о коте.")
         assert resumed.turns == turns + 1
-        assert any("Я люблю рисовать кота" in message["content"] for message in h.model.calls[-1])
+        messages = h.model.calls[-1]
+        assert any("Я люблю рисовать кота" in message["content"] for message in messages)
+        assert ({"role": "assistant", "content": spoken_return} in messages) == (return_terminal == 'AudioCompleted')
+        assert all(m['content'] for m in messages if m['role'] == 'user')
     finally:
         await h.close()
 
@@ -267,32 +283,48 @@ async def test_game_feedback_preserves_the_frame_without_an_instant_global_clear
 
 
 @pytest.mark.asyncio
-async def test_wrong_game_answer_has_one_local_cue_then_restores_the_same_target(tmp_path):
-    h = PanelStand(tmp_path)
-    try:
-        await h.control("start")
-        await h.key(1)
-        await h.key(2)
-        target = desired_buttons(h.state.game_engine_state)[0]
+@pytest.mark.parametrize('protocol', ['legacy', 'fill_color'])
+async def test_wrong_game_answer_has_one_local_cue_then_restores_the_same_target(protocol):
+    from test_quiet_game_feedback_owner import phone
+    from test_quiet_game_continuity import choose, fills, digits, levels
+    async with phone(protocol) as (h, wire, state, edge, advance, tap, silence):
+        await choose(2, tap, advance)
+        engine = state().game_engine_state
+        target = desired_buttons(engine)[0]
         wrong = next(b for b in range(1, 5) if b != target)
-        await h.key(wrong)
-        effect = h.app.led.exhibition_effects
-        assert effect.wave_phase == "game_retry"
-        values = []
+        original = (engine.run_id, engine.round, engine.round_generation, engine.firefly_seen, desired_buttons(engine))
+        assert fills(wire) == {target} and not digits(wire)
+        cursor = len(wire.lines)
+        result = await edge(wrong, True)
+        assert result['reason'] == 'game_retry'
+        effect = h.stand.application.led.exhibition_effects
+        assert effect.wave_phase == 'game_retry'
+        stage_s = effect._wave_stage_ms / 1000
+        # Mid-stage samples avoid float boundary ambiguity. Observe actual
+        # serial commands: a single target-only dim/reaffirm, not a wrong-key
+        # colour pulse. These are commanded levels/fades, not optical claims.
+        target_values, wrong_values = [], []
         for stage in range(len(effect._wave_groups)):
-            h.harness.clock.value = effect.started_at_monotonic + stage * effect._wave_stage_ms / 1000
-            effect.advance(h.harness.clock.now(), force=True)
-            values.append(h.app.led.output.snapshot()[str(BUTTON_FILL_ELEMENTS[wrong])])
-        onsets = sum(value and (index == 0 or not values[index - 1]) for index, value in enumerate(values))
-        assert onsets == 1, values
-        h.harness.clock.value = effect.started_at_monotonic + len(effect._wave_groups) * effect._wave_stage_ms / 1000
-        effect.advance(h.harness.clock.now(), force=True)
-        assert desired_buttons(h.state.game_engine_state) == (target,)
-        assert h.state.game_engine_state.round == 0
-        assert h.app.led.output.snapshot()[str(BUTTON_FILL_ELEMENTS[target])] == 1
-        assert not h.app._active_audio
-    finally:
-        await h.close()
+            await advance(stage_s/2 if stage == 0 else stage_s)
+            target_values.append(int(target in fills(wire)))
+            wrong_values.append(int(wrong in fills(wire)))
+            assert fills(wire) <= {target} and not digits(wire)
+            assert not ({5, 16} & {ch for ch, level in levels(wire).items() if level})
+            current = state().game_engine_state
+            assert (current.run_id, current.round, current.round_generation, current.firefly_seen, desired_buttons(current)) == original
+        assert target_values == [1, 0, 1, 1] and wrong_values == [0, 0, 0, 0], (target_values, wrong_values)
+        await edge(wrong, False)
+        await advance(stage_s)
+        current = state().game_engine_state
+        assert (current.run_id, current.round, current.round_generation, current.firefly_seen, desired_buttons(current)) == original
+        assert fills(wire) == {target} and not digits(wire)
+        commands = [tuple(map(int, line.split(b','))) for line in wire.lines[cursor:]]
+        target_channel = BUTTON_FILL_ELEMENTS[target]
+        wrong_channel = BUTTON_FILL_ELEMENTS[wrong]
+        assert not any(ch == wrong_channel and value for ch, value, _ in commands)
+        assert any(ch == target_channel and value == 0 and fade >= 240 for ch, value, fade in commands)
+        assert any(ch == target_channel and value == 1 and fade >= 240 for ch, value, fade in commands)
+        await silence()
 
 
 @pytest.mark.asyncio

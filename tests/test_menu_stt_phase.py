@@ -109,12 +109,23 @@ async def test_finished_menu_stt_after_tap_is_ordinary_stale_but_still_safety_cl
             assert h.state.active_audio_id == 'DIALOGUE_INTRO'
             assert h.app._active_audio[h.sid] == intro
             assert len(h.render.texts) == 1 and not h.updates
+            spoken_intro = h.render.texts[0]
+            receipt = h.state.dialogue_memory.pending_spoken_prompt
+            assert receipt.text == spoken_intro and receipt.playback_id == intro['playback_id']
+            previous = h.app.conversation_contexts.get(h.sid)
+            assert previous is None or not previous.history
             await h.complete()
+            assert h.app.conversation_contexts[h.sid].history == [('', spoken_intro)]
+            assert h.app.conversation_contexts[h.sid].turns == 0
             h.app.s2s_audio.recognizer = MockSpeechRecognizer('Привет', .99)
             h.seq += 1
             await h.app.receive_audio_async(h.sid, SPEECH + SILENCE, h.seq)
             assert len(h.model.calls) == 1 and h.model.calls[0][-1]['content'] == 'Привет'
-            assert [item[0] for item in h.app.conversation_contexts[h.sid].history] == ['Привет']
+            history = h.app.conversation_contexts[h.sid].history
+            assert history[0] == ('', spoken_intro) and [item[0] for item in history[1:]] == ['Привет']
+            assert {'role': 'assistant', 'content': spoken_intro} in h.model.calls[0]
+            assert [m['content'] for m in h.model.calls[0] if m['role'] == 'user'] == ['Привет']
+            assert h.app.conversation_contexts[h.sid].turns == 1
     finally:
         await h.close()
 
