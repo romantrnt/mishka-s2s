@@ -380,10 +380,11 @@ async def test_explicit_stop_while_recorded_story_paused_leaves_playback():
 @pytest.mark.asyncio
 @pytest.mark.parametrize('story_id', list(STORY_TITLES))
 @pytest.mark.parametrize('ending', ['natural','button','paused_stop'])
-async def test_every_named_recording_preserves_caller_across_its_owned_lifecycle(story_id, ending):
+@pytest.mark.parametrize('return_terminal',['AudioCompleted','AudioFailed'])
+async def test_every_named_recording_preserves_caller_across_its_owned_lifecycle(story_id, ending, return_terminal):
     title = STORY_TITLES[story_id][0]
     h = Harness('<say>Я слушаю тебя.</say>', '<say>Поговорим про облака.</say>')
-    quick_public_audio(h)
+    render=quick_public_audio(h)
     requests=track_bound_requests(h)
     try:
         await h.send('SpeechReceived', text='Хочу рассказать про своего кота')
@@ -427,16 +428,33 @@ async def test_every_named_recording_preserves_caller_across_its_owned_lifecycle
         assert memory['outcome']==('completed' if ending=='natural' else 'cancelled')
         assert not memory['playback_completed']  # RecordingAudio never reports actual playback onset.
         returned=dict(h.app._active_audio[h.state.session_id])
-        await h.send('AudioCompleted', {**old, 'response_id':story_id})
-        assert h.state.mode == 'bear_dialogue' and h.state.active_audio_id == 'DIALOGUE_RETURN'
-        assert h.app._active_audio[h.state.session_id]==returned
+        receipt=h.state.dialogue_memory.pending_spoken_prompt
+        spoken_return=render.texts[-1]
+        assert receipt.text==spoken_return and receipt.playback_id==returned['playback_id']
+        assert receipt.playback_lease==returned['playback_lease'] and returned['content_id']=='DIALOGUE_RETURN'
+        turns=restored.turns
+        for stale in ('AudioCompleted','AudioFailed'):
+            await h.send(stale, {**old, 'response_id':story_id})
+            assert h.state.mode == 'bear_dialogue' and h.state.active_audio_id == 'DIALOGUE_RETURN'
+            assert h.app._active_audio[h.state.session_id]==returned
+            assert h.state.dialogue_memory.last_story==memory
+            assert (restored.history,restored.turns)==(expected_history,turns)
+        await h.send(return_terminal,{**returned,'response_id':'DIALOGUE_RETURN'})
+        # Only the actual owned natural return is the assistant's speech.
+        expected_after=expected_history+([('',spoken_return)] if return_terminal=='AudioCompleted' else [])
+        assert (restored.history,restored.turns)==(expected_after,turns)
+        for replay in ('AudioCompleted','AudioFailed'):
+            await h.send(replay,{**returned,'response_id':'DIALOGUE_RETURN'})
+            assert (restored.history,restored.turns)==(expected_after,turns)
         assert h.state.dialogue_memory.last_story==memory
-        await h.done()
         await h.send('SpeechReceived', text='А теперь про облака')
         assert h.state.mode == 'bear_dialogue' and len(h.model.calls) == 2
         current=h.app.conversation_contexts[h.state.session_id]
-        assert current.history==expected_history+[('А теперь про облака','Поговорим про облака.')]
-        assert current.started_at==restored.started_at
+        assert current.history==expected_after+[('А теперь про облака','Поговорим про облака.')]
+        assert current.started_at==restored.started_at and current.turns==turns+1
+        messages=h.model.calls[-1]
+        assert ({'role':'assistant','content':spoken_return} in messages)==(return_terminal=='AudioCompleted')
+        assert all(m['content'] for m in messages if m['role']=='user')
     finally:
         await h.close()
 
