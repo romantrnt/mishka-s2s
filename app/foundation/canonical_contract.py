@@ -31,7 +31,7 @@ from .visit_profile import VisitProfile, infer_grammatical_gender, normalize_int
 from .voice_catalog import load_phrase_catalog
 from .name_understanding import (
     NAME_ANSWER_MODES, focused_name_reply, guest_names_caller, guest_names_someone_else,
-    name_question, reversed_name_declaration, punctuated_self_name_reply,
+    name_question, reversed_name_declaration, punctuated_self_name_reply, reported_name_reply,
 )
 from .identity import can_adopt_profile_in_visit
 
@@ -1444,19 +1444,49 @@ def has_onboarding_name_clause(value: str) -> bool:
     return _exhibition_name_with_greeting(value, for_identity=False) is not None
 
 
+def _distinct_joined_self_name(value: str, candidate: str) -> bool:
+    """A complete second 'и/а я NAME' is ambiguous, not a second visitor grant.
+
+    A known ordinary noun ('и я художник') is not a competing given name.
+    Unknown names remain possible; this guard only denies an ambiguous
+    assignment and never infers a new name or authorizes another actor.
+    """
+    for clause in re.split(r"[,.;!?…]", str(value or ""))[1:]:
+        joined = re.fullmatch(r"\s*(?:и|а)\s+я\s+([^\W\d_]+(?:[-‐‑][^\W\d_]+){0,2})\s*",
+                              clause, re.I)
+        if joined is None:
+            continue
+        literal = joined[1]
+        other = _exhibition_name_candidate("Я " + literal, for_identity=True)
+        if other is None or other.casefold() == candidate.casefold():
+            continue
+        from .word_game import _morphology
+        try:
+            morph = _morphology()
+            known = [part for part in morph.parse(literal) if part.is_known] if morph else []
+        except (ImportError, OSError, ValueError, RuntimeError):
+            known = []
+        if not known or any("Name" in part.tag or "Surn" in part.tag for part in known):
+            return True
+    return False
+
+
 def _exhibition_name_with_greeting(value: str, *, for_identity: bool) -> str | None:
-    # Preserve all previously admitted syntax exactly; only a failed parse
-    # can use the additional closed greeting sentence boundary. Crucially,
+    # Preserve previously admitted syntax except an explicit conflicting
+    # joined self-name. Only a failed parse can use the additional closed
+    # greeting sentence boundary. Crucially,
     # rerun the WHOLE existing guarded short parser, not merely its final
     # token stage: two-speaker and quoted declaration vetoes must still run.
     existing = _exhibition_name_candidate(value, for_identity=for_identity)
     if existing is not None:
+        if for_identity and _distinct_joined_self_name(value, existing):
+            return None
         return existing
     tail = punctuated_self_name_reply(value)
-    if tail is None:
+    if tail is None or reported_name_reply(tail):
         return None
     candidate = _exhibition_name_candidate(tail, for_identity=for_identity)
-    if candidate is None:
+    if candidate is None or (for_identity and _distinct_joined_self_name(tail, candidate)):
         return None
     # This additional route cannot use a later denial of the same literal
     # or a separate complete self-name clause to choose the first speaker.
@@ -1465,7 +1495,7 @@ def _exhibition_name_with_greeting(value: str, *, for_identity: bool) -> str | N
         return None
     for clause in re.split(r"[,.;!?…]", tail)[1:]:
         reply = clause.strip()
-        if re.fullmatch(r"(?:а\s+)?(?:я|это\s+я|меня\s+зовут)\s+"
+        if re.fullmatch(r"(?:я|это\s+я|меня\s+зовут)\s+"
                         r"[^\W\d_]+(?:[-‐‑][^\W\d_]+){0,2}", reply, re.I):
             other = _exhibition_name_candidate(reply, for_identity=for_identity)
             if other and other.casefold() != candidate.casefold():

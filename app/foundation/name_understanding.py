@@ -95,6 +95,12 @@ _REPORTED = re.compile(
     r"скаж[еу]\w*|говор(?:ит|ил|ят|ить|ишь|и|ю)\w*|сказа\w*|спрос\w*|попрос\w*|"
     r"прочита\w*|написа\w*|представ\w*|притвор\w*|будто|если|пусть|цитат\w*|"
     r"как\s+меня\s+зовут|назови|помнишь|знаешь|или|кто-то)\b", re.I)
+def reported_name_reply(value: str) -> bool:
+    """Existing report/explanation words are not the visitor's own new name."""
+    return bool(_REPORTED.search(value) or re.search(
+        r"\b(?:для примера|в качестве примера|это (?:пример|цитата))\b", value, re.I))
+
+
 _AGE_WORD = r"(?:\d{1,3}|один|одна|два|две|три|четыре|пять|шесть|семь|восемь|девять|десять|одиннадцать|двенадцать)"
 _FILL = r"(?:ну|э+|э-э(?:-э)?|эм+|мм+|м-м(?:-м)?|это|вот)"
 _DETAIL = re.compile(
