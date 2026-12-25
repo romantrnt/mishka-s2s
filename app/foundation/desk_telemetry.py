@@ -6,6 +6,7 @@ import time
 from collections import Counter
 from .desk_routes import routes
 from .desk_scope import checkout_scope
+from .recovery_observer import host_attention
 
 CHECKOUT_SCOPE = checkout_scope()
 
@@ -248,7 +249,8 @@ def hardware_projection(stand, now):
             host_recovery = {"state": enum(v.get("state"), {"inactive","idle","checking","retry"}),
                     "attempt": number(v.get("attempt")), "retry_in_s": number(v.get("retry_in_s")),
                     "roles": {r: enum(role_states.get(r), {"waiting","attached","already_attached","missing",
-                                               "ambiguous","not_shared","host_error"}) for r in ROLES}}
+                                               "ambiguous","not_shared","host_error"}) for r in ROLES},
+                    "attention": host_attention(v.get("attention"))}
     return {
         "uptime_s": age(getattr(stand, "_stand_started_monotonic", None), now),
         "playback_stream": native_stream(getattr(stand, "playback", None), now), "runtime": enum(stand.hardware_mode, {"physical","simulator","fake","mock","webpanel"}),

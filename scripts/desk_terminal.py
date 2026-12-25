@@ -266,11 +266,34 @@ def hid_edge(hid):
     return 'last raw '+marker+' '+kind+' '+q(edge.get('age_s'),'s',1)
 
 
+def recovery_attention(recovery):
+    reason_labels={'host_attached_guest_missing':'host attached / guest missing',
+                   'approved_role_unrecovered':'approved role still missing',
+                   'ambiguous_role_identity':'identity ambiguous',
+                   'unshared_role':'role not shared',
+                   'host_status_unavailable':'host status unavailable'}
+    attention=recovery.get('attention')
+    if not isinstance(attention,dict):return []
+    rows=[]
+    for role in ROLE_NAMES:
+        item=attention.get(role)
+        if not isinstance(item,dict):continue
+        reason,count,required,elapsed=(item.get(k) for k in ('reason','consecutive','required','age_s'))
+        if (not isinstance(reason,str) or reason not in reason_labels or type(count) is not int
+                or not 3<=count<2**31 or required is not (role!='rfid') or not finite(elapsed)):
+            continue
+        rows.append((role.upper(),('required' if required else 'optional')+' · '+reason_labels[reason]+' · '+str(count)+' obs · '+q(elapsed,'s',1)))
+    return rows
+
+
 def _device(g,x,y,w,h,d):
-    g.marker(x,y,w,'DEVICE',nice(d.get('boot')).upper())
     roles=d.get('usb') or {}
     hid=d.get('hid') or {}
     recovery=d.get('usb_host_recovery') or {}
+    attention=recovery_attention(recovery)
+    title='ATTN '+attention[0][0] if len(attention)==1 else 'ATTN '+str(len(attention))+' roles' if attention else nice(d.get('boot')).upper()
+    g.marker(x,y,w,'DEVICE',title)
+    if attention and len(title)<w-10:g.put(x+w-len(title)-1,y,title,'warn',len(title))
     a=x+1; rw=w-2
     # At wider scales the layout mirrors the physical dial while preserving
     # independent command channels and their transport status.

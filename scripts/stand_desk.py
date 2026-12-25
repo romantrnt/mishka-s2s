@@ -21,11 +21,11 @@ import urllib.error
 import urllib.request
 try:
     from .desk_host import WindowsHost, win_lines
-    from .desk_terminal import overview, log_detail, Styled, hid_levels, hid_reader, hid_edge
+    from .desk_terminal import overview, log_detail, Styled, hid_levels, hid_reader, hid_edge, recovery_attention
     from .desk_service_log import ServiceLog
 except ImportError:  # standalone scripts/stand_desk.py
     from desk_host import WindowsHost, win_lines
-    from desk_terminal import overview, log_detail, Styled, hid_levels, hid_reader, hid_edge
+    from desk_terminal import overview, log_detail, Styled, hid_levels, hid_reader, hid_edge, recovery_attention
     from desk_service_log import ServiceLog
 
 UNKNOWN = "—"
@@ -151,7 +151,8 @@ class HardwareOrder:
                 "hid": {"status": None, "level_source": None, "level_status": "unavailable",
                         "pressed": None, "cached_pressed": None, "reader_alive": None,
                         "read_attempt_age_s": None, "last_raw_edge": None},
-                "led": None, "writer": {"ready": None}, "capture": {}, "usb": usb}
+                "led": None, "writer": {"ready": None}, "capture": {}, "usb": usb,
+                "usb_host_recovery": {}}
 
 
 class History:
@@ -331,6 +332,7 @@ def view(h, page, cols, rows, host="", now=None, scroll=0, paused=False):
                 rr=recovery.get("roles",{})
                 body += [("warn",f"  Windows attach: {text(recovery.get('state'))}  attempt {qty(recovery.get('attempt'))}  retry {when(recovery.get('retry_in_s'))}"),
                          ("dim","  "+"  ".join(f"{r}: {text(rr.get(r))}" for r in ROLES))]
+            for role, detail in recovery_attention(recovery):body.append(("warn","  ATTENTION "+role+"  "+detail))
             if d.get("hardwareAwaiting") is True:body.append(("warn","  Awaiting newer hardware observation"))
             keys,level_status,_=hid_levels(inp)
             body += [("rule","HANDSET & KEYPAD"),line("Hook",text(d.get("handset"))),line("HID",level_status),
