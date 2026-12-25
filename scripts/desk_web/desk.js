@@ -13,7 +13,7 @@ const DOC=['Digit 7','Fill 7','Digit 6','Fill 6','Bear','Comp. 6','Fill 5','Digi
 const F='"Iosevka Term","Cascadia Mono",Consolas,"Liberation Mono",monospace';
 let now=Date.now()/1000,view='map',win=0,held=false,src=null,received=0,lastSeq=null,hover=null,selection=null,front=[],timeline=[],edgeLog=[],prior={},hf=null,hprev=null,deskStatus='Connecting',frame=0,lastRefresh=0;
 const ledHistory=[];const history={mic:[],clean:[],ref:[],cpu:[],ram:[],gpu:[],vram:[],rx:[],tx:[],compute:[],busy:[],copy:[],tasks:[],chunks:[]};let hfStamp=-1,netId=null,netSample=null;
-let fastLatest=null,fastDisplay=null,fastSeen=0,fastReceived=0,fastOwner=null,fastOpened=0,fastPaintPending=false,fastHistoryAt=0,fastDetailAt=0,fastRetry=null;
+let fastLatest=null,fastDisplay=null,fastSeen=0,fastReceived=0,fastOwner=null,fastOpened=0,fastPaintPending=false,fastHistoryAt=0,fastDetailAt=0,fastDetailTrust=null,fastRetry=null;
 const FAST_STALE=850;
 const n=x=>typeof x==='number'&&Number.isFinite(x), num=(x,u='',p=0)=>n(x)?x.toFixed(p)+u:'—',pretty=s=>typeof s==='string'?s.replaceAll('_',' '):'—', db=v=>n(v)?Math.max(-72,20*Math.log10(Math.max(1e-8,v))):null;
 const esc=s=>String(s??'—').replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&#39;'}[c]));
@@ -233,7 +233,10 @@ function paintFast(){
  if(at-fastHistoryAt>=100){fastHistoryAt=at;ledHistory.push(Array.isArray(d.led)?{at:Date.now()/1000,values:d.led.slice(0,18),bound:d.usb?.lighting?.bound===true}:null);if(ledHistory.length>48)ledHistory.shift();
   for(const [k,v] of [['mic',c.rms],['clean',c.clean_rms],['ref',c.ref_rms]])push(k,db(v));push('tasks',p.tasks?.active_tasks);push('chunks',p.tasks?.queued_chunks);updateLightHistory();updateCapture(c);
  }
- if(at-fastDetailAt>=100){fastDetailAt=at;updatePhysical(d);updatePlayback(d);updateInference(p);updateSpans(p);if(window.refreshTopology)window.refreshTopology();}
+ const detailTrust=[d.hardwareAwaiting===true,d.hid?.level_status|| (Array.isArray(d.hid?.pressed)?'observed':'unknown'),d.usb?.hid?.bound===true].join(':');
+ // A fault/unknown transition must update every physical representation on
+ // this paint, not leave the old key readout visible during the detail throttle.
+ if(detailTrust!==fastDetailTrust||at-fastDetailAt>=100){fastDetailTrust=detailTrust;fastDetailAt=at;updatePhysical(d);updatePlayback(d);updateInference(p);updateSpans(p);if(window.refreshTopology)window.refreshTopology();}
  stat();
 }
 function clearFast(){const changed=!!fastLatest||!!fastDisplay;fastLatest=null;fastSeen=0;if(changed&&!held)queueFast();else stat()}
