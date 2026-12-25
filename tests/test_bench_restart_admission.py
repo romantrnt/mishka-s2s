@@ -53,7 +53,7 @@ async def test_boot_stays_closed_off_hook_and_actual_new_owner_requires_dark(rig
         assert status['hook_sample_mono_us']>0
         assert not owner.application.canonical_runtime.sessions
         tty.receive();assert not any(tty.state.values())
-        assert len(tty.lines)>=36  # initial full frame + actual current owner proof
+        assert len(tty.lines)==18  # exact freshly drained initial current lighting owner
         # New audio owner invalidates the startup receipt even if light fd survives.
         owner._capture_generation+=1
         assert not api.state.lifecycle.admits_users()

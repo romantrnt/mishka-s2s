@@ -1945,6 +1945,10 @@ class PhysicalLightingOutput:
         self._overflow_batches = 0
         self._auto_dark_recovery = bool(auto_dark_recovery)
         self._required_dark_generation = 0 if require_initial_dark else None
+        # Sole-writer host-drain receipt for an exact fresh full18 frame.
+        # Never a firmware acknowledgment; invalidate on any later submit,
+        # generation change, failure or remaining work.
+        self._full_dark_drain_receipt = None
         self._on_fault = on_fault
         self._write_permitted = write_permitted
         self._fault_latched = False
@@ -1989,6 +1993,17 @@ class PhysicalLightingOutput:
                 return
             self._invalidate_locked()
             self._enqueue_locked(tuple(LightingCommand(i, 0) for i in LIGHTING_ELEMENT_IDS))
+
+    def current_full_dark_drain_generation(self) -> int | None:
+        """Exact latest full18 host-drain, no intervening native output."""
+        with self._lock:
+            if (self._full_dark_drain_receipt == (self._generation, self._submitted_batches, self._written_batches)
+                    and self._required_dark_generation is None and not self._pending and not self._in_flight
+                    and not self._draining and not self._closed and not self._closing
+                    and not self._fault_latched and self._generation_error is None
+                    and self._guardian_write_allowed(())):
+                return self._generation
+            return None
 
     def require_next_dark(self) -> None:
         """Only a fresh clear_all generation may finish the automatic recovery."""
@@ -2090,6 +2105,8 @@ class PhysicalLightingOutput:
                                 and self._required_dark_generation == needed
                                 and not self._fault_latched and self.adapter.is_ready()):
                             self._required_dark_generation = None
+                            self._full_dark_drain_receipt = (generation, self._submitted_batches,
+                                                             self._written_batches + 1)
                         self._written_batches += 1
                     else:
                         self._dropped_batches += 1

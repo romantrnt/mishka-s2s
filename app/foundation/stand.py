@@ -1035,6 +1035,8 @@ class HardwareIntegrationStand:
             os.getenv("MISHKA_BENCH_RESTART_ADMISSION_REQUIRED", "").strip().lower()
                 not in {"", "0", "false", "no"})
         self._bench_admission_owner = self._bench_dark_owner = None
+        self._bench_dark_receipt_generation = None
+        self._bench_last_dark_light_output = None
         self._bench_admission_lock = threading.Lock()
         self._bench_admission_revision = 0
         self._bench_hook_task = self._bench_hook_scope = None
@@ -2292,6 +2294,7 @@ class HardwareIntegrationStand:
             with self._bench_admission_lock:
                 self._bench_admission_revision += 1
                 self._bench_admission_owner = self._bench_dark_owner = None
+                self._bench_dark_receipt_generation = None
                 self._bench_hook_stamp = None
         if gate is not None and key is not None and gate.owner_key()==key:
             gate.revoke_local()
@@ -2334,9 +2337,14 @@ class HardwareIntegrationStand:
         except Exception:
             return False
 
+    def _bench_current_dark_drain_generation(self):
+        current = getattr(self.lighting_output,"current_full_dark_drain_generation",None)
+        return current() if callable(current) else None
+
     def _bench_dark_current(self):
         diag = self._lighting_diagnostics()
-        return (diag.get("wire_targets_known") == len(LIGHTING_ELEMENT_IDS)
+        return (self._bench_current_dark_drain_generation() is not None
+                and diag.get("wire_targets_known") == len(LIGHTING_ELEMENT_IDS)
                 and set(diag.get("wire_state",{})) == {str(i) for i in LIGHTING_ELEMENT_IDS}
                 and not any(diag["wire_state"].values()) and diag.get("initial_dark_pending") is False
                 and not diag.get("owner_fault_latched") and diag.get("pending_batches") == 0
@@ -2366,19 +2374,29 @@ class HardwareIntegrationStand:
         if not self._bench_hook_released() or not self._bench_clean_before_open():
             return False
         key = self._bench_owner_key()
-        if self._bench_dark_owner != key or not self._bench_dark_current():
-            # New HID/audio owner also needs a fresh actual full-frame dark
-            # drain even if the existing light controller never disappeared.
+        if (self._bench_dark_owner != key or not self._bench_dark_current()
+                or self._bench_dark_receipt_generation != self._bench_current_dark_drain_generation()):
             output = self.lighting_output
-            output.require_next_dark()
-            self.application.led.reset_to_standby(now=self.application.monotonic_now())
-            if (not await self._settle_clinical_lighting(output) or key != self._bench_owner_key()
-                    or not self._bench_clean_before_open() or not self._bench_dark_current()):
+            # A newly started/recovered lighting owner already had to drain
+            # a real full18 initial frame before endpoints became ready. Reuse
+            # that exact untouched receipt once; no gratuitous second burst on
+            # a weak CDC. When only HID/audio changed on a previously used
+            # lighting owner, do require a new actual full18 host drain.
+            if output is self._bench_last_dark_light_output or not self._bench_dark_current():
+                output.require_next_dark()
+                self.application.led.reset_to_standby(now=self.application.monotonic_now())
+                if not await self._settle_clinical_lighting(output):
+                    return False
+            if (key != self._bench_owner_key() or not self._bench_clean_before_open()
+                    or not self._bench_dark_current()):
                 return False
+            generation = self._bench_current_dark_drain_generation()
             with self._bench_admission_lock:
                 if key != self._bench_owner_key():
                     return False
                 self._bench_dark_owner = key
+                self._bench_dark_receipt_generation = generation
+                self._bench_last_dark_light_output = output
         observe = getattr(self.input_adapter,"observe_admission_on_hook",None)
         if not callable(observe):
             return False
@@ -2393,7 +2411,8 @@ class HardwareIntegrationStand:
         stamp = receipt.observed_monotonic
         if (receipt.status != "onhook" or type(stamp) not in (int,float)
                 or not 0<=time.monotonic()-stamp<=.5 or not self._bench_clean_before_open()
-                or not self._bench_dark_current()):
+                or not self._bench_dark_current()
+                or self._bench_dark_receipt_generation != self._bench_current_dark_drain_generation()):
             return False
         # No await or semantic edge between exact owner/edge recheck and open.
         with self._physical_ingress_lock,self._bench_admission_lock:
