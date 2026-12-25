@@ -1021,6 +1021,15 @@ class HardwareIntegrationStand:
         self.background_scheduler = bool(background_scheduler)
         self.monotonic_now = monotonic_now or time.monotonic
         self.hardware_mode = getattr(self.settings, "hardware_mode", "simulator")
+        from .guest_guardian import GuestGuardian
+        self._guardian = GuestGuardian.from_env() if self.hardware_mode == "physical" else None
+        self._guardian_receipt_task = None
+        self._guardian_lighting_key = None
+        self._guardian_candidate_key = None
+        self._guardian_candidate_at = None
+        self._guardian_probe_task = None
+        self._guardian_probe_scope = None
+        self._guardian_probe_receipt = None
         self.lighting_serial = None
         self.input_adapter = None
         self._physical_loop = None
@@ -1107,7 +1116,7 @@ class HardwareIntegrationStand:
             if self.settings.usb_best_effort:
                 from .clinical_usb import ClinicalUSB
                 self._usb = ClinicalUSB(self.settings)
-            else:
+            elif self._guardian is None:
                 cal = _calibrate_usb_audio_mixer()
                 logger.info("usb_audio_mixer_calibration %s", cal)
             self.playback = (
@@ -1116,7 +1125,8 @@ class HardwareIntegrationStand:
                     self._headless_output_started, self._headless_output_finished)
 
             )
-            self.playback.hardware_current = lambda: not self._physical_output_faulted()
+            self.playback.hardware_current = lambda: (
+                self._guardian_admission_permitted() and not self._physical_output_faulted())
             self.audio_input = SoundDeviceCaptureController(
                 self.settings.audio_input_device or None,
                 sample_rate=self.settings.audio_sample_rate,
@@ -1125,11 +1135,13 @@ class HardwareIntegrationStand:
             )
             if self._usb:
                 self.playback.defer_usb = self.audio_input.require_frames = True
-                self.audio_input.endpoint_allowed = lambda: self._audio_bound and self._usb.live("audio")
+                self.audio_input.endpoint_allowed = lambda: (
+                    self._audio_bound and self._guardian_rebind_current(self._guardian_lighting_key)
+                    and self._usb.live("audio"))
                 self.playback.endpoint_allowed = self.audio_input.endpoint_allowed
                 self.playback.hardware_current = lambda: (
                     self._audio_bound and self.audio_input.is_ready() and not self.playback.output_failed
-                    and not self._physical_output_faulted())
+                    and self._guardian_admission_permitted() and not self._physical_output_faulted())
             from .native_echo import NativeEchoFrontend
             self.native_echo = NativeEchoFrontend(sample_rate=self.settings.audio_sample_rate)
             self.playback.native_echo = self.audio_input.native_echo = self.native_echo
@@ -1137,20 +1149,25 @@ class HardwareIntegrationStand:
             try:
                 if not getattr(self.settings, "lighting_device", ""):
                     raise RuntimeError("MISHKA_LIGHTING_DEVICE is required in physical hardware mode")
+                guardian_key = self._guardian_owner_for_open()
                 light = self._usb.require("lighting") if self._usb else None
                 self.lighting_serial = SerialLightingAdapter(self.settings.lighting_device, baudrate=self.settings.lighting_baudrate, timeout_s=self.settings.lighting_timeout_s, digit_mode=self.settings.lighting_digit_mode)
                 if self._usb:
-                    self.lighting_serial.verify_fd = lambda fd: self._usb.check_fd("lighting", light, fd)
+                    self.lighting_serial.verify_fd = lambda fd: self._guardian_check_fd("lighting", light, fd, guardian_key)
                 self.lighting_serial.open()
                 if self._usb:
                     try:
                         self._usb.confirm("lighting", light)
+                        if not self._guardian_rebind_current(guardian_key):
+                            raise RuntimeError("guardian owner revoked")
                     except Exception:
                         self.lighting_serial.close()
                         raise
                 self.lighting_output = PhysicalLightingOutput(
                     self.lighting_serial, auto_dark_recovery=True, on_fault=self._on_lighting_fault,
-                    require_initial_dark=bool(self._usb) and uses_dark_standby())
+                    require_initial_dark=bool(self._usb) and (uses_dark_standby() or self._guardian is not None),
+                    **self._guardian_writer_options(guardian_key))
+                self._guardian_lighting_key = guardian_key
                 self._lighting_status = {"state": "available", "backend": "physical_serial_lighting"}
             except Exception as exc:
                 # The port may already be open even when the light output
@@ -1416,6 +1433,8 @@ class HardwareIntegrationStand:
         return current if current() else None
 
     def _headless_io_ready(self) -> bool:
+        if not self._guardian_admission_permitted():
+            return False
         return not getattr(self, "_usb", None) or (
             self._audio_bound and self.audio_input.is_ready() and not self.playback.output_failed
         )
@@ -1636,7 +1655,7 @@ class HardwareIntegrationStand:
                         and getattr(self, "_capture_generation", 0) == capture_generation
                         and getattr(self, "_capture_hid_fault", None) is None
                         and getattr(self, "_lighting_fault_generation", 0) == lighting_generation
-                        and not self._physical_output_faulted()
+                        and self._guardian_admission_permitted() and not self._physical_output_faulted()
                         and getattr(self.application.canonical_runtime.sessions.get(sid), "handset", None) == "up"
                         and bool(record and record.handset_up))))
         # Keep lifecycle authority separate: stale consent must not hide urgent speech.
@@ -2242,6 +2261,52 @@ class HardwareIntegrationStand:
         if self.hardware_mode == "physical" and self.background_scheduler:
             self._start_hardware_hotplug_monitor()
 
+    def _guardian_owner_for_open(self):
+        gate = getattr(self, "_guardian", None)
+        if gate is None:
+            return None
+        key = gate.owner_key()
+        if key is None or getattr(self,"_usb",None) is None:
+            raise RuntimeError("guardian maintenance gate closed")
+        return key
+
+    def _guardian_revoke_native_owner(self):
+        gate=getattr(self,"_guardian",None)
+        key=getattr(self,"_guardian_lighting_key",None)
+        # One native fault invalidates the previously admitted generation;
+        # a later normal rebind needs a fresh host closed/rebind-dark epoch.
+        # An old callback cannot revoke a newer guardian permit.
+        if gate is not None and key is not None and gate.owner_key()==key:
+            gate.revoke_local()
+
+    def _guardian_rebind_current(self,key):
+        gate=getattr(self,"_guardian",None)
+        return gate is None or (key is not None and gate.permits_wire(key,dark=True))
+
+    def _guardian_check_fd(self,role,candidate,fd,key):
+        if not self._guardian_rebind_current(key):
+            raise OSError("guardian owner revoked")
+        self._usb.check_fd(role,candidate,fd)
+        if not self._guardian_rebind_current(key):
+            raise OSError("guardian owner revoked")
+
+    def _guardian_writer_options(self, key):
+        gate = getattr(self, "_guardian", None)
+        return {} if gate is None else {"write_permitted": lambda dark: gate.permits_wire(key, dark=dark)}
+
+    def _guardian_admission_permitted(self):
+        gate = getattr(self, "_guardian", None)
+        return gate is None or gate.permit_open(getattr(self, "_guardian_lighting_key", None))
+
+    async def _guardian_receipt_loop(self):
+        gate = self._guardian
+        while not self._closed:
+            # One bounded file read owner; never on the event loop, serial
+            # writer or PortAudio callback. If it hangs, cached authority
+            # expires by monotonic deadline; no second reader is spawned.
+            await asyncio.to_thread(gate.refresh)
+            await asyncio.sleep(.2)
+
     def _start_hardware_hotplug_monitor(self) -> None:
         if self._closed or self.hardware_mode != "physical":
             return
@@ -2252,12 +2317,22 @@ class HardwareIntegrationStand:
         except RuntimeError:
             return
         self._hotplug_task = asyncio.create_task(self._hardware_hotplug_loop(), name="mishka-usb-hotplug")
+        gate = getattr(self, "_guardian", None)
+        if gate is not None and (self._guardian_receipt_task is None or self._guardian_receipt_task.done()):
+            self._guardian_receipt_task = asyncio.create_task(
+                self._guardian_receipt_loop(), name="mishka-guardian-receipt")
 
     async def _stop_hardware_hotplug_monitor(self) -> None:
         task, self._hotplug_task = getattr(self, "_hotplug_task", None), None
-        if task is not None and not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        reader, self._guardian_receipt_task = getattr(self, "_guardian_receipt_task", None), None
+        for pending in (task, reader):
+            if pending is not None and not pending.done():
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+        gate = getattr(self, "_guardian", None)
+        if gate is not None:
+            gate.revoke_local()
+            self._guardian_candidate_key = self._guardian_candidate_at = None
 
     async def _settle_clinical_lighting(self, output) -> bool:
         """Wait only on the new owner's submitted standby, without opening a second port."""
@@ -2301,11 +2376,16 @@ class HardwareIntegrationStand:
     async def _recover_lighting_locked(self) -> bool:
         if self.hardware_mode != "physical":
             return True
+        gate = getattr(self, "_guardian", None)
+        guardian_key = gate.owner_key() if gate is not None else None
+        if gate is not None and guardian_key is None:
+            return False
         lighting_ready = (
             self.lighting_serial is not None
             and getattr(self, "_lighting_status", {}).get("state") == "available"
             and getattr(self, "_lighting_fault", None) is None
             and not self._physical_output_faulted()
+            and (gate is None or self._guardian_lighting_key == guardian_key)
         )
         usb = getattr(self, "_usb", None)
         if lighting_ready and (not usb or usb.live("lighting")):
@@ -2320,6 +2400,8 @@ class HardwareIntegrationStand:
         old_output = getattr(self, "lighting_output", None)
         old_serial = getattr(self, "lighting_serial", None)
         if not await self._retire_lighting_ports(old_output, old_serial):
+            return False
+        if not self._guardian_rebind_current(guardian_key):
             return False
         self.lighting_serial = None
         self._lighting_fault = None
@@ -2347,17 +2429,23 @@ class HardwareIntegrationStand:
             # orphan descriptor or let another generation open behind it.
             self.lighting_serial = serial_adapter
             if usb:
-                serial_adapter.verify_fd = lambda fd: usb.check_fd("lighting", light, fd)
+                serial_adapter.verify_fd = lambda fd: self._guardian_check_fd("lighting", light, fd, guardian_key)
+            if not self._guardian_rebind_current(guardian_key):
+                raise RuntimeError("guardian owner revoked")
             serial_adapter.open()
             if usb:
                 try:
                     usb.confirm("lighting", light)
+                    if not self._guardian_rebind_current(guardian_key):
+                        raise RuntimeError("guardian owner revoked")
                 except Exception:
                     serial_adapter.close()
                     raise
             new_output = PhysicalLightingOutput(
                 serial_adapter, auto_dark_recovery=True, on_fault=self._on_lighting_fault,
-                require_initial_dark=bool(usb) and uses_dark_standby())
+                require_initial_dark=bool(usb) and (uses_dark_standby() or gate is not None),
+                **self._guardian_writer_options(guardian_key))
+            self._guardian_lighting_key = guardian_key
             self.lighting_output = new_output
             if hasattr(self, "application") and hasattr(self.application, "led"):
                 self.application.led.output = new_output
@@ -2405,6 +2493,7 @@ class HardwareIntegrationStand:
                     and self.playback.readiness().get("ready"))
 
     async def _clinical_audio_loss(self):
+        self._guardian_revoke_native_owner()
         self._audio_bound = self.playback.usb_confirmed = False
         self._startup_state = "degraded"
         self._cancel_pending_physical_inputs()
@@ -2433,6 +2522,9 @@ class HardwareIntegrationStand:
         self._audio_cleanup_due = False
 
     def _prepare_clinical_audio(self):
+        key = getattr(self,"_guardian_lighting_key",None)
+        if not self._guardian_rebind_current(key):
+            return False
         if self._audio_bound:
             return True
         pending = self._capture_stop_task
@@ -2444,7 +2536,7 @@ class HardwareIntegrationStand:
             index = self._usb.audio_devices(self.settings.audio_sample_rate)
             if self._usb.roles["audio"] == "0d8c:0014":
                 _calibrate_usb_audio_mixer()
-            if not self._usb.live("audio"):
+            if not self._usb.live("audio") or not self._guardian_rebind_current(key):
                 raise RuntimeError("audio_replaced")
             self.audio_input.device = self.playback.device = index
             self.playback.output_failed = False
@@ -2526,6 +2618,8 @@ class HardwareIntegrationStand:
         """
         try:
             if role == "hid":
+                if not self._guardian_probe_released():
+                    return False
                 reader = self.input_adapter
                 return reader is None or (not reader.is_ready()
                     and getattr(reader, "_fd", None) is None
@@ -2559,8 +2653,11 @@ class HardwareIntegrationStand:
     def _observe_clinical_host_attach(self, missing):
         if self._closed:
             return
-        self._usb_host.observe(self._usb, [role for role in missing
-                                          if self._clinical_host_role_released(role)])
+        # The independent host guardian owns all USB/IP attachment when
+        # enrolled; never run the old guest CLI dispatcher alongside it.
+        selected = ([] if getattr(self, "_guardian", None) is not None else
+                    [role for role in missing if self._clinical_host_role_released(role)])
+        self._usb_host.observe(self._usb, selected)
         self._usb_attach_task = self._usb_host.task
 
     async def _retire_missing_clinical_ports(self, missing):
@@ -2674,10 +2771,164 @@ class HardwareIntegrationStand:
         return not (self._lighting_fault_future is not None or self._hid_loss_future is not None
                     or self._audio_cleanup_due)
 
+    def _guardian_probe_released(self):
+        task = getattr(self,"_guardian_probe_task",None)
+        if task is None:
+            return True
+        if not task.done() or task.cancelled():
+            return False
+        try:
+            return task.result().fd_closed is True
+        except Exception:
+            return False
+
+    def _guardian_staged_hid_endpoint(self,key):
+        gate = self._guardian
+        if (key is None or gate.owner_key()!=key
+                or gate.snapshot()["phase"]!="rebind-dark" or self._closed):
+            return None
+        usb = self._usb
+        # The host guardian must first stage only the approved HID. The
+        # guest independently checks that no output-role endpoints exist.
+        for role in ("lighting","audio"):
+            if (usb.inspect(role) is not None or usb.status.get(role)!="missing_or_unapproved"
+                    or usb.roles.get(role) not in usb.approved
+                    or list(usb.roles.values()).count(usb.roles[role]) != 1):
+                return None
+        return usb.inspect("hid")
+
+    async def _guardian_observe_staged_hid(self,key,candidate):
+        from .input_adapters import observe_verified_on_hook
+        if (candidate is None or not all(self._clinical_host_role_released(role)
+                                        for role in ("hid","audio","lighting"))):
+            return
+        gate = self._guardian
+        scope=(key,candidate)
+        previous=self._guardian_probe_receipt
+        if previous is not None and previous[0]==scope and 0<=time.monotonic()-previous[1]<.5:
+            return
+        # One retained native worker, never cancel an active descriptor or
+        # open another on timeout. No application/semantic reader is created.
+        task=self._guardian_probe_task
+        if task is not None and not task.done():
+            return
+        def current():
+            return (gate.owner_key()==key and not self._closed
+                    and self._guardian_staged_hid_endpoint(key)==candidate)
+        def verify(fd):
+            if not current():
+                raise OSError("guardian probe revoked")
+            self._usb.check_fd("hid",candidate,fd)
+        self._guardian_probe_scope=scope
+        task=self._guardian_probe_task=asyncio.create_task(asyncio.to_thread(
+            observe_verified_on_hook,self.settings.hid_device,verify_fd=verify,current=current),
+            name="guardian-observation-only-hid")
+        task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+        done,_=await asyncio.wait((task,),timeout=.5)
+        if done:
+            self._guardian_store_probe_receipt()
+
+    def _guardian_store_probe_receipt(self):
+        task=getattr(self,"_guardian_probe_task",None)
+        if task is None or not task.done() or task.cancelled():
+            return
+        try:
+            receipt=task.result()
+        except Exception:
+            self._guardian_probe_receipt=None
+            return
+        if not receipt.fd_closed:
+            self._guardian_probe_receipt=None
+            return
+        sample=receipt.observed_monotonic
+        if self._guardian_probe_scope is None or sample is None:
+            self._guardian_probe_receipt=None
+            return
+        key,candidate=self._guardian_probe_scope
+        if self._guardian_staged_hid_endpoint(key)!=candidate:
+            self._guardian_probe_receipt=None
+            return
+        self._guardian_probe_receipt=(self._guardian_probe_scope,sample,receipt.status)
+
+    async def _retire_guardian_hardware(self):
+        # Called under the same normal lifecycle lock, only AFTER the
+        # canonical/native old-owner cleanup task completed.
+        reader = self.input_adapter
+        if reader is not None and not self._clinical_host_role_released("hid"):
+            try:
+                await asyncio.to_thread(reader.close)
+            except Exception:
+                return False
+        if self.lighting_serial is not None and not self._clinical_host_role_released("lighting"):
+            if not await self._retire_lighting_ports(self.lighting_output, self.lighting_serial):
+                return False
+        return all(self._clinical_host_role_released(role) for role in ("hid","lighting","audio"))
+
+    def _guardian_new_owner_candidate(self, key):
+        # This is real guest evidence, not an external reset lease. Require
+        # known full18 dark host targets and actual freshly queried on-hook,
+        # not a cached panel state or a manufactured key edge.
+        gate = self._guardian
+        if key is None or gate.owner_key()!=key or self._guardian_lighting_key!=key:
+            return False
+        diag = self._lighting_diagnostics()
+        if (diag.get("wire_targets_known") != len(LIGHTING_ELEMENT_IDS)
+                or set(diag.get("wire_state",{})) != {str(i) for i in LIGHTING_ELEMENT_IDS}
+                or any(diag["wire_state"].values()) or diag.get("initial_dark_pending")
+                or diag.get("owner_fault_latched")):
+            return False
+        reader = self.input_adapter
+        if not callable(getattr(reader,"confirmed_on_hook",None)) or not reader.confirmed_on_hook():
+            return False
+        cur = self.application.canonical_runtime.sessions.get(self.active_session_id)
+        if cur is not None and (cur.handset!="down" or cur.interaction_open or cur.safety_severity!="none"
+                                or cur.support_alert_kind or cur.non_critical_alert_kind):
+            return False
+        return not self.operator.has_active_alerts()
+
+    def _guardian_status(self):
+        gate = getattr(self,"_guardian",None)
+        if gate is None:
+            return None
+        result = gate.snapshot()
+        elapsed = (time.monotonic()-self._guardian_candidate_at
+                   if self._guardian_candidate_at is not None else None)
+        result["native_rebind_candidate"] = bool(
+            elapsed is not None and 0<=elapsed<=2
+            and self._guardian_candidate_key is not None
+            and self._guardian_candidate_key==gate.owner_key())
+        result["candidate_age_ms"] = round(elapsed*1000) if result["native_rebind_candidate"] else None
+        # Explicitly not optical confirmation, host maintenance/reset lease
+        # or authority to clear a persistent prior urgent incident.
+        result["firmware_acknowledged"] = False
+        probe=self._guardian_probe_receipt
+        result["hid_probe_owner_released"]=self._guardian_probe_released()
+        result["hid_probe_status"]="unknown"
+        result["hid_probe_age_ms"]=None
+        if probe is not None and result["hid_probe_owner_released"]:
+            (key,candidate),sample,status=probe
+            elapsed=time.monotonic()-sample
+            if 0<=elapsed<=2 and self._guardian_staged_hid_endpoint(key)==candidate:
+                result["hid_probe_status"]=status
+                result["hid_probe_age_ms"]=round(elapsed*1000)
+        return result
+
     async def _clinical_hardware_once(self):
         usb = self._usb
         # A Windows attachment is not proof of a usable Linux endpoint.
         missing = [role for role in usb.roles if usb.inspect(role) is None]
+        gate = getattr(self, "_guardian", None)
+        guardian_key = gate.owner_key() if gate is not None else None
+        guardian_retiring = gate is not None and (
+            guardian_key is None or guardian_key != self._guardian_lighting_key)
+        if guardian_retiring:
+            self._guardian_candidate_key = self._guardian_candidate_at = None
+            if self.lighting_serial is not None:
+                self._on_lighting_fault(self.lighting_output, {"stage":"guardian_fence"})
+            if self._hid_status.get("state") == "active":
+                self._on_hid_error({"kind":"guardian_fence"}, self._hid_generation)
+            if self._audio_bound:
+                self._audio_cleanup_due = True
         hid_diag = _hid_diagnostics(self.input_adapter)
         hid_ok = (self.input_adapter is not None and self.input_adapter.is_ready()
                   and hid_diag.get("physical_ready") is True
@@ -2689,6 +2940,7 @@ class HardwareIntegrationStand:
         if not hid_ok and self._hid_status.get("state") == "active":
             self._on_hid_error({"kind": "device_disconnected"}, self._hid_generation)
         if self._audio_bound and not self._clinical_audio_live():
+            self._guardian_revoke_native_owner()
             self._audio_cleanup_due = True
         # The independent host attach request is deliberately ahead of old
         # cleanup waits, but only for demonstrably retired role owners.
@@ -2700,6 +2952,26 @@ class HardwareIntegrationStand:
             return
         if self._closed:
             return
+        if gate is not None:
+            # A timed-out observation-only fd still owns this role.
+            # Do not let any subsequent native open get behind it.
+            if not self._guardian_probe_released():
+                self._startup_state = "degraded"
+                return
+            self._guardian_store_probe_receipt()
+            # A permit may have been revoked during the old cleanup.
+            if guardian_retiring or gate.owner_key()!=guardian_key:
+                if not await self._retire_guardian_hardware() or gate.owner_key() is None:
+                    self._startup_state = "degraded"
+                    return
+            if gate.owner_key()!=guardian_key:
+                self._startup_state = "degraded"
+                return
+            staged_hid=self._guardian_staged_hid_endpoint(guardian_key)
+            if staged_hid is not None:
+                await self._guardian_observe_staged_hid(guardian_key,staged_hid)
+                self._startup_state = "degraded"
+                return
         # Cleanup can release another exact role (or the guest can enumerate
         # again). Select from a new discovery, never the pre-cleanup list.
         missing = [role for role in usb.roles if usb.inspect(role) is None]
@@ -2722,6 +2994,16 @@ class HardwareIntegrationStand:
             if not await self._settle_interrupted_visit(missing=missing):
                 self._startup_state = "degraded"
                 return
+        if gate is not None and not self._guardian_admission_permitted():
+            if self._guardian_new_owner_candidate(guardian_key):
+                self._guardian_candidate_key = guardian_key
+                self._guardian_candidate_at = time.monotonic()
+                gate.confirm_local_open(guardian_key)
+            else:
+                self._guardian_candidate_key = self._guardian_candidate_at = None
+            if not self._guardian_admission_permitted():
+                self._startup_state = "degraded"
+                return
         self._startup_state = "ready"
 
     async def _hardware_hotplug_loop(self) -> None:
@@ -2734,6 +3016,11 @@ class HardwareIntegrationStand:
                 if getattr(self, "_usb", None):
                     async with self._hardware_lifecycle_lock():
                         await self._clinical_hardware_once()
+                    continue
+                if getattr(self, "_guardian", None) is not None:
+                    # Opt-in requires the verified Clinical USB role path.
+                    # Never fall through to legacy blind recovery.
+                    self._startup_state = "degraded"
                     continue
                 lighting_ok = (
                     self.lighting_serial is not None
@@ -2787,6 +3074,13 @@ class HardwareIntegrationStand:
 
     async def _start_hardware_locked(self):
         if self.hardware_mode != "physical":
+            return
+        gate = getattr(self, "_guardian", None)
+        guardian_key=gate.owner_key() if gate is not None else None
+        if gate is not None and (not self._guardian_probe_released() or guardian_key is None
+                or guardian_key!=self._guardian_lighting_key or self._physical_output_faulted()
+                or self._lighting_diagnostics().get("initial_dark_pending")):
+            self._startup_state = "degraded"
             return
         pending = getattr(self, "_clinical_cleanup_task", None)
         if pending is not None:
@@ -2853,12 +3147,16 @@ class HardwareIntegrationStand:
         try:
             hid = usb.require("hid") if usb else None
             if usb:
-                self.input_adapter.verify_fd = lambda fd: usb.check_fd("hid", hid, fd)
+                self.input_adapter.verify_fd = lambda fd: self._guardian_check_fd("hid",hid,fd,guardian_key)
                 self._hook_at_open = self._handset_physical_edge_serial
+            if not self._guardian_rebind_current(guardian_key):
+                raise RuntimeError("guardian owner revoked")
             self.input_adapter.open()
             if usb:
                 try:
                     usb.confirm("hid", hid)
+                    if not self._guardian_rebind_current(guardian_key):
+                        raise RuntimeError("guardian owner revoked")
                 except Exception:
                     self.input_adapter.close()
                     raise
@@ -2895,7 +3193,36 @@ class HardwareIntegrationStand:
         async with self._hardware_lifecycle_lock():
             await self._stop_hardware_locked()
 
+    def _shutdown_lighting_already_retired(self) -> bool:
+        # A previous hotplug pass may have closed/drained the exact output
+        # and released its serial fd. No additional dark write is possible,
+        # and skipping it proves nothing about physical brightness.
+        output = getattr(self,"lighting_output",None)
+        diagnostics = getattr(output,"diagnostics",None)
+        serial = getattr(self,"lighting_serial",None)
+        try:
+            d = diagnostics() if callable(diagnostics) else {}
+            return (d.get("closed") is True and d.get("in_flight") is False
+                    and d.get("pending_batches")==0
+                    and (serial is None or (not serial.is_ready()
+                         and getattr(getattr(serial,"transport",None),"fd",None) is None)))
+        except Exception:
+            return False
+
+    def _cancel_shutdown_lighting_effects(self, led):
+        cancel = getattr(led,"cancel_effects",None)
+        if callable(cancel):
+            output = getattr(self,"lighting_output",None)
+            same = (getattr(led,"output",None) is output or
+                    getattr(getattr(led,"exhibition_effects",None),"output",None) is output)
+            return cancel(clear=not (same and self._shutdown_lighting_already_retired()))
+
     async def _stop_hardware_locked(self):
+        probe=getattr(self,"_guardian_probe_task",None)
+        if probe is not None and not probe.done():
+            await asyncio.wait((probe,),timeout=.5)
+        if not self._guardian_probe_released():
+            raise RuntimeError("guardian HID observation owner release unproven")
         pending = getattr(self, "_clinical_cleanup_task", None)
         if pending is not None and not pending.done():
             done, _ = await asyncio.wait((pending,), timeout=1.6)
@@ -2919,10 +3246,8 @@ class HardwareIntegrationStand:
             failures.append(exc)
         self._cancel_pending_handset_down()
         led = getattr(getattr(self, "application", None), "led", None)
-        cancel_effects = getattr(led, "cancel_effects", None)
         try:
-            if callable(cancel_effects):
-                cancel_effects(clear=True)
+            self._cancel_shutdown_lighting_effects(led)
         except BaseException as exc:
             failures.append(exc)
         self._hid_generation = getattr(self, "_hid_generation", 0) + 1
@@ -2938,7 +3263,7 @@ class HardwareIntegrationStand:
         self._physical_loop = None
         lighting_output_close = getattr(getattr(self, "lighting_output", None), "close", None)
         try:
-            if callable(lighting_output_close):
+            if callable(lighting_output_close) and not self._shutdown_lighting_already_retired():
                 await asyncio.to_thread(lighting_output_close)
         except BaseException as exc:
             failures.append(exc)
@@ -4118,6 +4443,7 @@ class HardwareIntegrationStand:
             return
         if getattr(self, "_lighting_fault", None) is not None:
             return
+        self._guardian_revoke_native_owner()
         self._lighting_fault_generation = getattr(self, "_lighting_fault_generation", 0) + 1
         diag = diagnostic if isinstance(diagnostic, dict) else {}
         fault = {"owner_generation": self._lighting_fault_generation,
@@ -4237,6 +4563,7 @@ class HardwareIntegrationStand:
         # Close ingress immediately, including queued callbacks and frames
         # already waiting for UART/audio locks. Cleanup runs on the owner loop.
         self._capture_hid_fault = generation
+        self._guardian_revoke_native_owner()
         self._cancel_pending_physical_inputs()
         loop = getattr(self, "_physical_loop", None)
         if loop is not None and not loop.is_closed():
@@ -4583,6 +4910,8 @@ class HardwareIntegrationStand:
             reason = None
             if self._physical_output_faulted():
                 reason = "lighting_unavailable"
+            elif not self._guardian_admission_permitted():
+                reason = "runtime_unavailable"
             else:
                 admits = self._admits_physical_users
                 if admits is None or not admits():
@@ -5775,7 +6104,7 @@ class HardwareIntegrationStand:
         if getattr(self, "_usb", None) and (self._recoverable_hardware_stop() or self._missing_hangup()):
             # A pickup here would only change the hook, without a greeting.
             return False
-        return self._physical_endpoints_ready()
+        return self._guardian_admission_permitted() and self._physical_endpoints_ready()
 
     def _physical_endpoints_ready(self) -> bool:
         if (self.hardware_mode != "physical" or self._closed or self._physical_output_faulted()
@@ -5886,6 +6215,7 @@ class HardwareIntegrationStand:
             "venue_context": getattr(self.application.settings, "venue_context", "clinical"),
             "phone_connected": hardware_ready,
             "physical_hardware_ready": hardware_ready,
+            **({"guardian":self._guardian_status()} if getattr(self,"_guardian",None) is not None else {}),
             **({"software_runtime_usable": runtime_admitted,
                 "production_ready": False,
                 "identity": self.application.identity_status(),
@@ -6537,6 +6867,16 @@ class HardwareIntegrationStand:
             remote.connected = False
             remote.invalidate("shutdown_started")
         failures = []
+        if getattr(self,"_guardian",None) is not None:
+            try:
+                await self._stop_hardware_hotplug_monitor()
+                probe=self._guardian_probe_task
+                if probe is not None and not probe.done():
+                    await asyncio.wait((probe,),timeout=.5)
+                if not self._guardian_probe_released():
+                    raise RuntimeError("guardian HID observation owner release unproven")
+            except BaseException as exc:
+                failures.append(exc)
         controls = getattr(self, "runtime_controls", None)
         if controls is not None:
             try:
@@ -6567,7 +6907,7 @@ class HardwareIntegrationStand:
         cancel_effects = getattr(led, "cancel_effects", None)
         actions = [self._cancel_story_audio, self._cancel_response_audio]
         if callable(cancel_effects) and not hardware_stopped:
-            actions.insert(0, lambda: cancel_effects(clear=True))
+            actions.insert(0, lambda: self._cancel_shutdown_lighting_effects(led))
         for action in actions:
             try:
                 action()
@@ -6596,10 +6936,15 @@ class HardwareIntegrationStand:
         if getattr(self, "_closed", False):
             return
         self._closed = True
+        gate = getattr(self,"_guardian",None)
+        if gate is not None:
+            gate.revoke_local()
         remote = getattr(self, "remote_devices", None)
         if remote is not None:
             remote.invalidate("shutdown")
         failures = []
+        if gate is not None and not self._guardian_probe_released():
+            failures.append(RuntimeError("guardian HID observation owner release unproven"))
         def attempt(operation, action):
             try:
                 action()
@@ -6619,7 +6964,7 @@ class HardwareIntegrationStand:
             led = getattr(getattr(self, "application", None), "led", None)
             cancel_effects = getattr(led, "cancel_effects", None)
             if callable(cancel_effects) and not hardware_stopped:
-                attempt("led", lambda: cancel_effects(clear=True))
+                attempt("led", lambda: self._cancel_shutdown_lighting_effects(led))
             attempt("story", self._cancel_story_audio)
             attempt("response", self._cancel_response_audio)
         self._hid_generation = getattr(self, "_hid_generation", 0) + 1
@@ -6631,7 +6976,7 @@ class HardwareIntegrationStand:
             attempt("hid", self.input_adapter.close)
         if not hardware_stopped:
             close_lighting = getattr(getattr(self, "lighting_output", None), "close", None)
-            if callable(close_lighting):
+            if callable(close_lighting) and not self._shutdown_lighting_already_retired():
                 attempt("lighting", close_lighting)
         if self.lighting_serial is not None:
             attempt("serial", self.lighting_serial.close)

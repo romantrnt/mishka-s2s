@@ -117,6 +117,13 @@ def attach_wsl_usb(*, best_effort: bool = False, only_ids: tuple[str, ...] | Non
         "attached": [], "already_attached": [], "missing": [],
         "ambiguous": [], "not_shared": [], "error": None,
     }
+    # On a guardian-managed deployment, all attach requests (including
+    # boot's start.sh) belong to the independently fenced Windows owner.
+    # This guest must not invoke usbipd directly even for best-effort attach.
+    from .guest_guardian import guardian_required
+    if guardian_required():
+        report["error"] = "guardian_attach_owned"
+        return report
     declared = os.getenv("MISHKA_USB_IDS", "").strip()
     distro = os.getenv("WSL_DISTRO_NAME", "")
     if not declared or not distro:

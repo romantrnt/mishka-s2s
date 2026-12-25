@@ -21,6 +21,65 @@ class NormalizedInputEvent:
     timestamp: float = 0.0
 
 
+@dataclass(frozen=True)
+class HookObservation:
+    status: str
+    observed_monotonic: float | None
+    fd_closed: bool
+
+
+def observe_verified_on_hook(device_path, *, verify_fd, current) -> HookObservation:
+    """Two real EVIOCGKEY samples on one verified read-only fd.
+
+    No reader thread, event reads, callbacks or semantic ingress. The
+    lifecycle caller retains this worker if a kernel syscall fails to
+    return; it must not open another fd until close is proven.
+    """
+    fd = None
+    sampled = None
+    status = "unavailable"
+    closed = True
+    try:
+        if not current():
+            return HookObservation("stale", None, True)
+        fd = os.open(device_path, os.O_RDONLY | os.O_NONBLOCK)
+        request, size = KeyboardHIDInputAdapter._ev_iocgkey()
+        for index in range(2):
+            if not current():
+                status = "stale"
+                break
+            verify_fd(fd)
+            bitmap = bytearray(size)
+            fcntl.ioctl(fd, request, bitmap, True)
+            verify_fd(fd)
+            if not current():
+                status = "stale"
+                break
+            pressed = {code for code in KeyboardHIDInputAdapter.SUPPORTED_KEY_CODES
+                       if bitmap[code//8] & (1 << (code%8))}
+            sampled = time.monotonic()
+            if pressed != {KeyboardHIDInputAdapter.KEY_SPACE}:
+                status = "not_onhook"
+                break
+            if index == 0:
+                time.sleep(.12)
+        else:
+            status = "onhook"
+    except Exception:
+        status, sampled = "unavailable", None
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                # The descriptor's release is now unproven. Never advertise
+                # a successful sample or let another local owner open.
+                closed = False
+    if not closed:
+        return HookObservation("close_unverified", None, False)
+    return HookObservation(status, sampled if status in {"onhook","not_onhook"} else None, True)
+
+
 class KeyboardHIDInputAdapter:
     """Read Linux ``evdev`` keyboard events without a browser dependency.
 
