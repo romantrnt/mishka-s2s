@@ -1,7 +1,7 @@
 """Private same-user engineering window. Stdlib HTTP, loopback only; no control methods."""
 from __future__ import annotations
 
-import argparse, contextlib, hmac, http.cookies, http.server, json, math, os, secrets, socket, stat, struct, subprocess, sys, tempfile, threading, time, urllib.parse
+import argparse, contextlib, hmac, http.client, http.cookies, http.server, json, math, os, secrets, socket, stat, struct, subprocess, sys, tempfile, threading, time, urllib.parse
 from pathlib import Path
 try:
     from .geometry import load_geometry
@@ -190,12 +190,12 @@ def _same_uid(ancillary,flags,uid):
 
 
 def _control_packet(action,scope):
-    if action not in ('status','open','retire') or not isinstance(scope,str) or len(scope)!=32 or any(c not in '0123456789abcdef' for c in scope):
+    if action not in ('status','open','ensure','retire') or not isinstance(scope,str) or len(scope)!=32 or any(c not in '0123456789abcdef' for c in scope):
         raise ValueError('invalid observer scope')
     return ('v2:'+scope+':'+action).encode('ascii')
 
 
-def control_once(control,receipt,launch,*,scope=ROOT_SCOPE,begin_retire=None,shutdown=None):
+def control_once(control,receipt,launch,*,scope=ROOT_SCOPE,ensure=None,begin_retire=None,shutdown=None):
     """Fixed same-user observer channel. Scope is not a secret or a credential.
 
     Old/unscoped commands cannot open or retire a new observer. All actions
@@ -215,6 +215,8 @@ def control_once(control,receipt,launch,*,scope=ROOT_SCOPE,begin_retire=None,shu
         result=receipt.status() if matched else {'available':False}
     elif action=='open':
         result={'accepted':bool(matched and launch())}
+    elif action=='ensure':
+        result={'accepted':bool(matched and ensure is not None and ensure())}
     else:
         retiring=bool(matched and begin_retire is not None and shutdown is not None and begin_retire())
         result={'accepted':retiring}
@@ -258,7 +260,7 @@ def request_status(address=None,timeout=2,scope=ROOT_SCOPE):
 
 
 def request_action(action,scope=ROOT_SCOPE,address=None,timeout=2):
-    if action not in ('open','retire'):return False
+    if action not in ('open','ensure','retire'):return False
     value=_request_control(action,scope,address,timeout)
     return isinstance(value,dict) and set(value)=={'accepted'} and value['accepted'] is True
 
@@ -280,6 +282,89 @@ def request_retirement(scope=ROOT_SCOPE,address=None,timeout=12):
                 if e.errno!=errno.EADDRINUSE:return False
         time.sleep(.1)
     return False
+
+
+def fresh_launch_feed(snapshot,wall=None):
+    """Current authenticated own-checkout engineering telemetry, not /ready.
+
+    Source.read verifies the installed profile token and exact checkout scope.
+    Feed supplies same-host observation ages; cached/unknown/future samples
+    never open a desktop. The engine may still be warming or degraded.
+    """
+    if not isinstance(snapshot,dict):return False
+    data=snapshot.get('data')
+    if not isinstance(data,dict) or type(data.get('schema')) is not int or data['schema']!=1:return False
+    if not all(isinstance(data.get(k),dict) for k in ('pipeline','capture','hid','writer','usb')):return False
+    stamp=data.get('sampled_unix');ages=[snapshot.get(k) for k in ('snapshot_age_s','data_age_s')]
+    if not all(type(v) in (int,float) and math.isfinite(v) and 0<=v<=6 for v in ages):return False
+    now=time.time() if wall is None else wall
+    return type(stamp) in (int,float) and math.isfinite(stamp) and 0<=now-stamp<=6
+
+
+def endpoint_ready(server):
+    """Authenticated loopback probe of serving broker; never browser delivery.
+
+    Unlike a bound socket or scheduled task state, this proves the handler can
+    return a fresh read-only engineering sample. The cookie stays local/in
+    memory, no stand token or ticket in arguments, URLs or logs.
+    """
+    conn=None
+    try:
+        conn=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=1.5)
+        conn.request('GET','/launch-readiness',headers={'Cookie':'desk_session='+server.key,'Cache-Control':'no-cache'})
+        res=conn.getresponse();raw=res.read(129)
+        return res.status==200 and len(raw)<=128 and json.loads(raw)=={'schema':1,'usable':True}
+    except (OSError,ValueError,TypeError,http.client.HTTPException):return False
+    finally:
+        if conn is not None:conn.close()
+
+
+class DisplayRecovery:
+    """Single-window intent and bounded backoff; no native I/O or focus here.
+
+    Authenticated browser follow requests are the heartbeat. A live page can
+    truthfully report unavailable backend or slow SSE; never reload it just
+    because a clinical model, fast stream, or USB is degraded. Hidden pages
+    remain under explicit desktop ownership rather than stealing focus.
+    """
+    GRACE=20.;BACKOFF=(2.,5.,10.,20.,45.)
+    def __init__(self):
+        self.tries=0;self.due=0.;self.attempt=None;self.follow_floor=0;self.page_floor=0;self.require_page=False;self.seen=False;self.ack_persisted=False;self.ack_due=0.
+    def browser_alive(self,receipt):
+        age=receipt.get('snapshot_age_s',-1)
+        ok=(receipt.get('page_gets',0)>0 and receipt.get('snapshot_client_state_seen') is True
+            and receipt.get('snapshot_client_bootstrap') is False and receipt.get('snapshot_follow_gets',0)>self.follow_floor
+            and (not self.require_page or receipt.get('page_gets',0)>self.page_floor)
+            and type(age) in (int,float) and math.isfinite(age) and 0<=age<=12)
+        if ok:self.seen=True;self.tries=0;self.attempt=None;self.require_page=False;self.due=0.
+        return ok
+    def needs_ack(self,now,receipt):
+        return self.browser_alive(receipt) and not self.ack_persisted and now>=self.ack_due
+    def recorded_ack(self,now,ok):
+        self.ack_persisted=bool(ok);self.ack_due=now+5.
+    def needs_probe(self,now,receipt,explicit=False):
+        if self.browser_alive(receipt) and not explicit:return False
+        if self.seen and receipt.get('snapshot_client_hidden') is True and not explicit:return False
+        return now>=self.due
+    def choose(self,now,receipt,ready,explicit=False):
+        if not self.needs_probe(now,receipt,explicit):return None
+        if not ready:
+            self.due=now+self.BACKOFF[min(self.tries,len(self.BACKOFF)-1)];self.tries+=1
+            return None
+        if explicit and now>=self.due:return 'explicit'
+        if explicit:return None
+        if self.attempt is None and not self.seen:return 'automatic'
+        return 'recover'
+    def attempted(self,now,receipt,action):
+        # Never count an earlier authenticated browser's heartbeat as proof of
+        # the newly launched app. Reuse/restore needs a new follow, a launch
+        # also needs a fresh authenticated document response.
+        self.follow_floor=receipt.get('snapshot_follow_gets',0)
+        self.page_floor=receipt.get('page_gets',0)
+        self.require_page=action=='launched'
+        self.attempt=now;self.ack_persisted=False;self.ack_due=0.
+        self.due=now+max(self.GRACE,self.BACKOFF[min(self.tries,len(self.BACKOFF)-1)])
+        self.tries+=1
 
 
 class Desk(http.server.ThreadingHTTPServer):
@@ -340,7 +425,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if not self.safe_host():self.out(403);return
-        if not self.session():self.out(401,b'Open the local Mishka Server Desk launcher.');return
+        if not self.session():
+            # Native loopback transport preflight sees only the nonsecret
+            # current broker identity and 401; no readiness, credentials or data.
+            extra={'X-Desk-Transport':self.server.window_epoch} if self.path=='/launch-readiness' else None
+            self.out(401,b'Open the local Mishka Server Desk launcher.',extra=extra);return
+        if self.path=='/launch-readiness':
+            if self.headers.get('Sec-Fetch-Site') not in (None,'same-origin','none'):self.out(403);return
+            # Internal readiness probe must not increment actual browser receipt counters.
+            files=('index.html','desk.css','desk.js','topology.js','device.js','service-view.js')
+            usable=all((HERE/f).is_file() for f in files) and fresh_launch_feed(self.server.feed.read())
+            self.out(200,json.dumps({'schema':1,'usable':bool(usable)},separators=(',',':')).encode('ascii'),'application/json');return
         if self.path=='/live':
             if self.headers.get('Sec-Fetch-Site') not in (None,'same-origin','none'):self.out(403);return
             self.stream_live();return
@@ -410,7 +505,9 @@ def run_window_helper(req):
 
 
 def lease_valid(lease,exe,profile):
-    if not isinstance(lease,dict) or set(lease)!={'marker','pid','creation','exe','profile','epoch','launched','confirmed'}:return False
+    base={'marker','pid','creation','exe','profile','epoch','launched','confirmed'}
+    if not isinstance(lease,dict) or set(lease) not in (base,base|{'acknowledged'}):return False
+    if 'acknowledged' in lease and type(lease['acknowledged']) is not bool:return False
     if lease['marker']!=WINDOW_MARKER or not all(isinstance(lease[k],str) for k in ('exe','profile','epoch')):
         return False
     if win_norm(lease['exe'])!=win_norm(exe) or win_norm(lease['profile'])!=win_norm(profile) or not 1<=len(lease['epoch'])<=128:return False
@@ -482,7 +579,41 @@ def prelease_proof(root,req):
     return lease
 
 
-def launch_windows(server):
+def persist_browser_ack(server):
+    """Durable *restriction* after real successful browser document/follow.
+
+    This is not a new PID/window identity or clinical readiness proof. A prior
+    authenticated app must never later qualify for the special unconfirmed
+    unknown-title recovery just because a new broker resets receipt counters.
+    """
+    receipt=server.receipt.status();age=receipt.get('snapshot_age_s',-1)
+    if (not receipt.get('page_gets') or not receipt.get('snapshot_follow_gets')
+            or receipt.get('snapshot_client_state_seen') is not True or receipt.get('snapshot_client_bootstrap') is not False
+            or type(age) not in (int,float) or not 0<=age<=12):return False
+    with server.window_lock:
+        root,_,_,exe,prof=window_context();lease=load_window_lease(root,exe,prof)
+        if lease is None or lease['epoch']!=server.window_epoch or lease['pid']<=0:return False
+        # Persist the restrictive ack irrespective of native title visibility.
+        updated={**lease,'acknowledged':True}
+        if not lease['confirmed']:
+            try:
+                result=run_window_helper(dict(exe=exe,profile=prof,epoch=server.window_epoch,action='prepare',intent='confirm',lease=lease))
+                proof=result.get('lease')
+                if (result.get('action')=='present' and lease_valid(proof,exe,prof) and proof['confirmed']
+                        and all(proof[k]==lease[k] for k in ('pid','creation','epoch'))):updated={**proof,'acknowledged':True}
+            except (OSError,ValueError,TypeError,RuntimeError,subprocess.SubprocessError):pass
+        if updated!=lease:save_window_lease(root,updated,exe,prof)
+        return True
+
+
+def bootstrap_markup(port,ticket):
+    # One-time broker ticket (not stand credential); no URL token, no external
+    # scripts or network destination. The native app starts only after the
+    # broker's own authenticated readiness check.
+    return '<!doctype html><meta charset="utf-8"><title>Mishka · Engineering — connecting</title><meta name="referrer" content="no-referrer"><form method="post" action="http://127.0.0.1:%d/unlock"><input type="hidden" name="ticket" value="%s"><button>Open monitor</button></form><script>document.forms[0].submit()</script>'%(port,ticket)
+
+
+def launch_windows(server,intent='explicit'):
     # Every explicit show is serialized, including initial start. HTTP serving
     # proceeds independently so Chromium can authenticate and render its title.
     with server.window_lock:
@@ -492,6 +623,11 @@ def launch_windows(server):
         # A nonempty pre-lease Chromium profile is not proof of no open window.
         # Adopt the exact previously recorded HWND once, not every Chrome PID.
         req=dict(exe=exe,profile=prof,epoch=server.window_epoch)
+        if intent!='explicit':req['intent']=intent
+        if intent=='recover':
+            receipt=server.receipt.status()
+            req['allow_unconfirmed_unknown']=bool(receipt['broker_age_s']>=DisplayRecovery.GRACE
+                and all(receipt[k]==0 for k in ('page_gets','geometry_gets','snapshot_gets','live_frames')))
         if lease is None and profile.exists() and any(profile.iterdir()):
             lease=prelease_proof(root,req)
             if lease is None:return {'action':'untracked'}
@@ -506,7 +642,7 @@ def launch_windows(server):
             with contextlib.suppress(OSError):Path(name).unlink()
         t=threading.Timer(75,clean);t.daemon=True;t.start()
         with os.fdopen(fd,'w',encoding='utf-8') as f:
-            f.write('<meta name="referrer" content="no-referrer"><form method="post" action="http://127.0.0.1:%d/unlock"><input type="hidden" name="ticket" value="%s"><button>Open monitor</button></form><script>document.forms[0].submit()</script>'%(server.server_port,server.grant()))
+            f.write(bootstrap_markup(server.server_port,server.grant()))
         path=subprocess.check_output(['wslpath','-w',name],text=True,timeout=3).strip()
         uri='file:///'+urllib.parse.quote(path.replace('\\','/'),safe='/:')
         # Reserve uncertainty before spawning: a crash/timeout must never
@@ -519,6 +655,15 @@ def launch_windows(server):
         save_window_lease(root,pending,exe,prof)
         result=run_window_helper(dict(req,action='launch',uri=uri,reuse=reuse))
         if result.get('lease') is not None:save_window_lease(root,result['lease'],exe,prof)
+        elif result.get('action') in ('transport-unavailable','unverified-session'):
+            # Exact native helper pre-spawn denial (not a timeout or unknown
+            # launch result). No window was created; restore only our still
+            # identical reservation so transient forwarding/desktop loss
+            # cannot permanently poison the display lease.
+            if load_window_lease(root,exe,prof)==pending:
+                prior=reuse if reuse is not None else lease
+                if prior is not None:save_window_lease(root,prior,exe,prof)
+                else:(root/'window-lease.json').unlink()
         return result
 
 
@@ -536,7 +681,7 @@ def adopt_windows_window(pid,creation,hwnd,before,after):
         return True
 
 
-def primary_or_signal(scope=ROOT_SCOPE):
+def primary_or_signal(scope=ROOT_SCOPE,automatic=False):
     # Per-user kernel namespace, independent of HTTP. Trigger relaunch without distributing a web credential.
     if not hasattr(socket,'AF_UNIX'):raise RuntimeError('Start from WSL')
     s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM);addr=control_address()
@@ -546,7 +691,7 @@ def primary_or_signal(scope=ROOT_SCOPE):
         import errno
         s.close()
         if e.errno!=errno.EADDRINUSE:raise
-        if not request_action('open',scope,addr):raise RuntimeError('Observer scope mismatch or legacy broker; retire the exact old observer first')
+        if not request_action('ensure' if automatic else 'open',scope,addr):raise RuntimeError('Observer scope mismatch or legacy broker; retire the exact old observer first')
         return None
 
 def main(argv=None):
@@ -556,7 +701,9 @@ def main(argv=None):
     mode.add_argument('--status',action='store_true',help='Read fixed delivery counts from this exact installed observer')
     mode.add_argument('--retire',action='store_true',help='Explicitly retire only this installed observer (not the clinical server)')
     mode.add_argument('--adopt-window',nargs=5,metavar=('PID','FILETIME','HWND','SETUP_BEFORE','SETUP_AFTER'),help='One-time exact pre-lease observer adoption; broker must be stopped')
+    parser.add_argument('--automatic',action='store_true',help='Managed display: no periodic foreground steal')
     args=parser.parse_args(argv)
+    if args.automatic and not args.installed:parser.error('--automatic requires --installed')
     if args.adopt_window:
         try:
             a=args.adopt_window
@@ -572,7 +719,7 @@ def main(argv=None):
         ok=request_retirement()
         print('retired' if ok else 'retirement not confirmed')
         return 0 if ok else 2
-    try:control=primary_or_signal()
+    try:control=primary_or_signal(automatic=args.automatic)
     except (OSError,RuntimeError):
         print('Observer unavailable: existing broker scope mismatch or legacy protocol',file=sys.stderr)
         return 2
@@ -587,34 +734,52 @@ def main(argv=None):
         log=None
     feed=Feed(Source(18025,token,scope=ROOT_SCOPE),WindowsHost(),Host(True),log)
     live=LiveFeed(LiveSource(18025,token,ROOT_SCOPE));srv=Desk(feed,live=live)
-    open_gate=threading.Lock();retiring=threading.Event()
-    def listen():
-        while not feed.stop.is_set():
-            try:control_once(control,srv.receipt,schedule_open,begin_retire=begin_retire,shutdown=srv.shutdown)
-            except (TimeoutError,OSError,RuntimeError,subprocess.SubprocessError):pass
-    def open_window():
-        try:launch_windows(srv)
-        except (OSError,ValueError,TypeError,RuntimeError,subprocess.SubprocessError):pass
-        finally:open_gate.release()
+    open_gate=threading.Lock();retiring=threading.Event();wake=threading.Event();explicit=threading.Event();policy=DisplayRecovery()
+    if not args.automatic:explicit.set()
     def schedule_open():
         if retiring.is_set():return False
-        if open_gate.acquire(blocking=False):
-            if retiring.is_set():open_gate.release();return False
-            threading.Thread(target=open_window,daemon=True).start()
-        return True
+        explicit.set();wake.set();return True
+    def ensure_open():
+        if retiring.is_set():return False
+        wake.set();return True
+    def listen():
+        while not feed.stop.is_set():
+            try:control_once(control,srv.receipt,schedule_open,ensure=ensure_open,begin_retire=begin_retire,shutdown=srv.shutdown)
+            except (TimeoutError,OSError,RuntimeError,subprocess.SubprocessError):pass
+    def monitor():
+        while not feed.stop.is_set() and not retiring.is_set():
+            now=time.monotonic();receipt=srv.receipt.status();manual=explicit.is_set()
+            if policy.needs_ack(now,receipt) and open_gate.acquire(blocking=False):
+                ok=False
+                try:
+                    if retiring.is_set():return
+                    ok=persist_browser_ack(srv)
+                except (OSError,ValueError,TypeError,RuntimeError,subprocess.SubprocessError):pass
+                finally:policy.recorded_ack(time.monotonic(),ok);open_gate.release()
+            if policy.needs_probe(now,receipt,manual):
+                intent=policy.choose(now,receipt,endpoint_ready(srv),manual)
+                if intent and open_gate.acquire(blocking=False):
+                    action='unavailable'
+                    try:
+                        if retiring.is_set():return
+                        if manual:explicit.clear()
+                        action=launch_windows(srv,intent=intent).get('action','unavailable')
+                    except (OSError,ValueError,TypeError,RuntimeError,subprocess.SubprocessError):pass
+                    finally:
+                        policy.attempted(time.monotonic(),receipt,action);open_gate.release()
+            wake.wait(1);wake.clear()
     def begin_retire():
-        # Do not interrupt a native window/lease transaction in progress.
-        # An authorized caller may retry after it finishes.
+        # No interruption of an exact native window/lease transaction.
         if retiring.is_set() or not open_gate.acquire(blocking=False):return False
-        retiring.set()
-        return True
+        retiring.set();wake.set();return True
     feed.start();live.start()
+    monitor_thread=threading.Thread(target=monitor,name='desk-display-recovery',daemon=True)
     try:
-        schedule_open()
+        monitor_thread.start()
         threading.Thread(target=listen,daemon=True).start()
         srv.serve_forever()
     finally:
-        live.close();feed.close();srv.server_close()
+        live.close();feed.close();wake.set();srv.server_close();monitor_thread.join(16)
         if live.thread is not None:live.thread.join(2)
         # Let our own read-only workers unwind before the shared observer
         # control address becomes available to another checkout.

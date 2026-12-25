@@ -7,6 +7,8 @@ unrelated window titles or close/terminate a browser process.
 from __future__ import annotations
 
 import json
+import http.client
+import hmac
 import ntpath
 import os
 import re
@@ -20,6 +22,10 @@ MARKER="mishka-observer-window-v1"
 TITLE=("Mishka · Engineering","Mishka · Signal desk","Mishka Engineering")
 SUFFIX=("Microsoft Edge","Google Chrome")
 BROWSER_CLASS="Chrome_WidgetWin_1"
+BOOTSTRAP_TITLE="Mishka · Engineering — connecting"
+# Exact Chromium local-error titles for the fixed observer port; never accept
+# arbitrary error text, other origins, or unknown normal browser windows.
+LOCAL_ERROR_TITLES=("127.0.0.1","127.0.0.1:18136")
 
 
 def norm(value):
@@ -28,6 +34,16 @@ def norm(value):
 
 def observer_title(value):
     return any(value==title or any(value==title+" - "+suffix for suffix in SUFFIX) for title in TITLE)
+
+
+def _exact_title(value,choices):
+    return any(value==title or any(value==title+" - "+suffix for suffix in SUFFIX) for title in choices)
+
+
+def bootstrap_title(value):return _exact_title(value,(BOOTSTRAP_TITLE,))
+
+
+def recoverable_title(value):return observer_title(value) or bootstrap_title(value) or _exact_title(value,LOCAL_ERROR_TITLES)
 
 
 def valid_scope(exe,profile,local_appdata=None):
@@ -104,6 +120,16 @@ def lease_for(pid,exe,profile,epoch,api,now):
 
 def inspect(req,api,now):
     exe,profile,epoch,lease=req["exe"],req["profile"],req["epoch"],req.get("lease")
+    intent=req.get("intent","explicit")
+    if intent=="confirm":
+        # Read-only same-epoch title confirmation after actual browser follow.
+        # No restore, close, launch or inferred disappearance on any failure.
+        if not owned(lease,exe,profile,api) or lease.get("epoch")!=epoch:return dict(action="unverified-confirmation",lease=lease)
+        pid=lease["pid"];session=getattr(api,"session_scope",None)
+        if session is not None and not session(pid):return dict(action="unverified-session",lease=lease)
+        windows=api.windows(pid,lease["creation"],exe,profile)
+        if len(windows)!=1 or not observer_title(windows[0][1]):return dict(action="unverified-confirmation",lease=lease)
+        return dict(action="present",windows=1,lease={**lease,"confirmed":True})
     if not owned(lease,exe,profile,api):
         # A live same-identity process with unknown/mismatched private scope is
         # not evidence that the observer closed. Refuse a new opening as well.
@@ -112,8 +138,44 @@ def inspect(req,api,now):
         if isinstance(lease,dict) and lease.get("marker")==MARKER and not lease.get("confirmed"):
             return dict(action="untracked",lease=lease)
         return dict(action="launch")
-    pid=lease["pid"];windows=api.windows(pid,lease["creation"],exe,profile)
+    pid=lease["pid"]
+    session=getattr(api,"session_scope",None)
+    if session is not None and not session(pid):return dict(action="unverified-session",lease=lease)
+    windows=api.windows(pid,lease["creation"],exe,profile)
     matches=[h for h,title in windows if observer_title(title)]
+    intent=req.get("intent","explicit")
+    if intent not in ("explicit","automatic","recover"):return dict(action="rejected",lease=lease)
+    if intent in ("automatic","recover"):
+        # Automatic supervision must not restore/focus a healthy window.
+        # Recover only a single exact owned app window with our actual title,
+        # bootstrap title, or exact fixed loopback Chromium failure title.
+        # Multiple/foreign/unknown windows remain fail-closed.
+        if windows:
+            if len(windows)!=1:return dict(action="unknown-window",lease=lease)
+            known_title=recoverable_title(windows[0][1])
+            # Migration of one failed, never-confirmed app (including localized
+            # Chromium navigation error title). Require broker zero-delivery
+            # grace, exact persisted process birth/scope, and native proof that
+            # its own private bootstrap file has expired/disappeared. This never
+            # closes a prior-confirmed unknown window or any second window.
+            lost_bootstrap=(not known_title and intent=="recover" and req.get("allow_unconfirmed_unknown") is True
+                and lease.get("confirmed") is False and lease.get("acknowledged") is not True and type(lease.get("launched")) in (int,float)
+                and 20<=now-lease["launched"])
+            if not known_title and not lost_bootstrap:return dict(action="unknown-window",lease=lease)
+            if lease.get("epoch")==epoch and intent=="automatic":
+                return dict(action="present",windows=1,lease={**lease,"confirmed":bool(lease.get("confirmed") or observer_title(windows[0][1]))})
+            hwnd=windows[0][0]
+            close_local=getattr(api,"close_unconfirmed_local" if lost_bootstrap else "close_local",None)
+            if close_local is None or not close_local(hwnd,pid,lease["creation"],exe,profile):return dict(action="close-refused",lease=lease)
+            if not api.wait_closed(pid,[hwnd]):return dict(action="close-pending",lease=lease)
+            if matching_identity(lease,exe,profile,api):
+                if not owned(lease,exe,profile,api):return dict(action="unverified-scope",lease=lease)
+                if api.windows(pid,lease["creation"],exe,profile):return dict(action="unknown-window",lease=lease)
+            return dict(action="launch",reuse={**lease,"confirmed":True})
+        if not lease.get("confirmed"):
+            age=now-lease.get("launched",-1e9) if type(lease.get("launched")) in (float,int) else 1e9
+            return dict(action="pending" if 0<=age<15 else "unknown-window",lease=lease)
+        return dict(action="launch",reuse=lease)
     if lease.get("epoch")==epoch:
         if matches:
             focused=api.restore(matches[0],pid,lease["creation"],exe,profile)
@@ -137,7 +199,11 @@ def inspect(req,api,now):
 def launch(req,api,now):
     exe,profile,epoch,uri=req["exe"],req["profile"],req["epoch"],req["uri"]
     if not authorized_uri(uri,profile):return dict(action="rejected")
+    interactive=getattr(api,"interactive_session",None)
+    if interactive is not None and not interactive():return dict(action="unverified-session")
     previous=req.get("reuse");known=owned(previous,exe,profile,api)
+    session=getattr(api,"session_scope",None)
+    if known and session is not None and not session(previous["pid"]):return dict(action="unverified-session",lease=previous)
     if not known and matching_identity(previous,exe,profile,api):return dict(action="unverified-scope",lease=previous)
     if known and api.windows(previous["pid"],previous["creation"],exe,profile):
         return dict(action="unknown-window",lease=previous)
@@ -205,6 +271,15 @@ class Windows:
         self.k.GetProcessTimes.argtypes=[w.HANDLE,*([c.POINTER(w.FILETIME)]*4)];self.k.GetProcessTimes.restype=w.BOOL
         self.k.QueryFullProcessImageNameW.argtypes=[w.HANDLE,w.DWORD,w.LPWSTR,c.POINTER(w.DWORD)];self.k.QueryFullProcessImageNameW.restype=w.BOOL
         self.k.GetCurrentProcess.argtypes=[];self.k.GetCurrentProcess.restype=w.HANDLE
+        self.k.GetCurrentProcessId.argtypes=[];self.k.GetCurrentProcessId.restype=w.DWORD
+        self.k.GetCurrentThreadId.argtypes=[];self.k.GetCurrentThreadId.restype=w.DWORD
+        self.k.ProcessIdToSessionId.argtypes=[w.DWORD,c.POINTER(w.DWORD)];self.k.ProcessIdToSessionId.restype=w.BOOL
+        self.k.WTSGetActiveConsoleSessionId.argtypes=[];self.k.WTSGetActiveConsoleSessionId.restype=w.DWORD
+        self.u.GetProcessWindowStation.argtypes=[];self.u.GetProcessWindowStation.restype=w.HANDLE
+        self.u.GetThreadDesktop.argtypes=[w.DWORD];self.u.GetThreadDesktop.restype=w.HANDLE
+        self.u.OpenInputDesktop.argtypes=[w.DWORD,w.BOOL,w.DWORD];self.u.OpenInputDesktop.restype=w.HANDLE
+        self.u.CloseDesktop.argtypes=[w.HANDLE];self.u.CloseDesktop.restype=w.BOOL
+        self.u.GetUserObjectInformationW.argtypes=[w.HANDLE,c.c_int,c.c_void_p,w.DWORD,c.POINTER(w.DWORD)];self.u.GetUserObjectInformationW.restype=w.BOOL
         self.k.LocalFree.argtypes=[w.HANDLE];self.k.LocalFree.restype=w.HANDLE
         self.adv.OpenProcessToken.argtypes=[w.HANDLE,w.DWORD,c.POINTER(w.HANDLE)];self.adv.OpenProcessToken.restype=w.BOOL
         self.adv.GetTokenInformation.argtypes=[w.HANDLE,w.DWORD,c.c_void_p,w.DWORD,c.POINTER(w.DWORD)];self.adv.GetTokenInformation.restype=w.BOOL
@@ -228,6 +303,34 @@ class Windows:
         self.u.SetForegroundWindow.argtypes=[w.HWND];self.u.SetForegroundWindow.restype=w.BOOL
         self.u.FlashWindow.argtypes=[w.HWND,w.BOOL];self.u.FlashWindow.restype=w.BOOL
         self.u.PostMessageW.argtypes=[w.HWND,w.UINT,w.WPARAM,w.LPARAM];self.u.PostMessageW.restype=w.BOOL
+
+    def session_id(self,pid):
+        value=self.w.DWORD()
+        return int(value.value) if self.k.ProcessIdToSessionId(pid,self.c.byref(value)) else None
+
+    def object_name(self,handle):
+        if not handle:return None
+        name=self.c.create_unicode_buffer(256);needed=self.w.DWORD()
+        if not self.u.GetUserObjectInformationW(handle,2,name,self.c.sizeof(name),self.c.byref(needed)):return None
+        return name.value
+
+    def interactive_session(self):
+        own=self.session_id(self.k.GetCurrentProcessId());active=int(self.k.WTSGetActiveConsoleSessionId())
+        # A session-0 SSH/native worker cannot enumerate or open the physical
+        # desktop. Secure/locked or noninteractive desktops are not equivalent
+        # to an empty app window list. Query only, never switch desktop.
+        if own is None or own<=0 or active==0xffffffff or own!=active:return False
+        if self.object_name(self.u.GetProcessWindowStation())!="WinSta0":return False
+        desktop=self.u.GetThreadDesktop(self.k.GetCurrentThreadId())
+        if self.object_name(desktop)!="Default":return False
+        inp=self.u.OpenInputDesktop(0,False,0x0001) # DESKTOP_READOBJECTS only
+        if not inp:return False
+        try:return self.object_name(inp)=="Default"
+        finally:self.u.CloseDesktop(inp)
+
+    def session_scope(self,pid):
+        if not self.interactive_session():return False
+        return self.session_id(pid)==self.session_id(self.k.GetCurrentProcessId())
 
     def identity_handle(self,h):
         c,w=self.c,self.w
@@ -292,6 +395,7 @@ class Windows:
         finally:self.k.CloseHandle(h)
 
     def windows(self,pid,creation,exe,profile):
+        if not self.session_scope(pid):raise OSError("interactive observer session unavailable")
         # Holding the verified process handle throughout EnumWindows prevents
         # its process object/PID from being recycled under this enumeration.
         handle=self.k.OpenProcess(0x1000,False,pid)
@@ -327,8 +431,9 @@ class Windows:
         if not handle:return False
         try:
             if not self.scope_handle(handle,creation,exe,profile) or not self.verify_window(hwnd,pid,creation,exe,profile) or self.owner(hwnd)!=pid:return False
+            if not self.session_scope(pid):return False
             if self.u.IsIconic(hwnd):self.u.ShowWindowAsync(hwnd,9)
-            if self.owner(hwnd)!=pid:return False
+            if self.owner(hwnd)!=pid or not self.session_scope(pid):return False
             focused=bool(self.u.SetForegroundWindow(hwnd))
             if not focused and self.owner(hwnd)==pid:self.u.FlashWindow(hwnd,True)
             return focused
@@ -339,6 +444,50 @@ class Windows:
         if not handle:return False
         try:
             if not self.scope_handle(handle,creation,exe,profile) or not self.verify_window(hwnd,pid,creation,exe,profile) or self.owner(hwnd)!=pid:return False
+            if not self.session_scope(pid):return False
+            return bool(self.u.PostMessageW(hwnd,0x0010,0,0))
+        finally:self.k.CloseHandle(handle)
+
+    def expired_bootstrap(self,handle,creation,exe,profile):
+        if not self.scope_handle(handle,creation,exe,profile):return False
+        args=self.argv_for_handle(handle)
+        if not isinstance(args,list):return False
+        values=[a.partition('=')[2] for a in args[1:] if a.partition('=')[0].casefold()=='--app']
+        if len(values)!=1 or not authorized_uri(values[0],profile) or not native_path_scope(profile):return False
+        path=unquote(urlsplit(values[0]).path)
+        if len(path)>2 and path[0]=='/' and path[2]==':':path=path[1:]
+        try:os.lstat(norm(path))
+        except FileNotFoundError:return True
+        except OSError:return False
+        return False
+
+    def close_unconfirmed_local(self,hwnd,pid,creation,exe,profile):
+        # Caller proved never-confirmed, zero-delivery grace. Recheck the
+        # unique app HWND, exact process/token/file-app scope, and expired
+        # bootstrap file while holding that exact process handle. No title
+        # guesses, other process enumeration or forced process termination.
+        handle=self.k.OpenProcess(0x1000,False,pid)
+        if not handle:return False
+        try:
+            if not self.expired_bootstrap(handle,creation,exe,profile) or self.owner(hwnd)!=pid:return False
+            wins=self.windows(pid,creation,exe,profile)
+            if len(wins)!=1 or wins[0][0]!=hwnd or self.owner(hwnd)!=pid:return False
+            if not self.expired_bootstrap(handle,creation,exe,profile):return False
+            if not self.session_scope(pid):return False
+            return bool(self.u.PostMessageW(hwnd,0x0010,0,0))
+        finally:self.k.CloseHandle(handle)
+
+    def close_local(self,hwnd,pid,creation,exe,profile):
+        # Only the single known app/failure window in the already verified
+        # private browser process. No process signal, kill, keyboard, arbitrary
+        # HWND search or unrelated browser title is permitted.
+        handle=self.k.OpenProcess(0x1000,False,pid)
+        if not handle:return False
+        try:
+            if not self.scope_handle(handle,creation,exe,profile) or self.owner(hwnd)!=pid:return False
+            wins=self.windows(pid,creation,exe,profile)
+            if len(wins)!=1 or wins[0][0]!=hwnd or not recoverable_title(wins[0][1]) or self.owner(hwnd)!=pid:return False
+            if not self.session_scope(pid):return False
             return bool(self.u.PostMessageW(hwnd,0x0010,0,0))
         finally:self.k.CloseHandle(handle)
 
@@ -351,6 +500,7 @@ class Windows:
         return False
 
     def spawn(self,exe,profile,uri):
+        if not self.interactive_session():raise OSError("interactive observer session unavailable")
         proc=subprocess.Popen([exe,"--user-data-dir="+profile,"--app="+uri,"--start-fullscreen","--no-first-run"],
                 stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,close_fds=True)
         return proc.pid
@@ -370,6 +520,26 @@ def native_path_scope(profile):
     return True
 
 
+def transport_ready(epoch,port=18136):
+    """Native Windows loopback forwarding reaches this exact broker instance.
+
+    This is deliberately unauthenticated 401 + nonsecret epoch only, no data or
+    credential in native arguments. WSL separately proves authenticated fresh
+    own engineering telemetry. No redirects, proxies, other host or port at
+    the production callsite, no service operation.
+    """
+    if not isinstance(epoch,str) or re.fullmatch(r"[0-9a-f]{32}",epoch) is None:return False
+    conn=None
+    try:
+        conn=http.client.HTTPConnection('127.0.0.1',port,timeout=1.5)
+        conn.request('GET','/launch-readiness',headers={'Cache-Control':'no-cache'})
+        response=conn.getresponse();value=response.getheader('X-Desk-Transport');body=response.read(257)
+        return response.status==401 and len(body)<=256 and isinstance(value,str) and hmac.compare_digest(value,epoch)
+    except (OSError,ValueError,TypeError,http.client.HTTPException):return False
+    finally:
+        if conn is not None:conn.close()
+
+
 def main():
     try:
         req=json.loads(sys.argv[1])
@@ -377,6 +547,10 @@ def main():
             raise ValueError("observer scope")
         if not native_path_scope(req["profile"]):raise ValueError("observer directory is a reparse point")
         api=Windows()
+        if not api.interactive_session():
+            print('{"action":"unverified-session"}',flush=True);return
+        if req.get("action") in ("prepare","launch") and not transport_ready(req["epoch"]):
+            print('{"action":"transport-unavailable"}',flush=True);return
         if req.get("action")=="prepare":result=inspect(req,api,time.time())
         elif req.get("action")=="launch":result=launch(req,api,time.time())
         elif req.get("action")=="probe-adoption":result=probe_adoption(req,api,time.time())

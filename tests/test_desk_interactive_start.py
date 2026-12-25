@@ -19,7 +19,7 @@ def start(*, root=ROOT, console=True, user='server', extra=None, fail=False):
 def test_foreground_start_opens_read_only_private_broker_without_secrets_or_control_fds():
     opened, calls=start();assert opened and len(calls)==1
     args,opts=calls[0]
-    assert args==['/usr/bin/python3','-B',str(ROOT/'scripts/desk_web/broker.py'),'--installed']
+    assert args==['/usr/bin/python3','-B',str(ROOT/'scripts/desk_web/broker.py'),'--installed','--automatic']
     assert opts['stdin']==opts['stdout']==opts['stderr']==subprocess.DEVNULL
     assert opts['close_fds'] and opts['start_new_session'] and opts['cwd']==ROOT
     assert opts['env']=={'WSL_DISTRO_NAME':'Ubuntu-24.04','WSL_INTEROP':'/run/WSL/unit','LANG':'C.UTF-8',

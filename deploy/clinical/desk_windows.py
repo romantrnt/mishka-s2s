@@ -321,12 +321,13 @@ def terminal():
     subprocess.Popen(args,creationflags=0 if wt else subprocess.CREATE_NEW_CONSOLE)
 
 
-def show():
-    """Open the isolated local window; terminal remains an explicit fallback."""
+def show(automatic=False):
+    """Open the isolated browser only; terminal is never an automatic fallback."""
     wsl=str(Path(os.environ["WINDIR"])/"System32/wsl.exe")
     args=[wsl,"-d","Ubuntu-24.04","-u","server","--exec","python3",
           "/home/server/mishka-clinical/scripts/desk_web/broker.py","--installed"]
-    subprocess.Popen(args,creationflags=subprocess.CREATE_NO_WINDOW,
+    if automatic:args.append('--automatic')
+    return subprocess.Popen(args,creationflags=subprocess.CREATE_NO_WINDOW,
                      stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL)
 
 
@@ -337,6 +338,33 @@ class BootObserver:
         if running is not True: return False
         return self.stopped or stamp!=self.prior
     def opened(self,stamp): self.stopped=False; self.prior=stamp
+
+
+class WatchChild:
+    """One owned windowless WSL broker child; no inferred readiness or focus.
+
+    Task Running is only permission to attempt the independent read-only
+    viewer. The broker gates its browser on fresh authenticated own telemetry.
+    A failed or exited child does not permanently consume a boot stamp. If
+    another exact broker owns the singleton, an accepted automatic ensure
+    exits quickly and is rechecked slowly, never opening a duplicate window.
+    """
+    BACKOFF=(2.,5.,10.,20.,45.)
+    def __init__(self):self.child=None;self.started=0.;self.due=0.;self.failures=0
+    def tick(self,running,now,spawn):
+        if self.child is not None:
+            status=self.child.poll()
+            if status is None:return False
+            duration=max(0.,now-self.started);self.child=None
+            if status==0 and duration<15:
+                self.failures=0;self.due=now+45. # existing same-scope broker accepted ensure
+            else:
+                if duration>=30:self.failures=0
+                self.due=now+self.BACKOFF[min(self.failures,len(self.BACKOFF)-1)];self.failures+=1
+        if running is not True or now<self.due:return False
+        try:self.child=spawn();self.started=now;return True
+        except (OSError,ValueError,subprocess.SubprocessError):
+            self.due=now+self.BACKOFF[min(self.failures,len(self.BACKOFF)-1)];self.failures+=1;return False
 
 
 def native_identity():
@@ -500,11 +528,11 @@ def main():
                 'font':choose_font(),'python':sys.version.split()[0], 'companion':TASK, 'companion_location':'user_profile','store_runtime':store_runtime(),'terminal_profile_verified':usable_profile(),'writes':False}))
         return
     if args.action=='watch':
-        observer=BootObserver()
+        observer=WatchChild()
         while True:
             try:
-                live,stamp=boot_state()
-                if observer.observe(live,stamp): show();observer.opened(stamp)
+                live,_=boot_state()
+                observer.tick(live,time.monotonic(),lambda:show(automatic=True))
             except (OSError,ValueError,subprocess.SubprocessError):pass
             time.sleep(5)
     h=Host()

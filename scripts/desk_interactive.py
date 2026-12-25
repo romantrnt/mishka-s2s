@@ -25,7 +25,7 @@ def open_for_local_start(root, *, environ=None, console=None, user=None, spawn=N
                if k in environ}
         env.update(HOME='/home/server', USER='server', PATH='/usr/bin:/bin')
         (subprocess.Popen if spawn is None else spawn)(
-            ['/usr/bin/python3','-B',str(root/'scripts/desk_web/broker.py'),'--installed'],
+            ['/usr/bin/python3','-B',str(root/'scripts/desk_web/broker.py'),'--installed','--automatic'],
             cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
     except (OSError, KeyError, ValueError):
