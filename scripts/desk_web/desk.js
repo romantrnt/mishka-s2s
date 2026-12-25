@@ -19,17 +19,53 @@ const n=x=>typeof x==='number'&&Number.isFinite(x), num=(x,u='',p=0)=>n(x)?x.toF
 const esc=s=>String(s??'—').replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&#39;'}[c]));
 function note(k,at=now){edgeLog.unshift([at,k]);edgeLog=edgeLog.slice(0,40)}
 function push(k,v){const a=history[k];a.push(n(v)?v:null);if(a.length>160)a.shift()}
+// The current physical state must never move backwards when the realtime
+// lane closes while an older archive response is still available. Keep the
+// archive/history, but expose unknown physical levels until a newer observation.
+let hardwareFloor=null,hardwareClock=null,hardwareRecoveryAt=null;
+function orderedHardware(candidate,stamp,receipt,wall=Date.now(),mono=performance.now()){
+ if(hardwareClock&&Math.abs((wall-hardwareClock.wall)-(mono-hardwareClock.mono))>1000){
+  // The host wall clock changed. Re-anchor only to a newly received, plausibly
+  // current sample, not the old cached frame or a future timestamp.
+  hardwareFloor=null;hardwareRecoveryAt=mono;
+ }
+ hardwareClock={wall,mono};
+ if(!candidate||!Object.keys(candidate).length)return candidate||{};
+ const age=n(stamp)?wall-stamp*1000:Infinity;
+ const fresh=n(stamp)&&age>=-250&&age<=STALE_MS&&n(receipt)&&
+   (hardwareRecoveryAt===null||receipt>=hardwareRecoveryAt);
+ if(fresh&&(hardwareFloor===null||stamp>=hardwareFloor)){
+  hardwareFloor=stamp;hardwareRecoveryAt=null;return candidate;
+ }
+ const usb=Object.fromEntries(Object.entries(candidate.usb||{}).map(([role,observation])=>[role,{...(observation||{}),fresh:false,bound:null}]));
+ return {...candidate,hardwareAwaiting:true,mode:null,handset:null,hid:{pressed:null,status:null,level_source:null,level_status:'unavailable',cached_pressed:null,reader_alive:null,read_attempt_age_s:null,last_raw_edge:null},led:null,writer:{ready:null},capture:null,usb};
+}
 function data(){
  const base=src?.data||{},fast=fastDisplay;
- if(!fast||src?.fixture||src?.replay||(n(base.sampled_unix)&&base.sampled_unix>fast.sampled_unix))return base;
- return {...base,...fast,pipeline:{...base.pipeline,...fast.pipeline},sampled_unix:base.sampled_unix??fast.sampled_unix};
+ if(src?.fixture||src?.replay)return base;
+ if(!fast||(n(base.sampled_unix)&&base.sampled_unix>fast.sampled_unix))return held?base:orderedHardware(base,base.sampled_unix,received);
+ const merged={...base,...fast,pipeline:{...base.pipeline,...fast.pipeline},sampled_unix:base.sampled_unix??fast.sampled_unix};
+ return held?merged:orderedHardware(merged,fast.sampled_unix,fastReceived);
 }
 function isDataLive(){return !!(src?.data||fastDisplay)}
 function isFastLive(){return !!fastDisplay}
 function fastEdgeAge(name){const p=fastDisplay?.pipeline,v=name?p?.boundary_ages_s?.[name]:p?.edge_age_s;return n(v)?v+(held?0:Math.max(0,performance.now()-fastReceived)/1000):null}
 function ph(){return data().pipeline||{}}
-function toggleHold(){held=!held;$('#pause').textContent=held?'▶':'Ⅱ';$('#pause').setAttribute('aria-pressed',String(held));$('#pause').setAttribute('aria-label',held?'Resume display':'Hold display');$('#pause').title=held?'Resume display (Space) · feed continues':'Hold display (Space) · feed continues';if(!held){fastDisplay=fastLatest&&Date.now()-fastSeen<FAST_STALE?fastLatest:null;checkFreshness();if(latest)ingest(latest);else paintFast();poll(false,true)}if(window.refreshTopology)window.refreshTopology();stat()}
-$('#pause').onclick=toggleHold;$('#full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen().catch(()=>{});
+function toggleHold(){held=!held;$('#pause').textContent=held?'▶':'Ⅱ';$('#pause').setAttribute('aria-pressed',String(held));$('#pause').setAttribute('aria-label',held?'Resume display':'Hold display');$('#pause').title=(held?'Resume display':'Hold display')+' (click or Enter when focused) · feed continues';if(!held){fastDisplay=fastLatest&&Date.now()-fastSeen<FAST_STALE?fastLatest:null;checkFreshness();if(latest)ingest(latest);else paintFast();poll(false,true)}if(window.refreshTopology)window.refreshTopology();stat()}
+// The physical handset is a keyboard HID whose hook switch emits Space.
+// A focused Windows engineering window must not convert those pulses into
+// a display hold (including the native keyboard-click of a focused button).
+const pauseButton=$('#pause');
+pauseButton.onclick=toggleHold;
+pauseButton.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.repeat)e.preventDefault()});
+function ignoreHandsetSpace(e){
+ if(e.key!==' '&&e.key!=='Spacebar'&&e.code!=='Space')return;
+ const target=e.target;if(target?.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName||''))return;
+ e.preventDefault(); // keep explicit pointer/touch or focused Enter activation
+}
+document.addEventListener('keydown',ignoreHandsetSpace,true);
+document.addEventListener('keyup',ignoreHandsetSpace,true);
+$('#full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen().catch(()=>{});
 // Presentation only: do not call ingest, updatePanels, poll, startFast, or
 // refreshTopology (the latter records real counter deltas). CSS updates SVG
 // colors, and the two canvases repaint their existing bounded observations.
@@ -40,7 +76,7 @@ syncThemeButton();if(themeButton)themeButton.onclick=()=>changeEngineeringTheme(
 window.addEventListener('storage',e=>{if(e.key===ENGINEERING_THEME_KEY)changeEngineeringTheme(e.newValue==='mono'?'mono':'semantic',false)});
 $$('[data-sec]').forEach(b=>b.onclick=()=>{win=+b.dataset.sec;$$('[data-sec]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));selection=null;redraw(true)});
 document.addEventListener('keydown',e=>{if(/INPUT|TEXTAREA/.test(e.target.tagName)||e.ctrlKey||e.altKey||e.metaKey)return;
-if(e.key===' '&&e.target.tagName!=='BUTTON'){toggleHold();e.preventDefault()}if(e.key.toLowerCase()==='f')$('#full').click();if(e.key==='Escape'){selection=null;hover=null;redraw(true)}})
+if(e.key.toLowerCase()==='f')$('#full').click();if(e.key==='Escape'){selection=null;hover=null;redraw(true)}})
 const cv=$('#scene'),cx=cv.getContext('2d',{alpha:false});
 function mouse(e){let r=cv.getBoundingClientRect();return [e.clientX-r.left,e.clientY-r.top]}
 cv.onpointermove=e=>{let [x,y]=mouse(e),best=null,limit=260;for(const p of front){let d=(p.x-x)**2+(p.y-y)**2;if(d<limit){best=p;limit=d}}hover=best;redraw()};cv.onpointerleave=()=>{hover=null;redraw()};cv.onclick=()=>{selection=selection===hover?.id?null:hover?.id;redraw()};cv.onkeydown=e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft'){if(!front.length)return;let i=front.findIndex(p=>p.id===selection);selection=front[(i+(e.key==='ArrowLeft'?-1:1)+front.length)%front.length].id;redraw();e.preventDefault()}}
@@ -70,8 +106,9 @@ function setHTML(el,value){if(el&&el.innerHTML!==value)el.innerHTML=value}
 // Desired targets are not an optical reading. Missing bits are not OFF.
 function lightCommandCount(led){if(!Array.isArray(led))return '—';const cells=led.slice(0,18),known=cells.filter(x=>x===0||x===1).length;
 return known===18?cells.filter(x=>x===1).length+' / 18':known+'/18 known'}
+function heldKeysLabel(d){const hid=d.hid||{},keys=hid.pressed;return (!hid.level_status||hid.level_status==='observed')&&Array.isArray(keys)?keys.length?keys.join(', '):'Released':'Unknown';}
 function updateHardware(d){const usb=d.usb||{};
-$('#runtime').textContent=pretty(d.runtime);if(window.refreshDevice)window.refreshDevice(d);$('#devstate').innerHTML=['Hook',pretty(d.handset),'Mode',pretty(d.mode),'Light command',lightCommandCount(d.led)].map((s,i)=>i%2?'<dd>'+esc(s)+'</dd>':'<dt>'+esc(s)+'</dt>').join('');
+$('#runtime').textContent=pretty(d.runtime);if(window.refreshDevice)window.refreshDevice(d);$('#devstate').innerHTML=['Hook',pretty(d.handset),'Mode',pretty(d.mode),'Held keys',heldKeysLabel(d),'Light command',lightCommandCount(d.led)].map((s,i)=>i%2?'<dd>'+esc(s)+'</dd>':'<dt>'+esc(s)+'</dt>').join('');
 $('#hdrMode').textContent=pretty(d.mode);$('#hdrHook').textContent=d.handset==='up'?'HANDSET ↑':d.handset==='down'?'HANDSET ↓':'HANDSET —';$('#hdrBoot').textContent='WSL '+pretty(d.boot);const uptime=d.uptime_s;$('#uptime').textContent=n(uptime)?'UP '+Math.floor(uptime/3600)+'h '+Math.floor(uptime%3600/60)+'m':'UP —';const recovery=d.usb_host_recovery||{};$('#usb').innerHTML=ROLES.map(r=>{const x=usb[r]||{},stale=x.fresh===false&&n(x.age_s),up=x.bound===true&&x.fresh!==false,missing=x.fresh!==false&&x.observed!=null&&x.observed!=='present',unbound=x.fresh!==false&&x.observed==='present'&&x.bound!==true,ageLabel=n(x.age_s)?num(x.age_s,'s',1)+' ago':'observation age unavailable',
 label=stale?'stale · '+num(x.age_s,'s'):up?'bound':unbound?'present · unbound':x.fresh===false?'unknown':missing?pretty(x.observed):'—';
 return '<div class="row"><i class="'+(up?'up':stale||unbound?'warn':missing?'down':'')+'"></i><b>'+r.toUpperCase()+'</b><span title="'+esc((stale?'Last observation: '+pretty(x.observed)+'; ':'')+ageLabel)+'">'+esc(label)+'</span></div>'}).join('');const roles=recovery.roles||{};$('#usbRecovery').innerHTML='<div class="row"><i></i><b>ATTACH</b><span>'+esc(pretty(recovery.state))+'</span></div><div class="row"><i></i><b>ATTEMPT</b><span>'+esc(num(recovery.attempt)+(n(recovery.retry_in_s)?' / '+num(recovery.retry_in_s,'s'):'') )+'</span></div>';
@@ -129,7 +166,7 @@ function stat(){let sample=held?latest:src,status=feedLabel(sample),missing=!sam
  if(missing&&fastFresh&&status!=='Sign-in expired')status='Archive unavailable';
  $('#clock').textContent=new Date(n(src?.now)&&(src.fixture||src.replay)?src.now*1000:Date.now()).toLocaleString('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
  $('#state').textContent=held?'Display held · '+status:status;
- const fe=$('#fastState');if(fe){const good=fastFresh;const age=good?Date.now()-fastLatest.sampled_unix*1000:null;fe.textContent=src?.fixture||src?.replay?'':good?(held?'Live feed · held':n(age)&&age>=-8&&age<1500?'Live '+Math.max(0,Math.round(age))+' ms':'Live stream'):missing?'Unavailable':'Slow fallback';fe.dataset.live=good?'true':'false';fe.title=good?'Newest server snapshot age at display (same machine wall clock; not acoustic or physical latency)':missing?'Neither realtime nor archive sample is currently available.':'Realtime stream unavailable; full engineering samples continue independently.'}
+ const fe=$('#fastState');if(fe){const waiting=!held&&data().hardwareAwaiting===true,good=fastFresh&&!waiting;const age=good?Date.now()-fastLatest.sampled_unix*1000:null;fe.textContent=src?.fixture||src?.replay?'':waiting?'Awaiting current hardware':good?(held?'Live feed · held':n(age)&&age>=-8&&age<1500?'Live '+Math.max(0,Math.round(age))+' ms':'Live stream'):missing?'Unavailable':'Slow fallback';fe.dataset.live=good?'true':'false';fe.title=waiting?'The available sample is older than the last hardware observation or its clock/age cannot be trusted. Current key, hook and light states are unknown until a current sample.':good?'Newest server snapshot age at display (same machine wall clock; not acoustic or physical latency)':missing?'Neither realtime nor archive sample is currently available.':'Realtime stream unavailable; full engineering samples continue independently.'}
  $('#state').title=held?'Display is frozen by choice; polling continues. Resume to apply the newest sample.':lastSampleAt?'Last distinct feed sample '+Math.max(0,Math.floor((Date.now()-lastSampleAt)/1000))+'s ago':'Waiting for actual feed';
  $('#onlineDot').classList.toggle('on',!held&&(!missing||fastFresh)&&!sample?.fixture&&!sample?.replay);
  $('#onlineDot').style.background=held||sample?.fixture||sample?.replay?'#dfa960':missing&&!fastFresh?'#f58676':'';
