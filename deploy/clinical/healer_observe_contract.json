@@ -1,0 +1,49 @@
+{
+  "actual_recovery_executor": false,
+  "authority": "existing_single_role_dispatcher_only; no host reset/WSL start/stop on uncertainty",
+  "changes_existing_files": false,
+  "existing_boot_owner": {
+    "distro": "Ubuntu-24.04",
+    "exact_known_arguments": "-d Ubuntu-24.04 -u server -- /home/server/mishka-clinical/.venv/bin/python -B /home/server/mishka-clinical/deploy/clinical/boot.py run",
+    "logon": "S4U",
+    "multiple_instances": "IgnoreNew",
+    "must_attest_raw_xml_sha256": true,
+    "task": "MISHKA-Clinical-Boot",
+    "unchanged": true,
+    "user": "server"
+  },
+  "guest_only_usb_health": "exact authenticated guest_only config + current ready status + physical and required USB role truth; omitted managed-Max flag only; explicit false denies",
+  "install_implemented": false,
+  "periods_s": {
+    "guest": 20,
+    "guest_receipt_max_age": 45,
+    "host": 30,
+    "safe_status_max_age": 90
+  },
+  "production_lease_issuer": false,
+  "proposed_future_monitor": {
+    "arguments": [
+      "-B",
+      "<reviewed_healer_supervisor.py>",
+      "watch-host",
+      "--state-dir",
+      "<owner_private_directory>",
+      "--guest-dir",
+      "<owner_private_directory>",
+      "--task-xml-sha256",
+      "<exact_enrolled_boot_task_xml_sha256>"
+    ],
+    "elevation_or_execution_policy_change": false,
+    "executable": "<reviewed_native_python>",
+    "mode": "observe",
+    "multiple_instances": "IgnoreNew",
+    "native_path_anchor_policy": "current native profile and nonroot ancestor trusted owner with applicable outsider read/traverse-only raw ACE masks; drive root separate trusted OS installer and sibling directory creation only; no outside mutation/replacement; new dedicated root/files strict current owner ACL",
+    "requires_actual_local_channel_and_acl_review": true,
+    "same_enrolled_host_account": true,
+    "task_name": "MISHKA-Clinical-Healer-Observe"
+  },
+  "reference_audit_commit": "1865f5596d85f305868958aa31b7d8074c07828a",
+  "rfid_optional_authority": "actual authenticated config.identity_mode guest_only; no fallback from unknown or CLI hint",
+  "status": "source-only_observe_and_simulate",
+  "v": 1
+}
