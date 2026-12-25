@@ -553,6 +553,9 @@ class ManualOwner:
 
 def install_manual(api,stand):
     manager=ManualOwner(stand)
+    # Native maintenance observation needs the actual manual lease without
+    # invoking snapshot(), which can reconcile/revoke an old overlay.
+    stand._manual_control_owner=manager
     def reply(o,n=200):return JSONResponse(o,status_code=n,headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
     def auth(req):
         value=stand.settings.stand_access_token; toks=req.headers.getlist('x-stand-token')

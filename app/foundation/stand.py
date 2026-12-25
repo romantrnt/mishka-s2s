@@ -6139,6 +6139,92 @@ class HardwareIntegrationStand:
         # require usable audio, handset and lighting, regardless of identity.
         return self.hardware_mode != "physical" or self.physical_hardware_ready()
 
+    def usb_recovery_guard_snapshot(self) -> dict[str, Any]:
+        """Current local retirement receipt; never a reset or physical-dark lease.
+
+        Called by the authenticated async route on the owner loop. No
+        sysfs/PortAudio/ioctl, mutations, cleanup, or semantic dispatch.
+        The native owner separately verifies exact absent USB topology.
+        """
+        stamp = time.monotonic_ns() // 1000
+        negative = {
+            "schema": 1, "sampled_mono_us": stamp, "known": False,
+            "active_visit": True, "urgent": True, "alerts": True,
+            "manual": True, "speech": True, "cleanup_complete": False,
+            "hid_released": False, "lighting_released": False, "audio_released": False,
+            "pending_writes": None, "in_flight": None,
+            "physical_admission_closed": False, "canonical_handset": "unknown",
+            "canonical_mode": "unknown", "session_generation": None,
+            "hid_generation": None, "lighting_fault_generation": None,
+            "firmware_acknowledged": False,
+        }
+        try:
+            if self.hardware_mode != "physical" or self._closed or self._usb is None:
+                return negative
+            app = self.application
+            states = tuple(app.canonical_runtime.sessions.values())
+            cur = app.canonical_runtime.sessions.get(self.active_session_id)
+            active = any(s.interaction_open or s.handset != "down" for s in states)
+            urgent = any(s.safety_severity != "none" or s.support_alert_kind
+                         or s.non_critical_alert_kind for s in states)
+            alerts = self.operator.has_active_alerts()
+            manager = self._manual_control_owner
+            manual = bool(manager.overlay is not None or manager.lease is not None
+                          or manager.busy or manager.lock.locked())
+            speech = bool((manager.worker is not None and not manager.worker.done())
+                          or (manager.speech_receipt or {}).get("status") in {"generating", "playing"})
+            released = {role: self._clinical_host_role_released(role)
+                        for role in ("hid", "lighting", "audio")}
+            diag = getattr(self.lighting_output, "diagnostics", None)
+            light = diag() if callable(diag) else {}
+            pending = light.get("pending_batches")
+            inflight = light.get("in_flight")
+            # Serial owner can be absent after its verified close. Only the
+            # same actual release predicate licenses zero pending in this case.
+            if released["lighting"] and self.lighting_serial is None and light.get("backend") != "serial":
+                pending, inflight = 0, False
+            if type(pending) is not int or pending < 0:
+                pending = None
+            if type(inflight) is not bool:
+                inflight = None
+            def settled(task):
+                return task is None or (task.done() and not task.cancelled() and task.exception() is None)
+            no_cleanup = (
+                self._clinical_cleanup_task is None and self._lighting_fault_future is None
+                and self._hid_loss_future is None and not self._audio_cleanup_due
+                and all(settled(t) for t in (self._capture_stop_task, self._lighting_device_stop_task,
+                                             self._headless_audio_task))
+                and not self._headless_output_owners
+                and not app._active_audio
+                and not app.bounded_s2s.active_tasks and not app.bounded_s2s.active_queues
+                and self._physical_pending_count == 0
+                and self._handset_down_timer is None
+                and not self._physical_pending)
+            cleanup = bool(no_cleanup and all(released.values()) and pending == 0 and inflight is False)
+            # No admitted reader or current native output remains. This says
+            # nothing about physical hook level or brightness after loss.
+            ingress_closed = bool(all(released.values())
+                and (self._capture_hid_fault is not None
+                     or self._hid_status.get("semantic_input_accepted") is False)
+                and self._physical_pending_count == 0)
+            mode = cur.mode if cur is not None else "idle"
+            handset = cur.handset if cur is not None else "down"
+            if mode not in {"idle", "safety_stop"}:mode = "other"
+            if handset not in {"up", "down"}:handset = "unknown"
+            return {
+                **negative, "known": True, "active_visit": bool(active), "urgent": bool(urgent),
+                "alerts": bool(alerts), "manual": manual, "speech": speech,
+                "cleanup_complete": cleanup, "hid_released": released["hid"],
+                "lighting_released": released["lighting"], "audio_released": released["audio"],
+                "pending_writes": pending, "in_flight": inflight,
+                "physical_admission_closed": ingress_closed, "canonical_handset": handset,
+                "canonical_mode": mode, "session_generation": int(cur.state_version) if cur is not None else 0,
+                "hid_generation": int(self._hid_generation),
+                "lighting_fault_generation": int(self._lighting_fault_generation),
+            }
+        except Exception:
+            return negative
+
     def health_snapshot(self) -> dict[str, Any]:
         """Bounded, read-only operational contract with no session content."""
         state = dict(getattr(self.application, "last_canonical_state", {}) or {})
@@ -7148,7 +7234,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         if (request.url.path.startswith("/stand/")
                 and request.url.path not in {
                     "/stand/reset", "/stand/state", "/stand/graph",
-                    "/stand/health", "/stand/diagnostics", "/stand/trace", "/stand/operator", "/stand/telemetry", "/stand/telemetry/events",
+                    "/stand/health", "/stand/usb-recovery-guard", "/stand/diagnostics", "/stand/trace", "/stand/operator", "/stand/telemetry", "/stand/telemetry/events",
                     "/stand/operator/session-journal", "/stand/operator/public-menu-audio", "/stand/operator/settings", "/stand/operator/venue-context",
                     "/stand/simulator/state", "/stand/simulator/journal",
                     "/stand/simulator/action", "/stand/simulator/fault",
@@ -7346,6 +7432,17 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
 
     @api.get("/stand/health")
     def operational_health(): return stand.health_snapshot()
+    @api.get("/stand/usb-recovery-guard", include_in_schema=False)
+    async def operational_usb_recovery_guard(request: Request):
+        # Full explicit stand credential only; viewer/cookie/no-token legacy
+        # reads cannot mint native maintenance evidence.
+        tokens = request.headers.getlist("x-stand-token")
+        if (mutation_policy != "token_required" or not access_token
+                or len(tokens) != 1 or not secrets.compare_digest(tokens[0], access_token)
+                or getattr(request.state, "operator_auth_mode", None) == "operator_view"):
+            return JSONResponse({"error":{"code":"auth_failure"}}, status_code=401,
+                                headers={"Cache-Control":"no-store"})
+        return JSONResponse(stand.usb_recovery_guard_snapshot(), headers={"Cache-Control":"no-store"})
     @api.get("/stand/diagnostics")
     def operational_diagnostics():
         diagnostics = stand.diagnostics_snapshot()
