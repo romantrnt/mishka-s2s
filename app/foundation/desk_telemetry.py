@@ -151,6 +151,62 @@ def tokens_per_s(tokens, duration):
     return round(n * 1e9 / d, 2) if n is not None and d else None
 
 
+# A healthy reader normally attempts a nonblocking read every 50 ms, even
+# when no keys change. This is an observer-only freshness bound, not an input
+# admission/recovery policy. USB discovery and a fresh SSE frame cannot prove
+# the reader is advancing or that the cached level equals a physical key.
+HID_READ_MAX_AGE_S = 1.0
+
+
+def _hid_observation_age(stamp, now):
+    stamp = number(stamp)
+    # The reader thread can update while a sample is being constructed.
+    return round(max(0., now-stamp), 3) if stamp is not None and stamp <= now + .1 else None
+
+
+def _hid_observation(stand, inp, hid_live, now):
+    levels = inp.get("pressed_buttons")
+    cached = (sorted(set(levels)) if isinstance(levels, (list, tuple)) and len(levels) <= 7
+              and all(type(k) is int and 1 <= k <= 7 for k in levels) else None)
+    alive = inp.get("reader_alive") if type(inp.get("reader_alive")) is bool else None
+    read_age = _hid_observation_age(inp.get("last_read_attempt_monotonic"), now)
+    owner = getattr(stand, "_hid_status", {}) or {}
+    fault_states = {"device_unavailable", "device_disconnected", "reader_exception",
+                    "dispatch_failure", "input_desynchronized"}
+    fault = (getattr(stand, "_capture_hid_fault", None) is not None
+             or enum(owner.get("state"), fault_states) is not None
+             or enum(inp.get("status"), fault_states) is not None
+             or inp.get("input_desynchronized") is True
+             or (inp.get("physical_ready") is True and alive is False))
+    if fault:
+        status = "fault_cached"
+    elif (not hid_live or alive is not True or read_age is None or cached is None
+          or owner.get("state") not in (None, "active")):
+        status = "unavailable"
+    elif read_age > HID_READ_MAX_AGE_S:
+        status = "reader_stale"
+    else:
+        status = "observed"
+    edge = inp.get("last_raw_key")
+    last_edge = None
+    if isinstance(edge, dict):
+        kind = enum(edge.get("kind"), {"press", "release", "repeat"})
+        control = enum(edge.get("control"), {"button", "handset"})
+        button = edge.get("button_id")
+        if kind and control and (control == "handset" or (type(button) is int and 1 <= button <= 7)):
+            last_edge = {"kind": kind, "control": control,
+                         "age_s": _hid_observation_age(edge.get("at_monotonic"), now)}
+            if control == "button":
+                last_edge["button_id"] = button
+    return {"status": enum(inp.get("status"), fault_states | {"active", "stopped"}),
+            "level_source": "last_observed_hid" if inp else None,
+            "level_status": status, "pressed": cached if status == "observed" else None,
+            "cached_pressed": cached, "reader_alive": alive, "read_attempt_age_s": read_age,
+            "last_raw_edge": last_edge,
+            **subset(inp, ("events", "raw_presses", "raw_releases", "errors", "suppressed_duplicates",
+                           "read_batches", "read_attempts"))}
+
+
 def hardware_projection(stand, now):
     """Existing in-memory hardware observations. No device I/O or new capture."""
     app = stand.application
@@ -165,6 +221,8 @@ def hardware_projection(stand, now):
         inp.get("physical_ready") is True and
         (cached_roles["hid"]["bound"] is True if exact_observations else
          (not detected or detected.get("hid") == "present"))))
+    hid = _hid_observation(stand, inp, hid_live, now)
+    hook_observable = stand.hardware_mode != "physical" or hid["level_status"] == "observed"
     writer = getattr(stand.lighting_output, "diagnostics", None)
     lamp = writer() if callable(writer) else {}  # writer counters only, no serial probing
     desired = stand.lighting_output.snapshot()
@@ -196,11 +254,10 @@ def hardware_projection(stand, now):
         "playback_stream": native_stream(getattr(stand, "playback", None), now), "runtime": enum(stand.hardware_mode, {"physical","simulator","fake","mock","webpanel"}),
         "boot": enum(getattr(stand, "_startup_state", None), {"ready","degraded","starting","stopped","running","active"}),
         "mode": enum(state.get("mode"), stand.graph.get("nodes", ())),
-        "handset": enum(state.get("handset"), {"up","down"}) if hid_live else None,
+        "handset": enum(state.get("handset"), {"up","down"}) if hook_observable else None,
         "usb": cached_roles,
         "usb_host_recovery": host_recovery,
-        "hid": {"status": inp.get("status"), "pressed": inp.get("pressed_buttons") if hid_live else None,
-                **subset(inp, ("events","raw_presses","raw_releases","errors","suppressed_duplicates","read_batches"))},
+        "hid": hid,
         "led": [int(desired[str(i)]) if type(desired.get(str(i))) is int and desired[str(i)] in (0,1)
                 else None for i in range(18)],
         "writer": {**subset(lamp, ("generation","pending_batches","written_batches","dropped_batches","failed_batches")),

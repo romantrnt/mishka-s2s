@@ -130,6 +130,12 @@
 #deviceArt .key-art[data-fill=on] .key-art-mark[data-state=on]{stroke:none}
 #deviceArt .key-backmark{fill:#000;stroke:#b2b3b4;stroke-width:3;paint-order:stroke;pointer-events:none}
 #deviceArt .art-selection{stroke:#f5f6f7;stroke-width:1.75;vector-effect:non-scaling-stroke;stroke-dasharray:3 2;fill:none;pointer-events:none}
+#deviceArt .art-history{stroke:#e3bb76;stroke-width:1.5;vector-effect:non-scaling-stroke;stroke-dasharray:1.2 3.2;fill:none;pointer-events:none}
+#deviceArt .hid-observation{font-size:10px;line-height:1.15;text-align:center;color:var(--sub);padding:1px 0;overflow:hidden;text-overflow:ellipsis}
+#deviceArt .hid-observation span,#deviceArt .hid-observation small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:inherit}
+#deviceArt .hid-observation[data-status=fault_cached] span{color:var(--bad);font-weight:600}
+#deviceArt .hid-observation[data-status=reader_stale] span,#deviceArt .hid-observation[data-status=unavailable] span{color:var(--amber)}
+@media(min-width:1100px) and (max-height:900px){#deviceArt .cad-diagram{max-height:82px}#deviceArt .hid-observation{font-size:9px}}
 #deviceArt .art-comp{display:none;pointer-events:none;fill:none;stroke:#e5b55d;stroke-width:1.7;vector-effect:non-scaling-stroke;stroke-dasharray:1.6 2.8}
 #deviceArt .art-comp[data-state=on]{display:block}
 @media(min-width:1100px) and (max-height:1000px){#deviceArt .cad-diagram{max-height:140px}}
@@ -270,3 +276,10 @@ header #themeMode{display:inline-flex;align-items:center;justify-content:center;
 /* Unknown commands must look different from a measured binary zero. */
 #lamps i.unknown{background:transparent;border-style:dotted}
 #lamps i.unknown:not(.unsent){border-color:#a6a6a6}
+
+@media(min-width:1100px) and (max-height:900px){#deviceArt .cad-diagram{max-height:76px}}
+
+/* Keep diagnostic rows visible even in the compact right-hand instrument. */
+#deviceArt{display:flex;flex-direction:column;justify-content:center;min-height:0;max-height:100%;align-self:stretch;overflow:hidden}
+#deviceArt .cad-diagram{flex:1 1 auto;min-height:0}
+#deviceArt .hid-observation{flex:0 0 auto}

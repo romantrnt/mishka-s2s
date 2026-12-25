@@ -7,7 +7,7 @@ from scripts.desk_terminal import Grid, scope, Styled
 def data():
     return dict(runtime='physical',boot='ready',mode='dialogue_listening',handset='up',
         usb={r:dict(observed='present',bound=True) for r in ('hid','audio','lighting','rfid')},
-        hid=dict(status='active',pressed=[6],errors=0,raw_presses=3,raw_releases=2),
+        hid=dict(status='active',level_source='last_observed_hid',level_status='observed',pressed=[6],cached_pressed=[6],reader_alive=True,read_attempt_age_s=.02,errors=0,raw_presses=3,raw_releases=2),
         writer=dict(ready=True,written_batches=31,pending_batches=0,failed_batches=0,dropped_batches=0,generation=8),
         led=[int(j in (3,4,10)) for j in range(18)],
         capture=dict(rms=.2,clean_rms=.1,ref_rms=None,frames=4,drops=0,heartbeat_s=.01),

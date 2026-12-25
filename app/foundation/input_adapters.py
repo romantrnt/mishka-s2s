@@ -371,6 +371,8 @@ class KeyboardHIDInputAdapter:
             "last_error": self._last_error,
             "status": self._status,
             "reader_alive": bool(self._thread and self._thread.is_alive()),
+            # Passive reader-loop evidence only; never poll keys in diagnostics.
+            "last_read_attempt_monotonic": self._last_read_attempt,
             "initial_level_sync": dict(self._initial_level_sync),
             "unverified_events": self._unverified_events,
             "input_desynchronized": self._desynchronized,

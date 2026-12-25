@@ -5522,6 +5522,9 @@ class HardwareIntegrationStand:
             item = value.get(key)
             if type(item) in (int, float) and 0 <= item <= 60000 and math.isfinite(item):
                 result[key] = item
+        read_at = value.get("last_read_attempt_monotonic")
+        if type(read_at) in (int, float) and 0 <= read_at <= 10 ** 15 and math.isfinite(read_at):
+            result["last_read_attempt_monotonic"] = read_at
         status = value.get("status")
         if isinstance(status, str) and status in {"active", "stopped", "device_unavailable", "device_disconnected",
                       "reader_exception", "dispatch_failure", "input_desynchronized"}:

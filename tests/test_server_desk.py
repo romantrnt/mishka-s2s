@@ -3,6 +3,7 @@ from collections import deque
 from types import SimpleNamespace as N
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.request import build_opener, ProxyHandler
 import pytest
@@ -21,15 +22,22 @@ def stand():
           bounded_s2s=N(metrics=metrics,llm=N(last_stats={"eval_count":90,"eval_duration":3e9}),
                         resource_snapshot=lambda: {"active_tasks":1,"queued_chunks":2}),
           s2s_audio=N(ingress={"stand":N(last_meter=(15002.1,.10))}))
-    return N(application=app,active_session_id="stand",hardware_mode="physical",graph={"nodes":["dialogue_listening"]},
+    result = N(application=app,active_session_id="stand",hardware_mode="physical",graph={"nodes":["dialogue_listening"]},
              _usb=N(status={"audio":"present","hid":"present","lighting":"present"},bound={"hid":1,"audio":1,"lighting":1}),
-             _input_diagnostics=lambda:dict(status="active",physical_ready=True,pressed_buttons=[6],events=45,errors=0),
+             _input_diagnostics=lambda:dict(status="active",physical_ready=True,reader_alive=True,
+                 last_read_attempt_monotonic=getattr(result,"_test_now",time.monotonic())-.02,
+                 pressed_buttons=[6],events=45,errors=0),
              lighting_output=N(diagnostics=lambda:dict(written_batches=123,output_ready=True),snapshot=lambda:{str(i):int(i in {3,4}) for i in range(18)}),
              audio_input=N(_heartbeat=15002.35,_frames=347),native_echo=None,_audio_bound=True,_startup_state="ready",
              _headless_audio_dropped=0)
+    return result
 
 def sample(s=None):
-    return projection(s or stand(),now=15002.4,wall=111.)
+    s=s or stand();s._test_now=15002.4
+    try:
+        return projection(s,now=15002.4,wall=111.)
+    finally:
+        del s._test_now
 
 def test_projection_allowlist_and_boundary_meaning():
     d=sample(); txt=json.dumps(d)

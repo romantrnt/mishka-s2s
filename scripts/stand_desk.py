@@ -21,11 +21,11 @@ import urllib.error
 import urllib.request
 try:
     from .desk_host import WindowsHost, win_lines
-    from .desk_terminal import overview, log_detail, Styled
+    from .desk_terminal import overview, log_detail, Styled, hid_levels, hid_reader, hid_edge
     from .desk_service_log import ServiceLog
 except ImportError:  # standalone scripts/stand_desk.py
     from desk_host import WindowsHost, win_lines
-    from desk_terminal import overview, log_detail, Styled
+    from desk_terminal import overview, log_detail, Styled, hid_levels, hid_reader, hid_edge
     from desk_service_log import ServiceLog
 
 UNKNOWN = "—"
@@ -119,6 +119,39 @@ class Source:
                           503:"service not ready"}.get(e.code, "HTTP "+str(e.code))
         except (ValueError, TypeError, OSError, urllib.error.URLError, TimeoutError):
             return None, "endpoint unavailable"
+
+
+class HardwareOrder:
+    """Observer-only floor shared by slow/archive and latest hardware lanes."""
+    def __init__(self):
+        self.floor = None
+        self.clock = None
+        self.recovery_at = None
+
+    def select(self, sample, receipt, *, mono=None, wall=None):
+        mono = time.monotonic() if mono is None else mono
+        wall = time.time() if wall is None else wall
+        if self.clock and abs((wall-self.clock[0])-(mono-self.clock[1])) > 1.:
+            self.floor = None
+            self.recovery_at = mono
+        self.clock = (wall, mono)
+        if sample is None:
+            return None
+        stamp = sample.get("sampled_unix")
+        fresh = (finite(stamp) and -.25 <= wall-stamp <= 6.5 and finite(receipt)
+                 and (self.recovery_at is None or receipt >= self.recovery_at))
+        if fresh and (self.floor is None or stamp >= self.floor):
+            self.floor = stamp
+            self.recovery_at = None
+            return sample
+        # Archive remains available, but must never reassert old current levels.
+        usb = {r: {**v, "fresh": False, "bound": None}
+               for r,v in sample.get("usb",{}).items() if isinstance(v,dict)}
+        return {**sample, "hardwareAwaiting": True, "mode": None, "handset": None,
+                "hid": {"status": None, "level_source": None, "level_status": "unavailable",
+                        "pressed": None, "cached_pressed": None, "reader_alive": None,
+                        "read_attempt_age_s": None, "last_raw_edge": None},
+                "led": None, "writer": {"ready": None}, "capture": {}, "usb": usb}
 
 
 class History:
@@ -245,7 +278,7 @@ def view(h, page, cols, rows, host="", now=None, scroll=0, paused=False):
     if len(brand) + 1 + len(status) > width:
         status = "PAUSED" if paused and live else status.removeprefix("FEED ")
     base = [("accent",brand + status.rjust(max(len(status) + 1, width - len(brand)))),
-            ("nav", "0 overview   "+"   ".join(f"{n+1} {x.upper()}" if n==page else f"{n+1} {x.lower()}" for n,x in enumerate(PAGES[:4]))+"   5 log")]
+            ("nav", "O overview   "+"   ".join(f"{key} {x.upper()}" if n==page else f"{key} {x.lower()}" for n,(key,x) in enumerate(zip("VDEH",PAGES[:4])))+"   L log")]
     body=[]
     if page==3:
         body=win_lines(h.windows,now,h.graphs,width,spark,qty)
@@ -298,9 +331,10 @@ def view(h, page, cols, rows, host="", now=None, scroll=0, paused=False):
                 rr=recovery.get("roles",{})
                 body += [("warn",f"  Windows attach: {text(recovery.get('state'))}  attempt {qty(recovery.get('attempt'))}  retry {when(recovery.get('retry_in_s'))}"),
                          ("dim","  "+"  ".join(f"{r}: {text(rr.get(r))}" for r in ROLES))]
-            lev=inp.get("pressed")
-            body += [("rule","HANDSET & KEYPAD"),line("Hook",text(d.get("handset"))),line("HID",text(inp.get("status"))),
-                     line("Pressed"," ".join(str(i) for i in lev) or "none" if isinstance(lev,list) else UNKNOWN),
+            if d.get("hardwareAwaiting") is True:body.append(("warn","  Awaiting newer hardware observation"))
+            keys,level_status,_=hid_levels(inp)
+            body += [("rule","HANDSET & KEYPAD"),line("Hook",text(d.get("handset"))),line("HID",level_status),
+                     ("body","  "+keys),("dim","  "+hid_reader(inp)),("dim","  "+hid_edge(inp)),
                      ("dim",f"  Press {qty(inp.get('raw_presses'))}   Release {qty(inp.get('raw_releases'))}   Errors {qty(inp.get('errors'))}"),
                      ("rule","LIGHTING   desired channel values, not measured light")]
             cells=d.get("led") or []
@@ -330,11 +364,11 @@ def view(h, page, cols, rows, host="", now=None, scroll=0, paused=False):
         if h.windows and now-h.windows[0] <= 12:
             wc=h.windows[1]; adapters=wc.get("adapters") or []
             three=[a.get("g3d") for a in adapters if a.get("vendor")==0x10de and finite(a.get("g3d"))]
-            body += [("rule","HOST   Windows"),("dim",f"  CPU {qty(wc.get('cpu'),'%')}   RAM {qty(wc.get('used_mib'),' MiB')}   NVIDIA 3D {qty(max(three) if three else None,'%')}    [4] full counters")]
+            body += [("rule","HOST   Windows"),("dim",f"  CPU {qty(wc.get('cpu'),'%')}   RAM {qty(wc.get('used_mib'),' MiB')}   NVIDIA 3D {qty(max(three) if three else None,'%')}    [H] full counters")]
         else:
             body += [("rule","TERMINAL HOST   WSL when launched on the stand"),("dim","  "+host)]
     lim=max(1,height-len(base)-2); offset=min(max(0,scroll),max(0,len(body)-lim))
-    footer=("dim",f" q quit   0 overview   1–4 details   5 log   j/k scroll   space pause       {offset+1}–{min(offset+lim,len(body))}/{len(body)}")
+    footer=("dim",f" Q quit   O overview   V/D/E/H details   L log   J/K scroll   P pause       {offset+1}–{min(offset+lim,len(body))}/{len(body)}")
     output=base+[("dim","─"*width)]+body[offset:offset+lim]+[footer]
     return [(kind,s[:width]) for kind,s in output[:height]]
 
@@ -363,6 +397,21 @@ def keyboard():
         yield lambda wait: os.read(fd,1).decode("ascii",errors="ignore") if select.select([fd],[],[],wait)[0] else ""
     finally:
         termios.tcsetattr(fd,termios.TCSADRAIN,old)
+
+
+def desk_key(key, page, scroll, paused, paused_at, now):
+    """Only deliberate desk controls; phone HID digits and Space are inert."""
+    maps = {'v':0, 'd':1, 'e':2, 'h':3, 'o':4, '0':4, '\x1b':4, 'l':5}
+    k = key.lower() if isinstance(key, str) else ''
+    if k in ('q','\x03'):
+        return page,scroll,paused,paused_at,True
+    if k in maps:
+        page,scroll=maps[k],0
+    elif k in ('j','k'):
+        scroll=max(0,min(4096 if page==5 else 100,scroll+(1 if k=='j' else -1)))
+    elif k=='p':
+        paused=not paused;paused_at=now if paused else None
+    return page,scroll,paused,paused_at,False
 
 
 def main(argv=None):
@@ -444,7 +493,8 @@ def main(argv=None):
             backoff=min(5,backoff*1.6) if err else .5
             stop.wait(backoff)
     worker=threading.Thread(target=poll,daemon=True); worker.start()
-    live=None;live_serial=-1;live_present=False;slow=(None,"connecting",0.)
+    live=None;live_serial=-1;live_present=False;fast_receipt=0.;slow=(None,"connecting",0.)
+    hardware_order=HardwareOrder()
     if args.installed and scope is not None:
         from scripts.desk_web.live_feed import LiveFeed, LiveSource
         live=LiveFeed(LiveSource(args.port,token,scope));live.subscribe();live.start()
@@ -453,14 +503,8 @@ def main(argv=None):
     try:
         with keyboard() as read:
             while True:
-                k=read(.08)
-                if k in ("q","Q","\x03"): break
-                if k in ("1","2","3","4"): page=int(k)-1; scroll=0
-                if k in ("0","\x1b"): page=4; scroll=0
-                if k=="5": page=5; scroll=0
-                if k in ("j","k"): scroll=max(0,min(4096 if page==5 else 100,scroll+(1 if k=="j" else -1)))
-                if k==" ":
-                    paused=not paused; paused_at=time.monotonic() if paused else None
+                page,scroll,paused,paused_at,quit=desk_key(read(.08),page,scroll,paused,paused_at,time.monotonic())
+                if quit:break
                 if not paused:
                     h.add_windows(*windows.sample())
                     try: h.service_log=log_bus.get_nowait()
@@ -473,16 +517,17 @@ def main(argv=None):
                         serial,fast,_=live.wait(live_serial,timeout=0)
                         had=fast is not None
                         if serial!=live_serial or had!=live_present:changed=True
+                        if serial!=live_serial and had:fast_receipt=time.monotonic()
                         live_serial,live_present=serial,had
                         h.fast_state="realtime" if fast is not None else "slow fallback"
                         if changed:
                             d,err,at=slow
                             if fast is not None and (d is None or fast['sampled_unix']>=d.get('sampled_unix',0)):
                                 base=d or {};merged={**base,**fast,"pipeline":{**base.get("pipeline",{}),**fast.get("pipeline",{})}}
-                                h.update(merged,None,time.monotonic())
-                            else:h.update(d,err,at)
+                                h.update(hardware_order.select(merged,fast_receipt),None,time.monotonic())
+                            else:h.update(hardware_order.select(d,at),err,at)
                     elif changed:
-                        d,err,at=slow;h.update(d,err,at)
+                        d,err,at=slow;h.update(hardware_order.select(d,at),err,at)
                 width,height=shutil.get_terminal_size()
                 view_now=paused_at if paused and paused_at is not None else time.monotonic()
                 frame=paint(view(h,page,width,height,local,view_now,scroll,paused),color)

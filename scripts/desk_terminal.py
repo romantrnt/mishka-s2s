@@ -233,6 +233,39 @@ def _compact_host(g,x,y,w,h,history,host,now):
                 g.put(px+6,y+11+i,series(history.graphs.get((safe(current.get('id')),k),()),pw-6,100),'gpu',pw-6)
 
 
+def hid_levels(hid):
+    def keys(values):
+        if not isinstance(values,list) or len(values)>7 or any(type(v) is not int or not 1<=v<=7 for v in values):return UNKNOWN
+        return ' '.join(str(v) for v in values) or 'none'
+    status=hid.get('level_status')
+    # Legacy samples have no reader-age evidence; show the list as history.
+    old=status is None
+    if (status=='observed' and hid.get('reader_alive') is True
+            and finite(hid.get('read_attempt_age_s')) and hid['read_attempt_age_s']<=1.
+            and keys(hid.get('pressed'))!=UNKNOWN):
+        return 'KEY '+keys(hid['pressed'])+' (obs)', 'HID observed', 'quiet'
+    cache=keys(hid.get('pressed') if old else hid.get('cached_pressed'))
+    label={'fault_cached':'HID FAULT','reader_stale':'HID STALLED','unavailable':'HID unknown'}.get(status,'HID unverified')
+    return 'KEY ?'+(' last '+cache if cache!=UNKNOWN else ''),label,'alert' if status=='fault_cached' else 'warn'
+
+
+def hid_reader(hid):
+    v=hid.get('reader_alive');alive='alive' if v is True else 'dead' if v is False else UNKNOWN
+    return 'reader '+alive+'  read '+q(hid.get('read_attempt_age_s'),'s',1)
+
+
+def hid_edge(hid):
+    edge=hid.get('last_raw_edge')
+    if not isinstance(edge,dict):return 'last raw '+UNKNOWN
+    marker=edge.get('control')
+    if marker=='button' and type(edge.get('button_id')) is int and 1<=edge['button_id']<=7:
+        marker='key '+str(edge['button_id'])
+    elif marker!='handset':return 'last raw '+UNKNOWN
+    kind=edge.get('kind')
+    if kind not in ('press','release','repeat'):return 'last raw '+UNKNOWN
+    return 'last raw '+marker+' '+kind+' '+q(edge.get('age_s'),'s',1)
+
+
 def _device(g,x,y,w,h,d):
     g.marker(x,y,w,'DEVICE',nice(d.get('boot')).upper())
     roles=d.get('usb') or {}
@@ -253,14 +286,13 @@ def _device(g,x,y,w,h,d):
         else: status,cl=nice(detected),'warn'
         g.put(a,y+1+i,r.upper(),{'hid':'hid','audio':'audio','lighting':'led','rfid':'hid'}[r],9)
         g.put(a+10,y+1+i,status,cl,max(0,rolew-10))
-    lev=hid.get('pressed')
-    pressed=' '.join(str(v) for v in lev if type(v) is int and 1<=v<=7) or 'none' if isinstance(lev,list) else UNKNOWN
+    keyline,hid_status,hid_style=hid_levels(hid)
     hook={'up':'↑ UP','down':'↓ DOWN'}.get(d.get('handset'),UNKNOWN)
-    g.put(a,y+5,'HOOK '+hook+'   KEY '+pressed,'strong' if d.get('handset') else 'dim',rw)
-    if recovery.get('state') in ('retry','checking'):
+    g.put(a,y+5,keyline+'  HOOK '+hook,hid_style,rolew)
+    if recovery.get('state') in ('retry','checking') and hid.get('level_status')=='observed':
         g.put(a,y+6,f'USB {safe(recovery.get("state"))} {q(recovery.get("attempt"))}  {q(recovery.get("retry_in_s"),"s",1)}','warn',rw)
     else:
-        g.put(a,y+6,'HID '+nice(hid.get('status'))+'   ERR '+q(hid.get('errors')),'quiet',rw)
+        g.put(a,y+6,hid_status+'  '+hid_reader(hid),hid_style,rolew)
     writer=d.get('writer') or {}; led=d.get('led')
     cells=[v if type(v) is int and v in (0,1) else None for v in led[:18]] if isinstance(led,list) else []
     cells=(cells+[None]*18)[:18]
@@ -301,10 +333,10 @@ def _device(g,x,y,w,h,d):
         g.marker(x,y+15,w,'INPUT & OUTPUT')
         g.put(a,y+16,'HID EVENTS '+q(hid.get('events'))+'  PRESS '+q(hid.get('raw_presses'))+'  RELEASE '+q(hid.get('raw_releases')),'base',rw)
         g.put(a,y+17,'HID BATCH '+q(hid.get('read_batches'))+'  DUP '+q(hid.get('suppressed_duplicates'))+'  ERR '+q(hid.get('errors')),'quiet',rw)
-        g.put(a,y+18,'UART FRAME GENERATION '+q(writer.get('generation')),'quiet',rw)
+        g.put(a,y+18,hid_edge(hid)+'  UART GEN '+q(writer.get('generation')),'quiet',rw)
     if 17<=h<20:
         g.put(a,y+h-3,'HID  '+q(hid.get('events'))+' events   PRESS '+q(hid.get('raw_presses'))+'   RELEASE '+q(hid.get('raw_releases')),'base',rw)
-        g.put(a,y+h-2,'UART generation '+q(writer.get('generation')),'quiet',rw)
+        g.put(a,y+h-2,hid_edge(hid)+'  UART GEN '+q(writer.get('generation')),'quiet',rw)
     if h>=12:
         g.put(a,y+h-1,'TX '+q(writer.get('written_batches'))+'  PEND '+q(writer.get('pending_batches'))+'  DROP '+q(writer.get('dropped_batches'))+'  FAIL '+q(writer.get('failed_batches')),'quiet',rw)
 
@@ -495,7 +527,7 @@ def log_detail(history,cols,rows,paused=False,scroll=0):
     g=Grid(width,height)
     g.put(0,0,"MISHKA   Service log","strong",width)
     _service(g,0,1,width,max(2,height-2),history,paused,scroll,True)
-    g.put(0,height-1,"0 Overview   J older   K newer   Space pause   Q quit","quiet",width)
+    g.put(0,height-1,"O Overview   J older   K newer   P pause   Q quit","quiet",width)
     return g.lines()
 
 
@@ -519,7 +551,9 @@ def overview(history,cols,rows,host,now,paused=False):
         mode=nice(d.get('mode'))
         left=(nice(d.get('runtime'))+'    '+mode if live else nice(history.error or 'No fresh feed'))
         fast=getattr(history,'fast_state',None)
-        if live and fast in ('realtime','slow fallback'):
+        if live and d.get('hardwareAwaiting') is True:
+            left='Await current hardware  '+left
+        elif live and fast in ('realtime','slow fallback'):
             # Label the transport link, not an asserted hardware measurement.
             prefix='Realtime link ' if fast=='realtime' else 'Slow fallback '
             left=prefix+left
@@ -559,13 +593,14 @@ def overview(history,cols,rows,host,now,paused=False):
         known=sum(type(v) is int and v in (0,1) for v in cells)
         commands=f'{sum(type(v) is int and v==1 for v in cells)}/18' if known==18 else f'{known}/18 known'
         g.put(1,6,'HOOK '+safe(d.get('handset'))+'  LED '+commands,'base',width-2)
-        g.put(1,7,'USB '+(str(sum((d.get('usb') or {}).get(k,{}).get('bound') is True for k in ROLE_NAMES))+'/4' if live else UNKNOWN),'base' if live else 'dim',width-2)
+        _,hid_status,hid_style=hid_levels(d.get('hid') or {})
+        g.put(1,7,hid_status+'  USB '+(str(sum((d.get('usb') or {}).get(k,{}).get('bound') is True for k in ROLE_NAMES))+'/4' if live else UNKNOWN),hid_style,width-2)
         g.marker(0,8,width,'HOST')
         g.put(1,9,safe(host),'quiet',width-2)
         g.put(1,10,'EVENT '+nice(p.get('edge')),'quiet',width-2)
         if height>=14: _service(g,0,11,width,height-12,history,paused)
     if height>=2:
         g.put(0,height-1,' '*width,'base',width)
-        footer='0 Overview  1 Voice  2 Device  3 Events  4 Host  5 Log   Space pause   Q quit' if width>=78 else '0 Overview  1–5 details  Space pause  Q quit'
+        footer='O Overview  V Voice  D Device  E Events  H Host  L Log   P pause   Q quit' if width>=78 else 'O Overview  V/D/E/H/L details  P pause  Q quit'
         g.put(0,height-1,footer,'quiet',width)
     return g.lines()
