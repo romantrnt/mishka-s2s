@@ -31,7 +31,7 @@ from .visit_profile import VisitProfile, infer_grammatical_gender, normalize_int
 from .voice_catalog import load_phrase_catalog
 from .name_understanding import (
     NAME_ANSWER_MODES, focused_name_reply, guest_names_caller, guest_names_someone_else,
-    name_question, reversed_name_declaration, punctuated_self_name_reply, reported_name_reply,
+    name_question, reversed_name_declaration, punctuated_self_name_reply, reported_name_reply, first_person_activity_fallback,
 )
 from .identity import can_adopt_profile_in_visit
 
@@ -1453,6 +1453,15 @@ def has_onboarding_name_clause(value: str) -> bool:
     return _exhibition_name_with_greeting(value, for_identity=False) is not None
 
 
+def _known_name_parts(literal: str):
+    from .word_game import _morphology
+    try:
+        morph = _morphology()
+        return [part for part in morph.parse(literal) if part.is_known] if morph else []
+    except (ImportError, OSError, ValueError, RuntimeError):
+        return []
+
+
 def _distinct_joined_self_name(value: str, candidate: str) -> bool:
     """A complete second 'и/а я NAME' is ambiguous, not a second visitor grant.
 
@@ -1469,13 +1478,10 @@ def _distinct_joined_self_name(value: str, candidate: str) -> bool:
         other = _exhibition_name_candidate("Я " + literal, for_identity=True)
         if other is None or other.casefold() == candidate.casefold():
             continue
-        from .word_game import _morphology
-        try:
-            morph = _morphology()
-            known = [part for part in morph.parse(literal) if part.is_known] if morph else []
-        except (ImportError, OSError, ValueError, RuntimeError):
-            known = []
-        if not known or any("Name" in part.tag or "Surn" in part.tag for part in known):
+        known = _known_name_parts(literal)
+        if any("Name" in part.tag or "Surn" in part.tag for part in known):
+            return True
+        if not known and not first_person_activity_fallback(literal):
             return True
     return False
 
@@ -1515,10 +1521,19 @@ def _exhibition_name_with_greeting(value: str, *, for_identity: bool) -> str | N
         return None
     for clause in re.split(r"[,.;!?…]", tail)[1:]:
         reply = clause.strip()
-        if re.fullmatch(r"(?:я|это\s+я|меня\s+зовут)\s+"
-                        r"[^\W\d_]+(?:[-‐‑][^\W\d_]+){0,2}", reply, re.I):
+        claim = re.fullmatch(r"(я|это\s+я|меня\s+зовут)\s+"
+                             r"([^\W\d_]+(?:[-‐‑][^\W\d_]+){0,2})", reply, re.I)
+        if claim:
             other = _exhibition_name_candidate(reply, for_identity=for_identity)
             if other and other.casefold() != candidate.casefold():
+                # Keep the pre-existing weak activity fallback if optional
+                # morphology cannot positively identify a competing name.
+                # An explicit second naming cue never uses this exception.
+                if (for_identity and not re.fullmatch(r"меня\s+зовут", claim[1], re.I)
+                        and first_person_activity_fallback(claim[2])
+                        and not any("Name" in part.tag or "Surn" in part.tag
+                                    for part in _known_name_parts(claim[2]))):
+                    continue
                 return None
     return candidate
 

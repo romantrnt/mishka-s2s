@@ -291,6 +291,11 @@ def guest_names_caller(first: str) -> bool:
         rf"{_OTHER_ROLE}|пора|врачи|родители|дети|бабушку|дедушку|знакомые", first, re.I))
 
 
+def first_person_activity_fallback(value: str) -> bool:
+    """The established weak self-clause activity fallback, not name evidence."""
+    return bool(re.fullmatch(r"(?:люблю|[а-яё]+(?:аю|яю|ую|юсь)|умею|пою|учу(?:сь)?|хочу|здесь|тут)", value, re.I))
+
+
 def _not_naming(token: str, rest: str) -> bool:
     """'Меня зовут' also means someone is calling me. Reject a conflicting
     clause *before* projecting long replies down to a synthetic short one.
@@ -336,7 +341,7 @@ def _not_naming(token: str, rest: str) -> bool:
     other = re.fullmatch(rf"(?:а|но|хотя)\s+(?:на самом деле\s+|вообще(?:-то)?\s+)?я\s+"
                          rf"(?:на самом деле\s+|вообще(?:-то)?\s+|ведь\s+)?({_NAME_TOKEN})", words, re.I)
     return bool(other and other[1].casefold() != token.casefold()
-                and not re.fullmatch(r"(?:люблю|[а-яё]+(?:аю|яю|ую|юсь)|умею|пою|учу(?:сь)?|хочу|здесь|тут)", other[1], re.I))
+                and not first_person_activity_fallback(other[1]))
 
 
 def preferred_alias(text: str) -> str | None:
