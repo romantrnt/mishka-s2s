@@ -541,3 +541,79 @@ def test_audio_scope_rebase_can_only_lose_same_owned_objects():
     assert not retired_audio_scope(original,(object(),None,5))
     assert not retired_audio_scope(original,(None,object(),5))
     assert not retired_audio_scope((None,None,5),original)
+
+
+def test_manual_projection_reuses_only_one_live_readiness_and_never_looks_writable_offline():
+    owner,node,out,log=make()
+    count=[]
+    truth=iter([True,False,True])
+    def readiness():
+        count.append(1)
+        return next(truth)
+    def unexpected_idle_probe():
+        pytest.fail('active handset projection must not evaluate the idle-only default')
+    owner.stand.physical_hardware_ready=readiness
+    owner._verified_idle=unexpected_idle_probe
+    first=owner.snapshot()
+    assert len(count)==1 and first['online'] and first['writable'] and first['speech']
+    assert first['handset']=='up'
+    lost=owner.snapshot()
+    assert len(count)==2 and not lost['online'] and not lost['writable'] and not lost['speech']
+    assert lost['channels'] is None and lost['handset']=='unknown'
+    recovered=owner.snapshot()
+    assert len(count)==3 and recovered['online'] and recovered['writable'] and recovered['speech']
+    assert not out.commands and not log
+
+
+@pytest.mark.asyncio
+async def test_manual_snapshot_never_authorizes_later_mutation_or_voice_on_stale_readiness():
+    owner,node,out,log=make()
+    live=[True];calls=[]
+    def readiness():
+        calls.append(live[0]);return live[0]
+    owner.stand.physical_hardware_ready=readiness
+    status=owner.snapshot()
+    assert status['speech'] and status['writable'] and calls==[True]
+    live[0]=False
+    body={'request_id':str(uuid.uuid4()),'visit':status['visit'],'action':'light','channel':1,'on':True}
+    with pytest.raises(Refusal) as error:
+        await owner.apply(body,'"'+status['revision']+'"')
+    assert error.value.status==409 and calls==[True,False]
+    assert not owner.voice_allowed(owner.context()) and calls==[True,False,False]
+    assert not out.commands and not log
+
+
+def test_manual_projection_failed_target_read_or_readiness_is_fail_closed():
+    owner,_,out,_=make()
+    def failed(): raise OSError('synthetic device lost')
+    out.snapshot=failed
+    first=owner.snapshot()
+    assert not first['online'] and not first['writable'] and not first['speech']
+    owner.stand.physical_hardware_ready=failed
+    second=owner.snapshot()
+    assert not second['online'] and not second['writable'] and not second['speech']
+    assert second['handset']=='unknown' and second['channels'] is None
+
+
+@pytest.mark.asyncio
+async def test_manual_get_uses_one_readiness_per_authenticated_projection_and_denied_none():
+    from fastapi import FastAPI
+    import httpx
+    from app.foundation.manual_control import install_manual
+    fake,_,_,_=make()
+    stand=fake.stand;stand.settings=N(stand_access_token='synthetic-manual-status',mutation_auth_policy='token_required')
+    count=[];truth=iter([True,False])
+    def readiness():
+        count.append(1);return next(truth)
+    stand.physical_hardware_ready=readiness
+    api=FastAPI();owner=install_manual(api,stand);owner.enabled=True
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api),base_url='http://unit.test') as c:
+        path='/stand/operator/manual'
+        assert (await c.get(path)).status_code==401 and not count
+        header={'x-stand-token':'synthetic-manual-status'}
+        first=await c.get(path,headers=header)
+        assert first.status_code==200 and first.headers['Cache-Control']=='no-store' and len(count)==1
+        assert all(first.json()[k] for k in ('online','writable','speech'))
+        second=await c.get(path,headers=header)
+        assert second.status_code==200 and len(count)==2
+        assert all(second.json()[k] is False for k in ('online','writable','speech'))

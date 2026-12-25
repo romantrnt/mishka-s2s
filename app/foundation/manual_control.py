@@ -237,6 +237,11 @@ class ManualOwner:
             return False
 
     def allowed(self,c):
+        # Authorization always runs a fresh physical check. Only the purely
+        # synchronous display projection below shares one observation.
+        return self._allows(c, self.stand.physical_hardware_ready)
+
+    def _allows(self,c,ready):
         _,_,node,record,_,out=c
         alerts=getattr(getattr(self.stand,'operator',None),'has_active_alerts',None)
         settings=getattr(self.stand,'settings',None)
@@ -245,7 +250,7 @@ class ManualOwner:
         if not (self.enabled and policy_ok and out and not getattr(self.stand,'_closed',True)
                 and getattr(self.stand.application,'_runtime_maintenance',None) is None
                 and not (callable(alerts) and alerts())
-                and self.stand.physical_hardware_ready()):
+                and ready()):
             return False
         if any(other is not node and (getattr(other,'interaction_open',False)
                 or getattr(other,'safety_severity','none')!='none')
@@ -259,9 +264,12 @@ class ManualOwner:
                     and not getattr(node,"support_alert_kind",None) and not getattr(node,"non_critical_alert_kind",None)
                     and not getattr(node,"safety_stop",False))
     def voice_allowed(self,c):
+        return self._allows_voice(c, lambda: self.allowed(c))
+
+    def _allows_voice(self,c,eligible):
         _,sid,node,record,e,_=c
         v=getattr(e,'response_validator',None)
-        return bool(node is not None and record is not None and self.allowed(c)
+        return bool(node is not None and record is not None and eligible()
            and node.mode=="bear_dialogue" and node.handset=="up" and node.audio_open
            and record.handset_up and getattr(node, "interaction_open", True)
            and not getattr(node, "pending_initiative", None)
@@ -328,23 +336,44 @@ class ManualOwner:
                 status='host_written' if written else 'not_written'
         return {'request_id':request_id,'status':status,'accepted':True,
                 'host_write_completed':written,'firmware_acknowledged':False,'optical_verified':False}
-    def snapshot(self,request_id=None):
-        c=self.scope(); allowed=self.allowed(c)
-        if not allowed and self.overlay:
-            self.detach(False);c=self.scope();allowed=self.allowed(c)
+    def _observed_readiness(self,c):
+        # The display reads the live, potentially expensive USB/PortAudio
+        # result once per snapshot. This is not a cache or an admission lease.
         try:
-            vals=targets(c[5]) if c[5] is not None and self.stand.physical_hardware_ready() else None
-        except (ValueError,TypeError,KeyError,AttributeError,OSError): vals=None;allowed=False
+            return c[5] is not None and bool(self.stand.physical_hardware_ready())
+        except (ValueError,TypeError,KeyError,AttributeError,OSError,RuntimeError):
+            return False
+
+    def snapshot(self,request_id=None):
+        c=self.scope(); ready=self._observed_readiness(c)
+        allowed=self._allows(c, lambda: ready)
+        if not allowed and self.overlay:
+            self.detach(False);c=self.scope()
+            # Revoking an overlay changes the owner/frame; re-observe it.
+            ready=self._observed_readiness(c);allowed=self._allows(c, lambda: ready)
+        try:
+            vals=targets(c[5]) if ready else None
+        except (ValueError,TypeError,KeyError,AttributeError,OSError): vals=None
+        # A partial/lost physical observation cannot appear writable or offer
+        # speech. Mutating requests still pass the original fresh guards.
+        allowed=bool(allowed and vals is not None)
         known=getattr(getattr(c[5],'adapter',None),'known_wire_targets',None)
         wire=list(known()) if vals is not None and callable(known) else None
         sr=dict(self.speech_receipt) if self.speech_receipt else None
+        handset='unknown'
+        if vals is not None:
+            node=c[2]
+            if node is not None and hasattr(node,'handset'):
+                handset=node.handset
+            elif (allowed and (node is None or node.mode=='idle')) or self._verified_idle(c):
+                handset='down'
         return dict(speech_phase=sr['status'] if sr else 'idle',
           speech_active=bool(sr and sr['status'] in {'generating','playing'}),
           speech_reason=sr['reason'] if sr else '',speech_receipt=sr,
-          online=vals is not None,writable=allowed,speech=allowed and self.voice_allowed(c),
+          online=vals is not None,writable=allowed,
+          speech=allowed and self._allows_voice(c, lambda: self._allows(c, lambda: ready)),
           channels=vals,wire_channels=wire,channel_semantics='desired_binary_targets',
-          handset=(getattr(c[2],'handset','down' if self._verified_idle(c) else 'unknown')
-                   if vals is not None else 'unknown'),
+          handset=handset,
           visit=self.ticket,revision=str(self.rev),csrf=self.csrf,
           manual=bool(self.overlay and self.overlay.borrow),independent=bool(self.overlay and self.overlay.independent),
           phase=self.phase,light_receipt=self._light_receipt(request_id or self.last_light_request),
