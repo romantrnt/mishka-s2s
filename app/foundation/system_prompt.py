@@ -792,7 +792,7 @@ def repeated_spoken_starter(starter, request, response, name=None):
             or re.search(r"\b(?:повтори|повторишь|не расслышал[аи]?|не услышал[аи]?|не слышал[аи]?|"
                          r"что ты (?:сказал[аи]?|спросил[аи]?)|скажи еще раз|скажи ещё раз)\b", request, re.I)):
         return False
-    def invitation_words(value):
+    def invitation_text(value):
         value = value.strip()
         # Only strip an actual current-name address and closed neutral fillers,
         # never an arbitrary first word or additional substantive sentence.
@@ -802,11 +802,35 @@ def repeated_spoken_starter(starter, request, response, name=None):
                        r'я слушаю|я тут|я здесь|я тебя слушаю)[!.,… ]+', '', value, flags=re.I)
         if name:
             value = re.sub(r'^' + re.escape(name) + r'[, ]+','',value,flags=re.I)
-        return _reply_words(value)
-    a, b = invitation_words(starter), invitation_words(response)
+        return value
+    a_text, b_text = invitation_text(starter), invitation_text(response)
+    a, b = _reply_words(a_text), _reply_words(b_text)
     if not a or not b:
         return False
     if a == b:
+        return True
+
+    def question_core(value, *, authored=False):
+        if authored:
+            # The delivered game-return feedback question also carries a
+            # fixed physical Back instruction. Repeating just the question
+            # still asks the child exactly what they already answered.
+            value = re.sub(r"\?\s*Чтобы вернуться в меню, нажми стрелочку\.\s*$",
+                           "?", value, flags=re.I)
+        # Compare only a SINGLE whole question, never discard an additional
+        # substantive sentence or infer a new subject from related words.
+        if not re.fullmatch(r"[А-Яа-яЁё0-9\s,;:—–-]+\?[.!…]*", value):
+            return ()
+        words = _reply_words(value).split()
+        if words and words[0] == "а":
+            words = words[1:]
+        return tuple(words) if len(words) >= 3 else ()
+
+    question_a, question_b = question_core(a_text, authored=True), question_core(b_text)
+    interrogatives = {"что", "как", "о", "про", "во", "куда", "чем", "чего", "почему", "зачем", "где", "когда", "сколько", "какой", "какая", "какие"}
+    if question_a and question_b and (question_a == question_b or (
+            question_a[0] == question_b[0] and question_a[0] in interrogatives
+            and sorted(question_a) == sorted(question_b))):
         return True
     families = (
         r'(?:а )?что (?:ты (?:очень )?любишь|тебе (?:очень )?нравится)',
