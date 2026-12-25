@@ -39,6 +39,8 @@ COOLDOWN_MS=300_000
 WINDOW_MS=86_400_000
 MAX_ATTEMPTS=2
 MAX_ROWS=128
+MAX_DURABLE_ROWS=4096  # v2 preserves every nonce/attempt; fail closed at capacity
+MAX_BOOT_EPOCHS=512
 MAX_JSON=65_536
 
 
@@ -265,6 +267,19 @@ def safe_path(path,directory):
         return stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode) and st.st_nlink==1 and st.st_size<=2*1024*1024
     except OSError:return False
 
+# Additive v2 metadata preserves original rows and raw outcomes, including
+# uncertain/reserved rows reconciled by an independently verified new owner.
+BOOT_SCHEMA="""
+CREATE TABLE boot_clock (id INTEGER PRIMARY KEY CHECK(id=1), epoch TEXT NOT NULL,
+ anchor_mono INTEGER NOT NULL, anchor_wall INTEGER NOT NULL, logical_ms INTEGER NOT NULL);
+CREATE TABLE boot_epochs (ordinal INTEGER PRIMARY KEY, epoch TEXT UNIQUE NOT NULL,
+ previous_epoch TEXT, sampled_mono INTEGER NOT NULL, sampled_wall INTEGER NOT NULL,
+ logical_ms INTEGER NOT NULL, proof_sha TEXT);
+CREATE TABLE attempt_clock (incident INTEGER PRIMARY KEY, epoch TEXT NOT NULL, logical_ms INTEGER UNIQUE NOT NULL);
+CREATE TABLE boot_reconciliations (incident INTEGER PRIMARY KEY, previous_epoch TEXT NOT NULL,
+ new_epoch TEXT NOT NULL, prior_disposition TEXT NOT NULL, proof_sha TEXT NOT NULL);
+"""
+
 class Journal:
     FILE="upstream-pnp-ledger.sqlite3"
     def __init__(self,directory,e,guard):
@@ -286,27 +301,72 @@ class Journal:
         meta=db.execute("SELECT id,version,enrollment,epoch,highwater,generation,pending,mono,wall FROM meta").fetchall()
         if len(meta)!=1:raise ValueError("ledger_meta_bounds")
         rid,v,en,ep,hi,gen,pending,last,lastwall=meta[0]
-        if (rid!=1 or v!=1 or en!=self.e.fingerprint() or not opaque(ep)
+        if (rid!=1 or v not in (1,2) or en!=self.e.fingerprint() or not opaque(ep)
                 or not all(integer(k) for k in (hi,gen,last,lastwall))
                 or (pending is not None and not integer(pending,1))):raise ValueError("ledger_meta_invalid")
         rows=db.execute("SELECT incident,nonce_hash,generation,mono,wall,disposition,exit_code FROM attempts ORDER BY incident").fetchall()
-        if len(rows)>MAX_ROWS+1:raise ValueError("ledger_history_bounds")
-        prev=(0,0,0,0)
+        if len(rows)>(MAX_ROWS+1 if v==1 else MAX_DURABLE_ROWS):raise ValueError("ledger_history_bounds")
         pending_states={"reserved","dispatching","returned","uncertain","unverified"}
-        open_ids=[]
+        reconciled={};clocks={};boots={};clock=None
+        if v==2:
+            clock=db.execute("SELECT id,epoch,anchor_mono,anchor_wall,logical_ms FROM boot_clock").fetchall()
+            if len(clock)!=1 or clock[0][0:2]!=(1,ep) or not all(integer(x) for x in clock[0][2:]):raise ValueError("boot_clock_invalid")
+            clock=clock[0]
+            bs=db.execute("SELECT ordinal,epoch,previous_epoch,sampled_mono,sampled_wall,logical_ms,proof_sha FROM boot_epochs ORDER BY ordinal").fetchall()
+            if not 1<=len(bs)<=MAX_BOOT_EPOCHS or bs[-1][1]!=ep:raise ValueError("boot_history_invalid")
+            prior=None;prior_logical=0;prior_wall=0
+            for no,epoch,previous,mo,wa,logical,proof in bs:
+                if (no!=len(boots)+1 or not opaque(epoch) or epoch in boots or previous!=prior or not all(integer(x) for x in (mo,wa,logical))
+                    or logical<prior_logical or wa<prior_wall or (no==1 and (proof is not None or (mo,wa,logical)!=(0,0,0)))
+                    or (no>1 and (not digest(proof) or not mo or not wa))):raise ValueError("boot_history_invalid")
+                boots[epoch]=(no,mo,wa,logical,proof);prior=epoch;prior_logical=logical;prior_wall=wa
+            if clock[2]<boots[ep][1] or clock[3]<boots[ep][2] or clock[4]<boots[ep][3]:raise ValueError("boot_clock_invalid")
+            cs=db.execute("SELECT incident,epoch,logical_ms FROM attempt_clock").fetchall()
+            if len(cs)!=len(rows):raise ValueError("attempt_clock_bounds")
+            for i,epoch,logical in cs:
+                if not integer(i,1) or epoch not in boots or not integer(logical,1,clock[4]) or i in clocks:raise ValueError("attempt_clock_invalid")
+                clocks[i]=(epoch,logical)
+            rs=db.execute("SELECT incident,previous_epoch,new_epoch,prior_disposition,proof_sha FROM boot_reconciliations").fetchall()
+            if len(rs)>len(rows):raise ValueError("reconciliation_bounds")
+            for i,old,new,status,proof in rs:
+                if (i not in clocks or old not in boots or new not in boots or old!=clocks[i][0] or boots[new][0]<=boots[old][0]
+                    or status not in pending_states or not digest(proof) or proof!=boots[new][4] or i in reconciled):raise ValueError("reconciliation_invalid")
+                reconciled[i]=status
+        prev=(0,0,0,0);prev_logical=0;prev_boot=0;open_ids=[];seen_nonces=set()
         for seq,nonce,g,mo,wa,status,code in rows:
-            if (not all(integer(x,1) for x in (seq,g,mo,wa)) or not digest(nonce)
-               or not (seq>prev[0] and g>prev[1] and mo>prev[2] and wa>prev[3])
+            if (not all(integer(x,1) for x in (seq,g,mo,wa)) or not digest(nonce) or nonce in seen_nonces
+               or not (seq>prev[0] and g>prev[1] and wa>prev[3])
                or status not in pending_states|{"cancelled","enumerated"}
                or (status in ("returned","enumerated","unverified") and type(code) is not int)
                or (status in ("reserved","dispatching","uncertain","cancelled") and code is not None)):
                 raise ValueError("ledger_history_invalid")
-            if status in pending_states:open_ids.append(seq)
-            prev=(seq,g,mo,wa)
+            if v==1:
+                if mo<=prev[2]:raise ValueError("ledger_history_invalid")
+            else:
+                if seq not in clocks:raise ValueError("attempt_clock_missing")
+                epoch,logical=clocks[seq];no,start_mono,start_wall,start_logical,_=boots[epoch]
+                if (no<prev_boot or logical<=prev_logical or mo<start_mono or wa<start_wall or logical<start_logical
+                    or no==prev_boot and mo<=prev[2] or epoch==ep and (mo>clock[2] or wa>clock[3])):raise ValueError("attempt_clock_invalid")
+                if seq in reconciled and status!=reconciled[seq]:raise ValueError("reconciliation_changed")
+                prev_boot=no;prev_logical=logical
+            if status in pending_states and seq not in reconciled:open_ids.append(seq)
+            seen_nonces.add(nonce);prev=(seq,g,mo,wa)
         if hi==0:
             if rows or gen or pending is not None or last or lastwall:raise ValueError("ledger_initial_invalid")
-        elif not rows or prev!=(hi,gen,last,lastwall) or open_ids!=([pending] if pending is not None else []):
-            raise ValueError("ledger_fence_invalid")
+        elif not rows or prev!=(hi,gen,last,lastwall) or open_ids!=([pending] if pending is not None else []):raise ValueError("ledger_fence_invalid")
+        if v==2 and (set(clocks)!={r[0] for r in rows} or pending is not None and clocks[pending][0]!=ep):raise ValueError("attempt_clock_scope")
+
+    def _init_boot(self,db,epoch,rows):
+        # Execute statements individually inside the already held transaction;
+        # sqlite executescript would implicitly commit a v1 migration.
+        for sql in BOOT_SCHEMA.split(';'):
+            if sql.strip():db.execute(sql)
+        last=rows[-1] if rows else None
+        mono=last[3] if last else 0;wall=last[4] if last else 0
+        db.execute("INSERT INTO boot_clock VALUES (1,?,?,?,?)",(epoch,mono,wall,mono))
+        db.execute("INSERT INTO boot_epochs VALUES (1,?,NULL,0,0,0,NULL)",(epoch,))
+        for i,nonce,g,mo,wa,status,code in rows:db.execute("INSERT INTO attempt_clock VALUES (?,?,?)",(i,epoch,mo))
+        db.execute("UPDATE meta SET version=2 WHERE id=1")
 
     def provision_new(self,epoch):
         """Separate explicit provisioning only; never called by runtime."""
@@ -317,36 +377,97 @@ class Journal:
         db=sqlite3.connect(self.path,timeout=0)
         try:
             db.execute("PRAGMA synchronous=FULL");db.executescript(SCHEMA)
-            db.execute("INSERT INTO meta VALUES (1,1,?,?,0,0,NULL,0,0)",(self.e.fingerprint(),epoch));db.commit()
+            db.execute("INSERT INTO meta VALUES (1,1,?,?,0,0,NULL,0,0)",(self.e.fingerprint(),epoch))
+            self._init_boot(db,epoch,[]);self._validate(db);db.commit()
         finally:db.close()
+
     def reserve(self,l,now,wall):
         db=self._connect()
         try:
-            db.execute("BEGIN IMMEDIATE")
-            self._validate(db)
+            db.execute("BEGIN IMMEDIATE");self._validate(db)
             records=db.execute("SELECT version,enrollment,epoch,highwater,generation,pending,mono,wall FROM meta WHERE id=1").fetchall()
             if len(records)!=1:raise ValueError("ledger_missing_meta")
             v,en,epoch,hi,gen,pending,last,lastwall=records[0]
-            if v!=1 or en!=self.e.fingerprint() or epoch!=l["host_epoch"]:raise ValueError("ledger_scope_changed")
+            if v not in (1,2) or en!=self.e.fingerprint() or epoch!=l["host_epoch"]:raise ValueError("ledger_scope_changed")
             if pending is not None:raise ValueError("pending_reconciliation")
             if not all(integer(x) for x in (hi,gen,last,lastwall)) or l["incident_id"]<=hi or l["generation"]<=gen:raise ValueError("incident_or_generation_replay")
-            if last:
-                if now<last or wall<lastwall or abs((now-last)-(wall-lastwall))>5000:raise ValueError("clock_changed")
-                if now-last<COOLDOWN_MS:raise ValueError("cooldown")
-            if db.execute("SELECT COUNT(*) FROM attempts WHERE mono>?",(now-WINDOW_MS,)).fetchone()[0]>=MAX_ATTEMPTS:raise ValueError("attempt_budget")
+            if not integer(now,1) or not integer(wall,1):raise ValueError("clock_changed")
+            logical=now
+            if v==1:
+                if last:
+                    if now<last or wall<lastwall or abs((now-last)-(wall-lastwall))>5000:raise ValueError("clock_changed")
+                    if now-last<COOLDOWN_MS:raise ValueError("cooldown")
+                count=db.execute("SELECT COUNT(*) FROM attempts WHERE mono>?",(now-WINDOW_MS,)).fetchone()[0]
+            else:
+                _,_,anchor,anchor_wall,logical0=db.execute("SELECT id,epoch,anchor_mono,anchor_wall,logical_ms FROM boot_clock").fetchone()
+                if anchor:
+                    if now<=anchor or wall<=anchor_wall or abs((now-anchor)-(wall-anchor_wall))>5000:raise ValueError("clock_changed")
+                    logical=logical0+(now-anchor)
+                else:logical=1
+                if not integer(logical,1):raise ValueError("clock_changed")
+                prior=db.execute("SELECT MAX(logical_ms) FROM attempt_clock").fetchone()[0]
+                if prior is not None and logical-prior<COOLDOWN_MS:raise ValueError("cooldown")
+                count=db.execute("SELECT COUNT(*) FROM attempt_clock WHERE logical_ms>?",(logical-WINDOW_MS,)).fetchone()[0]
+                if db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0]>=MAX_DURABLE_ROWS:raise ValueError("ledger_history_capacity")
+            if count>=MAX_ATTEMPTS:raise ValueError("attempt_budget")
             nonce_hash=sha(l["nonce"].encode("ascii"))
             if db.execute("SELECT COUNT(*) FROM attempts WHERE nonce_hash=?",(nonce_hash,)).fetchone()[0]:raise ValueError("nonce_replay")
             db.execute("INSERT INTO attempts VALUES (?,?,?,?,?,'reserved',NULL)",(l["incident_id"],nonce_hash,l["generation"],now,wall))
-            db.execute("UPDATE meta SET highwater=?,generation=?,pending=?,mono=?,wall=? WHERE id=1",
-                       (l["incident_id"],l["generation"],l["incident_id"],now,wall))
-            # Retain highwater and all recent attempts. Old closed rows beyond
-            # bounded history can be pruned only after a new durable reserve.
-            db.execute("DELETE FROM attempts WHERE incident NOT IN (SELECT incident FROM attempts ORDER BY incident DESC LIMIT ?) AND mono<=? AND disposition IN ('cancelled','enumerated')",(MAX_ROWS,now-WINDOW_MS))
-            db.execute("COMMIT")
+            db.execute("UPDATE meta SET highwater=?,generation=?,pending=?,mono=?,wall=? WHERE id=1",(l["incident_id"],l["generation"],l["incident_id"],now,wall))
+            if v==2:
+                db.execute("INSERT INTO attempt_clock VALUES (?,?,?)",(l["incident_id"],epoch,logical))
+                db.execute("UPDATE boot_clock SET anchor_mono=?,anchor_wall=?,logical_ms=? WHERE id=1",(now,wall,logical))
+            else:
+                # Preserve v1 legacy semantics until authenticated migration.
+                db.execute("DELETE FROM attempts WHERE incident NOT IN (SELECT incident FROM attempts ORDER BY incident DESC LIMIT ?) AND mono<=? AND disposition IN ('cancelled','enumerated')",(MAX_ROWS,now-WINDOW_MS))
+            self._validate(db);db.execute("COMMIT")
         except BaseException:
             if db.in_transaction:db.execute("ROLLBACK")
             raise
         finally:db.close()
+
+    def adopt_boot(self,first,second,policy,envelope,key,verify_policy,now,wall):
+        """Verified new-OS-boot reconciliation, never called by observer loop.
+
+        Preserve every existing attempt/nonce/gen/highwater and zero downtime
+        credit to the logical rolling budget. Keep original pending outcome,
+        append separately authenticated historical reconciliation if approved.
+        This method does not execute a command or grant an actuator lease.
+        """
+        from . import upstream_boot_reconcile as boot
+        db=self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE");self._validate(db)
+            v,en,old,hi,gen,pending,last,lastwall=db.execute("SELECT version,enrollment,epoch,highwater,generation,pending,mono,wall FROM meta WHERE id=1").fetchone()
+            latest=db.execute("SELECT nonce_hash FROM attempts WHERE incident=?",(hi,)).fetchone()
+            reset=(en,old,hi,gen,pending,latest[0] if latest else None)
+            p=boot.check(self.e,reset,first,second,policy,envelope,key,verify_policy,now,wall)
+            if p is None:raise ValueError("new_boot_reconciliation_unproved")
+            if v==1:
+                rows=db.execute("SELECT incident,nonce_hash,generation,mono,wall,disposition,exit_code FROM attempts ORDER BY incident").fetchall()
+                self._init_boot(db,old,rows)
+            if db.execute("SELECT COUNT(*) FROM boot_epochs WHERE epoch=?",(p.new_epoch,)).fetchone()[0]:raise ValueError("boot_epoch_replay")
+            no=db.execute("SELECT COUNT(*) FROM boot_epochs").fetchone()[0]+1
+            if no>MAX_BOOT_EPOCHS:raise ValueError("boot_history_capacity")
+            _,_,anchor,oldwall,logical=db.execute("SELECT id,epoch,anchor_mono,anchor_wall,logical_ms FROM boot_clock").fetchone()
+            if wall<=max(oldwall,lastwall):raise ValueError("boot_clock_changed")
+            proof=boot.sha(asdict(p))
+            db.execute("INSERT INTO boot_epochs VALUES (?,?,?,?,?,?,?)",(no,p.new_epoch,old,now,wall,logical,proof))
+            if pending is not None:
+                status=db.execute("SELECT disposition FROM attempts WHERE incident=?",(pending,)).fetchone()
+                if status is None:raise ValueError("pending_reconciliation")
+                db.execute("INSERT INTO boot_reconciliations VALUES (?,?,?,?,?)",(pending,old,p.new_epoch,status[0],proof))
+            # Never grant additional elapsed time merely because power cycled.
+            # `meta.mono/wall` remain the actual last attempt's original times.
+            db.execute("UPDATE boot_clock SET epoch=?,anchor_mono=?,anchor_wall=? WHERE id=1",(p.new_epoch,now,wall))
+            db.execute("UPDATE meta SET epoch=?,pending=NULL WHERE id=1",(p.new_epoch,))
+            self._validate(db);db.execute("COMMIT")
+            return True
+        except BaseException:
+            if db.in_transaction:db.execute("ROLLBACK")
+            raise
+        finally:db.close()
+
     def assert_dispatching(self,l):
         db=self._connect()
         try:
