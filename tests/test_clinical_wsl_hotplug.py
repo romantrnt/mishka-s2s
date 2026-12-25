@@ -68,8 +68,13 @@ async def test_backoff_bounded_and_new_role_loss_does_not_wait(monkeypatch):
         clock[0] = at
         host.observe(usb,["rfid"])
         await host.task
-        assert host.snapshot() == {"state":"retry","roles":{"rfid":"missing"},
-                                   "attempt":n,"retry_in_s":delay}
+        observed = host.snapshot()
+        attention = observed.pop("attention", None)
+        assert observed == {"state":"retry","roles":{"rfid":"missing"},
+                            "attempt":n,"retry_in_s":delay}
+        assert attention == (None if n < 3 else {"rfid": {
+            "reason":"approved_role_unrecovered","consecutive":n,
+            "required":False,"age_s":at}})
         clock[0] += 1
         host.observe(usb,["rfid"])
         assert len(calls) == n
