@@ -53,10 +53,21 @@ async def test_unverified_doctor_promise_never_enters_committed_speech(monkeypat
  h,_=await setup(monkeypatch,tmp_path)
  calls=wire(monkeypatch,json.dumps({'type':'say','text':claim},ensure_ascii=False))
  try:
-  await h.key(6);await h.done();await hear(h,'Что дальше?')
+  await h.key(6);await h.done()
+  intro=h.app.conversation_contexts[h.state.session_id].history.copy()
+  assert len(intro)==1 and intro[0][0]=='' and intro[0][1]
+  spoken=[]
+  tts=h.app.bounded_s2s.tts
+  original=tts.synthesize
+  async def inspect_tts(text,*args,**kwargs):
+   spoken.append(text)
+   return await original(text,*args,**kwargs)
+  monkeypatch.setattr(tts,'synthesize',inspect_tts)
+  await hear(h,'Что дальше?')
+  assert not spoken  # rejection precedes every generated TTS call
   assert calls and h.state.active_audio_id=='PHRASE_104'
   ctx=h.app.conversation_contexts.get(h.state.session_id)
-  assert not ctx or not ctx.history
+  assert ctx.history==intro and ctx.turns==0
   assert not RegexSafetyFilter().check(claim)[0]
  finally:await h.close()
 

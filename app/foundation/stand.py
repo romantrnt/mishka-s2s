@@ -1796,6 +1796,17 @@ class HardwareIntegrationStand:
                 and getattr(ingress, '_canonical_private_owner', None) is None)
         chat_navigation = getattr(state, "_navigation_epoch", 0)
         prompt_reference = getattr(state, "_native_chat_public_prompt", None)
+        # A known-name starter is rendered privately. The exact dispatched
+        # text may be used for local echo comparison only under the same owner;
+        # do not publish it through the public cue or widen the reply classifier.
+        spoken_receipt = getattr(getattr(state, 'dialogue_memory', None), 'pending_spoken_prompt', None)
+        prompt_owner = None
+        if (spoken_receipt and lease is not None
+                and (spoken_receipt.response_id, spoken_receipt.playback_lease, spoken_receipt.playback_id)
+                    == (lease.get('content_id'), lease.get('playback_lease'), lease.get('playback_id'))
+                and spoken_receipt.owner == self.application._chat_prompt_owner(sid, state)):
+            prompt_owner = spoken_receipt.owner
+            prompt_reference = (spoken_receipt.response_id, spoken_receipt.playback_lease, spoken_receipt.text)
         chat_prompt = (prompt_reference if prompt_reference
             and prompt_reference[:2] == (getattr(state, "active_audio_id", None), name_lease)
             and lease is not None and lease.get("playback_lease") == name_lease else None)
@@ -1822,6 +1833,7 @@ class HardwareIntegrationStand:
                 and not state.pending_initiative and not state.pending_game_offer)
         def dialogue_finished_prompt():
             return (chat_prompt[2] if chat_prompt is not None and dialogue_native_current()
+                and (prompt_owner is None or prompt_owner == self.application._chat_prompt_owner(sid, state))
                 and state.active_audio_id is None and state.playback_lease is None
                 and self.application._active_audio.get(sid) is None
                 and getattr(state, "_native_chat_natural_terminal", None)

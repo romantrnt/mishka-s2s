@@ -772,6 +772,52 @@ def topic_echo_reply(request, response):
     return declared_topic_intro(request, unknown="Я слушаю. Что хочешь об этом рассказать?")
 
 
+SPOKEN_STARTER_CONTINUATION = (
+    " The last assistant-only message is your already spoken invitation, NOT a child utterance. "
+    "Ребёнок сейчас отвечает на эту реплику. Продолжи его мысль, дай короткий прямой ответ "
+    "или одну полезную деталь. Не задавай заново тот же вопрос даже другими словами. "
+    "На неполный ответ можно предложить одну конкретную тему или коротко уточнить, "
+    "но не повторять открытое приглашение. Если ребёнок не расслышал, повторить можно. "
+)
+
+
+def repeated_spoken_starter(starter, request, response, name=None):
+    """Only a complete repeated invitation, not a substantive follow-up.
+
+    Compare question families for the tiny generic invitation vocabulary. The
+    check is not a classifier of private visitor interests; it never learns a
+    child's words. Explicit repetition/quoted speech bypasses this repair.
+    """
+    if (not starter or '?' not in response or any(mark in request for mark in '«»\"“”')
+            or re.search(r"\b(?:повтори|повторишь|не расслышал[аи]?|не услышал[аи]?|не слышал[аи]?|"
+                         r"что ты (?:сказал[аи]?|спросил[аи]?)|скажи еще раз|скажи ещё раз)\b", request, re.I)):
+        return False
+    def invitation_words(value):
+        value = value.strip()
+        # Only strip an actual current-name address and closed neutral fillers,
+        # never an arbitrary first word or additional substantive sentence.
+        if name:
+            value = re.sub(r'^' + re.escape(name) + r'[, ]+','',value,flags=re.I)
+        value = re.sub(r'^(?:здорово|хорошо|да|ага|интересно|отлично|класс|'
+                       r'я слушаю|я тут|я здесь|я тебя слушаю)[!.,… ]+', '', value, flags=re.I)
+        if name:
+            value = re.sub(r'^' + re.escape(name) + r'[, ]+','',value,flags=re.I)
+        return _reply_words(value)
+    a, b = invitation_words(starter), invitation_words(response)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    families = (
+        r'(?:а )?что (?:ты (?:очень )?любишь|тебе (?:очень )?нравится)',
+        r'(?:а )?(?:что ты любишь делать|чем ты любишь заниматься)',
+        r'(?:а )?(?:о чем (?:поболтаем|поговорим|будем говорить|хочешь поговорить)|'
+        r'что тебе (?:интересно|хочется узнать)|про что тебе рассказать|что хочешь узнать)',
+        r'(?:а )?(?:расскажешь мне что нибудь|хочешь мне что нибудь рассказать|расскажешь что нибудь)',
+    )
+    return any(re.fullmatch(family, a) and re.fullmatch(family, b) for family in families)
+
+
 def drop_generic_invitation(request, response, name=None):
     """Remove a whole stock second sentence, never rewrite a requested quote."""
     if (any(mark in request + response for mark in '«»"“”')

@@ -93,6 +93,80 @@ def _follows_opening_topic(value):
 
 
 class DialogueMemoryMixin:
+    def _chat_prompt_owner(self, sid, state):
+        if (state is None or state.mode != 'bear_dialogue' or not state.interaction_open
+                or not state.audio_open or state.handset != 'up' or state.support_conversation_choice
+                or state.safety_severity != 'none' or state.dialogue_memory.status == 'expired'
+                or (state.dialogue_memory.expires_at is not None and self.now() >= state.dialogue_memory.expires_at)
+                or (self.optional_identity and state.identity_request_id
+                    and not self._identity_scope_live(sid, 'personalize'))):
+            return None
+        return (self._session_epochs.get(sid, 0), self._profile_context_generations.get(sid, 0),
+                getattr(state, '_navigation_epoch', 0), state.profile_ref, state.identity_request_id)
+
+    def _remember_spoken_prompt(self, sid, handle, base, text):
+        """Record normalized words dispatched to the owned sink, never a planned effect.
+
+        The private receipt includes the physical playback ID, not only canonical
+        content or a session token. It is not part of an effect or public lease.
+        """
+        from .clinic_content import FREE_CHAT_INTROS, DEFAULT_DIALOGUE_INTRO, DEFAULT_DIALOGUE_RETURN
+        state = self.canonical_runtime.sessions.get(sid)
+        owner = self._chat_prompt_owner(sid, state)
+        if (owner is None or handle.response_id not in {'DIALOGUE_INTRO', 'DIALOGUE_RETURN'}
+                or state.active_audio_id != handle.response_id or state.playback_lease != handle.playback_lease
+                or base not in FREE_CHAT_INTROS | {DEFAULT_DIALOGUE_INTRO, DEFAULT_DIALOGUE_RETURN,
+                    'Как тебе игра? Чтобы вернуться в меню, нажми стрелочку.'}):
+            return
+        if not isinstance(text, str):
+            return
+        actual = self.bounded_s2s.normalizer.normalize(text)
+        if not actual:
+            return
+        active = self._active_audio.get(sid)
+        if (active is None or (active.get('content_id'), active.get('playback_lease'), active.get('playback_id'),
+                active.get('token'), active.get('generation')) != (handle.response_id, handle.playback_lease,
+                    handle.playback_id, handle.token, handle.generation)):
+            return
+        from .canonical_contract import _SpokenPromptReceipt
+        state.dialogue_memory.pending_spoken_prompt = _SpokenPromptReceipt(owner, handle.response_id,
+            handle.playback_lease, handle.playback_id, handle.token, handle.generation, actual)
+
+    def _finish_spoken_prompt(self, sid, state, previous_state, event_type, payload):
+        """Commit once on the current natural terminal; failure/stop never becomes speech."""
+        if state is None:
+            return
+        memory = state.dialogue_memory
+        receipt = memory.pending_spoken_prompt
+        if receipt is None:
+            return
+        content_id, lease, spoken = receipt.response_id, receipt.playback_lease, receipt.text
+        if receipt.owner != self._chat_prompt_owner(sid, state):
+            memory.pending_spoken_prompt = None
+            return
+        exact_terminal = (event_type == 'AudioCompleted' and previous_state is not None
+            and previous_state.active_audio_id == content_id and previous_state.playback_lease == lease
+            and payload.get('response_id', payload.get('content_id')) == content_id
+            and payload.get('playback_lease') == lease and payload.get('playback_id') == receipt.playback_id
+            and str(payload.get('token')) == str(receipt.token)
+            and str(payload.get('generation')) == str(receipt.generation)
+            and getattr(state, '_native_chat_natural_terminal', None)
+                == (content_id, lease, state.state_version)
+            and state.active_audio_id is None and state.playback_lease is None)
+        if exact_terminal:
+            memory.pending_spoken_prompt = None
+            context = self._bounded_dialogue_context(sid)
+            # An assistant-only utterance is not a child turn; no fake user message,
+            # no increment of the child's turn budget, no additional retention.
+            if len(spoken) <= self.bounded_s2s.config.max_history_chars:
+                if context.turns == 0 and not any(question for question, _ in context.history):
+                    # No generation budget was opened by a child turn yet.
+                    context._starter_only_context = True
+                context.history = self.bounded_s2s._bound_history(context.history + [('', spoken)], protect_last=True)
+            memory.chat_invited = True
+        elif state.playback_lease != lease or event_type == 'AudioFailed':
+            memory.pending_spoken_prompt = None
+
     def _opening_subject(self, sid, state, reason, verified_text, *, reset,
                          event_type=None, event_payload=None, effects=()):
         """One owner-scoped public context slot: declared topic OR completed invitation."""
@@ -165,8 +239,19 @@ class DialogueMemoryMixin:
                 # approved public label. Its raw text stays in the user turn.
                 return opening_subject(verified_text) if _declared_topic(verified_text) else pending[3]
             from .dialogue_boundary import boundary_kind
-            if _follows_opening_topic(command_text(verified_text)) or boundary_kind(verified_text):
+            if (_follows_opening_topic(command_text(verified_text)) or boundary_kind(verified_text)
+                    or (_declared_topic(verified_text) and opening_subject(verified_text) == previous[1])):
                 return previous[1]
+            # A declared, bounded topic is not a persistent interest. When the
+            # visitor redirects before answering, remove only that already-spoken
+            # introductory referent, not any completed conversational exchange.
+            from .public_chat_topics import spoken_topic_opening
+            context = self.conversation_contexts.get(sid)
+            old_prompt = spoken_topic_opening(previous[1])
+            if context is not None and old_prompt and context.history:
+                exact = self.bounded_s2s.normalizer.normalize(old_prompt)
+                if context.history[-1] == ('', exact):
+                    context.history.pop()
         return None
 
     def _information_context(self, session_id):
@@ -308,6 +393,10 @@ class DialogueMemoryMixin:
 
     def _drop_dialogue_context(self, session_id: str) -> None:
         self.conversation_contexts.pop(session_id, None)
+        runtime = self.canonical_runtime
+        state = runtime.sessions.get(session_id) if runtime is not None else None
+        if state is not None:
+            state.dialogue_memory.pending_spoken_prompt = None
         suspended = getattr(self, "_suspended_dialogue_contexts", None)
         if isinstance(suspended, dict):
             suspended.pop(session_id, None)
@@ -436,10 +525,14 @@ class DialogueMemoryMixin:
         if clinical_down:
             # Keep only completed turns. Providers work on detached copies and
             # cannot mutate this snapshot after hangup, replacement or reset.
-            if not current.history:
+            # A starter alone does not create a retained child conversation.
+            # Once real turns exist, preserve the existing short clinical hook
+            # interruption policy (including the actual delivered opener).
+            if not any(question for question, _ in current.history):
                 self._drop_dialogue_context(session_id)
                 return
             current = copy.deepcopy(current)
+            current.__dict__.pop('_starter_only_context', None)
             current._owner = (self._session_epochs.get(session_id, 0), identity)
             current._ram_suspended_at = self.monotonic_now()
             current._ram_expires_at = (getattr(current, "_ram_expires_at", None)

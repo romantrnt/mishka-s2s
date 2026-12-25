@@ -204,6 +204,7 @@ async def test_actual_welcome_queued_stale_or_failed_is_not_a_completed_greeting
 @pytest.mark.parametrize("boundary", ["reset", "replacement"])
 async def test_cancelled_or_replaced_greeting_cannot_commit_the_visit_flag(boundary):
     h = await entered("<say>Привет, рад тебя слышать!</say>", f"<say>{ANSWER}</say>")
+    spoken_intro = h.render.texts[-1]
     ready, release = asyncio.Event(), asyncio.Event()
     pending = None
 
@@ -233,7 +234,8 @@ async def test_cancelled_or_replaced_greeting_cannot_commit_the_visit_flag(bound
             assert h.state.session_id not in h.app.conversation_contexts
         else:
             context = h.app.conversation_contexts[h.state.session_id]
-            assert not context.greeting_exchanged and context.history == [("Мишка, расскажи про котов", ANSWER)]
+            assert not context.greeting_exchanged and context.history == [('', spoken_intro),
+                ("Мишка, расскажи про котов", ANSWER)]
     finally:
         release.set()
         if pending is not None:

@@ -621,6 +621,8 @@ class ConversationContext:
     context_window: int
     profile: ProfileContext = field(default_factory=ProfileContext)
     system_prompt: str = ""
+    # A blank first element denotes app speech actually delivered without a child input.
+    # A blank second element is an unspoken pending initiative, never an assistant message.
     history: list[tuple[str, str]] = field(default_factory=list)
     started_at: float = field(default_factory=time.monotonic)
     turns: int = 0
@@ -5172,6 +5174,10 @@ class BoundedConversationEngine:
                                     drop_generic_invitation, conversation_focus, social_repair, grounded_rewording,
                                     unsupported_sound_claim)
         history = self._bound_history(context.history)
+        spoken_starter = (history[-1][1] if context.node_id == 'bear_dialogue'
+            and not context.guided_conversation and not getattr(context, '_game_id', None)
+            and history and not history[-1][0] and history[-1][1] else None)
+        from .system_prompt import SPOKEN_STARTER_CONTINUATION, repeated_spoken_starter
         rephrase = (initiative_semantics and not current_inline and not inline_kind
                     and not game_offer_repair and simpler_reply_requested(text, history))
         short_reference = (initiative_semantics and not current_inline and not inline_kind
@@ -5303,12 +5309,16 @@ class BoundedConversationEngine:
                                   "уточни, про кого спрашивают. Когда речь может быть про вас двоих, "
                                   "можно «Ты про нас с тобой?» Только речь. ")
         output_format += greeting_instruction
+        if spoken_starter:
+            output_format += SPOKEN_STARTER_CONTINUATION
         native_streaming = _native_audio_stream_method(turn_tts) is not None
         profile_context=context.profile.prompt_fields()
         messages=[{"role":"system","content":policy+f" Scenario={context.scenario_id}/{context.node_id}. Profile={profile_context}.\nNON_NEGOTIABLE_RUNTIME_OUTPUT: "+output_format}]
         for previous_input, previous_reply in history:
-            messages.extend([{"role": "user", "content": previous_input},
-                             {"role": "assistant", "content": previous_reply}])
+            if previous_input:
+                messages.append({"role": "user", "content": previous_input})
+            if previous_reply:
+                messages.append({"role": "assistant", "content": previous_reply})
         if prior_playback is not None:
             if prior_playback:
                 messages.append({"role": "assistant", "content": prior_playback})
@@ -5781,6 +5791,9 @@ class BoundedConversationEngine:
                             await failure_task
             if (initiative_semantics and raw_spoken and not initiative_output
                     and all(action.value == "led" for action in actions)):
+                if spoken_starter and repeated_spoken_starter(spoken_starter, text, raw_spoken,
+                                                             context.profile.display_name):
+                    raise ResponseValidationError("dialogue_repeated_starter")
                 if (empty_agreement(raw_spoken, context.profile.display_name)
                         or ungrounded_address(raw_spoken, text, history)
                         or (unsupported_sound_claim(focus, raw_spoken)
@@ -5902,6 +5915,10 @@ class BoundedConversationEngine:
                             # separate semantic verdict over the complete new text.
                             deferred_chunks = chunker.feed(safe) + chunker.flush()
                             self.metrics.event("spoken_grounding_repair", generation_id=trace_generation_id)
+                if (spoken_starter and not actions and not initiative_output and deferred_chunks
+                        and repeated_spoken_starter(spoken_starter, text, " ".join(deferred_chunks),
+                                                     context.profile.display_name)):
+                    raise ResponseValidationError("dialogue_repeated_starter")
                 await close_chunks(tuple(deferred_chunks))
             if not chunks and not actions:
                 raise ValueError("empty_model_speech")
@@ -5960,13 +5977,14 @@ class BoundedConversationEngine:
                     activities_allowed=False, expected_repair_token=token, inline_stop=inline_stop,
                     quality_repair=True, initiative_input_scope=initiative_input_scope,
                     initiative_button_nonce=initiative_button_nonce, _output_observer=_output_observer)
-            repair_continuation = attention_turn or exc.reason in {"dialogue_greeting_mismatch", "dialogue_unbound_game_offer", "dialogue_empty_or_unclear"}
+            repair_continuation = attention_turn or exc.reason in {"dialogue_greeting_mismatch", "dialogue_unbound_game_offer", "dialogue_empty_or_unclear", "dialogue_repeated_starter"}
             if repair_continuation and current_inline and context.initiative is None:
                 context.initiative = current_inline  # Preserve heard active content, never an offered consent.
             if repair_continuation and expected_repair_token is None:
                 if self.cancel.cancelled(context.session_id, token):
                     raise asyncio.CancelledError
-                self.metrics.event("attention_response_repair", generation_id=trace_generation_id)
+                self.metrics.event("starter_response_repair" if exc.reason == "dialogue_repeated_starter"
+                                   else "attention_response_repair", generation_id=trace_generation_id)
                 return await self._run_text_turn(text, context, trace_generation_id=trace_generation_id,
                     activities_allowed=activities_allowed and not attention_turn and exc.reason != "dialogue_empty_or_unclear", expected_repair_token=token,
                     inline_stop=inline_stop, continuation_repair=True,

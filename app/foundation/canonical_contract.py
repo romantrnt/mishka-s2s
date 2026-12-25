@@ -241,6 +241,17 @@ class _VoiceAdmission:
     consumed: bool = False
 
 
+@dataclass(frozen=True)
+class _SpokenPromptReceipt:
+    owner: tuple
+    response_id: str
+    playback_lease: str
+    playback_id: str
+    token: int
+    generation: int
+    text: str = field(repr=False)
+
+
 @dataclass
 class DialogueMemory:
     status: str = "active"
@@ -260,6 +271,8 @@ class DialogueMemory:
     # Same RAM owner (session epoch, opaque profile reference) as the conversation.
     named_interest: tuple[tuple[int, str | None], str] | None = field(default=None, repr=False)
     opening_subject: tuple[tuple[int, int], str | tuple[str, str, bool, str]] | None = field(default=None, repr=False)
+    # Private receipt, written only after the actual PCM playback lease is acquired.
+    pending_spoken_prompt: _SpokenPromptReceipt | None = field(default=None, repr=False)
 
     def suspend(self, now: float) -> None:
         self.status, self.last_valid_interaction_at = "suspended", now
@@ -282,6 +295,7 @@ class DialogueMemory:
             self.declined_motif_keys.clear()
         self.named_interest = None
         self.opening_subject = None
+        self.pending_spoken_prompt = None
         self.greeting_exchanged = False
         self.chat_invited = False
         self.last_valid_interaction_at = self.expires_at = None

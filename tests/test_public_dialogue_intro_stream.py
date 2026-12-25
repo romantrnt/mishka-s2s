@@ -278,6 +278,13 @@ async def test_new_synthetic_profile_revokes_intro_before_cancel_resistant_late_
     h = PanelStand(tmp_path, identity=True)
     # Only an actual off-hook event grants the handset in this simulator.
     await start(h, True)
+    # First known-name entry is now private whole-phrase playback. Use a real
+    # completed first visit entry and return to menu to exercise the still
+    # public streaming reentry under exactly the same identified profile.
+    from test_opening_subject_boundaries import drain
+    await h.key(6); await drain(h)
+    assert h.state.dialogue_memory.chat_invited
+    await h.key(7); await drain(h)
     h, native, cache, sink = setup(h)
     native.resist = True
     played = []
@@ -301,6 +308,9 @@ async def test_new_synthetic_profile_revokes_intro_before_cancel_resistant_late_
         assert len(sink.frames) == 1 and not played and not h.app._owned_text_jobs
         assert h.state.identity_request_id == fresh_request
         assert h.app._active_audio.get('stand', {}) == fresh_owner
+        assert h.state.dialogue_memory.pending_spoken_prompt is None
+        current = h.app.conversation_contexts.get('stand')
+        assert current is None or not current.history
         assert cache.snapshot()['entries'] == 0
     finally:
         await close(h, native, sink)
@@ -396,3 +406,38 @@ async def test_sync_rejected_old_browser_binding_does_not_fail_replacement_intro
         assert 'audio_origin' not in result
     finally:
         await close(h, native, sink)
+
+
+@pytest.mark.asyncio
+async def test_new_profile_revokes_private_named_intro_before_resistant_pcm(tmp_path):
+    from test_panel_session_actions import PanelStand
+    from test_card_doctors_profile import doctor_card
+    from test_home_mixed_help_request import start
+    h=PanelStand(tmp_path,identity=True)
+    await start(h,True)
+    h,native,cache,sink=setup(h);native.resist=True
+    played=[];h.app.audio.play_pcm_owned=lambda handle,audio:played.append(handle)
+    old=h.state;old_name=old.display_name
+    pending=asyncio.create_task(h.key(6))
+    try:
+        await asyncio.wait_for(native.entered.wait(),2.)
+        assert old_name and not sink.frames and not played
+        assert old.dialogue_memory.pending_spoken_prompt is None
+        h.client.value=doctor_card(['SYNTHETIC NEW SPECIALIST'])
+        h.client.value['identity']['first_name']='СинтетикДругой'
+        h.client.events.append({'kind':'patient_ready'})
+        assert (await h.boundary.step())['reason']=='profile_ready'
+        assert h.state is not old and h.state.substate=='profile_ready'
+        fresh=dict(h.app._active_audio.get('stand') or {})
+        await asyncio.wait_for(native.cancel_seen.wait(),2.)
+        assert len(h.app._owned_text_jobs)==1 and not played and not sink.frames
+        native.release.set()
+        await asyncio.wait_for(asyncio.gather(pending,return_exceptions=True),2.)
+        if h.app._owned_text_jobs:
+            await asyncio.wait_for(asyncio.gather(*tuple(h.app._owned_text_jobs),return_exceptions=True),2.)
+        assert not played and not sink.frames and not h.app._owned_text_jobs
+        assert h.app._active_audio.get('stand',{})==fresh
+        ctx=h.app.conversation_contexts.get('stand')
+        assert ctx is None or not any(old_name in x[1] for x in ctx.history)
+        assert cache.snapshot()['entries']==0
+    finally:await close(h,native,sink,pending)

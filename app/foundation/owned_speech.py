@@ -441,6 +441,7 @@ class OwnedSpeechMixin:
                 playback_lease=effect['playback_lease'], response_id=effect['content_id'], token=token)
             self._register_audio_lease(session_id, handle.response_id, token, handle.playback_id,
                                        handle.playback_lease, duration_ms=0)
+            self._remember_spoken_prompt(session_id, handle, effect.get('text'), text)
             journal = getattr(self, '_journal_audio_plan', None)
             if callable(journal):
                 journal(session_id, handle.response_id, text, 'generated')
@@ -463,6 +464,31 @@ class OwnedSpeechMixin:
             return None, ''
         name = self.canonical_runtime.guest_greeting_name(state)
         return (name, f'Рад знакомству, {name}!') if name else (None, '')
+
+    def _dialogue_starter(self, session_id, base):
+        """Optional first address, derived only from the current verified name.
+
+        The canonical effect remains the public authored line. This privately
+        rendered address never becomes a public/native echo cue or cache key.
+        """
+        from .age_policy import POLICIES
+        from .clinic_content import CHAT_OPEN, CHAT_YOUNG
+        from .private_welcome import valid_name
+        state = self.canonical_runtime.sessions.get(session_id)
+        if (self._chat_prompt_owner(session_id, state) is None
+                or state.active_audio_id != 'DIALOGUE_INTRO' or not state.playback_lease
+                or state.dialogue_memory.chat_invited or base not in (*CHAT_OPEN, *CHAT_YOUNG)):
+            return None, base
+        known = (state.profile_status == 'identified' and self._identity_scope_live(session_id, 'personalize')
+                 or state.profile_status == 'anonymous' and state.onboarding_name_collected)
+        name = state.display_name if known and valid_name(state.display_name) else None
+        if not name:
+            return None, base
+        text = f'{name}, {base[0].lower()}{base[1:]}'
+        limit = POLICIES.get(state.age_band, POLICIES['3-5']).max_words
+        if len(text.split()) > limit:
+            return None, base
+        return name, text
 
     def _dialogue_goodbye(self, session_id):
         """Derive private text only at render time; never put the name on an effect."""
@@ -496,9 +522,14 @@ class OwnedSpeechMixin:
         text = engine.normalizer.normalize(str(text or ''))
         render_limit = getattr(self, '_authored_speech_max_chars', engine.config.max_response_chars)
         literal_current = None
-        if effect.get('content_id') in {'DIALOGUE_GOODBYE', 'NAME_GREETING'}:
+        private_starter = (effect.get('content_id') == 'DIALOGUE_INTRO'
+            and text != engine.normalizer.normalize(effect.get('text') or ''))
+        if effect.get('content_id') in {'DIALOGUE_GOODBYE', 'NAME_GREETING'} or private_starter:
             state = self.canonical_runtime.sessions.get(session_id)
-            utterance = self._guest_greeting if effect['content_id'] == 'NAME_GREETING' else self._dialogue_goodbye
+            if private_starter:
+                utterance = lambda sid: self._dialogue_starter(sid, effect.get('text'))
+            else:
+                utterance = self._guest_greeting if effect['content_id'] == 'NAME_GREETING' else self._dialogue_goodbye
             generation = self._profile_context_generations.get(session_id, 0)
             name, expected = utterance(session_id)
             owner_current = current
@@ -508,7 +539,8 @@ class OwnedSpeechMixin:
                     and state.playback_lease == effect.get('playback_lease')
                     and generation == self._profile_context_generations.get(session_id, 0)
                     and (name, expected) == utterance(session_id))
-            if not expected or text != engine.normalizer.normalize(expected) or not literal_current():
+            if (not expected or (private_starter and not name)
+                    or text != engine.normalizer.normalize(expected) or not literal_current()):
                 return None
             current = literal_current
         elif effect.get('content_id') == 'PERSONAL_STORY_TOPIC':
@@ -696,7 +728,7 @@ class OwnedSpeechMixin:
                     key = cache.section_key(self, effect['content_id'], text)
             elif literal_current is not None:
                 validation = await engine.response_validator.validate_trusted(text)
-                if effect.get('content_id') in {'DIALOGUE_GOODBYE', 'NAME_GREETING'} and name and self.name_audio_registry is not None:
+                if (effect.get('content_id') in {'DIALOGUE_GOODBYE', 'NAME_GREETING'} or private_starter) and name and self.name_audio_registry is not None:
                     from .name_audio import VisitNameTTSProvider
                     render_tts = VisitNameTTSProvider(tts, name, self.name_audio_registry)
                 if (effect.get('content_id') == 'PHRASE_062'
@@ -883,6 +915,13 @@ class OwnedSpeechMixin:
             if (key is None or (key[0], key[1].hex()) != expected
                     or (response_id == 'TYPED_SCHEDULE' and effect.get('_schedule_public') is not True)):
                 raise ValueError('weather_audio_stale' if response_id == 'TYPED_WEATHER' else 'day_audio_stale')
+        private_starter = (response_id == 'DIALOGUE_INTRO' and journal_text != effect.get('text')
+            and self.bounded_s2s.normalizer.normalize(journal_text or '') !=
+                self.bounded_s2s.normalizer.normalize(effect.get('text') or ''))
+        if private_starter:
+            name, expected = self._dialogue_starter(session_id, effect.get('text'))
+            if not name or journal_text != expected:
+                raise ValueError('chat_starter_owner_stale')
         if response_id not in TYPED_AUDIO_IDS | MENU_AUDIO_IDS:
             raise ValueError('typed_audio_invalid_owner')
         import uuid
@@ -892,11 +931,13 @@ class OwnedSpeechMixin:
             playback_lease=effect['playback_lease'],response_id=response_id,token=token)
         self._register_audio_lease(session_id,response_id,token,handle.playback_id,
             handle.playback_lease,duration_ms=int(1000*len(audio.samples)/audio.sample_rate))
+        if response_id in {'DIALOGUE_INTRO', 'DIALOGUE_RETURN'}:
+            self._remember_spoken_prompt(session_id, handle, effect.get('text'), journal_text)
         journal = getattr(self, '_journal_audio_plan', None)
         if callable(journal):
-            private = (response_id in {'TYPED_CARD_DOCTORS', 'DIALOGUE_GOODBYE', 'NAME_GREETING'}
+            private = (private_starter or response_id in {'TYPED_CARD_DOCTORS', 'DIALOGUE_GOODBYE', 'NAME_GREETING'}
                        or (response_id == 'TYPED_SCHEDULE' and not effect.get('_schedule_public')))
-            journal(session_id, response_id, journal_text, 'generated', private=private)
+            journal(session_id, response_id, None if private_starter else journal_text, 'generated', private=private)
         if response_id == 'NAME_GREETING':
             self._active_audio[session_id]['_guest_generation'] = self._profile_context_generations.get(session_id, 0)
         if response_id == 'DIALOGUE_GOODBYE':

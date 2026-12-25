@@ -339,6 +339,15 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             context._owner = (owner[0], state.profile_ref, *owner[2:])
             context.profile = fresh.profile
             context.system_prompt = fresh.system_prompt
+            # Keep existing guest exchanges under the adoption policy, but
+            # never re-address newly verified identity using an older private
+            # assistant-only opening. Public scene cues may remain.
+            from .clinic_content import FREE_CHAT_INTROS, DEFAULT_DIALOGUE_INTRO, DEFAULT_DIALOGUE_RETURN
+            normalizer = getattr(self.bounded_s2s, 'normalizer', None)
+            public = {normalizer.normalize(line) for line in FREE_CHAT_INTROS | {
+                DEFAULT_DIALOGUE_INTRO, DEFAULT_DIALOGUE_RETURN,
+                'Как тебе игра? Чтобы вернуться в меню, нажми стрелочку.'}} if normalizer else set()
+            context.history = [pair for pair in context.history if pair[0] or pair[1] in public]
             context.initiative = None
             context.__dict__.pop('_approved_information', None)
             context.__dict__.pop('_pending_activity_notice', None)
@@ -968,6 +977,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
     def _register_audio_lease(self, session_id: str, content_id: str, token: int, playback_id: str,
                               playback_lease: str | None = None, *, duration_ms: int | None = None) -> None:
         self._cancel_audio_timeout(session_id)
+        runtime = self.canonical_runtime
+        state = runtime.sessions.get(session_id) if runtime is not None else None
+        if state is not None:
+            state.dialogue_memory.pending_spoken_prompt = None
         generation = int(self._session_epochs.get(session_id, 0))
         lease_value = str(playback_lease or "")
         timeout_s = max(0.01, float(getattr(self.settings, "playback_timeout_s", 60.0)))
@@ -1042,6 +1055,10 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
     def _invalidate_audio_lease(self, session_id: str, status: str = "cancelled") -> None:
         self._cancel_audio_timeout(session_id)
         self._cancel_game_cues(session_id)
+        runtime = self.canonical_runtime
+        state = runtime.sessions.get(session_id) if runtime is not None else None
+        if state is not None:
+            state.dialogue_memory.pending_spoken_prompt = None
         journal_handle = self._journal_audio_for_lease(session_id, self._active_audio.get(session_id))
         lease = self._active_audio.pop(session_id, None)
         if lease is not None:
@@ -3608,6 +3625,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 self._journal_audio_state(self._journal_audio_for_lease(event.session_id, prior), 'cancelled')
         opening_subject = None
         if takes_ownership and next_owner is not None:
+            self._finish_spoken_prompt(event.session_id, next_owner, previous_state, event.event_type, payload)
             opening_subject = self._opening_subject(
                 event.session_id, next_owner, decision['reason'],
                 transient_text if event.event_type == 'SpeechReceived' and personal_welcome_answer_verified else None,
@@ -4670,21 +4688,24 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                     return bool(clinic_current and still_current() and state_owner.audio_open
                         and state_owner.active_audio_id == effect.get("content_id")
                         and state_owner.playback_lease == effect.get("playback_lease"))
+                prompt_text = effect.get("text", "")
+                starter_name = None
+                if effect["content_id"] == "DIALOGUE_INTRO" and prompt_current():
+                    starter_name, prompt_text = self._dialogue_starter(event.session_id, prompt_text)
                 if (effect["content_id"] in {"DIALOGUE_INTRO", "DIALOGUE_RETURN"}
-                        and state_owner.mode == "bear_dialogue" and prompt_current()):
+                        and not starter_name and state_owner.mode == "bear_dialogue" and prompt_current()):
                     from .clinic_content import DEFAULT_DIALOGUE_INTRO, DEFAULT_DIALOGUE_RETURN, FREE_CHAT_INTROS
                     if effect["text"] in FREE_CHAT_INTROS | {DEFAULT_DIALOGUE_INTRO, DEFAULT_DIALOGUE_RETURN,
                             "Как тебе игра? Чтобы вернуться в меню, нажми стрелочку."}:
                         state_owner._native_chat_public_prompt = (
                             effect["content_id"], effect["playback_lease"], effect["text"])
                 streamed = None
-                if effect["content_id"] == "DIALOGUE_INTRO":
+                if effect["content_id"] == "DIALOGUE_INTRO" and not starter_name:
                     streamed = await self._stream_menu_audio(event.session_id, effect["text"], effect,
                                                              record.cancellation_token, prompt_current)
                 if not prompt_current():
                     return stale_result()
-                # Private onboarding slots never enter effect receipts/public diagnostics.
-                prompt_text = effect.get("text", "")
+                # Private onboarding/starter slots never enter effect receipts/public diagnostics.
                 if effect["content_id"] == "INITIATIVE_OFFER":
                     offer = state_owner.pending_initiative
                     context = self.conversation_contexts.get(event.session_id)
@@ -5249,6 +5270,9 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                 # A correction or refusal takes effect before generation.
                                 state_owner.dialogue_memory.named_interest = None
                         live_context = self._bounded_dialogue_context(event.session_id, game_id=effect.get("game_id"))
+                        if live_context.__dict__.pop('_starter_only_context', False):
+                            # Remembered speech does not start the child's turn budget.
+                            live_context.started_at = time.monotonic()
                         turn_context = copy.deepcopy(live_context)
                         context_receipt = turn_context.__dict__.pop("_pending_chat_playback", None)
                         # Carry no speech or playback authority beyond this exact

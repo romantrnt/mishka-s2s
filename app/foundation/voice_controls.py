@@ -385,7 +385,7 @@ def resumed_public_chat_reply(text, finished_prompt):
         return False
     # A young child often answers with just a noun, e.g. «Машинки!».
     # The caller already proved this voice continued beyond the exact natural
-    # terminal of an owned, public prompt. Admit a reviewed public subject as
+    # terminal of an owned, exactly dispatched prompt. Admit a reviewed public subject as
     # speech, not a provisional command. A word from that very prompt (including
     # its recognized inflection) must still be rejected as possible echo.
     if len(words) == 1 and words[0] == value:

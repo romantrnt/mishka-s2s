@@ -187,11 +187,13 @@ async def test_actual_stand_reconnect_keeps_attention_history_and_session_owner(
             await post('/stand/button',{'button_id':6,'gesture_id':'fresh-attention-entry'})
             await post('/stand/button-released',{'button_id':6,'gesture_id':'fresh-attention-entry'})
             assert app.canonical_runtime.sessions[sid].mode=='bear_dialogue';await terminal()
+            fresh_intro=voice.texts[-1]
             repeated_greeting='Привет ещё раз! Я слушаю.'
             model.answers.extend([f'<say>{BAD}</say>',f'<say>{repeated_greeting}</say>'])
             await post('/stand/text',{'text':'Привет, Мишка!'})
-            assert voice.texts[-1]==repeated_greeting and 'ATTENTION_CONTINUATION' not in model.calls[-1][0]['content']
-            assert app.conversation_contexts[sid].history==[('Привет, Мишка!',repeated_greeting)]
+            assert voice.texts[-1]==repeated_greeting and BAD not in voice.texts
+            assert 'ATTENTION_CONTINUATION' not in model.calls[-1][0]['content']
+            assert app.conversation_contexts[sid].history==[('',fresh_intro),('Привет, Мишка!',repeated_greeting)]
         finally:await stand.aclose()
 
 
