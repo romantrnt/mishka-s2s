@@ -3364,8 +3364,10 @@ class CanonicalRuntime(SceneMenuMixin):
         quiet_chord_anchor_changed = (
             button_id == 7 and outcome.status in {'exit_pending', 'exit_aborted'}
             and engine.quiet_start and engine.game_id == "press_together"
-            and engine.phase == 'playing' and not state.audio_open
-            and state.handset == "down"
+            # Lifting the handset preserves this quiet-start visual game.
+            # Preserve the actual anchor through pickup, but never let a
+            # short release replace an owned instruction/question frame.
+            and engine.phase == 'playing' and not staged
             and self._game_lighting(engine) != self._game_lighting(outcome.state)
         )
         if outcome.status == 'exit_pending':
