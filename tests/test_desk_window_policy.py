@@ -74,6 +74,29 @@ def test_title_only_exact_known_monitor_and_browser_suffix():
     assert not m.observer_title(TITLE+" - unrelated - Microsoft Edge")
     assert not m.observer_title("Other")
 
+def test_actual_served_title_recovers_pending_same_epoch_without_opening_another_window():
+    # The owned native lease must recognize the exact title actually served by
+    # the current UI, while retaining every native owner check and exact suffix.
+    from pathlib import Path
+    from html.parser import HTMLParser
+    class PageTitle(HTMLParser):
+        def __init__(self): super().__init__();self.in_title=False;self.parts=[]
+        def handle_starttag(self,tag,attrs): self.in_title=tag=='title' or self.in_title
+        def handle_endtag(self,tag):
+            if tag=='title':self.in_title=False
+        def handle_data(self,data):
+            if self.in_title:self.parts.append(data)
+    title=PageTitle();title.feed((Path(__file__).resolve().parents[1]/'scripts/desk_web/index.html').read_text(encoding='utf-8'));actual=''.join(title.parts)
+    assert actual=='Mishka Engineering'
+    assert m.observer_title(actual) and m.observer_title(actual+" - Microsoft Edge") and m.observer_title(actual+" - Google Chrome")
+    assert not m.observer_title(actual+" unrelated") and not m.observer_title(actual+" - unrelated - Microsoft Edge")
+    api=Fake();api.visible[42]=[(101,actual)];pending={**lease(),"confirmed":False}
+    out=m.inspect(request(pending),api,NOW)
+    assert out["action"]=="restored" and out["focused"] and out["lease"]["confirmed"]
+    assert api.calls==[("windows",42),("restore",101)]
+    unknown=Fake();unknown.same_token[42]=False;unknown.visible[42]=[(101,actual)]
+    assert m.inspect(request(pending),unknown,NOW)["action"]=="unverified-scope" and not unknown.calls
+
 def test_same_epoch_restores_exact_window_only_and_does_not_spawn():
     api=Fake()
     out=m.inspect(request(lease()),api,NOW)

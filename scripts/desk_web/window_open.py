@@ -17,7 +17,7 @@ import time
 from urllib.parse import unquote,urlsplit
 
 MARKER="mishka-observer-window-v1"
-TITLE=("Mishka · Engineering","Mishka · Signal desk")
+TITLE=("Mishka · Engineering","Mishka · Signal desk","Mishka Engineering")
 SUFFIX=("Microsoft Edge","Google Chrome")
 BROWSER_CLASS="Chrome_WidgetWin_1"
 
