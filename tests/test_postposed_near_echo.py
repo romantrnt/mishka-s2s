@@ -130,18 +130,24 @@ async def test_fresh_same_shortened_words_after_finished_output_are_answered():
         assert h.state.support_alert_kind is None
 
 
-async def test_old_near_match_decoder_cannot_cross_handset_cycle_even_after_return():
+@pytest.mark.parametrize('retired_first', [False, True])
+async def test_old_near_match_decoder_cannot_cross_handset_cycle_even_after_return(retired_first):
     async with talking() as (h, stand, _, requests, calls, reasons, release, successor):
         entered, done, returned = asyncio.Event(), asyncio.Event(), []
+        native_jobs = []
         original = h.app.s2s_audio.recognizer.transcribe
 
         class Delayed:
             async def transcribe(self, chunk, cancelled):
+                native_jobs.append(asyncio.current_task())
                 entered.set()
-                try:
-                    await done.wait()
-                except asyncio.CancelledError:
-                    await done.wait()
+                # Model a truly noncooperative native job, not just one
+                # ignored cancellation. The test will await its real return.
+                while not done.is_set():
+                    try:
+                        await done.wait()
+                    except asyncio.CancelledError:
+                        continue
                 returned.append(cancelled())
                 return await original(chunk, cancelled)
 
@@ -160,12 +166,32 @@ async def test_old_near_match_decoder_cannot_cross_handset_cycle_even_after_retu
                     break
                 await asyncio.sleep(.005)
             assert state is None or state.handset == 'down'
-            sync_sequence(h, stand)
+            if retired_first:
+                # A genuinely settled hangup can remove both session records
+                # before this test's next physical edge. The old native
+                # provider deliberately remains blocked in either schedule.
+                await asyncio.wait_for(asyncio.shield(off), 5)
+                assert h.app.sessions.get(h.sid) is None
+                assert h.app.canonical_runtime.sessions.get(h.sid) is None
+            record = h.app.sessions.get(h.sid)
+            state = h.app.canonical_runtime.sessions.get(h.sid)
+            h.seq = max(h.seq, record.last_sequence if record else 0,
+                        stand.device_sequence, stand.adapter._last_received_sequence,
+                        *old.last_sequence_by_source.values(),
+                        *(state.last_sequence_by_source.values() if state else ()))
+            stand.device_sequence = stand.adapter._last_received_sequence = h.seq
             on = asyncio.create_task(h.send('HandsetLifted'))
+            await asyncio.wait_for(asyncio.shield(on), 5)
+            assert h.state is not old and h.state.handset == 'up'
+            assert not done.is_set() and not returned
+            assert not successor.is_set() and requests == [ASK]
         finally:
             done.set()
             release.set()
             await asyncio.wait_for(asyncio.gather(*(t for t in (off, on) if t is not None)), 5)
+            assert len(native_jobs) == 1
+            completed, _ = await asyncio.wait(set(native_jobs), timeout=4)
+            assert native_jobs[0] in completed, 'retired native provider did not return'
             await asyncio.wait_for(completions(h), 4)
         assert returned == [True] and len(calls) == 2
         assert not successor.is_set() and requests == [ASK]
