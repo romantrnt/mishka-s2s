@@ -3357,8 +3357,20 @@ class CanonicalRuntime(SceneMenuMixin):
                 outcome = replace(outcome, status='exit_aborted')
         if outcome.status == "exit_requested":
             return self._game_exit(state, "game_exited_by_long_button")
+        # A first, genuinely playable seven in a quiet chord is also an
+        # observed down anchor. Show the same steady numeral as every other
+        # first target while its solo Back recognition is still pending. The
+        # normal hold preview/commit keeps precedence at its unchanged timer.
+        quiet_chord_anchor_changed = (
+            button_id == 7 and outcome.status in {'exit_pending', 'exit_aborted'}
+            and engine.quiet_start and engine.game_id == "press_together"
+            and engine.phase == 'playing' and not state.audio_open
+            and state.handset == "down"
+            and self._game_lighting(engine) != self._game_lighting(outcome.state)
+        )
         if outcome.status == 'exit_pending':
-            return self._decision(state, [], 'game_exit_pending')
+            effects = [self._game_lighting(outcome.state)] if quiet_chord_anchor_changed else []
+            return self._decision(state, effects, 'game_exit_pending')
         if outcome.status == 'exit_aborted':
             if engine.waiting_quiet_first_frame:
                 # Back was aborted, not committed. The successor owns a new
@@ -3367,7 +3379,11 @@ class CanonicalRuntime(SceneMenuMixin):
             recognized = (engine.seven_exit_phase in {'progress', 'ready'}
                           or (engine.seven_exit_down_at is not None and now >= engine.seven_exit_down_at + EXIT_RECOGNITION_S))
             if not recognized:
-                return self._decision(state, [], 'game_exit_aborted')
+                # A cancelled short contact may have published the real
+                # chord anchor above. Restore the unheld pair, not a stale
+                # white numeral; no score or new cue is invented.
+                effects = [self._game_lighting(outcome.state)] if quiet_chord_anchor_changed else []
+                return self._decision(state, effects, 'game_exit_aborted')
             remaining_index = 0
             if engine.game_id == 'repeat_pattern':
                 # A released Back preview is not a wrong answer. Retain the
