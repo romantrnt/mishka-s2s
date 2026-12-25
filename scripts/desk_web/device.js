@@ -28,9 +28,9 @@ function keyObservation(hid={}){
 function observationMarkup(v){return '<div class="hid-observation" data-status="'+v.status+'" title="'+v.title+'"><span>'+v.line+'</span><small class="hid-reader">'+v.detail+'</small><small class="hid-edge">'+v.recent+'</small></div>'}
 const back='M810 650L835 633Q841 629 841 637V644H918Q925 644 925 651Q925 658 918 658H841V665Q841 673 835 669L810 653Q808 651 810 650Z';
 function markup(d){
- const lights=d.usb?.lighting?.bound===true&&Array.isArray(d.led)?d.led:null,handset=d.handset==='up'||d.handset==='down'?d.handset:'unknown',level=keyObservation(d.hid);
+ const lights=d.usb?.lighting?.bound===true&&d.usb?.lighting?.fresh!==false&&d.writer?.ready===true&&Array.isArray(d.led)?d.led:null,handset=d.handset==='up'||d.handset==='down'?d.handset:'unknown',level=keyObservation(d.hid);
  if(previous!==handset){motion=previous!=='unknown'&&handset!=='unknown'?handset:null;movedAt=performance.now();previous=handset}
- const move=motion&&performance.now()-movedAt<850?motion:null;
+ const move=!window.matchMedia('(prefers-reduced-motion: reduce)').matches&&motion&&performance.now()-movedAt<850?motion:null;
  let g='<svg class="cad-diagram key-map" viewBox="-69 -100 237 128" role="img" aria-label="Original clinical phone keypad; desired light commands, canonical hook and last observed HID keys"><g class="reference-paw" stroke-linejoin="round" fill-rule="evenodd"><path class="cad-bed" d="'+geom.paths.bed+'"/>';
  for(let k=1;k<=7;k++){
   const ref=geom.keys[k],outline=geom.paths['key'+k],p=bounds(outline),[x,y,w,h]=ref.bbox,[fill,digit,emblem,comp]=ids[k],fillState=state(lights,fill),clip='desk-keycap-'+k,t='translate('+(p.x-p.w/2)+' '+(p.y-p.h/2)+') scale('+(p.w/w)+' '+(p.h/h)+') translate('+(-x)+' '+(-y)+')';
@@ -57,9 +57,9 @@ window.addEventListener('pageshow',e=>{if(e.persisted)wakeGeometry()});document.
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!geom&&Date.now()>=tryAt)wakeGeometry()});
 window.refreshDevice=d=>{const level=keyObservation(d.hid);if(geom){
  // Only schematic-affecting data rebuilds SVG, not advancing edge/read ages.
- const moving=motion&&performance.now()-movedAt<850, sig=JSON.stringify([d.handset,level.active,level.history,d.usb?.lighting?.bound,d.led,moving]);
+ const moving=motion&&performance.now()-movedAt<850, sig=JSON.stringify([d.handset,level.active,level.history,d.usb?.lighting?.bound,d.usb?.lighting?.fresh,d.writer?.ready,d.led,moving,window.matchMedia('(prefers-reduced-motion: reduce)').matches]);
  if(sig!==signature){const svg=markup(d);host.innerHTML=(svg??'<p class="missing">Schematic unavailable</p>')+observationMarkup(level);
- signature=JSON.stringify([d.handset,level.active,level.history,d.usb?.lighting?.bound,d.led,motion&&performance.now()-movedAt<850]);}
+ signature=JSON.stringify([d.handset,level.active,level.history,d.usb?.lighting?.bound,d.usb?.lighting?.fresh,d.writer?.ready,d.led,motion&&performance.now()-movedAt<850,window.matchMedia('(prefers-reduced-motion: reduce)').matches]);}
  }else{if(!host.querySelector('.missing'))host.innerHTML='<p class="missing">Private CAD kit unavailable</p>'+observationMarkup(level);load()}
  const label=host.querySelector('.hid-observation');if(label&&label.title!==level.title){label.dataset.status=level.status;label.title=level.title;label.querySelector('span').textContent=level.line;label.querySelector('.hid-reader').textContent=level.detail;label.querySelector('.hid-edge').textContent=level.recent;}
 };

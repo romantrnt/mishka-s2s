@@ -249,6 +249,44 @@ def hid_levels(hid):
     return 'KEY ?'+(' last '+cache if cache!=UNKNOWN else ''),label,'alert' if status=='fault_cached' else 'warn'
 
 
+def age_current_observations(d,elapsed):
+    """Age current evidence at render time; never modify a retained sample."""
+    if not finite(elapsed) or d.get('hardwareAwaiting') is True:return d
+    def age(v):return v+elapsed if finite(v) else None
+    if elapsed>6.5:
+        return {**d,'hardwareAwaiting':True,'boot':None,'mode':None,'handset':None,
+                'usb':{r:{**v,'fresh':False,'bound':None,'age_s':age(v.get('age_s'))} for r,v in (d.get('usb') or {}).items() if isinstance(v,dict)},
+                'hid':{'level_status':'unavailable','pressed':None,'cached_pressed':None,'reader_alive':None},
+                'writer':{'ready':None},'capture':{},'led':None,'usb_host_recovery':{}}
+    usb={}
+    for role,original in (d.get('usb') or {}).items():
+        if not isinstance(original,dict):continue
+        row=dict(original);row['age_s']=age(row.get('age_s'))
+        row['fresh']=row.get('fresh') is True and row['age_s'] is not None and row['age_s']<=12.
+        if not row['fresh']:row['bound']=None
+        usb[role]=row
+    hid=dict(d.get('hid') or {});hid['read_attempt_age_s']=age(hid.get('read_attempt_age_s'))
+    if isinstance(hid.get('last_raw_edge'),dict):
+        edge=dict(hid['last_raw_edge']);edge['age_s']=age(edge.get('age_s'));hid['last_raw_edge']=edge
+    keys,_,_=hid_levels(hid)
+    physical=d.get('runtime')=='physical'
+    if hid.get('level_status')=='observed' and ('(obs)' not in keys or physical and usb.get('hid',{}).get('bound') is not True):
+        read=hid.get('read_attempt_age_s')
+        hid['level_status']='reader_stale' if hid.get('reader_alive') is True and finite(read) and read>1 else 'unavailable'
+        hid['pressed']=None
+    writer=dict(d.get('writer') or {})
+    if usb.get('lighting',{}).get('bound') is not True:writer['ready']=None
+    capture=dict(d.get('capture') or {});capture['heartbeat_s']=age(capture.get('heartbeat_s'))
+    if physical and (usb.get('audio',{}).get('bound') is not True or capture['heartbeat_s'] is None or capture['heartbeat_s']>=2):
+        for k in ('rms','clean_rms','ref_rms','source'):capture[k]=None
+    recovery=dict(d.get('usb_host_recovery') or {})
+    attention=recovery.get('attention')
+    if isinstance(attention,dict):
+        recovery['attention']={r:{**v,'age_s':age(v.get('age_s'))} for r,v in attention.items() if isinstance(v,dict)}
+    return {**d,'usb':usb,'hid':hid,'writer':writer,'capture':capture,'usb_host_recovery':recovery,
+            'handset':None if physical and hid.get('level_status')!='observed' else d.get('handset')}
+
+
 def hid_reader(hid):
     v=hid.get('reader_alive');alive='alive' if v is True else 'dead' if v is False else UNKNOWN
     return 'reader '+alive+'  read '+q(hid.get('read_attempt_age_s'),'s',1)
@@ -280,7 +318,7 @@ def recovery_attention(recovery):
         if not isinstance(item,dict):continue
         reason,count,required,elapsed=(item.get(k) for k in ('reason','consecutive','required','age_s'))
         if (not isinstance(reason,str) or reason not in reason_labels or type(count) is not int
-                or not 3<=count<2**31 or required is not (role!='rfid') or not finite(elapsed)):
+                or not 3<=count<2**31 or required is not (role!='rfid') or not finite(elapsed) or elapsed>1e15):
             continue
         rows.append((role.upper(),('required' if required else 'optional')+' · '+reason_labels[reason]+' · '+str(count)+' obs · '+q(elapsed,'s',1)))
     return rows
@@ -291,23 +329,32 @@ def _device(g,x,y,w,h,d):
     hid=d.get('hid') or {}
     recovery=d.get('usb_host_recovery') or {}
     attention=recovery_attention(recovery)
+    attention_by_role=dict(attention)
     title='ATTN '+attention[0][0] if len(attention)==1 else 'ATTN '+str(len(attention))+' roles' if attention else nice(d.get('boot')).upper()
+    if attention and recovery.get('state') in ('retry','checking'):
+        retry=title+'  '+nice(recovery.get('state'))+' '+q(recovery.get('attempt'))+'/'+q(recovery.get('retry_in_s'),'s')
+        if len(retry)<w-10:title=retry
     g.marker(x,y,w,'DEVICE',title)
     if attention and len(title)<w-10:g.put(x+w-len(title)-1,y,title,'warn',len(title))
     a=x+1; rw=w-2
     # At wider scales the layout mirrors the physical dial while preserving
     # independent command channels and their transport status.
-    paw = h>=13 and rw>=42
+    paw = h>=13 and rw>=42 and not attention and hid.get('level_status')=='observed'
     rolew=rw-21 if paw else rw
     for i,r in enumerate(ROLE_NAMES):
         rd=roles.get(r) or {}; detected=rd.get('observed'); bind=rd.get('bound')
         if rd.get('fresh') is False: status,cl=('△ stale '+q(rd.get('age_s'),'s',0),'warn') if finite(rd.get('age_s')) else ('? unknown','dim')
         elif detected=='present' and bind is True: status,cl='● bound','good'
-        elif detected in ('missing_or_unapproved','missing'): status,cl='× unavailable','alert'
+        elif detected in ('missing_or_unapproved','missing'): status,cl='× unavailable','warn' if r=='rfid' else 'alert'
         elif detected=='present' and bind is False: status,cl='△ unbound','warn'
         elif detected is None: status,cl='? unknown','dim'
         else: status,cl=nice(detected),'warn'
-        g.put(a,y+1+i,r.upper(),{'hid':'hid','audio':'audio','lighting':'led','rfid':'hid'}[r],9)
+        if r.upper() in attention_by_role and cl not in ('good','dim') and rd.get('fresh') is not False:
+            detail=(recovery.get('attention') or {}).get(r,{})
+            reason=detail.get('reason')
+            short={'host_attached_guest_missing':'host only / guest missing','approved_role_unrecovered':'still missing','ambiguous_role_identity':'identity ambiguous','unshared_role':'not shared','host_status_unavailable':'host status unknown'}.get(reason)
+            if short and len(short)+2<=max(0,rolew-10):status='! '+short;cl='warn' if r=='rfid' else 'alert'
+        g.put(a,y+1+i,r.upper()+(' opt' if r=='rfid' else ''),{'hid':'hid','audio':'audio','lighting':'led','rfid':'hid'}[r],9)
         g.put(a+10,y+1+i,status,cl,max(0,rolew-10))
     keyline,hid_status,hid_style=hid_levels(hid)
     hook={'up':'↑ UP','down':'↓ DOWN'}.get(d.get('handset'),UNKNOWN)
@@ -320,7 +367,7 @@ def _device(g,x,y,w,h,d):
     cells=[v if type(v) is int and v in (0,1) else None for v in led[:18]] if isinstance(led,list) else []
     cells=(cells+[None]*18)[:18]
     role=roles.get('lighting') or {}
-    bound=role.get('observed')=='present' and role.get('bound') is True and writer.get('ready') is True
+    bound=role.get('observed')=='present' and role.get('bound') is True and role.get('fresh') is not False and writer.get('ready') is True
     known=sum(v in (0,1) for v in cells)
     on=sum(v==1 for v in cells)
     def led_cl(v):
@@ -549,6 +596,7 @@ def log_detail(history,cols,rows,paused=False,scroll=0):
     width=max(16,cols-2);height=max(4,rows)-1
     g=Grid(width,height)
     g.put(0,0,"MISHKA   Service log","strong",width)
+    if paused:g.put(max(0,width-6),0,"PAUSED","warn",6)
     _service(g,0,1,width,max(2,height-2),history,paused,scroll,True)
     g.put(0,height-1,"O Overview   J older   K newer   P pause   Q quit","quiet",width)
     return g.lines()
@@ -559,9 +607,9 @@ def overview(history,cols,rows,host,now,paused=False):
     g=Grid(width,height)
     live=history.last is not None and history.last_ok is not None and now-history.last_ok<=4
     stale=history.last is not None and not live
-    d=history.last if live else {}
-    state='PAUSED' if paused and live else 'ONLINE' if live else 'STALE' if stale else 'OFFLINE'
-    status='● '+state
+    d=history.current(now) if live else {}
+    state='PAUSED' if paused else 'ONLINE' if live else 'STALE' if stale else 'OFFLINE'
+    status='● '+('FEED ' if width>=64 and not paused else '')+state
     statusstyle='warn' if paused or stale else 'good' if live else 'alert'
     clock=dt.datetime.now().strftime('%H:%M:%S')
     g.put(0,0,'MISHKA  Engineering','strong',width)
@@ -572,7 +620,7 @@ def overview(history,cols,rows,host,now,paused=False):
         g.put(0,1,status,statusstyle,width)
     if width>=38 and height>1:
         mode=nice(d.get('mode'))
-        left=(nice(d.get('runtime'))+'    '+mode if live else nice(history.error or 'No fresh feed'))
+        left=(nice(d.get('runtime'))+'    Boot '+nice(d.get('boot'))+'    '+mode if live else nice(history.error or 'No fresh feed'))
         fast=getattr(history,'fast_state',None)
         if live and d.get('hardwareAwaiting') is True:
             left='Await current hardware  '+left
@@ -587,7 +635,7 @@ def overview(history,cols,rows,host,now,paused=False):
         # Main four quadrants across the full window. At the smallest normal
         # width each is still tall enough for all critical domains.
         split=max(1,int(width*.56)); right=split+2; rw=width-right
-        roomy=width>=96 and height>=30
+        roomy=width>=96 and height>=29
         log_h=max(5,min(9,height//5)) if roomy else 0
         remaining=height-3-log_h
         top=max(12,min(remaining-8,int(remaining*.58))) if roomy else max(12,min(height-11,int((height-4)*.60)))
@@ -617,7 +665,7 @@ def overview(history,cols,rows,host,now,paused=False):
         commands=f'{sum(type(v) is int and v==1 for v in cells)}/18' if known==18 else f'{known}/18 known'
         g.put(1,6,'HOOK '+safe(d.get('handset'))+'  LED '+commands,'base',width-2)
         _,hid_status,hid_style=hid_levels(d.get('hid') or {})
-        g.put(1,7,hid_status+'  USB '+(str(sum((d.get('usb') or {}).get(k,{}).get('bound') is True for k in ROLE_NAMES))+'/4' if live else UNKNOWN),hid_style,width-2)
+        g.put(1,7,hid_status+'  USB '+(str(sum((d.get('usb') or {}).get(k,{}).get('bound') is True and (d.get('usb') or {}).get(k,{}).get('fresh') is not False for k in ROLE_NAMES if k!='rfid'))+'/3 core' if live else UNKNOWN),hid_style,width-2)
         g.marker(0,8,width,'HOST')
         g.put(1,9,safe(host),'quiet',width-2)
         g.put(1,10,'EVENT '+nice(p.get('edge')),'quiet',width-2)

@@ -70,16 +70,17 @@ function pathPoints(a,b,main){
 function pathStroke(pts,col,width,dash=[]){g.strokeStyle=col;g.lineWidth=width;g.setLineDash(dash);g.beginPath();g.moveTo(...pts[0]);pts.slice(1).forEach(p=>g.lineTo(...p));g.stroke();g.setLineDash([])}
 function sampleAlong(pts,k){const j=Math.min(pts.length-2,Math.max(0,Math.floor(k*(pts.length-1))));return point(pts[j],pts[j+1],k*(pts.length-1)-j)}
 function dataClock(){return now+(held?0:Math.min(3,Math.max(0,performance.now()-received)/1000))}
+const reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)');
 function animate(stamp){
  if(stamp-painted>125){draw();painted=stamp}
- if(!held&&!document.hidden&&lastPulse())raf=requestAnimationFrame(animate);else raf=0
+ if(!held&&!document.hidden&&!reducedMotion.matches&&lastPulse())raf=requestAnimationFrame(animate);else raf=0
 }
 function lastPulse(){const a=(ph().routes||[]).at(-1)?.points||[],shift=Math.max(0,performance.now()-received)/1000;return (src?.data&&a.some(v=>yn(v)&&v>=0&&v+shift<1.6))||(isFastLive()&&Object.keys(fastDisplay?.pipeline?.boundary_ages_s||{}).some(k=>{const v=fastEdgeAge(k);return yn(v)&&v>=0&&v<1.6}))||Object.values(observed).some(t=>performance.now()-t<650)}
-function kick(){if(!raf&&!held&&!document.hidden&&lastPulse())raf=requestAnimationFrame(animate)}
+function kick(){if(!raf&&!held&&!document.hidden&&!reducedMotion.matches&&lastPulse())raf=requestAnimationFrame(animate)}
 function observedCounters(){
  if(!isDataLive()){previousCounters=null;observed={};return}
  const seq=[src?.seq,fastDisplay?.live_seq,fastDisplay?.sampled_unix].join(':');if(seq===previousSequence)return;previousSequence=seq;
- const d=data(),capture=d.capture||{},writer=d.writer||{},values={capture:capture.frames,hid:d.hid?.events,writer:writer.written_batches};
+ const d=data();if(d.hardwareAwaiting===true){previousCounters=null;observed={};return}const capture=d.capture||{},writer=d.writer||{},values={capture:capture.frames,hid:d.hid?.events,writer:writer.written_batches};
  if(previousCounters){
   for(const key of Object.keys(values)){
    if(yn(values[key])&&yn(previousCounters[key])&&values[key]>previousCounters[key])observed[key]=performance.now();
@@ -116,8 +117,8 @@ function draw(){
  // The main perimeter is the speech route. Thin individual rails stay visible in idle.
  for(const [a,b,role,event] of spine.concat(branches)){
    const main=spine.some(e=>e[0]===a&&e[1]===b),pts=pathPoints(a,b,main),roleState=role?colorrole(d,role):'logical',down=roleState==='down',unbound=roleState==='unbound',unknown=roleState==='unknown'||!live,available=!down&&!unknown&&!unbound,hue=HUE[b]||HUE[a]||PALET.sub;
-   const motion=available?edgePulse(a,b):null,pulse=available?recentAge(p,event,a,b,nowShift):null;
-   const col=down?PALET.bad:unbound?PALET.warn:unknown?'#505050':mix(hue,main?.63:roleState==='bound'?.60:.40);
+   const moving=available&&!d.hardwareAwaiting&&!reducedMotion.matches;const motion=moving?edgePulse(a,b):null,pulse=moving?recentAge(p,event,a,b,nowShift):null;
+   const col=down?(role==='rfid'?PALET.warn:PALET.bad):unbound?PALET.warn:unknown?'#505050':mix(hue,main?.63:roleState==='bound'?.60:.40);
    if(main&&available){
      // Trace bundles encode multiplicity per adjacent measured pair. No knots for unmeasured stages.
      const i=stageNode[a],j=stageNode[b],actual=t.map(r=>({v0:r.points?.[i],v1:r.points?.[j],outcome:r.outcome})).filter(r=>i!==undefined&&j!==undefined&&yn(r.v0)&&yn(r.v1)&&r.v0>=r.v1);
@@ -192,11 +193,11 @@ function draw(){
      if(!yn(val)||val===0)continue;let count=Math.min(6,Math.ceil(Math.log2(val+1)));
      for(let k=0;k<count;k++){let rr=rad+k*3,alpha=.27+(k===0?.34:.17);g.globalAlpha=alpha;box(x+rr*Math.cos(phi)-1.2,y+rr*Math.sin(phi)-1.2,2.4,2.4,hue,true)}
    }g.globalAlpha=1}
-   const nodeColor=lost?PALET.bad:unbound?PALET.warn:unsure?'#777777':recent?hue:mix(hue,.78),radius=name==='fsm'?10:7;
+   const nodeColor=lost?(role==='rfid'?PALET.warn:PALET.bad):unbound?PALET.warn:unsure?'#777777':recent?hue:mix(hue,.78),radius=name==='fsm'?10:7;
    circ(x,y,radius+4,unsure?'#343434':mix(hue,.33));circ(x,y,radius,PALET.bg,true);circ(x,y,radius,nodeColor);
    if(recent||r==='bound'){box(x-2.3,y-2.3,4.6,4.6,nodeColor,true)}else if(lost){line([x-3,y-3],[x+3,y+3],nodeColor,1.3);line([x-3,y+3],[x+3,y-3],nodeColor,1.3)}else circ(x,y,2.2,nodeColor);
    const detail=signode(d,p,name),[dx,dy,align]=a,nx=x+dx,ny=y+dy;
-   nodeText(nx,ny,def[name][0],detail,align,lost?PALET.bad:unbound?PALET.warn:unsure?PALET.dim:hue,lost?PALET.bad:unbound?PALET.warn:recent?PALET.text:PALET.sub);
+   nodeText(nx,ny,def[name][0],detail,align,lost?(role==='rfid'?PALET.warn:PALET.bad):unbound?PALET.warn:unsure?PALET.dim:hue,lost?(role==='rfid'?PALET.warn:PALET.bad):unbound?PALET.warn:recent?PALET.text:PALET.sub);
    items.push({name,x,y,note:def[name][1]+' · '+detail+(r==='unbound'?' · present, not bound':'')+(yn(age)?' · last observed '+fmt(age,'s',1)+' ago':'')})
  }
  // Last trace markers are not a current activity signal.

@@ -23,6 +23,34 @@ function push(k,v){const a=history[k];a.push(n(v)?v:null);if(a.length>160)a.shif
 // lane closes while an older archive response is still available. Keep the
 // archive/history, but expose unknown physical levels until a newer observation.
 let hardwareFloor=null,hardwareClock=null,hardwareRecoveryAt=null;
+// Device clocks arrive as ages at the producer sample. Rebase them on the
+// selected source stamp, never on a repeated HTTP receipt. Do not mutate archive.
+const USB_OBSERVATION_MAX=12,HID_READER_MAX=1,AUDIO_BEAT_MAX=2;
+const validAge=v=>n(v)&&v>=0;
+const aged=(v,elapsed)=>validAge(v)?v+elapsed:null;
+function currentHidKeys(hid){
+ const keys=hid?.pressed;
+ return hid?.level_status==='observed'&&hid.reader_alive===true&&validAge(hid.read_attempt_age_s)&&hid.read_attempt_age_s<=HID_READER_MAX&&Array.isArray(keys)&&keys.length<=7&&keys.every(k=>Number.isInteger(k)&&k>=1&&k<=7)?[...new Set(keys)]:null;
+}
+function ageHardware(candidate,elapsed){
+ const usb=Object.fromEntries(Object.entries(candidate.usb||{}).map(([role,observation])=>{
+  const x=observation||{},age=aged(x.age_s,elapsed),fresh=x.fresh===true&&age!==null&&age<=USB_OBSERVATION_MAX;
+  return [role,{...x,age_s:age,fresh,bound:fresh?x.bound:null}];
+ }));
+ const old=candidate.hid||{},hid={...old,read_attempt_age_s:aged(old.read_attempt_age_s,elapsed),last_raw_edge:old.last_raw_edge?{...old.last_raw_edge,age_s:aged(old.last_raw_edge.age_s,elapsed)}:null};
+ if(hid.level_status==='observed'&&(currentHidKeys(hid)===null||candidate.runtime==='physical'&&usb.hid?.bound!==true)){
+  hid.level_status=hid.reader_alive===true&&validAge(hid.read_attempt_age_s)&&hid.read_attempt_age_s>HID_READER_MAX?'reader_stale':'unavailable';
+  hid.pressed=null;
+ }
+ const capture={...(candidate.capture||{})};capture.heartbeat_s=aged(capture.heartbeat_s,elapsed);
+ if(candidate.runtime==='physical'&&(usb.audio?.bound!==true||capture.heartbeat_s===null||capture.heartbeat_s>=AUDIO_BEAT_MAX)){
+  capture.rms=capture.clean_rms=capture.ref_rms=capture.source=null;
+ }
+ const recovery=candidate.usb_host_recovery||{},attention=Object.fromEntries(Object.entries(recovery.attention||{}).map(([role,item])=>[role,{...(item||{}),age_s:aged(item?.age_s,elapsed)}]));
+ const writer={...(candidate.writer||{})};if(usb.lighting?.bound!==true)writer.ready=null;
+ return {...candidate,usb,hid,capture,writer,handset:candidate.runtime==='physical'&&currentHidKeys(hid)===null?null:candidate.handset,
+  usb_host_recovery:{...recovery,attention}};
+}
 function orderedHardware(candidate,stamp,receipt,wall=Date.now(),mono=performance.now()){
  if(hardwareClock&&Math.abs((wall-hardwareClock.wall)-(mono-hardwareClock.mono))>1000){
   // The host wall clock changed. Re-anchor only to a newly received, plausibly
@@ -35,10 +63,10 @@ function orderedHardware(candidate,stamp,receipt,wall=Date.now(),mono=performanc
  const fresh=n(stamp)&&age>=-250&&age<=STALE_MS&&n(receipt)&&
    (hardwareRecoveryAt===null||receipt>=hardwareRecoveryAt);
  if(fresh&&(hardwareFloor===null||stamp>=hardwareFloor)){
-  hardwareFloor=stamp;hardwareRecoveryAt=null;return candidate;
+  hardwareFloor=stamp;hardwareRecoveryAt=null;return ageHardware(candidate,Math.max(0,age/1000));
  }
  const usb=Object.fromEntries(Object.entries(candidate.usb||{}).map(([role,observation])=>[role,{...(observation||{}),fresh:false,bound:null}]));
- return {...candidate,hardwareAwaiting:true,mode:null,handset:null,hid:{pressed:null,status:null,level_source:null,level_status:'unavailable',cached_pressed:null,reader_alive:null,read_attempt_age_s:null,last_raw_edge:null},led:null,writer:{ready:null},capture:null,usb};
+ return {...candidate,hardwareAwaiting:true,boot:null,mode:null,handset:null,usb_host_recovery:{},hid:{pressed:null,status:null,level_source:null,level_status:'unavailable',cached_pressed:null,reader_alive:null,read_attempt_age_s:null,last_raw_edge:null},led:null,writer:{ready:null},capture:null,usb};
 }
 function data(){
  const base=src?.data||{},fast=fastDisplay;
@@ -61,8 +89,7 @@ pauseButton.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.repeat)e.preven
 function ignoreHandsetSpace(e){
  if(e.key!==' '&&e.key!=='Spacebar'&&e.code!=='Space')return;
  const target=e.target;if(target?.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName||''))return;
- const button=target?.closest?.('button');if(button&&button!==pauseButton)return; // other explicit controls keep native keyboard accessibility
- e.preventDefault(); // only the pause control is intentionally Enter-only; no scrolling/global hold
+ e.preventDefault(); // Enter remains deliberate button activation; handset Space cannot invoke theme, fullscreen, time-window or hold.
 }
 document.addEventListener('keydown',ignoreHandsetSpace,true);
 document.addEventListener('keyup',ignoreHandsetSpace,true);
@@ -77,7 +104,7 @@ syncThemeButton();if(themeButton)themeButton.onclick=()=>changeEngineeringTheme(
 window.addEventListener('storage',e=>{if(e.key===ENGINEERING_THEME_KEY)changeEngineeringTheme(e.newValue==='mono'?'mono':'semantic',false)});
 $$('[data-sec]').forEach(b=>b.onclick=()=>{win=+b.dataset.sec;$$('[data-sec]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));selection=null;redraw(true)});
 document.addEventListener('keydown',e=>{if(/INPUT|TEXTAREA/.test(e.target.tagName)||e.ctrlKey||e.altKey||e.metaKey)return;
-if(e.key.toLowerCase()==='f')$('#full').click();if(e.key==='Escape'){selection=null;hover=null;redraw(true)}})
+if(e.key.toLowerCase()==='f'&&!e.repeat)$('#full').click();if(e.key==='Escape'){selection=null;hover=null;redraw(true)}})
 const cv=$('#scene'),cx=cv.getContext('2d',{alpha:false});
 function mouse(e){let r=cv.getBoundingClientRect();return [e.clientX-r.left,e.clientY-r.top]}
 cv.onpointermove=e=>{let [x,y]=mouse(e),best=null,limit=260;for(const p of front){let d=(p.x-x)**2+(p.y-y)**2;if(d<limit){best=p;limit=d}}hover=best;redraw()};cv.onpointerleave=()=>{hover=null;redraw()};cv.onclick=()=>{selection=selection===hover?.id?null:hover?.id;redraw()};cv.onkeydown=e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft'){if(!front.length)return;let i=front.findIndex(p=>p.id===selection);selection=front[(i+(e.key==='ArrowLeft'?-1:1)+front.length)%front.length].id;redraw();e.preventDefault()}}
@@ -107,13 +134,44 @@ function setHTML(el,value){if(el&&el.innerHTML!==value)el.innerHTML=value}
 // Desired targets are not an optical reading. Missing bits are not OFF.
 function lightCommandCount(led){if(!Array.isArray(led))return '—';const cells=led.slice(0,18),known=cells.filter(x=>x===0||x===1).length;
 return known===18?cells.filter(x=>x===1).length+' / 18':known+'/18 known'}
-function heldKeysLabel(d){const hid=d.hid||{},keys=hid.pressed;return (!hid.level_status||hid.level_status==='observed')&&Array.isArray(keys)?keys.length?keys.join(', '):'Released':'Unknown';}
-function updateHardware(d){const usb=d.usb||{};
-$('#runtime').textContent=pretty(d.runtime);if(window.refreshDevice)window.refreshDevice(d);$('#devstate').innerHTML=['Hook',pretty(d.handset),'Mode',pretty(d.mode),'Held keys',heldKeysLabel(d),'Light command',lightCommandCount(d.led)].map((s,i)=>i%2?'<dd>'+esc(s)+'</dd>':'<dt>'+esc(s)+'</dt>').join('');
-$('#hdrMode').textContent=pretty(d.mode);$('#hdrHook').textContent=d.handset==='up'?'HANDSET ↑':d.handset==='down'?'HANDSET ↓':'HANDSET —';$('#hdrBoot').textContent='WSL '+pretty(d.boot);const uptime=d.uptime_s;$('#uptime').textContent=n(uptime)?'UP '+Math.floor(uptime/3600)+'h '+Math.floor(uptime%3600/60)+'m':'UP —';const recovery=d.usb_host_recovery||{};$('#usb').innerHTML=ROLES.map(r=>{const x=usb[r]||{},stale=x.fresh===false&&n(x.age_s),up=x.bound===true&&x.fresh!==false,missing=x.fresh!==false&&x.observed!=null&&x.observed!=='present',unbound=x.fresh!==false&&x.observed==='present'&&x.bound!==true,ageLabel=n(x.age_s)?num(x.age_s,'s',1)+' ago':'observation age unavailable',
-label=stale?'stale · '+num(x.age_s,'s'):up?'bound':unbound?'present · unbound':x.fresh===false?'unknown':missing?pretty(x.observed):'—';
-return '<div class="row"><i class="'+(up?'up':stale||unbound?'warn':missing?'down':'')+'"></i><b>'+r.toUpperCase()+'</b><span title="'+esc((stale?'Last observation: '+pretty(x.observed)+'; ':'')+ageLabel)+'">'+esc(label)+'</span></div>'}).join('');const roles=recovery.roles||{};$('#usbRecovery').innerHTML='<div class="row"><i></i><b>ATTACH</b><span>'+esc(pretty(recovery.state))+'</span></div><div class="row"><i></i><b>ATTEMPT</b><span>'+esc(num(recovery.attempt)+(n(recovery.retry_in_s)?' / '+num(recovery.retry_in_s,'s'):'') )+'</span></div>';
+function heldKeysLabel(d){const keys=currentHidKeys(d.hid);return keys===null?'Unknown':keys.length?keys.join(', '):'Released';}
+const ATTENTION_REASONS={
+ host_attached_guest_missing:['host only','Host attached; guest endpoint missing'],
+ approved_role_unrecovered:['still missing','Approved role still unrecovered'],
+ ambiguous_role_identity:['ambiguous','Role identity ambiguous'],
+ unshared_role:['not shared','Role is not shared'],
+ host_status_unavailable:['host unknown','Host status unavailable']
+};
+function hostAttention(recovery,role){
+ const item=recovery?.attention?.[role],labels=Object.hasOwn(ATTENTION_REASONS,item?.reason)?ATTENTION_REASONS[item.reason]:null;
+ if(!labels||!Number.isInteger(item.consecutive)||item.consecutive<3||item.consecutive>=2**31||item.required!==(role!=='rfid')||!validAge(item.age_s)||item.age_s>1e15)return null;
+ return {short:labels[0],detail:labels[1]+'; '+(item.required?'required':'optional')+'; '+item.consecutive+' observations; '+num(item.age_s,'s',1),required:item.required};
 }
+function rolePresentation(d,r){
+ const x=d.usb?.[r]||{},stale=x.fresh===false&&validAge(x.age_s),up=x.bound===true&&x.fresh!==false&&x.observed==='present',
+ missing=x.fresh!==false&&x.observed!=null&&x.observed!=='present',unbound=x.fresh!==false&&x.observed==='present'&&x.bound!==true,
+ alert=hostAttention(d.usb_host_recovery,r);
+ const guest=stale?'stale · '+num(x.age_s,'s'):up?'bound':unbound?'present · unbound':x.fresh===false?'unknown':missing?pretty(x.observed):'—';
+ // Never replace a fresh guest binding or unknown/stale observation by a host outcome.
+ const label=alert&&!up&&!stale&&(missing||unbound)?alert.short:guest;
+ const color=up?'up':stale?'warn':missing&&r!=='rfid'?'down':unbound||alert||missing?'warn':'';
+ const outcome=d.usb_host_recovery?.roles?.[r];const hostResult=['waiting','attached','already_attached','missing','ambiguous','not_shared','host_error'].includes(outcome)?'; Last host attach result: '+pretty(outcome):'';
+ const title=(stale?'Historical observation: '+pretty(x.observed)+'; ':'')+'Guest '+guest+'; '+(validAge(x.age_s)?num(x.age_s,'s',1)+' ago':'observation age unavailable')+hostResult+(alert?'; '+alert.detail:'')+(r==='rfid'?'; optional endpoint':'');
+ return {r,guest,label,color,title,alert};
+}
+function updateHardware(d){
+ $('#runtime').textContent=pretty(d.runtime);if(window.refreshDevice)window.refreshDevice(d);
+ setHTML($('#devstate'),['Hook',pretty(d.handset),'Mode',pretty(d.mode),'Held keys',heldKeysLabel(d),'Light command',lightCommandCount(d.led)].map((s,i)=>i%2?'<dd>'+esc(s)+'</dd>':'<dt>'+esc(s)+'</dt>').join(''));
+ $('#hdrMode').textContent=pretty(d.mode);$('#hdrHook').textContent=d.handset==='up'?'HANDSET ↑':d.handset==='down'?'HANDSET ↓':'HANDSET —';$('#hdrBoot').textContent='WSL '+pretty(d.boot);
+ const uptime=d.uptime_s;$('#uptime').textContent=n(uptime)?'UP '+Math.floor(uptime/3600)+'h '+Math.floor(uptime%3600/60)+'m':'UP —';
+ const recovery=d.usb_host_recovery||{},rows=ROLES.map(r=>rolePresentation(d,r));
+ setHTML($('#usb'),rows.map(({r,guest,label,color,title,alert})=>'<div class="row" data-role="'+r+'" data-guest="'+esc(guest)+'" title="'+esc(title)+'"><i class="'+color+'"></i><b>'+r.toUpperCase()+(r==='rfid'?' opt':'')+'</b><span'+(alert?' class="role-attention"':'')+'>'+esc(label)+'</span></div>').join(''));
+ const required=rows.filter(x=>x.alert?.required).length,optional=rows.filter(x=>x.alert&&!x.alert.required).length;
+ const summary=pretty(recovery.state)+(required?' · '+required+' req':optional?' · 1 opt':'');
+ const attachTitle='Host attach dispatcher: '+pretty(recovery.state)+(required||optional?'; '+required+' required / '+optional+' optional role(s) require attention':'')+'; host attachment is not guest binding';
+ setHTML($('#usbRecovery'),'<div class="row" title="'+esc(attachTitle)+'"><i class="'+(required?'warn':'')+'"></i><b>ATTACH</b><span>'+esc(summary)+'</span></div><div class="row"><i></i><b>ATTEMPT</b><span>'+esc(num(recovery.attempt)+(n(recovery.retry_in_s)?' / '+num(recovery.retry_in_s,'s'):'') )+'</span></div>');
+}
+
 function updateCapture(c){
 $('#levels').innerHTML=[['IN','mic',c.rms],['AEC out','clean',c.clean_rms],['Reference','ref',c.ref_rms]].map(([l,k,v],i)=>line(l,spark(history[k].map(a=>n(a)?a+72:null),72,[tone('asr','#83b8cd'),tone('pcm','#82c4aa'),tone('tts','#e4bc82')][i],true),num(db(v),'',1))).join('');
 
@@ -123,9 +181,9 @@ $('#traceFlag').textContent=p.trace?pretty(p.outcome||p.trace):'No trace';const 
 const wp={...(p.completed_window_ms?.intervals||{})};for(const [k,a,b] of [['asr',0,1],['ttft',2,3],['ttfa',5,6],['host_play',6,7]]){if(wp[k])continue;let vals=(p.routes||[]).filter(r=>r.active!==true&&r.outcome==='completed').flatMap(r=>n(r.points?.[a])&&n(r.points?.[b])&&r.points[a]>=r.points[b]?[(r.points[a]-r.points[b])*1000]:[]).sort((a,b)=>a-b);wp[k]={n:vals.length,p50:median(vals),p90:vals.length>=10?vals[Math.ceil(vals.length*.9)-1]:null}}$('#spans').innerHTML='<div class="ts-head"><span>ms</span><span>latest</span><span>p50</span><span>p90</span><span>n</span></div>'+traceRows.map(([label,key])=>{const a=wp[key]||{},value=t[key]??p.optional_ms?.[key],sample=n(a.n)?a.n:0;return '<div class="ts-row" title="'+esc((key==='host_play'?'First PCM buffer → host playback start marker (not write completion or acoustic latency)':label)+' measured elapsed milliseconds; sample count '+sample+(sample<10?'; p90 suppressed for n<10':''))+'"><span>'+esc(label)+'</span><b>'+esc(num(value))+'</b><span>'+esc(num(a.p50))+'</span><span>'+esc(sample>=10?num(a.p90):'—')+'</span><span>'+esc(n(a.n)?num(a.n):'—')+'</span></div>'}).join('');
 }
 function updateLights(d){const z=d.writer||{};
-let led=Array.isArray(d.led)?d.led:[],dis=d.usb?.lighting?.bound!==true;
+let led=Array.isArray(d.led)?d.led:[],dis=d.usb?.lighting?.bound!==true||d.usb?.lighting?.fresh===false||z.ready!==true;
 $('#lamps').innerHTML=DOC.map((s,i)=>'<span title="'+esc(i+' '+s+': '+(led[i]===1?'command on':led[i]===0?'command off':'unknown'))+'"><i class="'+(led[i]===1?'lit ':led[i]!==0?'unknown ':'')+(dis?'unsent':'')+'"></i>'+String(i).padStart(2,'0')+'</span>').join('');
-$('#writer').textContent=dis?(d.usb?.lighting?.fresh===false?'Link stale / unknown':'Link unavailable'):n(z.pending_batches)?num(z.pending_batches)+' queued':'Commands';
+$('#writer').textContent=dis?(d.usb?.lighting?.fresh===false?'Link stale / unknown':d.usb?.lighting?.bound===true?(z.ready===false?'Writer unavailable':'Writer unknown'):'Link unavailable'):n(z.pending_batches)?num(z.pending_batches)+' queued':'Commands';
 
 }
 function updateLightHistory(){
@@ -173,7 +231,7 @@ function stat(){let sample=held?latest:src,status=feedLabel(sample),missing=!sam
  $('#onlineDot').style.background=held||sample?.fixture||sample?.replay?'#dfa960':missing&&!fastFresh?'#f58676':'';
 }
 function ingest(s,render=true){received=performance.now();src=s;now=n(s.now)?s.now:Date.now()/1000;let d=data(),u=d.usb||{};if(s.seq!==lastSeq||s.seq==null){const state={feed:!!s.data,hook:d.handset??null,...Object.fromEntries(ROLES.map(r=>[r,u[r]?.fresh===false?(n(u[r]?.age_s)?'stale':'unknown'):u[r]?.observed==='present'?(u[r]?.bound===true?'bound':'present_unbound'):u[r]?.observed??null]))};for(const k in state){if(k in prior&&prior[k]!==state[k])note(k==='feed'?(state.feed?'Feed restored':'Feed lost'):k+' → '+pretty(state[k]))}prior=state;lastSeq=s.seq;
-if(!fastDisplay||s.fixture||s.replay){push('tasks',d.pipeline?.tasks?.active_tasks);push('chunks',d.pipeline?.tasks?.queued_chunks);ledHistory.push(Array.isArray(d.led)?{at:now,values:d.led.slice(0,18),bound:d.usb?.lighting?.bound===true}:null);if(ledHistory.length>48)ledHistory.shift();
+if(!fastDisplay||s.fixture||s.replay){push('tasks',d.pipeline?.tasks?.active_tasks);push('chunks',d.pipeline?.tasks?.queued_chunks);ledHistory.push(Array.isArray(d.led)?{at:now,values:d.led.slice(0,18),bound:d.usb?.lighting?.bound===true&&d.usb?.lighting?.fresh!==false&&d.writer?.ready===true}:null);if(ledHistory.length>48)ledHistory.shift();
 for(const [k,v] of [['mic',d.capture?.rms],['clean',d.capture?.clean_rms],['ref',d.capture?.ref_rms]])push(k,db(v))}}
 hf=s.host||null;if(hf&&(s.host_stamp==null||s.host_stamp!==hfStamp)){hfStamp=s.host_stamp;const g=(hf.adapters||[]).find(a=>a.vendor===0x10de)||(hf.adapters||[])[0]||{};const links=(hf.interfaces||[]).filter(a=>a.up&&n(a.rx_bps)&&n(a.tx_bps)).sort((a,b)=>(b.rx_bps+b.tx_bps)-(a.rx_bps+a.tx_bps)),net=links.find(a=>a.id===netId)||links[0]||{};netSample=net;
 if(net.id!==netId){history.rx.length=0;history.tx.length=0;netId=net.id??null}
@@ -230,7 +288,7 @@ function paintFast(){
  const u=d.usb||{},frameTime=n(fastDisplay?.sampled_unix)?fastDisplay.sampled_unix:Date.now()/1000;
  if(fastDisplay){const state={feed:true,hook:d.handset??null,...Object.fromEntries(ROLES.map(r=>[r,u[r]?.fresh===false?(n(u[r]?.age_s)?'stale':'unknown'):u[r]?.observed==='present'?(u[r]?.bound===true?'bound':'present_unbound'):u[r]?.observed??null]))};for(const k in state){if(k in prior&&prior[k]!==state[k]){note(k==='feed'?'Feed restored':k+' → '+pretty(state[k]),frameTime)}}prior=state}
  updateHardware(d);updateLights(d); // actual key/hook/command state first
- if(at-fastHistoryAt>=100){fastHistoryAt=at;ledHistory.push(Array.isArray(d.led)?{at:Date.now()/1000,values:d.led.slice(0,18),bound:d.usb?.lighting?.bound===true}:null);if(ledHistory.length>48)ledHistory.shift();
+ if(at-fastHistoryAt>=100){fastHistoryAt=at;ledHistory.push(Array.isArray(d.led)?{at:Date.now()/1000,values:d.led.slice(0,18),bound:d.usb?.lighting?.bound===true&&d.usb?.lighting?.fresh!==false&&d.writer?.ready===true}:null);if(ledHistory.length>48)ledHistory.shift();
   for(const [k,v] of [['mic',c.rms],['clean',c.clean_rms],['ref',c.ref_rms]])push(k,db(v));push('tasks',p.tasks?.active_tasks);push('chunks',p.tasks?.queued_chunks);updateLightHistory();updateCapture(c);
  }
  const detailTrust=[d.hardwareAwaiting===true,d.hid?.level_status|| (Array.isArray(d.hid?.pressed)?'observed':'unknown'),d.usb?.hid?.bound===true].join(':');
@@ -254,7 +312,15 @@ function startFast(force=false){
  };
  owner.onerror=()=>{if(fastOwner!==owner)return;owner.close();fastOwner=null;clearFast();fastRetry=setTimeout(()=>startFast(),900)};
 }
-function refreshFast(){if(fastLatest&&Date.now()-fastSeen>=FAST_STALE){clearFast();if(!document.hidden)startFast(true)}else if(!document.hidden&&fastOwner&&!fastLatest&&Date.now()-fastOpened>2600)startFast(true);else if(!document.hidden&&!fastOwner&&!fastRetry)startFast()}
+let observationTrust=null;
+function refreshObservationTrust(){
+ if(held||document.hidden||src?.fixture||src?.replay)return;
+ const d=data(),hid=d.hid||{},trust=[d.hardwareAwaiting===true,!!d.handset,hid.level_status,
+  ...ROLES.map(r=>[d.usb?.[r]?.fresh,d.usb?.[r]?.bound].join(':')),
+  d.writer?.ready,d.capture?.rms==null].join(':');
+ if(trust!==observationTrust){observationTrust=trust;updateHardware(d);updateLights(d);updateCapture(d.capture||{});if(window.refreshTopology)window.refreshTopology()}
+}
+function refreshFast(){refreshObservationTrust();if(fastLatest&&Date.now()-fastSeen>=FAST_STALE){clearFast();if(!document.hidden)startFast(true)}else if(!document.hidden&&fastOwner&&!fastLatest&&Date.now()-fastOpened>2600)startFast(true);else if(!document.hidden&&!fastOwner&&!fastRetry)startFast()}
 function text(x,y,s,color=C.sub,size=11,align='left',bold=false){cx.fillStyle=color;cx.font=(bold?'600 ':'')+size+'px '+F;cx.textAlign=align;cx.fillText(s,x,y);cx.textAlign='left'}
 function path(points,col,w=1,dash=[]){if(points.length<2)return;cx.beginPath();cx.moveTo(...points[0]);points.slice(1).forEach(p=>cx.lineTo(...p));cx.strokeStyle=col;cx.lineWidth=w;cx.setLineDash(dash);cx.stroke();cx.setLineDash([])}
 function rect(x,y,w,h,c){cx.fillStyle=c;cx.fillRect(x,y,w,h)}

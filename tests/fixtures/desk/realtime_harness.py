@@ -17,6 +17,11 @@ fixture=stand();fixture.application.last_canonical_state['handset']='down'
 lock=threading.Lock();enabled=True;archive_enabled=True;stop=threading.Event();upstream_connections=0
 fixture.graph['nodes']=['dialogue_listening']
 # A full archive is deliberately slow/immutable to expose any mistaken coupling.
+def tick_observations():
+    now=time.monotonic()
+    fixture._usb.observations={r:(now,'present',1) for r in ('hid','audio','lighting')}
+    fixture.audio_input._heartbeat=now-.02
+tick_observations()
 slow_start=time.time();slow=projection(fixture)
 slow['handset']='down';slow['led']=[0]*18;slow['sampled_unix']=slow_start
 class SlowFeed:
@@ -38,7 +43,7 @@ class Upstream(BaseHTTPRequestHandler):
             while not stop.is_set():
                 with lock:
                     if not enabled:return
-                    d=realtime_projection(fixture)
+                    tick_observations();d=realtime_projection(fixture)
                     seq+=1;d['live_seq']=seq
                 self.wfile.write(b'data: '+json.dumps(d).encode()+b'\n\n');self.wfile.flush()
                 stop.wait(.025)

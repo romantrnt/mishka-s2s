@@ -290,3 +290,19 @@ header #themeMode{display:inline-flex;align-items:center;justify-content:center;
  .right .device #usb .row,.right .device #usbRecovery .row{line-height:13px}
  .right #usbRecovery{padding-top:1px}
 }
+
+/* Locked-room desktop: the retained voice table and provider report remain
+   fully visible at intermediate-height displays; no mouse scrolling needed. */
+@media(min-width:1100px) and (max-height:1000px){
+ #spans{display:grid;grid-template-rows:repeat(12,minmax(0,1fr));align-content:stretch;overflow-y:auto}
+ #spans .ts-head,#spans .ts-row{min-height:0;line-height:normal;font-size:9px}
+}
+@media(min-width:1100px) and (min-height:901px) and (max-height:1000px){
+ .infer #infer{grid-auto-rows:20px;gap:2px 6px;padding:2px 0}
+ .infer #infer .pill{line-height:10px;gap:0}
+ .infer #infer .pill strong{line-height:13px;font-size:13px}
+ .infer #queue{padding:1px 0}
+ .infer #queue .measure{height:14px;line-height:14px}
+ .infer #queueMeta{line-height:10px;gap:1px 4px;padding:1px 0}
+ #llmMeta{font-size:9px;line-height:11px;gap:1px 4px;padding:2px 0;margin-top:2px}
+}

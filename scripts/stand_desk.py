@@ -21,11 +21,11 @@ import urllib.error
 import urllib.request
 try:
     from .desk_host import WindowsHost, win_lines
-    from .desk_terminal import overview, log_detail, Styled, hid_levels, hid_reader, hid_edge, recovery_attention
+    from .desk_terminal import overview, log_detail, Styled, hid_levels, hid_reader, hid_edge, recovery_attention, age_current_observations
     from .desk_service_log import ServiceLog
 except ImportError:  # standalone scripts/stand_desk.py
     from desk_host import WindowsHost, win_lines
-    from desk_terminal import overview, log_detail, Styled, hid_levels, hid_reader, hid_edge, recovery_attention
+    from desk_terminal import overview, log_detail, Styled, hid_levels, hid_reader, hid_edge, recovery_attention, age_current_observations
     from desk_service_log import ServiceLog
 
 UNKNOWN = "—"
@@ -147,7 +147,7 @@ class HardwareOrder:
         # Archive remains available, but must never reassert old current levels.
         usb = {r: {**v, "fresh": False, "bound": None}
                for r,v in sample.get("usb",{}).items() if isinstance(v,dict)}
-        return {**sample, "hardwareAwaiting": True, "mode": None, "handset": None,
+        return {**sample, "hardwareAwaiting": True, "boot": None, "mode": None, "handset": None,
                 "hid": {"status": None, "level_source": None, "level_status": "unavailable",
                         "pressed": None, "cached_pressed": None, "reader_alive": None,
                         "read_attempt_age_s": None, "last_raw_edge": None},
@@ -164,10 +164,16 @@ class History:
         self.previous = None
         self.last = None
         self.last_ok = None
+        self.source_age_at = None; self.source_age_mono = None
         self.error = "connecting"
         self.windows = None
         self.win_id = 0
         self.graphs = {}
+
+    def current(self,now):
+        if self.last is None:return None
+        if self.source_age_at is None or self.last_ok is None:return self.last
+        return age_current_observations(self.last,self.source_age_at+max(0.,now-self.source_age_mono))
 
     def add_windows(self, seq, sample):
         if sample is None or seq == self.win_id: return
@@ -188,17 +194,26 @@ class History:
             if self.error is None:
                 self.edges.appendleft((now, "link lost · device state unknown"))
             self.last, self.error, self.previous = None, error or "offline", None
+            self.source_age_at=None;self.source_age_mono=None
             self.samples.append(None)
             return
         if self.previous is None:
             self.edges.appendleft((now, "feed connected · snapshot acquired"))
-        roles = {r: ("stale" if d.get("usb",{}).get(r,{}).get("fresh") is False else d.get("usb",{}).get(r,{}).get("observed")) for r in ROLES}
+        def role_state(row):
+            if row.get('fresh') is False:return 'stale'
+            if row.get('observed')=='present':return 'bound' if row.get('bound') is True else 'present_unbound'
+            return row.get('observed')
+        roles={r:role_state(d.get('usb',{}).get(r,{}) or {}) for r in ROLES}
         if self.previous is not None:
             for r in ROLES:
                 if self.previous[r] != roles[r]:
                     self.edges.appendleft((now, f"{r.upper():8} {text(self.previous[r])} → {text(roles[r])}"))
         self.previous = roles
         self.last, self.last_ok, self.error = d, now, None
+        stamp=d.get('sampled_unix')
+        age=time.time()-stamp if finite(stamp) else None
+        self.source_age_at=max(0.,age) if age is not None and -.25<=age<=6.5 else None
+        self.source_age_mono=time.monotonic() if self.source_age_at is not None else None
         level = db(d["capture"].get("rms"))
         self.samples.append(None if level is None else min(1.,(level+72)/72))
 
@@ -267,17 +282,17 @@ def view(h, page, cols, rows, host="", now=None, scroll=0, paused=False):
         return log_detail(h,cols,rows,paused,scroll)
     width=max(16, cols-2)
     height=max(4, rows)
-    snapshot = h.last
+    snapshot = h.current(now)
     stale = h.last_ok is not None and now-h.last_ok > 4
     live = snapshot is not None and not stale
-    status = "PAUSED · held snapshot" if paused and live else ("FEED LIVE" if live else ("FEED STALE" if stale and snapshot else "FEED OFFLINE"))
+    status = "PAUSED · held snapshot" if paused else ("FEED LIVE" if live else ("FEED STALE" if stale and snapshot else "FEED OFFLINE"))
     line=lambda label, val: ("body",f"  {label:<16}{val}")
     # Fit the evidence status first: a narrow terminal must still say OFFLINE.
     brand = " MISHKA   SERVER"
     if len(brand) + 1 + len(status) > width:
         brand = " MISHKA"
     if len(brand) + 1 + len(status) > width:
-        status = "PAUSED" if paused and live else status.removeprefix("FEED ")
+        status = "PAUSED" if paused else status.removeprefix("FEED ")
     base = [("accent",brand + status.rjust(max(len(status) + 1, width - len(brand)))),
             ("nav", "O overview   "+"   ".join(f"{key} {x.upper()}" if n==page else f"{key} {x.lower()}" for n,(key,x) in enumerate(zip("VDEH",PAGES[:4])))+"   L log")]
     body=[]
@@ -465,7 +480,7 @@ def main(argv=None):
             while windows.sample()[1] is None and time.monotonic()<deadline: time.sleep(.1)
             h.add_windows(*windows.sample())
         windows.close()
-        d,err=source.read(); now=time.monotonic(); h.update(d,err,now)
+        d,err=source.read(); now=time.monotonic(); h.update(HardwareOrder().select(d,now),err,now)
         h.service_log=service.poll()
         print(paint(view(h,page,shutil.get_terminal_size((120,40)).columns,56,host.read(now)),False))
         return 2 if err else 0

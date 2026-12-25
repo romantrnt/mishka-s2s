@@ -13,7 +13,7 @@ const root=path.resolve(__dirname,'../../..'),out=process.env.QA_OUTPUT||'/outpu
   const geom={schema:1,paths:{bed:'M-69,-90 L100,-90 L100,25 L-69,25 Z',receiver:box(-10,-50)},keys:{}};
   positions.forEach(([x,y],i)=>{geom.paths['key'+(i+1)]=box(x,y);geom.keys[i+1]={color:'#567c9f',bbox:[0,0,10,10],digit:'M0,0 L10,0 L10,10 L0,10 Z',emblem:null}});
   const led=Array.from({length:18},(_,k)=>[8,9,10,11].includes(k)?1:0);
-  const baseline={handset:'up',usb:{lighting:{bound:true}},led,hid:{level_status:'observed',level_source:'last_observed_hid',pressed:[1,2],cached_pressed:[1,2],reader_alive:true,read_attempt_age_s:.02,last_raw_edge:{kind:'press',control:'button',button_id:2,age_s:1}}};
+  const baseline={handset:'up',usb:{lighting:{bound:true,fresh:true,age_s:.1}},writer:{ready:true},led,hid:{level_status:'observed',level_source:'last_observed_hid',pressed:[1,2],cached_pressed:[1,2],reader_alive:true,read_attempt_age_s:.02,last_raw_edge:{kind:'press',control:'button',button_id:2,age_s:1}}};
   await page.setContent('<div class="right" style="width:340px;height:110px;display:block"><div class="device" style="height:105px;min-height:105px;max-height:105px;flex:none!important;display:flex"><div id="deviceArt" style="width:184px;flex:none"></div><div></div></div></div>');
   await page.addStyleTag({content:fs.readFileSync(path.join(root,'scripts/desk_web/desk.css'),'utf8')});
   await page.evaluate(({geom,baseline})=>{window.current=baseline;window.data=()=>window.current;window.fetch=async()=>({ok:true,json:async()=>geom});},{geom,baseline});
