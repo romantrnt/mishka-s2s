@@ -39,6 +39,15 @@ RAM_TTL_SECONDS = 300
 GAME_MEMORY_EXIT_REASONS = frozenset({"game_completed", "word_game_finished",
     "game_exited_by_long_button", "game_exited_by_button", "game_exited_by_voice"})
 INITIATIVE_CONTROLS = 'Назад — нажми стрелочку. Для начала скажи «да» или нажми один.'
+# Spoken invitations are not inflected menu titles. Each actual game has
+# a reviewed conversational question, while the same offer controls stay.
+GAME_OFFER_QUESTIONS = {
+    'free_lights': 'Поиграем со светом?',
+    'quiz': 'Хочешь ответить на мои вопросы?',
+    'repeat_pattern': 'Повторим огоньки?',
+    'odd_one_out': 'Найдём лишнее?',
+    'word_game': 'Поиграем в слова?',
+}
 NAME_FRAGMENT_HINT = "Назови только имя. Или нажми любую кнопку."
 NAME_SKIP_HINT = "Имя можно не говорить. Просто нажми любую кнопку."
 GAME_MEMORY_MAX_ROUNDS = 1_000_000
@@ -5035,7 +5044,8 @@ class CanonicalRuntime(SceneMenuMixin):
             if event.payload.get("reason") == "game_offer":
                 game_id = event.payload.get("game_id")
                 selected = next((spec for spec in IMMERSIVE_GAME_SPECS if spec.game_id == game_id), None)
-                if state.mode != "bear_dialogue" or not state.interaction_open or selected is None or state.safety_severity != "none":
+                question = GAME_OFFER_QUESTIONS.get(selected.game_id) if selected else None
+                if state.mode != "bear_dialogue" or not state.interaction_open or selected is None or question is None or state.safety_severity != "none":
                     return self._decision(state, [], "game_offer_stale")
                 state.pending_game_offer = selected.game_id
                 state.pending_initiative = None
@@ -5043,7 +5053,7 @@ class CanonicalRuntime(SceneMenuMixin):
                 state.game_offer_ready = False
                 state.expected_inputs = ["audio_completed", "button_7", "handset_down"]
                 state.state_version += 1
-                prompt = f"Поиграем в «{selected.display_title}»? {INITIATIVE_CONTROLS}"
+                prompt = f"{question} {INITIATIVE_CONTROLS}"
                 return self._decision(state, [{"type": "audio_stop"}, {"type": "capture_close"},
                     {"type": "lighting_preset", "preset": "BEAR_DIALOGUE"},
                     self._dialogue_prompt("DIALOGUE_OFFER", prompt)], "game_offered", clear_audio=True)
