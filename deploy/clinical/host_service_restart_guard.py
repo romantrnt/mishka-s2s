@@ -461,3 +461,46 @@ def main(argv=None):
         print("Host restart simulation unavailable; no native action executed.",file=sys.stderr);return 2
 
 if __name__=="__main__":raise SystemExit(main())
+
+
+@dataclass(frozen=True)
+class CompoundPending:
+    """Own command wait budget anchored at durable dispatch, not first poll."""
+    operation:str
+    host_epoch:str
+    started_mono_ms:int
+    last_sequence:int
+    last_mono_ms:int
+    checkpoint:int|None=None
+    progress_mono_ms:int|None=None
+    progress_hint_ms:int=0
+    phase:str="waiting"
+
+
+def compound_pending(operation,host_epoch,issued_mono_ms,sequence):
+    if operation not in ("stop_service","start_service") or not opaque(host_epoch) or not intv(issued_mono_ms,1) or not intv(sequence,1):raise ValueError("compound_pending")
+    return CompoundPending(operation,host_epoch,issued_mono_ms,sequence,issued_mono_ms)
+
+
+def compound_pending_step(p,e):
+    """Stop/start checkpoint wait, absolute bound never extended by progress.
+    Timeout/stall never becomes success on a late terminal; no force/retry.
+    """
+    from dataclasses import replace
+    if not isinstance(p,CompoundPending) or p.operation not in ("stop_service","start_service") or not service_observation_valid(e):raise ValueError("compound_pending")
+    if p.phase in ("terminal","stalled","uncertain"):return p
+    if e.host_epoch!=p.host_epoch or e.monotonic_ms<p.last_mono_ms:return replace(p,phase="uncertain")
+    if e.sequence<=p.last_sequence or e.monotonic_ms==p.last_mono_ms:return p
+    q=replace(p,last_sequence=e.sequence,last_mono_ms=e.monotonic_ms)
+    if e.operation_uncertain or not e.native_query_exact:return replace(q,phase="uncertain")
+    if e.monotonic_ms-p.started_mono_ms>=SCM_ABSOLUTE_MS:return replace(q,phase="stalled")
+    pending,terminal=(3,1) if p.operation=="stop_service" else (2,4)
+    if e.state_code==terminal:
+        if e.win32_exit!=0 or e.service_exit!=0:return replace(q,phase="uncertain")
+        return replace(q,phase="terminal")
+    if e.state_code!=pending:return replace(q,phase="uncertain")
+    if p.checkpoint is None or e.checkpoint>p.checkpoint:
+        q=replace(q,checkpoint=e.checkpoint,progress_mono_ms=e.monotonic_ms,progress_hint_ms=min(e.wait_hint_ms,SCM_MAX_WAIT_HINT_MS))
+    if q.progress_mono_ms is None:return replace(q,phase="uncertain")
+    if e.monotonic_ms-q.progress_mono_ms>=(q.progress_hint_ms or ZERO_HINT_GRACE_MS):return replace(q,phase="stalled")
+    return replace(q,phase="waiting")

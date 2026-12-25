@@ -6,11 +6,11 @@ from pathlib import Path
 try:
     from .geometry import load_geometry
     from .live_feed import LiveFeed, LiveSource
-    from .window_open import MARKER as WINDOW_MARKER, norm as win_norm
+    from .window_open import MARKER as WINDOW_MARKER, norm as win_norm, valid_lease as native_lease_valid, recovery_prior as native_recovery_prior
 except ImportError:
     from geometry import load_geometry
     from live_feed import LiveFeed, LiveSource
-    from window_open import MARKER as WINDOW_MARKER, norm as win_norm
+    from window_open import MARKER as WINDOW_MARKER, norm as win_norm, valid_lease as native_lease_valid, recovery_prior as native_recovery_prior
 
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
@@ -538,16 +538,7 @@ def run_window_helper(req):
 
 
 def lease_valid(lease,exe,profile):
-    base={'marker','pid','creation','exe','profile','epoch','launched','confirmed'}
-    if not isinstance(lease,dict) or set(lease) not in (base,base|{'acknowledged'}):return False
-    if 'acknowledged' in lease and type(lease['acknowledged']) is not bool:return False
-    if lease['marker']!=WINDOW_MARKER or not all(isinstance(lease[k],str) for k in ('exe','profile','epoch')):
-        return False
-    if win_norm(lease['exe'])!=win_norm(exe) or win_norm(lease['profile'])!=win_norm(profile) or not 1<=len(lease['epoch'])<=128:return False
-    if type(lease['confirmed']) is not bool or not all(type(lease[k]) is int and 0<=lease[k]<2**64 for k in ('pid','creation')):return False
-    # Zero pair is a persisted uncertainty marker, never a PID candidate.
-    if not ((0<lease['pid']<2**32 and lease['creation']>0) or (lease['pid']==lease['creation']==0 and not lease['confirmed'])):return False
-    return type(lease['launched']) in (int,float) and math.isfinite(lease['launched']) and lease['launched']>0
+    return native_lease_valid(lease,exe,profile)
 
 
 def read_window_file(path,limit):
@@ -565,7 +556,13 @@ def read_window_file(path,limit):
 def load_window_lease(root,exe,profile):
     raw=read_window_file(root/'window-lease.json',4096)
     if raw is None:return None
-    lease=json.loads(raw)
+    def unique(rows):
+        out={}
+        for k,v in rows:
+            if k in out:raise ValueError('Duplicate observer lease key')
+            out[k]=v
+        return out
+    lease=json.loads(raw,object_pairs_hook=unique)
     if not lease_valid(lease,exe,profile):raise RuntimeError('Observer lease is not recognized')
     return lease
 
@@ -627,7 +624,7 @@ def persist_browser_ack(server):
         root,_,_,exe,prof=window_context();lease=load_window_lease(root,exe,prof)
         if lease is None or lease['epoch']!=server.window_epoch or lease['pid']<=0:return False
         # Persist the restrictive ack irrespective of native title visibility.
-        updated={**lease,'acknowledged':True}
+        updated={**{k:v for k,v in lease.items() if k!='pending'},'acknowledged':True}
         if not lease['confirmed']:
             try:
                 result=run_window_helper(dict(exe=exe,profile=prof,epoch=server.window_epoch,action='prepare',intent='confirm',lease=lease))
@@ -681,22 +678,41 @@ def launch_windows(server,intent='explicit'):
         # Reserve uncertainty before spawning: a crash/timeout must never
         # cause the next explicit show to create another unproven app window.
         reuse=decision.get('reuse')
-        pending=dict(marker=WINDOW_MARKER,pid=0,creation=0,exe=exe,profile=prof,epoch=server.window_epoch,launched=time.time(),confirmed=False)
-        if reuse is not None:
-            if not lease_valid(reuse,exe,prof):raise RuntimeError('Invalid prior observer receipt')
-            pending={**reuse,'confirmed':False}
+        if reuse is not None and not lease_valid(reuse,exe,prof):raise RuntimeError('Invalid prior observer receipt')
+        recovery=decision.get('recovery') is True
+        if recovery and (reuse is not None or native_recovery_prior(lease,exe,prof,server.window_epoch,time.time()) is None):
+            raise RuntimeError('Invalid vacancy recovery receipt')
+        # Preserve the exact observed prior receipt inside a distinct zero-PID
+        # reservation; never turn its confirmed bit into a fictitious pending PID.
+        prior=lease.get('pending',{}).get('prior') if lease is not None and 'pending' in lease else lease if lease is not None and lease['pid']>0 else None
+        pending=dict(marker=WINDOW_MARKER,pid=0,creation=0,exe=exe,profile=prof,epoch=server.window_epoch,launched=time.time(),confirmed=False,
+                     pending=dict(attempt=secrets.token_hex(16),prior=prior))
         save_window_lease(root,pending,exe,prof)
-        result=run_window_helper(dict(req,action='launch',uri=uri,reuse=reuse))
-        if result.get('lease') is not None:save_window_lease(root,result['lease'],exe,prof)
-        elif result.get('action') in ('transport-unavailable','unverified-session'):
-            # Exact native helper pre-spawn denial (not a timeout or unknown
-            # launch result). No window was created; restore only our still
-            # identical reservation so transient forwarding/desktop loss
-            # cannot permanently poison the display lease.
-            if load_window_lease(root,exe,prof)==pending:
-                prior=reuse if reuse is not None else lease
-                if prior is not None:save_window_lease(root,prior,exe,prof)
-                else:(root/'window-lease.json').unlink()
+        launch_req=dict(req,action='launch',uri=uri,reuse=reuse)
+        if recovery:launch_req['recover_lease']=lease
+        result=run_window_helper(launch_req)
+        if load_window_lease(root,exe,prof)!=pending:raise RuntimeError('Observer reservation changed')
+        receipt=result.get('lease')
+        if result.get('action') in ('transport-unavailable','unverified-session','helper-busy','recovery-unverified','unverified-scope','unknown-window','rejected'):
+            # Explicit native pre-spawn denial only. Restore the exact
+            # previous receipt (including an older pending marker), not a
+            # synthesized confirmed reuse. Ambiguous results retain reservation.
+            if receipt is not None and receipt!=reuse and receipt!=lease:raise RuntimeError('Unverified pre-spawn receipt')
+            if lease is not None:save_window_lease(root,lease,exe,prof)
+            else:(root/'window-lease.json').unlink()
+        elif receipt is not None:
+            if (result.get('action')!='launched' or not lease_valid(receipt,exe,prof) or receipt['epoch']!=server.window_epoch or receipt['pid']<=0 or 'pending' in receipt):
+                raise RuntimeError('Unverified new observer receipt')
+            if not receipt['confirmed']:
+                # Native PID+birth alone means a real process exists, not that
+                # its browser followed. Keep prior provenance until title/ack.
+                if 'acknowledged' in receipt:raise RuntimeError('Unexpected native acknowledgement')
+                receipt={**receipt,'pending':pending['pending']}
+            elif prior is not None and prior.get('acknowledged') is True and all(receipt[k]==prior[k] for k in ('pid','creation')):
+                # Same actual Chromium process, new app epoch: retain the
+                # previous authenticated-client restriction, not a new ack.
+                receipt={**receipt,'acknowledged':True}
+            save_window_lease(root,receipt,exe,prof)
         return result
 
 

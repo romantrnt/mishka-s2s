@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import http.client
 import hmac
+import math
 import ntpath
 import os
 import re
@@ -23,6 +24,8 @@ TITLE=("Mishka · Engineering","Mishka · Signal desk","Mishka Engineering")
 SUFFIX=("Microsoft Edge","Google Chrome")
 BROWSER_CLASS="Chrome_WidgetWin_1"
 BOOTSTRAP_TITLE="Mishka · Engineering — connecting"
+RECOVERY_GRACE=30.
+NATIVE_LEASE_MUTEX=r"Local\MishkaServerDesk-WindowOpen-v2"
 # Exact Chromium local-error titles for the fixed observer port; never accept
 # arbitrary error text, other origins, or unknown normal browser windows.
 LOCAL_ERROR_TITLES=("127.0.0.1","127.0.0.1:18136")
@@ -93,6 +96,44 @@ def matches_app_arguments(args,exe,profile,*,verified_image=False):
             and authorized_uri(apps[0],profile))
 
 
+def valid_lease(lease,exe,profile,*,pending_allowed=True):
+    """Closed persisted lease schema; unresolved zero-pair never claims PID ownership."""
+    required={'marker','pid','creation','exe','profile','epoch','launched','confirmed'}
+    if not isinstance(lease,dict) or not required<=lease.keys() or set(lease)-required-{'acknowledged','pending'}:return False
+    if 'acknowledged' in lease and type(lease['acknowledged']) is not bool:return False
+    if lease['marker']!=MARKER or not all(isinstance(lease[k],str) for k in ('exe','profile','epoch')):return False
+    if norm(lease['exe'])!=norm(exe) or norm(lease['profile'])!=norm(profile) or not 1<=len(lease['epoch'])<=128:return False
+    if type(lease['confirmed']) is not bool or not all(type(lease[k]) is int and 0<=lease[k]<2**64 for k in ('pid','creation')):return False
+    if not (0<lease['pid']<2**32 and lease['creation']>0 or lease['pid']==lease['creation']==0 and not lease['confirmed']):return False
+    if type(lease['launched']) not in (int,float) or not math.isfinite(lease['launched']) or lease['launched']<=0:return False
+    if 'pending' not in lease:return True
+    marker=lease['pending']
+    if (not pending_allowed or lease['confirmed'] or 'acknowledged' in lease
+            or not isinstance(marker,dict) or set(marker)!={'attempt','prior'} or not isinstance(marker['attempt'],str)
+            or re.fullmatch(r'[0-9a-f]{32}',marker['attempt']) is None):return False
+    prior=marker['prior']
+    return prior is None or valid_lease(prior,exe,profile,pending_allowed=False) and prior['pid']>0
+
+def recovery_prior(lease,exe,profile,epoch,now):
+    """Prior actual authenticated client only, never infer a confirmed state."""
+    if not valid_lease(lease,exe,profile) or lease['confirmed'] or not 0<=now-lease['launched'] or now-lease['launched']<RECOVERY_GRACE:return None
+    prior=lease.get('pending',{}).get('prior') if 'pending' in lease else lease if lease['pid']>0 else None
+    if prior is None or prior['pid']<=0 or prior.get('acknowledged') is not True:return None
+    return prior
+
+def recovery_vacancy(req,api,now):
+    prior=recovery_prior(req.get('lease'),req['exe'],req['profile'],req['epoch'],now)
+    if prior is None:return False
+    vacant=getattr(api,'recovery_profile_vacant',None)
+    if vacant is None:return False
+    # Positive absence of the exact old PID, not different birth, inaccessible
+    # identity, an empty HWND list, or a stale broker receipt.
+    tracked=req['lease']['pid']
+    def absent():
+        return api.identity(prior['pid']) is None and (not tracked or tracked==prior['pid'] or api.identity(tracked) is None)
+    if not absent() or vacant(prior,req['exe'],req['profile']) is not True:return False
+    return absent()
+
 def matching_identity(lease,exe,profile,api):
     if not isinstance(lease,dict) or lease.get("marker")!=MARKER:return False
     pid=lease.get("pid");ctime=lease.get("creation")
@@ -118,6 +159,22 @@ def lease_for(pid,exe,profile,epoch,api,now):
     return dict(marker=MARKER,pid=pid,creation=info[0],exe=exe,profile=profile,epoch=epoch,launched=now,confirmed=False)
 
 
+def acknowledged_identity(lease):
+    if lease.get('acknowledged') is True:return True
+    prior=lease.get('pending',{}).get('prior')
+    return bool(prior and prior.get('acknowledged') is True and prior['pid']==lease.get('pid') and prior['creation']==lease.get('creation'))
+
+
+def confirmed_receipt(lease):
+    # A genuine observed native title establishes this replacement identity.
+    # An unconfirmed tracked process retains pending provenance until then;
+    # if Chromium reused the same exact process, its old restrictive ack
+    # cannot be laundered into a never-confirmed unknown-title candidate.
+    result={**{k:v for k,v in lease.items() if k!='pending'},'confirmed':True}
+    if acknowledged_identity(lease):result['acknowledged']=True
+    return result
+
+
 def inspect(req,api,now):
     exe,profile,epoch,lease=req["exe"],req["profile"],req["epoch"],req.get("lease")
     intent=req.get("intent","explicit")
@@ -129,13 +186,15 @@ def inspect(req,api,now):
         if session is not None and not session(pid):return dict(action="unverified-session",lease=lease)
         windows=api.windows(pid,lease["creation"],exe,profile)
         if len(windows)!=1 or not observer_title(windows[0][1]):return dict(action="unverified-confirmation",lease=lease)
-        return dict(action="present",windows=1,lease={**lease,"confirmed":True})
+        return dict(action="present",windows=1,lease=confirmed_receipt(lease))
     if not owned(lease,exe,profile,api):
         # A live same-identity process with unknown/mismatched private scope is
         # not evidence that the observer closed. Refuse a new opening as well.
         if matching_identity(lease,exe,profile,api):
             return dict(action="unverified-scope",lease=lease)
         if isinstance(lease,dict) and lease.get("marker")==MARKER and not lease.get("confirmed"):
+            if intent in ("explicit","automatic","recover") and recovery_vacancy(req,api,now):
+                return dict(action="launch",recovery=True)
             return dict(action="untracked",lease=lease)
         return dict(action="launch")
     pid=lease["pid"]
@@ -159,11 +218,11 @@ def inspect(req,api,now):
             # its own private bootstrap file has expired/disappeared. This never
             # closes a prior-confirmed unknown window or any second window.
             lost_bootstrap=(not known_title and intent=="recover" and req.get("allow_unconfirmed_unknown") is True
-                and lease.get("confirmed") is False and lease.get("acknowledged") is not True and type(lease.get("launched")) in (int,float)
+                and lease.get("confirmed") is False and not acknowledged_identity(lease) and type(lease.get("launched")) in (int,float)
                 and 20<=now-lease["launched"])
             if not known_title and not lost_bootstrap:return dict(action="unknown-window",lease=lease)
             if lease.get("epoch")==epoch and intent=="automatic":
-                return dict(action="present",windows=1,lease={**lease,"confirmed":bool(lease.get("confirmed") or observer_title(windows[0][1]))})
+                return dict(action="present",windows=1,lease=confirmed_receipt(lease) if lease.get("confirmed") or observer_title(windows[0][1]) else lease)
             hwnd=windows[0][0]
             close_local=getattr(api,"close_unconfirmed_local" if lost_bootstrap else "close_local",None)
             if close_local is None or not close_local(hwnd,pid,lease["creation"],exe,profile):return dict(action="close-refused",lease=lease)
@@ -171,7 +230,7 @@ def inspect(req,api,now):
             if matching_identity(lease,exe,profile,api):
                 if not owned(lease,exe,profile,api):return dict(action="unverified-scope",lease=lease)
                 if api.windows(pid,lease["creation"],exe,profile):return dict(action="unknown-window",lease=lease)
-            return dict(action="launch",reuse={**lease,"confirmed":True})
+            return dict(action="launch",reuse=confirmed_receipt(lease))
         if not lease.get("confirmed"):
             age=now-lease.get("launched",-1e9) if type(lease.get("launched")) in (float,int) else 1e9
             return dict(action="pending" if 0<=age<15 else "unknown-window",lease=lease)
@@ -179,7 +238,7 @@ def inspect(req,api,now):
     if lease.get("epoch")==epoch:
         if matches:
             focused=api.restore(matches[0],pid,lease["creation"],exe,profile)
-            return dict(action="restored",focused=focused,windows=len(matches),lease={**lease,"confirmed":True})
+            return dict(action="restored",focused=focused,windows=len(matches),lease=confirmed_receipt(lease))
         age=now-lease.get("launched",-1e9) if type(lease.get("launched")) in (float,int) else 1e9
         if 0<=age<15:return dict(action="pending",lease=lease)
         if windows or not lease.get("confirmed"):return dict(action="unknown-window",lease=lease)
@@ -201,6 +260,9 @@ def launch(req,api,now):
     if not authorized_uri(uri,profile):return dict(action="rejected")
     interactive=getattr(api,"interactive_session",None)
     if interactive is not None and not interactive():return dict(action="unverified-session")
+    if "recover_lease" in req:
+        if req.get("reuse") is not None or not recovery_vacancy({**req,"lease":req["recover_lease"]},api,now):
+            return dict(action="recovery-unverified")
     previous=req.get("reuse");known=owned(previous,exe,profile,api)
     session=getattr(api,"session_scope",None)
     if known and session is not None and not session(previous["pid"]):return dict(action="unverified-session",lease=previous)
@@ -256,7 +318,94 @@ def adopt(req,api,now):
     pid,creation,exe,profile=(lease[k] for k in ("pid","creation","exe","profile"))
     if not any(h==hwnd and observer_title(title) for h,title in api.windows(pid,creation,exe,profile)):return dict(action="rejected")
     if not api.verify_window(hwnd,pid,creation,exe,profile):return dict(action="rejected")
-    return dict(action="adopted",lease={**lease,"confirmed":True})
+    return dict(action="adopted",lease=confirmed_receipt(lease))
+
+
+def candidate_kind(leaf):
+    leaf=leaf.casefold()
+    if leaf in ('msedge.exe','chrome.exe'):return 'browser'
+    if re.fullmatch(r'(?:pyw?|python(?:3(?:\.\d+)?)?w?)\.exe',leaf):return 'helper'
+    return None
+
+def browser_profile(args,profile):
+    """True = dedicated profile/app or ambiguity. Child without explicit flag
+    must have an independently observed parent in the complete snapshot."""
+    if not isinstance(args,list) or not args or not all(isinstance(s,str) for s in args):return None
+    profiles=[];apps=[];child=False
+    for i,arg in enumerate(args[1:],1):
+        key,sep,value=arg.partition('=')
+        key=key.casefold()
+        if key=='--type':child=True
+        if key not in ('--user-data-dir','--app'):continue
+        if not sep:
+            if i+1>=len(args) or args[i+1].startswith('--'):return None
+            value=args[i+1]
+        if not value:return None
+        (profiles if key=='--user-data-dir' else apps).append(value)
+    if len(profiles)>1 or len(apps)>1:return None
+    if any(norm(p)==norm(profile) for p in profiles) or any(authorized_uri(p,profile) for p in apps):return 'conflict'
+    return 'child' if child and not profiles else 'other'
+
+def helper_scope(args,profile):
+    if not isinstance(args,list) or not args or not all(isinstance(s,str) for s in args):return None
+    # Current and historical WSL interop helper request is the bounded JSON
+    # argv after stdin "-" (no content or command line leaves this process).
+    for i,arg in enumerate(args):
+        if i==0 or args[i-1]!='-':continue
+        if not arg.startswith('{'):
+            if '-I' in args and '-u' in args:return None
+            continue
+        if len(arg)>8192:return None
+        try:item=json.loads(arg)
+        except (ValueError,TypeError,RecursionError):return None
+        if not isinstance(item,dict):return None
+        p=item.get('profile')
+        if isinstance(p,str) and norm(p)==norm(profile):return True
+        if item.get('action') in ('prepare','launch','adopt','probe-adoption') and not isinstance(p,str):return None
+    return False
+
+def snapshot_vacant(rows,facts,own,session,profile,current_request,windows_dir):
+    """No process/argv data escapes. Two independently observed snapshots are
+    required by the native caller; a missing/unknown fact is never vacancy."""
+    if not isinstance(rows,dict) or own not in rows or not 0<session<2**32:return False
+    parent=rows[own][1]
+    browsers={}
+    for pid,(leaf,ppid) in rows.items():
+        kind=candidate_kind(leaf)
+        if kind is None or pid==own:continue
+        f=facts.get(pid)
+        if not f or f.get('session') is None or type(f.get('same_sid')) is not bool:return False
+        # Foreign owner in another session does not expose argv. Same-owner
+        # processes across sessions still must not use this private profile.
+        if not f['same_sid']:
+            if f['session']==session:return False
+            continue
+        if not f.get('image') or ntpath.basename(f['image']).casefold()!=leaf.casefold():return False
+        args=f.get('args')
+        if kind=='helper':
+            matched=helper_scope(args,profile)
+            if matched is None:return False
+            if matched:
+                own_launcher=(pid==parent and f['session']==session and leaf.casefold()=='py.exe' and
+                    norm(f['image'])==norm(ntpath.join(windows_dir,'py.exe')) and
+                    isinstance(current_request,str) and isinstance(args,list) and args[-2:]==['-',current_request])
+                if not own_launcher:return False
+        else:
+            status=browser_profile(args,profile)
+            if status is None or status=='conflict':return False
+            browsers[pid]=(status,ppid,f.get('created'),f['session'])
+    # A child with no explicit different profile must trace its actual live
+    # Chromium parent chain, never infer an orphan is harmless.
+    for pid,(status,ppid,created,origin_session) in browsers.items():
+        if status!='child':continue
+        seen={pid}
+        while status=='child':
+            if ppid in seen or ppid not in browsers:return False
+            seen.add(ppid);status,ppid,older,parent_session=browsers[ppid]
+            if parent_session!=origin_session:return False
+            if type(created) is not int or type(older) is not int or older>created:return False
+            created=older
+    return True
 
 
 class Windows:
@@ -272,6 +421,18 @@ class Windows:
         self.k.QueryFullProcessImageNameW.argtypes=[w.HANDLE,w.DWORD,w.LPWSTR,c.POINTER(w.DWORD)];self.k.QueryFullProcessImageNameW.restype=w.BOOL
         self.k.GetCurrentProcess.argtypes=[];self.k.GetCurrentProcess.restype=w.HANDLE
         self.k.GetCurrentProcessId.argtypes=[];self.k.GetCurrentProcessId.restype=w.DWORD
+        self.k.CreateMutexW.argtypes=[c.c_void_p,w.BOOL,w.LPCWSTR];self.k.CreateMutexW.restype=w.HANDLE
+        self.k.WaitForSingleObject.argtypes=[w.HANDLE,w.DWORD];self.k.WaitForSingleObject.restype=w.DWORD
+        self.k.ReleaseMutex.argtypes=[w.HANDLE];self.k.ReleaseMutex.restype=w.BOOL
+        class ProcessEntry(c.Structure):
+            _fields_=[('dwSize',w.DWORD),('cntUsage',w.DWORD),('th32ProcessID',w.DWORD),
+                ('th32DefaultHeapID',c.c_size_t),('th32ModuleID',w.DWORD),('cntThreads',w.DWORD),
+                ('th32ParentProcessID',w.DWORD),('pcPriClassBase',w.LONG),('dwFlags',w.DWORD),('szExeFile',w.WCHAR*260)]
+        self.process_entry=ProcessEntry
+        self.k.CreateToolhelp32Snapshot.argtypes=[w.DWORD,w.DWORD];self.k.CreateToolhelp32Snapshot.restype=w.HANDLE
+        for name in ('Process32FirstW','Process32NextW'):
+            fn=getattr(self.k,name);fn.argtypes=[w.HANDLE,c.POINTER(ProcessEntry)];fn.restype=w.BOOL
+
         self.k.GetCurrentThreadId.argtypes=[];self.k.GetCurrentThreadId.restype=w.DWORD
         self.k.ProcessIdToSessionId.argtypes=[w.DWORD,c.POINTER(w.DWORD)];self.k.ProcessIdToSessionId.restype=w.BOOL
         self.k.WTSGetActiveConsoleSessionId.argtypes=[];self.k.WTSGetActiveConsoleSessionId.restype=w.DWORD
@@ -303,6 +464,70 @@ class Windows:
         self.u.SetForegroundWindow.argtypes=[w.HWND];self.u.SetForegroundWindow.restype=w.BOOL
         self.u.FlashWindow.argtypes=[w.HWND,w.BOOL];self.u.FlashWindow.restype=w.BOOL
         self.u.PostMessageW.argtypes=[w.HWND,w.UINT,w.WPARAM,w.LPARAM];self.u.PostMessageW.restype=w.BOOL
+
+    def acquire_helper(self):
+        handle=self.k.CreateMutexW(None,False,NATIVE_LEASE_MUTEX)
+        if not handle:return None
+        if self.k.WaitForSingleObject(handle,0) not in (0,0x80):
+            self.k.CloseHandle(handle);return None
+        return handle
+
+    def release_helper(self,handle):
+        try:self.k.ReleaseMutex(handle)
+        finally:self.k.CloseHandle(handle)
+
+    def process_snapshot(self):
+        """Complete bounded Toolhelp enumeration; no inferred end on error."""
+        snap=self.k.CreateToolhelp32Snapshot(2,0)
+        if not snap or snap==self.c.c_void_p(-1).value:return None
+        try:
+            row=self.process_entry();row.dwSize=self.c.sizeof(row)
+            if not self.k.Process32FirstW(snap,self.c.byref(row)):return None
+            found={}
+            while True:
+                pid=int(row.th32ProcessID)
+                if pid in found or len(found)>=8192:return None
+                found[pid]=(row.szExeFile,int(row.th32ParentProcessID))
+                self.c.set_last_error(0)
+                if not self.k.Process32NextW(snap,self.c.byref(row)):
+                    return found if self.c.get_last_error()==18 else None
+        finally:self.k.CloseHandle(snap)
+
+    def recovery_process_fact(self,pid,session):
+        # Query only a bounded exact browser/helper executable leaf, never
+        # unrelated commands; no raw argv returned from the native helper.
+        first=self.session_id(pid)
+        if first is None:return None
+        h=self.k.OpenProcess(0x1000,False,pid)
+        if not h:return None
+        try:
+            info=self.identity_handle(h);sid=self.token_sid(h)
+            if not info or sid is None or self.self_sid is None:return None
+            same=sid==self.self_sid
+            args=self.argv_for_handle(h) if same else None
+            if self.session_id(pid)!=first or self.identity_handle(h)!=info:return None
+            return dict(session=first,same_sid=same,image=info[1],created=info[0],args=args)
+        finally:self.k.CloseHandle(h)
+
+    def recovery_profile_vacant(self,prior,exe,profile):
+        if self.self_sid is None or not self.interactive_session():return False
+        own=int(self.k.GetCurrentProcessId());scope=self.session_id(own)
+        if scope is None or scope<=0:return False
+        deadline=time.monotonic()+3.0
+        for i in range(2):
+            if time.monotonic()>deadline or not self.interactive_session() or self.identity(prior['pid']) is not None:return False
+            rows=self.process_snapshot()
+            if rows is None:return False
+            candidates=[pid for pid,(leaf,_) in rows.items() if pid!=own and candidate_kind(leaf)]
+            if len(candidates)>256:return False
+            facts={}
+            for pid in candidates:
+                if time.monotonic()>deadline:return False
+                facts[pid]=self.recovery_process_fact(pid,scope)
+            if not snapshot_vacant(rows,facts,own,scope,profile,getattr(self,'current_request',None),os.environ.get('WINDIR','')):return False
+            if not self.interactive_session() or self.identity(prior['pid']) is not None:return False
+            if i==0:self.sleep(.15)
+        return time.monotonic()<=deadline and self.interactive_session() and self.identity(prior['pid']) is None
 
     def session_id(self,pid):
         value=self.w.DWORD()
@@ -546,17 +771,22 @@ def main():
         if not valid_scope(req.get("exe"),req.get("profile"),os.environ.get("LOCALAPPDATA","")) or not isinstance(req.get("epoch"),str) or not 1<=len(req["epoch"])<=128:
             raise ValueError("observer scope")
         if not native_path_scope(req["profile"]):raise ValueError("observer directory is a reparse point")
-        api=Windows()
+        api=Windows();api.current_request=sys.argv[1]
         if not api.interactive_session():
             print('{"action":"unverified-session"}',flush=True);return
-        if req.get("action") in ("prepare","launch") and not transport_ready(req["epoch"]):
-            print('{"action":"transport-unavailable"}',flush=True);return
-        if req.get("action")=="prepare":result=inspect(req,api,time.time())
-        elif req.get("action")=="launch":result=launch(req,api,time.time())
-        elif req.get("action")=="probe-adoption":result=probe_adoption(req,api,time.time())
-        elif req.get("action")=="adopt":result=adopt(req,api,time.time())
-        else:raise ValueError("observer command")
-        print(json.dumps(result,ensure_ascii=True,separators=(",",":")),flush=True)
+        guard=api.acquire_helper()
+        if guard is None:
+            print('{"action":"helper-busy"}',flush=True);return
+        try:
+            if req.get("action") in ("prepare","launch") and not transport_ready(req["epoch"]):
+                print('{"action":"transport-unavailable"}',flush=True);return
+            if req.get("action")=="prepare":result=inspect(req,api,time.time())
+            elif req.get("action")=="launch":result=launch(req,api,time.time())
+            elif req.get("action")=="probe-adoption":result=probe_adoption(req,api,time.time())
+            elif req.get("action")=="adopt":result=adopt(req,api,time.time())
+            else:raise ValueError("observer command")
+            print(json.dumps(result,ensure_ascii=True,separators=(",",":")),flush=True)
+        finally:api.release_helper(guard)
     except (OSError,ValueError,TypeError,KeyError,IndexError,AttributeError,OverflowError):
         print('{"action":"unavailable"}',flush=True)
 

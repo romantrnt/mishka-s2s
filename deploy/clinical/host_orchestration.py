@@ -852,3 +852,46 @@ def valid_state(s):
                     or not all(integer(p[k],1) for k in ("generation","observed_seq","expires_mono_ms"))):return False
         return True
     except (TypeError,ValueError,KeyError,AttributeError):return False
+
+
+def wsl_compound_guard(state,reservation,e,en,envelope,key,*,distro_running,require_final=True):
+    """Fresh continuation of the ONE existing terminate_exact_wsl reservation.
+
+    This is not a new planner, lease issuer, action or budget. Caller must
+    independently prove exact native registration/service/claim scope and
+    durably consume each compound substep. The original lease has expired;
+    only a fresh same-incident/nonce/fence witness can continue. A stopped
+    distro is not a new unresponsive-running plan. Unknown protection denies.
+    """
+    try:
+        if (type(distro_running) is not bool or type(require_final) is not bool or not valid_state(state)
+                or not isinstance(reservation,dict) or reservation.get("action")!=ACTIONS[1]
+                or not evidence_valid(e) or not _key_ok(en,key) or e.remote_maintenance):return False
+        inc=state["incident"]
+        if (not inc or inc["pending"]!=reservation or inc["reconcile"]
+                or inc["ordinal"]!=reservation["incident_id"] or inc["last_action"]!=ACTIONS[1]
+                or (state["epoch"],state["sample_seq"],state["mono"],state["wall"])!=(e.host_epoch,e.sample_seq,e.monotonic_ms,e.wall_ms)
+                or state["evidence_digest"]!=_evidence_sha(e) or e.host_epoch!=reservation["host_epoch"]):return False
+        if require_final and not integer(inc["final_authorized_seq"],reservation["observed_seq"]+1,e.sample_seq):return False
+        if not require_final and (inc["final_authorized_seq"] is not None or e.sample_seq!=reservation["observed_seq"] or not distro_running):return False
+        l=verify_host_lease(envelope,key)
+        if (l is None or not _same_plan(reservation,_plan(e,l)) or l.action!=ACTIONS[1]
+                or l.target_fingerprint!=en.wsl_target_fingerprint or l.observed_seq!=e.sample_seq
+                or not l.issued_mono_ms<=e.monotonic_ms<l.expires_mono_ms
+                or not _fence_match(e,l) or inc["fence"]!=dict(fingerprint=l.fence_fingerprint,generation=l.generation,owner_key=l.owner_key)
+                or (l.resolved_protected_epoch,l.resolved_protected_seq)!=(state["protected_epoch"],state["protected_seq"])):return False
+        if (current(e,e.visit,"visit",SOURCE_ACTION_TTL)!="clear" or l.active_visit is not False or l.urgent is not False
+                or current(e,e.power,"power",SOURCE_ACTION_TTL)!="verified" or current(e,e.windows,"windows",SOURCE_ACTION_TTL)!="alive"
+                or not all(getattr(l,k) is True for k in ("maintenance_held","durable_ack","attach_closed","admission_closed","egress_closed",
+                      "old_outputs_revoked","cleanup_complete","inflight_drained","no_foreign_consumer","verified_onhook","verified_dark",
+                      "attach_dispatch_exclusive","fence_readback","guest_cleanup_known","prior_active_urgent_clear"))
+                or not fresh(e,l.onhook_mono_ms) or not fresh(e,l.dark_mono_ms)
+                or any(_rolefact(e,r,"native_role",SOURCE_ACTION_TTL) not in ("present","missing","code43") for r in CHAIN)):return False
+        w=e.wsl
+        if (w is None or not fresh(e,w.observed_mono_ms) or w.distro_fingerprint!=en.wsl_target_fingerprint
+                or not w.exact_enrolled or not w.dedicated or w.registered_count!=1 or not w.exact_registered_target
+                or w.running_count!=int(distro_running) or w.exact_running_target is not distro_running
+                or w.foreign_clients!=0 or w.unknown_clients!=0 or not w.boot_owner_exact or not w.old_owner_fenced
+                or current(e,e.wsl_listed,"wsl_listed",SOURCE_ACTION_TTL)!=("running" if distro_running else "stopped")):return False
+        return not distro_running or current(e,e.wsl_shell,"wsl_shell",SOURCE_ACTION_TTL)=="unresponsive"
+    except (ValueError,TypeError,KeyError,AttributeError,RecursionError):return False
