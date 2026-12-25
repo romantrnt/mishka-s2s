@@ -114,8 +114,10 @@ def task_xml(m):
         return node
     reg=add(root,"RegistrationInfo");add(reg,"Description",DESCRIPTION);add(reg,"URI","\\"+TASK)
     triggers=add(root,"Triggers")
-    boot=add(triggers,"BootTrigger");add(boot,"Enabled","true");add(boot,"Delay","PT20S")
-    logon=add(triggers,"LogonTrigger");add(logon,"Enabled","true");add(logon,"UserId",m["owner_sid"]);add(logon,"Delay","PT20S")
+    # triggerBaseType defaults ExecutionTimeLimit to PT72H independently of
+    # Settings. Place its explicit zero before subtype-specific fields (XSD).
+    boot=add(triggers,"BootTrigger");add(boot,"Enabled","true");add(boot,"ExecutionTimeLimit","PT0S");add(boot,"Delay","PT20S")
+    logon=add(triggers,"LogonTrigger");add(logon,"Enabled","true");add(logon,"ExecutionTimeLimit","PT0S");add(logon,"UserId",m["owner_sid"]);add(logon,"Delay","PT20S")
     principals=add(root,"Principals")
     principal=add(principals,"Principal",id="HealerObserver")
     add(principal,"UserId",m["owner_sid"]);add(principal,"LogonType","S4U");add(principal,"RunLevel","LeastPrivilege")
@@ -141,11 +143,13 @@ def _xml(raw):
 
 
 def _shape(node):
-    """Strict structural fingerprint; order insensitive among distinct tags.
+    """Strict fingerprint; trigger XSD sequences retain their exact order.
     Actual scheduler-added optional/default fields are not assumed authorized.
     """
-    return (node.tag,tuple(sorted(node.attrib.items())),(node.text or "").strip(),
-            tuple(sorted((_shape(c) for c in node),key=repr)))
+    children=tuple(_shape(c) for c in node)
+    if node.tag not in ("{"+NS+"}BootTrigger","{"+NS+"}LogonTrigger"):
+        children=tuple(sorted(children,key=repr))
+    return (node.tag,tuple(sorted(node.attrib.items())),(node.text or "").strip(),children)
 
 
 def identical_plan(raw,m):

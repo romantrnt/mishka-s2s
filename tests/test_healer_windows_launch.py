@@ -82,6 +82,11 @@ def test_actual_xml_parser_startup_identity_and_exact_command(fixture):
     assert tree.findtext("t:RegistrationInfo/t:URI",namespaces=N)=="\\"+w.TASK
     triggers=tree.find("t:Triggers",N)
     assert [r.tag.split("}")[-1] for r in triggers]==["BootTrigger","LogonTrigger"]
+    # The Microsoft XSD triggerBaseType has a separate default PT72H
+    # ExecutionTimeLimit, before the trigger-specific extension fields.
+    assert [c.tag.split("}")[-1] for c in triggers[0]]==["Enabled","ExecutionTimeLimit","Delay"]
+    assert [c.tag.split("}")[-1] for c in triggers[1]]==["Enabled","ExecutionTimeLimit","UserId","Delay"]
+    assert all(t.findtext("t:ExecutionTimeLimit",namespaces=N)=="PT0S" for t in triggers)
     assert triggers[0].findtext("t:Delay",namespaces=N)=="PT20S"
     assert triggers[1].findtext("t:UserId",namespaces=N)==SID
     assert len(tree.findall(".//t:Repetition",N))==0
@@ -412,3 +417,30 @@ def test_native_anchor_drive_root_has_separate_trusted_installer_scope(tmp_path)
         return json.dumps(h).encode()
     native=w.Native(run=runner,system32=tmp_path)
     assert native.parent_anchor(tmp_path,SID,"drive_root") and captured==[1]
+
+
+@pytest.mark.parametrize("scope",["BootTrigger","LogonTrigger","Settings"])
+@pytest.mark.parametrize("mutate",["missing","finite_default","finite_short","empty","duplicate"])
+def test_each_execution_limit_is_explicit_zero_or_plan_rejected(fixture,scope,mutate):
+    m,_,_=fixture
+    tree=ET.fromstring(w.task_xml(m))
+    path="t:Settings" if scope=="Settings" else "t:Triggers/t:"+scope
+    node=tree.find(path,N)
+    limit=node.find("t:ExecutionTimeLimit",N)
+    assert limit is not None and limit.text=="PT0S"
+    if mutate=="missing":node.remove(limit)
+    elif mutate=="finite_default":limit.text="PT72H"
+    elif mutate=="finite_short":limit.text="PT1H"
+    elif mutate=="empty":limit.text=None
+    else:ET.SubElement(node,"{"+w.NS+"}ExecutionTimeLimit").text="PT0S"
+    assert not w.identical_plan(ET.tostring(tree,encoding="utf-16"),m)
+
+
+@pytest.mark.parametrize("scope",["BootTrigger","LogonTrigger"])
+def test_execution_limit_after_extension_is_not_valid_trigger_order(fixture,scope):
+    m,_,_=fixture
+    tree=ET.fromstring(w.task_xml(m));node=tree.find("t:Triggers/t:"+scope,N)
+    limit=node.find("t:ExecutionTimeLimit",N)
+    assert limit is not None
+    node.remove(limit);node.append(limit)
+    assert not w.identical_plan(ET.tostring(tree,encoding="utf-16"),m)

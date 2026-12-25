@@ -79,7 +79,15 @@ one exact direct Python action with `-I -B` and pinned manifest hash. Startup
 trigger and same-owner logon trigger each delay 20s; principal is the
 enrolled owner SID, S4U / LeastPrivilege; IgnoreNew; no elevation, external
 network dependency, idle restriction, wake request or forced stop. No finite
-run-time cap (`PT0S`); bounded restart-on-failure 3 attempts with 1 min interval.
+run-time cap (`PT0S` in Settings and independently in **both** triggers);
+bounded restart-on-failure 3 attempts with 1 min interval. The
+[Microsoft Task Scheduler XSD](https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-schema)
+defines a 72-hour default for the trigger base type as well as a separate task
+setting. The generator specifies zero in the base trigger sequence, before
+the trigger-specific UserId/Delay. The [Settings execution time limit](https://learn.microsoft.com/en-us/windows/win32/taskschd/taskschedulerschema-executiontimelimit-settingstype-element)
+documents zero as unlimited; the explicit trigger values prevent omitted
+defaults. This is source/schema validation, not proof of actual unattended
+startup or observation across sign-in, reboot or a 72-hour run.
 No endless periodic crash-launch trigger. The actual Windows Scheduler import
 and native principal/permission receipt need separate operator review before
 manual registration. BootTrigger registration may require the operator's
