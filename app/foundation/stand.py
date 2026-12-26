@@ -3580,6 +3580,22 @@ class HardwareIntegrationStand:
                 and self._admits_physical_users()
                 and usb.audio_output_probe_current(self.playback.device))
             terminal_scope = False
+            if (g["phase"] == "terminal_close_unverified"
+                    and (self._raw_hid_required or self._raw_hid_owner() is not None)):
+                # Raw HID owns the only semantic descriptor. Its startup
+                # GET_REPORT and last interrupt packet are not two independent
+                # fresh retirement-level observations. The change-only boot
+                # keyboard can legitimately NAK indefinitely while onhook.
+                # Explicitly deny this mode until a separately qualified
+                # incident-scoped physical onhook evidence contract exists;
+                # never translate its diagnostics into a legacy EV_KEY probe.
+                incident = g["incident_id"]
+                if getattr(self,"_audio_restart_raw_denied_incident",None) != incident:
+                    self._audio_restart_raw_denied_incident = incident
+                    logging.getLogger("mishka").warning(
+                        "Audio terminal restart withheld: raw HID onhook evidence unqualified")
+                restart.observe(g,healthy=False,terminal_scope=False)
+                return False
             if (g["phase"] == "terminal_close_unverified" and g["known_unprotected"] is True
                     and g["bench_admission_closed"] is True and native_scope()):
                 observe = getattr(self.input_adapter, "observe_admission_on_hook", None)
