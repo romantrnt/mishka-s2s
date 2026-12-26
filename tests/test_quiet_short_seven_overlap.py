@@ -101,3 +101,32 @@ def test_overlap_receipt_only_short_same_current_unpaused_accepted_contact(bad):
     r=_edge(s,'ButtonReleased',7,started+(1.6 if bad=='long' else .12),
             allow_short_seven_overlap=bad!='unowned',cancelled=bad=='cancelled',paused=bad=='paused')
     assert r.status!='progress' and r.status!='exit_requested' and r.state.round==0 and r.state.seven_overlap_answer is None
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('protocol',['legacy','fill_color'])
+async def test_passive_reminder_inherited_key_cannot_authorize_short_seven_overlap(protocol):
+    async with phone(protocol) as (h,wire,state,edge,clock,tap,silence):
+        state().age_band='6-7'
+        await tap(1); await clock(.20); state().game_entry_seed=20
+        await tap(3); await _watch(state,clock)
+        assert state().game_engine_state.pattern==(6,7)
+        await tap(6)
+        before=state().game_engine_state
+        assert before.answer_index==1 and before.held==() and before.hint_deadline is not None
+        await clock(before.hint_deadline-h.clock.now()+.02)
+        reminded=state().game_engine_state
+        assert reminded.phase=='demonstrate' and reminded.demonstration_resume_index==1
+        await edge(6,True)  # Newly held during a reminder, not the accepted first answer.
+        await _watch(state,clock)
+        current=state().game_engine_state
+        assert current.answer_index==1 and current.held==(6,) and current.down_times==()
+        await edge(7,True); await clock(.08)
+        result=await edge(7,False)
+        assert result['reason']=='game_released'
+        assert state().game_engine_state.round==before.round and state().game_engine_state.answer_index==1
+        await edge(6,False)
+        await clock(.10)  # A genuinely fresh tap, beyond the 35 ms native debounce.
+        press, release=await tap(7)
+        assert press['reason']=='game_exit_pending' and release['reason']=='game_progress'
+        assert state().game_engine_state.round==before.round+1
+        await silence()

@@ -504,7 +504,10 @@ def _short_seven_successor(state: GameState, held: set[int]) -> bool:
     if state.game_id == 'repeat_pattern':
         i = state.answer_index
         return (0 < i < len(state.pattern) and state.pattern[i] == 7
-                and held == {state.pattern[i - 1]})
+                and held == {state.pattern[i - 1]}
+                # A reminder or prompt deliberately clears live down times.
+                # A newly inherited hold is not the previous accepted answer.
+                and held <= dict(state.down_times).keys())
     return (state.game_id == 'catch_light' and state.target == 7
             and state.round > 0 and state.last_progress_button is not None
             and held == {state.last_progress_button})
