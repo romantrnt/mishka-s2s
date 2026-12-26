@@ -842,6 +842,16 @@ def answered_followup_question(history, request, name=None):
                  r'не зна(?:ю|ешь|ет|ем|ете|ют)|не помн(?:ю|ишь|ит|им|ите|ят)|не понял\w*|не понима\w*|не уверен\w*|не расслышал\w*|не услышал\w*|не слышал\w*|'
                  r'сказал\w*|сказали|говорил\w*|прочитал\w*|другом|другое|вместо)\b', value):
         return None
+    # A bare affirmative/negative is already a meaningful answer to a
+    # bounded ordinary polar question, especially for younger listeners.
+    # This is not a general consent/identity detector: keep the closed
+    # preference/possession syntax and do not infer action or any new fact.
+    if value in {"да", "нет", "ага", "неа"} and re.fullmatch(
+            r"(?:ты (?:очень )?любишь|тебе (?:очень )?нрав(?:ится|ятся)|"
+            r"у тебя есть) [а-я0-9]+(?: [а-я0-9]+){0,7}", q):
+        if not re.search(r"[,;:—–]|\b(?:или|ли|сказа\w*|говор\w*|что|как|"
+                         r"где|почему|зачем|когда|сколько)\b", question, re.I):
+            return spoken
     # Short concrete answers are common with younger visitors. Only the
     # matching grammatical question form permits them without word overlap.
     def head(value):
