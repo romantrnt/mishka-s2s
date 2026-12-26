@@ -53,7 +53,7 @@ async def test_duplicate_found_seven_is_not_new_progress_or_engagement(protocol)
         _,r=await tap(7);assert r['reason']=='game_pair_partial'
         assert state().game_engine_state.found==(7,)
         app=h.stand.application;owner=app._engagement_owners['stand'];nonce=owner['nonce'];deadline=owner['deadline']
-        await advance(.18);_,r=await tap(7);assert r['reason']=='game_pair_partial'
+        await advance(.18);_,r=await tap(7);assert r['reason']=='game_pair_already_collected'
         assert state().game_engine_state.found==(7,) and state().game_engine_state.round==before.round
         assert app._engagement_owners['stand']['nonce']==nonce and app._engagement_owners['stand']['deadline']==deadline
         assert (await tap(partner))[0]['reason']=='game_progress'

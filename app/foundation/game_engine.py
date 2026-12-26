@@ -438,7 +438,9 @@ def _apply_game_button(state: GameState, button: int, now: float,
         return GameTransition(state, desired_buttons(state), 'sequence_partial')
     if state.game_id == 'find_pair':
         if state.quiet_start and button in state.found:
-            return GameTransition(state, desired_buttons(state), 'pair_partial')
+            # A white collected numeral is a marker, not another accepted answer.
+            # Physical levels still belong to this same game; no progress or timer.
+            return GameTransition(state, desired_buttons(state), 'pair_already_collected')
         if button not in desired_buttons(state):
             return GameTransition(state, desired_buttons(state), 'retry')
         state = replace(state, found=tuple(sorted(set(state.found) | {button})))

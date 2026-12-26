@@ -3596,6 +3596,11 @@ class CanonicalRuntime(SceneMenuMixin):
             return self._decision(state, effects, 'game_exit_aborted', clear_audio=True)
         if outcome.state.seven_exit_phase != 'idle':
             return self._session_action_noop(state, 'game_exit_gesture_held')
+        if outcome.status == 'pair_already_collected' and not preview_aborted:
+            # The engine has updated the real key level (including a short
+            # seven release), but no new target was collected. Preserve the
+            # live feedback owner and the genuine answer/result journal.
+            return self._session_action_noop(state, 'game_pair_already_collected')
         if engine.waiting_quiet_first_frame and outcome.status in {'paused', 'held', 'released', 'released_cancelled', 'ignored'}:
             # Before the first cue there is no answer. Keep real key levels
             # without superseding the one owned dark frame.
