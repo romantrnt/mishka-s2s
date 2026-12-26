@@ -2459,11 +2459,10 @@ class HardwareIntegrationStand:
         except (OSError,ValueError,RuntimeError):
             return False
 
-    def _raw_standby_dependencies(self):
+    def _raw_standby_common(self):
         # Raw transport is NEVER a substitute for public HID readiness.
-        # This private pre-arm guard only checks the other exact prerequisites.
+        # Private current transport, other actual hardware and no protected work.
         if (not self._raw_hid_current() or not self._bench_clean_context()
-                or self._recoverable_hardware_stop()
                 or self._physical_output_faulted() or self._clinical_cleanup_task is not None
                 or self._lighting_role_recovery.phase != "idle" or not self._bench_hook_released()):
             return False
@@ -2476,6 +2475,47 @@ class HardwareIntegrationStand:
                 and self._headless_audio_status.get("state") == "active")
         except Exception:
             return False
+
+    def _raw_standby_dependencies(self):
+        return self._raw_standby_common() and not self._recoverable_hardware_stop()
+
+    async def _settle_raw_initial_stop(self):
+        """Close only an already-down, unprotected stop before first raw lift.
+
+        An actual clean initial control baseline is not interrupt proof. It
+        permits the already available internal SessionReset only, never
+        HandsetPlaced, user/transport readiness or lost-up recovery.
+        """
+        from .lenovo_raw_owner import ControlBaseline
+        reader = self._raw_hid_owner()
+        model = self._raw_model_generation()
+        if (reader is None or model is None or self._lost_hook is not None
+                or not self._recoverable_hardware_stop() or not self._raw_standby_common()
+                or not self._bench_dark_current() or self._bench_admission_permitted()):
+            return False
+        baseline = reader.arm_snapshot()
+        if type(baseline) is not ControlBaseline:
+            return False
+        key = self._bench_owner_key()
+        edge = self._handset_physical_edge_serial
+        dark = self._bench_current_dark_drain_generation()
+
+        def scope_current():
+            return (reader is self._raw_hid_owner() and key == self._bench_owner_key()
+                and edge == self._handset_physical_edge_serial and self._lost_hook is None
+                and model == self._raw_model_generation() and self._raw_standby_common()
+                and reader.arm_snapshot() is baseline and not self._bench_admission_permitted())
+
+        def initial_guard():
+            return (scope_current() and self._bench_dark_current()
+                and self._bench_current_dark_drain_generation() == dark)
+
+        if not await self._settle_interrupted_visit(missing=False,raw_initial_guard=initial_guard):
+            return False
+        # SessionReset writes the real dark frame; verify the new owner drain
+        # and clean new state before proceeding with the ordinary raw arm.
+        return (scope_current() and not self._recoverable_hardware_stop()
+            and self._bench_dark_current())
 
     def _raw_model_generation(self):
         current = self._model_admission_generation
@@ -2999,7 +3039,9 @@ class HardwareIntegrationStand:
                 and callable(getattr(self.input_adapter, "confirmed_on_hook", None))
                 and self._handset_physical_edge_serial == getattr(self, "_hook_at_open", None))
 
-    async def _settle_interrupted_visit(self, *, missing):
+    async def _settle_interrupted_visit(self, *, missing, raw_initial_guard=None):
+        if raw_initial_guard is not None and missing:
+            return False
         # A re-opened hook already down cannot emit another down edge. Only
         # retire an interrupted visit, never start one or acknowledge a call.
         generation, reader = self._hid_generation, self.input_adapter
@@ -3015,14 +3057,15 @@ class HardwareIntegrationStand:
                     or app.canonical_runtime.sessions.get(sid) is not stopped):
                 return False
             if not missing:
-                return self._recoverable_hardware_stop()
+                return (self._recoverable_hardware_stop()
+                    and (raw_initial_guard is None or raw_initial_guard()))
             return (self._missing_hangup() and self._usb.live("hid") and reader.confirmed_on_hook())
 
         if missing:
             if not current():
                 return False
             await asyncio.sleep(self.HANDSET_DOWN_SETTLE_S)
-        if not current() or not self._physical_endpoints_ready():
+        if not current() or (raw_initial_guard is None and not self._physical_endpoints_ready()):
             return False
         self._physical_sequence += 1
         result = await app.receive_async(Event(
@@ -3443,6 +3486,9 @@ class HardwareIntegrationStand:
         elif not self._audio_bound and (not raw_maintained or self._raw_hid_current()):
             self._start_headless_audio_capture()
         if self._raw_hid_owner() is not None and not self._physical_endpoints_ready():
+            if lighting_ok and self._recoverable_hardware_stop() and not await self._settle_raw_initial_stop():
+                self._startup_state = "degraded"
+                return
             if lighting_ok and await self._bench_reconsider_raw():
                 self._startup_state = "ready"
             else:
