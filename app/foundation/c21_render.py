@@ -48,13 +48,18 @@ def _solo_contour(text: str) -> str:
     # ("Точно!" -> "Точно?", "Отлично!"/"Хорошо!" -> 1.76 s stretch). Keep
     # joyful praise ("Молодец!", "Получилось!", "Здорово!", "Правильно!",
     # "Привет!") and multi-sentence turns untouched.
+    # Treat a complete quoted one-word confirmation as isolated too;
+    # never change quoted dialogue embedded in a longer story or question.
+    pairs = {"«": "»", "“": "”", "„": "“", chr(34): chr(34), chr(39): chr(39)}
+    quoted = len(text) > 2 and pairs.get(text[0]) == text[-1]
+    core = text[1:-1] if quoted else text
     if re.fullmatch(
         r"(?:Аг\+?а|Д\+?а|Ой|Алл\+?о|Ур\+?а|"
         r"Т\+?очно|В\+?ерно|Отл\+?ично|Хорош\+?о|Кон\+?е[чш]но|Л\+?адно|Пон\+?ятно)!",
-        text,
+        core,
         re.I,
     ):
-        return text[:-1] + "."
+        return text[:-2] + "." + text[-1] if quoted else text[:-1] + "."
     return text
 
 

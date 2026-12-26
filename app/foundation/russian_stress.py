@@ -52,6 +52,33 @@ _EXPLICIT_WORD_STRESS = {
     "здоровяках": "здоровяк+ах",
 }
 
+_SHTORM_PRODUCT_WORD_STRESS = {
+    # Exact unambiguous forms frequently spoken by the telephone. The
+    # curated external dictionary has no entries for these forms; avoid
+    # relying on an optional accentor or guessing stresses from inflection.
+    # Manual source stress still has precedence. No ё/monosyllables marked.
+    "точно": "т+очно", "верно": "в+ерно", "отлично": "отл+ично",
+    "хорошо": "хорош+о", "ладно": "л+адно", "понятно": "пон+ятно",
+    "правильно": "пр+авильно", "молодец": "молод+ец",
+    "нажми": "нажм+и", "подними": "подним+и", "положи": "полож+и",
+    "назови": "назов+и", "повтори": "повтор+и", "расскажи": "расскаж+и",
+    "трубку": "тр+убку", "кнопку": "кн+опку", "пожалуйста": "пож+алуйста",
+    "продолжим": "прод+олжим", "попробуем": "попр+обуем",
+    "получится": "пол+учится", "услышал": "усл+ышал",
+    "мишка": "м+ишка", "миша": "м+иша",
+    "прививка": "прив+ивка", "капельница": "к+апельница",
+    "педиатр": "педи+атр", "регистратура": "регистрат+ура",
+    "поликлиника": "поликл+иника",
+    "кружек": "кр+ужек",  # genitive plural of a cup, not кружок
+}
+# Canonical exact familiar Russian vocatives only; not a name recognizer or
+# arbitrary stress correction for an unknown child name. Existing recorded
+# name clips are selected before this private TTS fallback.
+_SHTORM_PRODUCT_NAME_STRESS = {
+    "Саша": "С+аша", "Маша": "М+аша", "Рома": "Р+ома", "Вика": "В+ика",
+    "Соня": "С+оня", "Дима": "Д+има", "Ваня": "В+аня", "Кирилл": "Кир+илл",
+}
+
 # Project-verified overrides from voice_pipeline must never be degraded by
 # external dictionary entries (e.g. RHVoice phonetic respellings like "тваё́м").
 _PROTECTED_TERMS = frozenset({
@@ -71,7 +98,7 @@ _HOMOGRAPH_WORDS = frozenset({
     "белка", "белки", "белку", "белок", "белком", "белков", "белке",
     "замок", "замка", "замки", "замку", "замке", "замком", "замков",
     "мука", "муки", "муку", "муке", "мукой", "мукою",
-    "кружки", "кружек", "кружка", "кружку",
+    "кружки", "кружек", "кружка", "кружку", "ирис",
     "стрелки", "стрелок",
     "хлопок", "хлопка",
     "стоит", "стоят",
@@ -568,7 +595,8 @@ def _disambiguate_homograph(
 
 # A bare word or a cut chunk is not enough to choose a reading. Retain the
 # original spelling in that case, even if the dictionary has a punctuated alias.
-_LOCAL_READINGS = {"дома", "плачу", "мою", "моем", "берет", "стоит", "поем"}
+_LOCAL_READINGS = {"дома", "плачу", "мою", "моем", "берет", "стоит", "поем",
+                   "кружка", "кружку", "ирис"}
 
 # Explicit amount + currency outranks a nearby object's location («этот дом
 # стоит пять рублей»). Only consume a direct, bounded monetary complement in
@@ -687,6 +715,35 @@ def _local_reading(key, words, i, bounds, after, before=""):
     nxt = words[i + 1] if i + 1 < end else ""
     left = words[max(start, i - 2):i]
     right = words[i + 1:min(end, i + 4)]
+    if key in {"кружка", "кружку"}:
+        # cup (крУжка/крУжку) vs genitive/dative of кружОк
+        # (кружкА/кружкУ). Require local semantic cues, never bare spelling.
+        liquid = {"чай", "чая", "чаю", "вода", "воды", "водой", "молоко", "молока",
+                  "молоком", "какао", "сок", "сока", "компот", "компота"}
+        cup = (nxt in liquid or (nxt in {"для", "с"} and len(right) >= 2 and right[1] in liquid)
+               or (prev in {"поставь", "поставил", "поставила", "возьми", "взял", "взяла",
+                            "помой", "вымой", "разбил", "разбила"} and nxt in {"на", "в", "со", "с"}))
+        club = (prev in {"руководитель", "участник", "участница", "педагог",
+                         "занятие", "занятия", "расписание", "учитель"}
+                or nxt in {"рисования", "лепки", "танцев", "шахмат", "робототехники"}
+                or (key == "кружку" and prev in {"школьному", "детскому", "театральному",
+                                                "танцевальному", "музыкальному", "спортивному"}))
+        if cup != club:
+            return ("кр+ужка" if key == "кружка" else "кр+ужку") if cup else (
+                "кружк+а" if key == "кружка" else "кружк+у")
+        return None
+    if key == "ирис":
+        # Plant (Ирис) vs sweet (ирИс). Do not assign a stress to a word
+        # alone in a word-game, to a name, or across a clause boundary.
+        flower = (prev in {"цветок", "садовый", "цветущий", "вырастили",
+                           "посадили", "посадил", "посадила"}
+                  or nxt in {"расцвёл", "расцвел", "зацвёл", "зацвел", "вырос", "цветёт", "цветет"})
+        candy = (prev in {"конфета", "конфету", "сладкий", "сладкого", "съел", "съела", "съешь",
+                          "жевал", "жевала"}
+                 or right[:2] == ["к", "чаю"])
+        if flower != candy:
+            return "+ирис" if flower else "ир+ис"
+        return None
     if key == "дома":
         # «Три высоких дома» has the singular genitive, unlike «высокие дома».
         counts = {"два", "три", "четыре", "оба", "полтора"}
@@ -829,6 +886,7 @@ def apply_stress(
     style: str = "acute",
     use_ruaccent: bool | None = None,
     restore_yo: bool = False,
+    shtorm_product_terms: bool = False,
 ) -> str:
     """Apply contextual homograph stress, curated Roman dictionary, and optional RUAccent.
 
@@ -877,6 +935,17 @@ def apply_stress(
                 and re.match(r",\s*как\s+(?:у\s+(?:тебя|вас)\s+)?дела(?:\s+у\s+(?:тебя|вас))?\s*\?",
                              text[matches[idx].end():], re.I)):
             resolved[idx] = fmt(tok[:4] + "+" + tok[4:])
+            continue
+        # Historical «Ну все» alias must not turn a plural subject into
+        # singular «всё». Require actual adjacent explicit plural predicate;
+        # unknown/bare continuations retain existing contextual policy.
+        if (key == "все" and idx > 0 and words[idx - 1] == "ну"
+                and idx + 1 < len(words)
+                and words[idx + 1] in {"готовы", "согласны", "рады", "пришли", "сидят",
+                                       "встали", "собрались", "улыбаются", "помнят", "знают"}
+                and re.fullmatch(r"[\s,]+", text[matches[idx - 1].end():matches[idx].start()])
+                and text[matches[idx].end():matches[idx + 1].start()].isspace()):
+            resolved[idx] = tok
             continue
         # Keep the speaker's comma in «Все, что ...».
         if key == "все" and re.match(r",\s*что\b", text[matches[idx].end():], re.I):
@@ -978,6 +1047,20 @@ def apply_stress(
                 # Eligibility is per word: «всё» must not erase «зав+исит».
                 # Legacy engine apostrophes are not speech punctuation.
                 rendered = " ".join(fmt(p) for p in dst_phrase.replace("'", "").split(" "))
+                # A legacy phrase alias can change stress/ё, but not silently
+                # remove or shift an authored comma. The original gaps may
+                # separate a response from a new clause («Нет, дела ...»),
+                # in which case the alias's homograph reading is invalid.
+                source_commas = tuple(text[matches[k].end():matches[k + 1].start()].count(",")
+                                      for k in range(idx, idx + plen - 1))
+                if any(source_commas):
+                    rendered_tokens = list(_WORD_RE.finditer(rendered))
+                    if len(rendered_tokens) != plen:
+                        continue
+                    target_commas = tuple(rendered[rendered_tokens[k].end():rendered_tokens[k+1].start()].count(",")
+                                          for k in range(plen - 1))
+                    if source_commas != target_commas:
+                        continue
                 if not eq:
                     if span != rendered and (cs or span.lower() != rendered.lower()):
                         continue
@@ -1014,6 +1097,14 @@ def apply_stress(
         tok = m.group(0)
         if "+" in tok or _ACUTE in tok or (m.start() > 0 and text[m.start() - 1] == "+"):
             continue
+        # Shtorm supports explicit lexical stress; keep this small
+        # product-only fallback out of stock Vox/Silero and preserve prior
+        # contextual/dictionary phrase resolution and manual accents.
+        if shtorm_product_terms:
+            term = _SHTORM_PRODUCT_NAME_STRESS.get(tok) or _SHTORM_PRODUCT_WORD_STRESS.get(tok.lower())
+            if term is not None:
+                single_dict_resolved[idx] = _match_case(tok, fmt(term))
+                continue
         if tok in cs_words:
             single_dict_resolved[idx] = fmt(cs_words[tok])
             continue

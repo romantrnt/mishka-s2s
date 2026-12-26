@@ -128,14 +128,22 @@ def normalize_text(text: str) -> str:
     return re.sub(r"\s+", " ", value).strip()
 
 
-def prepare_vox_text(text: str) -> str:
-    """Normalize Russian text for VoxCPM2 and ensure clean terminal punctuation."""
-    value = normalize_text(text)
+def _ensure_terminal_punctuation(value: str) -> str:
+    """Preserve already complete quoted/bracketed prosody at the TTS wire."""
     if value.endswith(","):
         value = value[:-1].rstrip()
-    if value and value[-1] not in ".!?…:;":
+    # Russian direct speech/questions can legitimately end in a closing
+    # quotation mark or parenthesis. The preceding terminal mark is already
+    # the model's contour cue. Do not append a second, competing period.
+    terminal = value.rstrip("»”’“)]}" + chr(34) + chr(39)).rstrip()
+    if value and (not terminal or terminal[-1] not in ".!?…:;"):
         value += "."
     return value
+
+
+def prepare_vox_text(text: str) -> str:
+    """Normalize Russian text for VoxCPM2 and ensure clean terminal punctuation."""
+    return _ensure_terminal_punctuation(normalize_text(text))
 
 
 
@@ -208,14 +216,9 @@ def _apply_shtorm_pronunciation(value: str) -> str:
 
 def prepare_shtorm_text(text: str, *, ensure_terminal_period: bool = True) -> str:
     """Prepare Russian text for Shtorm-VoxCPM2-RU: expanded words + '+' before vowel, no SSML."""
-    value = _apply_shtorm_pronunciation(apply_stress(_prepare_clean_text(text, clock_units=True), style="silero", restore_yo=True))
+    value = _apply_shtorm_pronunciation(apply_stress(_prepare_clean_text(text, clock_units=True), style="silero", restore_yo=True, shtorm_product_terms=True))
     value = re.sub(r"\s+", " ", value).strip()
-    if ensure_terminal_period:
-        if value.endswith(","):
-            value = value[:-1].rstrip()
-        if value and value[-1] not in ".!?…:;":
-            value += "."
-    return value
+    return _ensure_terminal_punctuation(value) if ensure_terminal_period else value
 
 
 def _format_sentence_ssml(sentence: str) -> str:
