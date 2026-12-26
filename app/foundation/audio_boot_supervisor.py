@@ -94,6 +94,7 @@ def supervise(root,python,fd,env,host,port):
     try:
         while stopping is None:
             if not _lock_matches(root,fd) or not _port_free(host,port):return 3
+            if stopping is not None:return int(stopping)
             child=subprocess.Popen([python,'-u',str(root/'scripts/run_stand.py')],cwd=root,env=owned_env,pass_fds=(fd,))
             try:owner=owner_identity(child.pid)
             except (OSError,ValueError):owner=None

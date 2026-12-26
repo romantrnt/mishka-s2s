@@ -237,16 +237,27 @@ async def test_real_native_shaped_terminal_guard_arms_one_existing_monitor_exit(
             owner._audio_terminal_restart=controller
             await owner._clinical_hardware_once()
             await eventually(owner.physical_hardware_ready)
-            assert not owner._observe_audio_terminal_restart() and not called
+            assert not await owner._observe_audio_terminal_restart() and not called
             old=ports.opens[-1]
             def fail_close(ignore_errors=True):
                 if not ignore_errors:raise DriverError("synthetic native close")
             old.close=fail_close;old.active=False
             await owner._clinical_hardware_once();opens=len(ports.opens)
             assert owner.audio_recovery_guard_snapshot()["phase"]=="terminal_close_unverified"
-            assert not owner._observe_audio_terminal_restart() and not called
+            # Actual raw offhook while admission is closed: canonical remains
+            # down/known unprotected but cannot authorize a process exit.
+            owner.input_adapter.down=False
+            assert owner.audio_recovery_guard_snapshot()["known_unprotected"] is True
+            assert not await owner._observe_audio_terminal_restart() and not called
+            await asyncio.sleep(2.1)
+            assert not await owner._observe_audio_terminal_restart() and not called
+            owner.input_adapter.down=True
+            before=BootReader.sample_count
+            assert not await owner._observe_audio_terminal_restart() and not called
+            assert BootReader.sample_count==before+1
             await asyncio.sleep(2.1)
             await owner._clinical_hardware_once()
-            assert owner._observe_audio_terminal_restart() and called==["graceful"]
-            assert owner._observe_audio_terminal_restart() and called==["graceful"] and len(ports.opens)==opens
+            assert await owner._observe_audio_terminal_restart() and called==["graceful"]
+            assert BootReader.sample_count==before+2
+            assert await owner._observe_audio_terminal_restart() and called==["graceful"] and len(ports.opens)==opens
             entries,_=controller.journal.load();assert len(entries)==1 and entries[0]["kind"]=="intent"

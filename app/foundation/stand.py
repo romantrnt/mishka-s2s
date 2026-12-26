@@ -3229,34 +3229,82 @@ class HardwareIntegrationStand:
             return
         self._startup_state = "ready"
 
-    def _observe_audio_terminal_restart(self) -> bool:
-        """Existing hardware monitor owns both samples; never act on HID silence."""
+    async def _observe_audio_terminal_restart(self) -> bool:
+        """Existing hardware monitor owns both actual onhook samples.
+
+        Canonical down is not a physical hook report when admission is closed.
+        Never terminate on HID silence or a present but retired reader.
+        """
         restart = getattr(self, "_audio_terminal_restart", None)
         if restart is None or self._closed:
             return False
+        if restart.requested:
+            return True
+        if restart.blocked:
+            return False
+        def current_hid_onhook():
+            raw = _hid_diagnostics(self.input_adapter)
+            return bool(self.input_adapter is not None and self.input_adapter.is_ready()
+                and self._hid_status.get("state") == "active" and self._capture_hid_fault is None
+                and raw.get("reader_alive") is True and raw.get("physical_ready") is True
+                and raw.get("semantic_input_accepted") is True and raw.get("input_desynchronized") is False
+                and raw.get("initial_level_sync", {}).get("status") == "synced"
+                and raw.get("pressed_buttons") == [57])
+        def native_scope():
+            usb = self._usb
+            attach = self._usb_attach_task
+            return bool(self._bench_admission_required and usb is not None
+                and getattr(self, "_guardian", None) is None
+                and usb.live("hid") and usb.live("lighting") and current_hid_onhook()
+                and not self._physical_output_faulted()
+                and (attach is None or (attach.done() and not attach.cancelled() and attach.exception() is None))
+                and self._lighting_role_recovery.phase == "idle" and self._bench_hook_released())
         try:
             g = self.audio_recovery_guard_snapshot()
             usb = self._usb
-            attach = self._usb_attach_task
-            terminal_scope = bool(
-                self._bench_admission_required and usb is not None
-                and getattr(self, "_guardian", None) is None
-                and usb.live("hid") and usb.live("lighting")
-                and not self._physical_output_faulted()
-                and (attach is None or (attach.done() and not attach.cancelled() and attach.exception() is None))
-                and self._lighting_role_recovery.phase == "idle"
-            )
             healthy = bool(g["phase"] == "idle" and self._physical_endpoints_ready()
                 and self._bench_admission_permitted() and self._admits_physical_users
                 and self._admits_physical_users()
                 and usb.audio_output_probe_current(self.playback.device))
+            terminal_scope = False
+            if (g["phase"] == "terminal_close_unverified" and g["known_unprotected"] is True
+                    and g["bench_admission_closed"] is True and native_scope()):
+                observe = getattr(self.input_adapter, "observe_admission_on_hook", None)
+                raw = _hid_diagnostics(self.input_adapter)
+                denied_key = (g["incident_id"], self._hid_generation,
+                              raw.get("raw_presses"), raw.get("raw_releases"))
+                if callable(observe) and getattr(self, "_audio_restart_hook_denied", None) != denied_key:
+                    scope = (self._bench_owner_key(), self._handset_physical_edge_serial)
+                    # Same existing verified duplicated-reader proof, lifecycle
+                    # ownership and bounded wait as admission itself. No input
+                    # event, no separate device fd or synthetic hook generated.
+                    task = self._bench_hook_task = asyncio.create_task(asyncio.to_thread(observe),
+                        name="bench-audio-terminal-hook-observation")
+                    self._bench_hook_scope = scope
+                    await asyncio.wait((task,), timeout=.45)
+                    if self._bench_hook_released():
+                        receipt = task.result(); stamp = receipt.observed_monotonic
+                        terminal_scope = bool(receipt.status == "onhook"
+                            and type(stamp) in (int,float) and 0 <= time.monotonic()-stamp <= .5
+                            and scope == (self._bench_owner_key(), self._handset_physical_edge_serial)
+                            and native_scope())
+                    if not terminal_scope:
+                        # One failed/unsupported probe for this unchanged raw
+                        # owner/edge context. A genuine fresh physical edge or
+                        # owner may qualify later; never retry a retained fd.
+                        self._audio_restart_hook_denied = denied_key
+                    # Re-sample actual canonical/native cleanup state AFTER
+                    # the bounded observation, not the pre-await guard.
+                    g = self.audio_recovery_guard_snapshot()
             result = restart.observe(g, healthy=healthy, terminal_scope=terminal_scope)
             if result == "requested":
                 logging.getLogger("mishka").warning("Audio native retirement unverified; one graceful process exit reserved")
                 return True
         except Exception:
-            # Unavailable evidence cannot license a stop. Never retry a spent
-            # callback or modify the separate existing native role dispatcher.
+            # Unavailable evidence also breaks continuity of the first sample.
+            # Never retry a spent callback or modify the native role dispatcher.
+            try:restart.observe({}, healthy=False, terminal_scope=False)
+            except Exception:pass
             return False
         return False
 
@@ -3270,7 +3318,7 @@ class HardwareIntegrationStand:
                 if getattr(self, "_usb", None):
                     async with self._hardware_lifecycle_lock():
                         await self._clinical_hardware_once()
-                        if self._observe_audio_terminal_restart():
+                        if await self._observe_audio_terminal_restart():
                             return
                     continue
                 if getattr(self, "_guardian", None) is not None:
