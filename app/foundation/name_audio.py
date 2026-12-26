@@ -219,13 +219,14 @@ def _rms(samples: tuple[float, ...]) -> float:
     return math.sqrt(sum(s * s for s in samples) / len(samples))
 
 
-def _apply_fade(samples: list[float], fade_samples: int) -> None:
+def _apply_fade(samples: list[float], fade_samples: int, *, leading: bool = True) -> None:
     if fade_samples <= 0 or len(samples) < 2:
         return
     count = min(fade_samples, len(samples) // 2)
     for i in range(count):
         gain = (i + 1) / (count + 1)
-        samples[i] *= gain
+        if leading:
+            samples[i] *= gain
         samples[-1 - i] *= gain
 
 
@@ -267,7 +268,13 @@ def splice_audio_chunks(
             if rec_rms > 1e-4:
                 gain = max(0.4, min(2.2, ref_rms / rec_rms))
                 resampled = [max(-0.98, min(0.98, s * gain)) for s in resampled]
-        _apply_fade(resampled, fade_samples)
+        # Provider-rendered prefix/suffix already have their own onset.
+        # Do not impose a new 12 ms attack on e.g. «... Саша! Какой ...».
+        # The recorded name and all terminal fades/pauses remain unchanged.
+        _apply_fade(resampled, fade_samples, leading=is_rec)
+        if not is_rec and fade_samples > 0:
+            from .voice_pipeline import declick_pcm_onset
+            resampled = list(declick_pcm_onset(resampled, rate))
         if idx > 0:
             gap = pause_samples
             if sentence_pause and prior_recorded is not None and not is_rec:

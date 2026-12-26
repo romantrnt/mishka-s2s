@@ -868,18 +868,16 @@ class GamePresentationMixin:
                                         return
                                     raise RuntimeError("incomplete_game_prompt_stream")
                                 if first_sub and chunk.samples:
-                                    vals = list(chunk.samples)
-                                    # Trim only dead silence without clipping soft voiceless stops/fricatives (т/п/х).
+                                    from .voice_pipeline import declick_pcm_onset
+                                    # Only exact digital zeros can be classified as
+                                    # disposable silence. A quiet consonant is PCM,
+                                    # even if it is well below the vowel peak.
                                     onset = 0
-                                    while onset < len(vals) and abs(vals[onset]) < 0.0015:
+                                    while onset < len(chunk.samples) and chunk.samples[onset] == 0.:
                                         onset += 1
                                     lead = max(0, onset - int(chunk.sample_rate * 0.025))
-                                    if lead > 0 and lead < len(vals):
-                                        vals = vals[lead:]
-                                    fade = min(len(vals), int(chunk.sample_rate * 0.008))
-                                    for fi in range(fade):
-                                        vals[fi] *= fi / max(1, fade)
-                                    chunk = replace(chunk, samples=tuple(vals))
+                                    vals = declick_pcm_onset(chunk.samples[lead:], chunk.sample_rate)
+                                    chunk = replace(chunk, samples=vals)
                                 collected_samples.extend(chunk.samples)
                                 yield replace(chunk, token=token, session_id=session_id, generation_id=handle.generation), (buttons if first_sub else None)
                                 first_sub = False

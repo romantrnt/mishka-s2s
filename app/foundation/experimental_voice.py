@@ -23,7 +23,7 @@ import uuid
 
 from .s2s import AudioChunk
 from . import c21_render
-from .voice_pipeline import normalize_text, prepare_shtorm_text
+from .voice_pipeline import declick_pcm_onset, normalize_text, prepare_shtorm_text
 from .conditioning_recipe import identity_fields, plain_prompt_sha256, recipe_sha256, request_recipe_identity
 
 ROUTES = ("qwen765", "voxcpm765", "vox555", "shtorm_ru")
@@ -754,7 +754,9 @@ class ExperimentalTTSProvider:
                         if emitted == 1:
                             self._last_request["native_first_chunk_ms"] = ready_ms
                             fade_n = min(len(samples), max(1, int(self._config["sample_rate"] * 0.005)))
-                            if fade_n > 1:
+                            if guard:
+                                samples = declick_pcm_onset(samples, self._config["sample_rate"])
+                            elif fade_n > 1:
                                 samples = tuple(s * (i / fade_n) if i < fade_n else s for i, s in enumerate(samples))
                         yield AudioChunk(samples, self._config["sample_rate"], token)
                         target = max(1, int(self._config["sample_rate"] * later_block_s))
@@ -774,7 +776,9 @@ class ExperimentalTTSProvider:
                     fade_n = min(len(tail), max(1, int(self._config["sample_rate"] * 0.005)))
                     if emitted == 1:
                         self._last_request["native_first_chunk_ms"] = ready_ms
-                        if fade_n > 1:
+                        if guard:
+                            tail = list(declick_pcm_onset(tail, self._config["sample_rate"]))
+                        elif fade_n > 1:
                             for i in range(fade_n):
                                 tail[i] *= i / fade_n
                     if fade_n > 1:
@@ -900,10 +904,14 @@ class ExperimentalTTSProvider:
                 if fade_n > 1 and len(samples) >= fade_n * 2:
                     buf = list(samples)
                     n = len(buf)
+                    c21 = c21_render.applies(self._config)
                     for i in range(fade_n):
                         scale = i / fade_n
-                        buf[i] *= scale
+                        if not c21:
+                            buf[i] *= scale
                         buf[n - 1 - i] *= scale
+                    if c21:
+                        buf = declick_pcm_onset(buf, self._config["sample_rate"])
                     samples = tuple(buf)
                 return AudioChunk(samples, self._config["sample_rate"], token)
             except BaseException as exc:

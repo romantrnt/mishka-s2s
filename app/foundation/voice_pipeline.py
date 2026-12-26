@@ -2,8 +2,8 @@
 
 The module intentionally contains no VAD, trimming, dynamics processing,
 equalization, limiter, compressor, or amplitude clipping.  It only performs
-text ITN, the two required sample-rate conversions, the first-chunk pre-roll,
-and the post-RVC peak normalization.
+text ITN, the two required sample-rate conversions, first-chunk pre-roll, a
+bounded edge-only PCM declick, and the post-RVC peak normalization.
 """
 from __future__ import annotations
 
@@ -256,6 +256,22 @@ def prepend_pre_roll(samples: Iterable[float], sample_rate: int, milliseconds: i
     source = tuple(float(value) for value in samples)
     count = round(sample_rate * milliseconds / 1000)
     return (0.0,) * count + source
+
+
+def declick_pcm_onset(samples: Iterable[float], sample_rate: int) -> tuple[float, ...]:
+    """Protect the PCM attack; taper only a real discontinuity at sample zero.
+
+    Speech that already begins at the noise floor needs no attack envelope.
+    A sub-millisecond ramp on an abrupt edge avoids a click without erasing
+    an entire unvoiced stop burst. It neither drops nor inserts PCM.
+    """
+    source = tuple(samples)
+    if not source or abs(source[0]) <= 0.002:
+        return source
+    count = min(len(source) // 2, max(2, round(sample_rate * .0005)))
+    if count <= 1:
+        return source
+    return tuple(value * (i / (count - 1)) for i, value in enumerate(source[:count])) + source[count:]
 
 
 def resample_mono(samples: Iterable[float], source_rate: int, target_rate: int) -> tuple[float, ...]:

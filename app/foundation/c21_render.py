@@ -125,8 +125,22 @@ def soften_lead_in(pcm):
     energy = float(np.sqrt((a @ a) * (b @ b)))
     if not energy or not -.72 < float(a @ b) / energy < -.45:
         return False
+    # The envelope and aggregate correlation can still match with a short
+    # consonant superimposed on the pickup. Inspect each 5 ms window in the
+    # portion we would attenuate. Unless it remains locally narrow-band,
+    # preserve the original: an uncertain pickup is not authority to denoise
+    # a real stop, fricative or breath. No filter on the rest of the speech.
+    window = np.hanning(_BIN)
+    spectra = np.abs(np.fft.rfft(bins[:21] * window, axis=1)) ** 2
+    spectra[:, 1:-1] *= 2
+    carrier = int(np.argmax(spectra.sum(axis=0)))
+    outside = np.abs(np.arange(spectra.shape[1]) - carrier) > 2
+    residual_power = spectra[:, outside].sum(axis=1) / (_BIN * (window @ window))
+    if np.any(residual_power > 1e-7):  # -70 dBFS in any local window
+        return False
+
     # Reduce the noise by 18 dB. Reach unity before any plosive or vowel.
-    # Keep the existing leading fade, number of samples and frame boundaries.
+    # Keep every sample position and frame boundary; the stream handles declicking.
     import array
     front = x[:21 * _BIN].copy()
     front[:18 * _BIN] *= .125
