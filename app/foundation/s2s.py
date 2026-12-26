@@ -5265,7 +5265,8 @@ class BoundedConversationEngine:
             and not context.guided_conversation and not getattr(context, '_game_id', None)
             and history and not history[-1][0] and history[-1][1] else None)
         from .system_prompt import (SPOKEN_STARTER_CONTINUATION, repeated_spoken_starter,
-                                     ANSWERED_FOLLOWUP_CONTINUATION, answered_followup_question)
+                                     ANSWERED_FOLLOWUP_CONTINUATION, answered_followup_question,
+                                     trim_repeated_question_tail)
         rephrase = (initiative_semantics and not current_inline and not inline_kind
                     and not game_offer_repair and simpler_reply_requested(text, history))
         short_reference = (initiative_semantics and not current_inline and not inline_kind
@@ -6016,6 +6017,33 @@ class BoundedConversationEngine:
                             # separate semantic verdict over the complete new text.
                             deferred_chunks = chunker.feed(safe) + chunker.flush()
                             self.metrics.event("spoken_grounding_repair", generation_id=trace_generation_id)
+                # A useful acknowledgement/answer plus the identical
+                # already answered final question should keep its useful
+                # words, not ask the child again. All ordinary speech is
+                # still private/deferred here; reject a blocked original
+                # and independently validate the final shortened speech.
+                question = spoken_starter or answered_followup
+                if (question and not actions and not initiative_output and deferred_chunks
+                        and not previous_initiative and not inline_kind and not context.guided_conversation):
+                    candidate = " ".join(deferred_chunks)
+                    trimmed = trim_repeated_question_tail(question, text, candidate, context.profile.display_name)
+                    if trimmed is not None:
+                        if not trimmed:
+                            raise ResponseValidationError("dialogue_repeated_starter" if spoken_starter else
+                                                          "dialogue_repeated_followup")
+                        decision = await validate_speech(candidate, context=context.history[-4:], generation_id=token,
+                                                        spoken_requirement=spoken_requirement)
+                        if (self.cancel.cancelled(context.session_id, token)
+                                or getattr(context, "_owner", None) != turn_owner):
+                            raise asyncio.CancelledError
+                        if decision.blocked:
+                            raise ResponseValidationError(decision.reason, decision.source, decision.latency_ms,
+                                                          self.response_validator.timeout_s * 1000.0)
+                        safe = self.output_safety.validate(trimmed, self.config.max_response_chars)
+                        if structured and not re.fullmatch(response_contract.text_pattern, safe):
+                            raise ValueError("dialogue_json_invalid")
+                        deferred_chunks = chunker.feed(safe) + chunker.flush()
+                        self.metrics.event("repeated_question_tail_trimmed", generation_id=trace_generation_id)
                 if (spoken_starter and not actions and not initiative_output and deferred_chunks
                         and repeated_spoken_starter(spoken_starter, text, " ".join(deferred_chunks),
                                                      context.profile.display_name)):

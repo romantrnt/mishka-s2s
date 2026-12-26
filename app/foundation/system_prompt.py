@@ -809,6 +809,19 @@ def _dialogue_question_text(value, name=None):
     return value
 
 
+def _split_final_question(value):
+    """One final unquoted question after complete ordinary statements."""
+    # Do not infer a question from reported speech, an embedded quotation,
+    # abbreviations or an earlier question. Preserve the literal boundary.
+    if not isinstance(value, str) or value.count('?') != 1 or any(c in value for c in '«»"“”'):
+        return None
+    match = re.fullmatch(
+        r'(?P<prefix>(?:[А-Яа-яЁё0-9][А-Яа-яЁё0-9 ,;:—–-]*[.!]\s+){1,3})'
+        r'(?P<question>[А-Яа-яЁё0-9][А-Яа-яЁё0-9 ,;:—–-]*\?)', value.strip())
+    return (match['prefix'].rstrip(), match['question']) if match else None
+
+
+
 def answered_followup_question(history, request, name=None):
     """A conservative, local cue from an actually committed ordinary turn.
 
@@ -825,8 +838,16 @@ def answered_followup_question(history, request, name=None):
             or prior_input.startswith('[Событие приложения:')):
         return None
     question = _dialogue_question_text(spoken, name)
+    remembered = spoken
     if not re.fullmatch(r'[А-Яа-яЁё0-9\s,;:—–-]+\?[.!…]*', question):
-        return None
+        # A natural answer followed by ONE question still asks the child
+        # something. Do not lose that exact terminal question merely because
+        # the previous assistant made a substantive contribution first.
+        ending = _split_final_question(question)
+        if ending is None:
+            return None
+        remembered = question = ending[1]
+        question = _dialogue_question_text(question, name)
     if not re.fullmatch(r'[А-Яа-яЁё0-9\s,.;:!…—–-]{1,200}', request.strip()):
         return None
     q = _reply_words(question)
@@ -840,7 +861,7 @@ def answered_followup_question(history, request, name=None):
     # Safety, identity and care clarifications are not language-style repair.
     if re.search(r'\b(?:больно|боль\w*|страшно|страх\w*|дыш\w*|врач\w*|медсестр\w*|'
                  r'помощ\w*|взросл\w*|лекарств\w*|укол\w*|кровь|тошнит|'
-                 r'зовут|имя|адрес|телефон|лет|годик\w*)\b', q):
+                 r'зовут|имя|адрес|телефон|лет|годик\w*)\b', _reply_words(spoken)):
         return None
     if re.match(r'^(?:что|как|где|когда|почему|зачем|кто|какой|какая|какие|сколько|'
                 r'чего|кого|кому|чем|куда|откуда|разве|неужели)\b', value):
@@ -859,7 +880,16 @@ def answered_followup_question(history, request, name=None):
             r"у тебя есть) [а-я0-9]+(?: [а-я0-9]+){0,7}", q):
         if not re.search(r"[,;:—–]|\b(?:или|ли|сказа\w*|говор\w*|что|как|"
                          r"где|почему|зачем|когда|сколько)\b", question, re.I):
-            return spoken
+            return remembered
+    # The youngest listener can give only a colour, including the
+    # grammatical gender/case of the object. Closed question and answer
+    # forms permit this without claiming a personal preference or identity.
+    if (re.fullmatch(r'(?:какого цвета [а-я0-9]+(?: [а-я0-9]+){0,6}|'
+                     r'какой цвет тебе (?:больше всего )?нравится)', q)
+            and re.fullmatch(r'(?:красн|син|зелен|желт|голуб|оранжев|фиолетов|'
+                             r'розов|черн|бел|сер|коричнев|бежев|сиренев|золотист|серебрист)'
+                             r'(?:ый|ий|ой|ая|яя|ое|ее|ые|ие|ого|его)', value)):
+        return remembered
     # Short concrete answers are common with younger visitors. Only the
     # matching grammatical question form permits them without word overlap.
     def head(value):
@@ -870,7 +900,7 @@ def answered_followup_question(history, request, name=None):
             or ((head('почему') or head('зачем')) and re.fullmatch(r'(?:потому что|чтобы) [а-я]+(?: [а-я]+){0,10}', value))
             or (head('когда') and re.fullmatch(r'(?:вчера|сегодня|завтра|утром|вечером|днем)(?: [а-я]+){0,3}', value))
             or (head('сколько') and re.fullmatch(r'(?:[0-9]{1,3}|один|одна|два|две|три|четыре|пять|шесть|семь|восемь|девять|десять)(?: [а-я]+){0,3}', value))):
-        return spoken
+        return remembered
     if len(value.split()) < 3 or not re.match(r'^(?:(?:да|нет) )?(?:я|мы|мне|нам|у меня|у нас|мой|моя|мое|мои|наш|наша|наше|наши|он|она|они|это)\b', value):
         return None
     common = {'а','и','на','в','с','со','у','из','о','об','про','это','эти','этот','эта',
@@ -880,7 +910,7 @@ def answered_followup_question(history, request, name=None):
               'не','уже','тоже','очень','бы','еще','был','была','были','будет','будут','есть'}
     a = {x for x in q.split() if len(x) >= 4 and x not in common}
     b = {x for x in value.split() if len(x) >= 4 and x not in common}
-    return spoken if a & b else None
+    return remembered if a & b else None
 
 
 def repeated_spoken_starter(starter, request, response, name=None):
@@ -935,6 +965,28 @@ def repeated_spoken_starter(starter, request, response, name=None):
         r'(?:сегодня )?(?:твой )?день прошел(?: сегодня)?)',
     )
     return any(re.fullmatch(family, a) and re.fullmatch(family, b) for family in families)
+
+
+def trim_repeated_question_tail(starter, request, response, name=None):
+    """Keep useful statements; never deliver an identical answered question.
+
+    None means unchanged. An empty string means only filler preceded the
+    repeated question, so the existing bounded response repair must run.
+    The caller separately validates BOTH the original and the resulting
+    complete speech before any PCM. No belief or action is inferred.
+    """
+    ending = _split_final_question(response)
+    if ending is None or not repeated_spoken_starter(starter, request, ending[1], name):
+        return None
+    prefix = ending[0]
+    content = _dialogue_question_text(prefix, name)
+    words = _reply_words(content)
+    if (not words or _only_praise(words, name) or empty_agreement(content, name)
+            or words in {'привет', 'здравствуй', 'я слушаю', 'я здесь', 'я тут',
+                         'я тебя слышу', 'рад тебя слышать'}):
+        return ''
+    return prefix
+
 
 
 def drop_generic_invitation(request, response, name=None):
