@@ -1850,5 +1850,29 @@
   "Подсветка: нет свежих данных.": [
     "Lighting: no recent data.",
     "灯光：没有最新数据。"
+  ],
+  "Имя принято": [
+    "Name accepted",
+    "姓名已确认"
+  ],
+  "Имя не подтверждено": [
+    "Name not confirmed",
+    "姓名尚未确认"
+  ],
+  "В журнале нет текущего сеанса": [
+    "No current session in the journal",
+    "日志中没有当前会话"
+  ],
+  "Трубка · сценарий": [
+    "Handset · scenario",
+    "听筒 · 场景"
+  ],
+  "Показан снимок команд; фактический свет не измеряется.": [
+    "Command snapshot shown; actual light is not measured.",
+    "显示指令快照；未测量实际灯光。"
+  ],
+  "Нет согласованного снимка команд.": [
+    "No consistent command snapshot.",
+    "无一致的指令快照。"
   ]
 }
