@@ -345,6 +345,15 @@ class ManualOwner:
             return False
 
     def snapshot(self,request_id=None):
+        # Ordering metadata only. Read the panel capture floor BEFORE any
+        # slower hardware/readiness inspection. Never hold the panel lock
+        # across I/O or grant manual command authority from this metadata.
+        panel_order=None
+        lock=getattr(self.stand,'_panel_snapshot_lock',None)
+        if lock is not None:
+            with lock:
+                panel_order={'instance_id':self.stand._panel_instance_id,
+                             'revision':self.stand._panel_snapshot_revision}
         c=self.scope(); ready=self._observed_readiness(c)
         allowed=self._allows(c, lambda: ready)
         if not allowed and self.overlay:
@@ -367,7 +376,8 @@ class ManualOwner:
                 handset=node.handset
             elif (allowed and (node is None or node.mode=='idle')) or self._verified_idle(c):
                 handset='down'
-        return dict(speech_phase=sr['status'] if sr else 'idle',
+        return dict(**({'panel_order':panel_order} if panel_order is not None else {}),
+          speech_phase=sr['status'] if sr else 'idle',
           speech_active=bool(sr and sr['status'] in {'generating','playing'}),
           speech_reason=sr['reason'] if sr else '',speech_receipt=sr,
           online=vals is not None,writable=allowed,

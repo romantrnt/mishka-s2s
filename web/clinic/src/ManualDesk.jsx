@@ -73,13 +73,14 @@ async function load(){
 }
 function suspend(){invalidate();publish({...snapshot,snap:empty,error:null})}
 function whenVisible(){if(!inactive())load()}
+function panelBoundary(){invalidate();publish({...snapshot,snap:{...empty,discardDraft:true},error:null});if(!inactive())load()}
 function visibility(){if(document.hidden)suspend();else whenVisible()}
 function leavePage(){pageHidden=true;suspend()}
 function returnPage(event){const refresh=pageHidden||event.persisted;pageHidden=false;if(refresh){suspend();whenVisible()}}
 function subscribe(listener){
  listeners.add(listener);
- if(listeners.size===1){load();interval=setInterval(whenVisible,1200);window.addEventListener('review-update',whenVisible);document.addEventListener('visibilitychange',visibility);window.addEventListener('pagehide',leavePage);window.addEventListener('pageshow',returnPage)}
- return()=>{listeners.delete(listener);if(!listeners.size){clearInterval(interval);interval=null;window.removeEventListener('review-update',whenVisible);document.removeEventListener('visibilitychange',visibility);window.removeEventListener('pagehide',leavePage);window.removeEventListener('pageshow',returnPage);pageHidden=false;invalidate();snapshot={snap:empty,busy:false,busyAction:null,error:null}}}
+ if(listeners.size===1){load();interval=setInterval(whenVisible,1200);window.addEventListener('review-update',whenVisible);window.addEventListener('clinic-panel-boundary',panelBoundary);document.addEventListener('visibilitychange',visibility);window.addEventListener('pagehide',leavePage);window.addEventListener('pageshow',returnPage)}
+ return()=>{listeners.delete(listener);if(!listeners.size){clearInterval(interval);interval=null;window.removeEventListener('review-update',whenVisible);window.removeEventListener('clinic-panel-boundary',panelBoundary);document.removeEventListener('visibilitychange',visibility);window.removeEventListener('pagehide',leavePage);window.removeEventListener('pageshow',returnPage);pageHidden=false;invalidate();snapshot={snap:empty,busy:false,busyAction:null,error:null}}}
 }
 export function useManualStatus(){return useSyncExternalStore(subscribe,()=>snapshot).snap}
 function useManual(){return {...useSyncExternalStore(subscribe,()=>snapshot),act}}

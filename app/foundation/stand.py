@@ -7239,6 +7239,39 @@ class HardwareIntegrationStand:
             self._panel_snapshot_revision += 1
             return self._capture_panel_snapshot(self._panel_snapshot_revision)
 
+    @staticmethod
+    def _panel_physical_observation(source: dict[str, Any]) -> dict[str, Any]:
+        """Projection only: observed HID level and host command availability.
+
+        Use the captured diagnostics, not a new device query, canonical hook,
+        cached USB attach status or an optical/firmware acknowledgement.
+        """
+        hw = source.get("hardware") or {}
+        raw = hw.get("input") or {}
+        hid = HardwareIntegrationStand._safe_input_diagnostics(raw)
+        last = hid.get("last_read_attempt_monotonic")
+        age = time.monotonic() - last if type(last) in (int, float) else None
+        live = (hid.get("status") == "active" and hid.get("ready") is True
+                and hid.get("reader_alive") is True and hid.get("physical_ready") is True
+                and hid.get("input_desynchronized") is False)
+        known = live and age is not None and 0 <= age <= 1.0 and type(hid.get("space_pressed")) is bool
+        hook = ("down" if hid["space_pressed"] else "up") if known else "unknown"
+        hook_status = ("observed" if known else "reader_stale" if live and age is not None and age > 1.0
+                       else "unavailable")
+        light = hw.get("lighting") or {}
+        if any(light.get(k) is True for k in ("generation_failed", "fault_latched", "owner_fault_latched")):
+            lighting_status = "write_fault"
+        elif light.get("initial_dark_pending") is True:
+            lighting_status = "checking"
+        elif (light.get("ready") is True and light.get("output_ready") is True
+              and light.get("initial_dark_pending") is False
+              and light.get("owner_fault_latched") is False
+              and light.get("generation_failed") is False):
+            lighting_status = "commanded"
+        else:
+            lighting_status = "unavailable"
+        return {"hook": hook, "hook_status": hook_status, "lighting_status": lighting_status}
+
     def _capture_panel_snapshot(self, snapshot_revision: int) -> dict[str, Any]:
         source = self.snapshot()
         session = source.get("session") if isinstance(source.get("session"), dict) else {}
@@ -7377,6 +7410,9 @@ class HardwareIntegrationStand:
             return self._panel_result_item(item)
 
         panel = {
+            # Same process capture order across physical WS/HTTP and the
+            # existing simulator. Opaque process instance, no visit identity.
+            "panel_order": {"instance_id": self._panel_instance_id, "revision": snapshot_revision},
             "identity": dict(source.get("identity") or {}),
             "identity_ready": bool(source.get("identity_ready")),
             "reader_ready": bool(source.get("reader_ready")),
@@ -7408,6 +7444,8 @@ class HardwareIntegrationStand:
             "canonical_trace": [self._safe_trace_item(item) for item in source.get("canonical_trace", [])[-50:] if isinstance(item, dict)],
             "audio_status": source.get("audio_status", "idle"),
         }
+        if self.hardware_mode == "physical":
+            panel["physical_observation"] = self._panel_physical_observation(source)
         ring = getattr(self, "_ring_output", None)
         if (ring is not None and canonical.get("interaction_active")
                 and self._ring_epoch == (self.active_session_id,

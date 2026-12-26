@@ -1830,5 +1830,25 @@
   "Сеанс завершён по бездействию": [
     "Session ended after inactivity",
     "因长时间无操作，会话已结束"
+  ],
+  "Последнее состояние HID; не проверка физического контакта.": [
+    "Last observed HID level; not a measured physical contact.",
+    "最近观测的 HID 电平，不代表实测物理接触。"
+  ],
+  "Трубка · HID": [
+    "Handset · HID",
+    "听筒 · HID"
+  ],
+  "Ошибка записи подсветки. Фактический свет неизвестен.": [
+    "Lighting write failed. Actual light is unknown.",
+    "灯光写入失败，实际灯光状态未知。"
+  ],
+  "Подсветка: проверка подключения.": [
+    "Lighting: checking connection.",
+    "灯光：正在检查连接。"
+  ],
+  "Подсветка: нет свежих данных.": [
+    "Lighting: no recent data.",
+    "灯光：没有最新数据。"
   ]
 }

@@ -865,7 +865,28 @@ function connect() {
         }
         const state = normalizeState(message.state);
         if (!state) { showError("WebSocket sent invalid stand state"); return; }
+        // The first authenticated snapshot on a replacement physical
+        // observer socket may establish a new process. No virtual input or
+        // manual write lease is inherited; an HTTP response cannot do this.
+        if(!wsSnapshotReady&&physicalInstanceChanged(state,current)){
+          clearMic();interruptAudioForInput();cancelOrdinaryPosts();
+          current=null;firstSnapshotRendered=false;liveClientEntries=[];liveResponseIds.clear();liveSessionId=null;
+          window.mishkaPhoneObserverBoundary?.();
+          window.dispatchEvent?.(new Event('clinic-panel-boundary'));
+        }
         if (!simulatorSnapshotIsCurrent(state)) {
+          const a=physicalPanelOrder(state),b=physicalPanelOrder(current);
+          if(physicalObserver(state)&&physicalObserver(current)&&!wsSnapshotReady&&a&&b&&a.instance_id===b.instance_id&&a.revision<b.revision&&!authBlocked&&!wsReloadRequired){
+            // HTTP already captured newer physical observation on the same
+            // process. This authenticates only the read-only connection.
+            wsSnapshotReady=true;$("connection").textContent="На связи";
+            window.mishkaPhoneConnection?.(true);return;
+          }
+          if(physicalInstanceChanged(state,current)){
+            // An instance cannot rotate within an already-accepted socket.
+            // Reconnect through the existing bounded owner path, no reload.
+            try{socket.close();}catch(_){}return;
+          }
           const changedInstance = typeof state.simulator?.instance_id === 'string'
             && /^[a-f0-9]{16}$/.test(state.simulator.instance_id)
             && typeof current?.simulator?.instance_id === 'string'
@@ -979,6 +1000,7 @@ async function refresh({ includeStatus = true, includeState = true } = {}) {
   const controller = new AbortController();
   const run = (async () => {
     refreshAbortController = controller;
+    let statusUpdated=false;
     try {
       if (includeStatus && (Date.now() - lastHealthRefresh >= HEALTH_REFRESH_MS || !healthSnapshot)) {
         const [healthResult, readinessResult] = await Promise.allSettled([
@@ -991,6 +1013,7 @@ async function refresh({ includeStatus = true, includeState = true } = {}) {
         if (controller.signal.aborted) return;
         healthSnapshot = incoming;
         readinessSnapshot = readiness;
+        statusUpdated=true;
         if (healthSnapshot || readinessSnapshot) lastHealthRefresh = Date.now();
         if (current && !current.simulator) window.mishkaPhoneHealth?.();
         renderRuntimeStatus();
@@ -998,7 +1021,12 @@ async function refresh({ includeStatus = true, includeState = true } = {}) {
       const staleAdmission = typeof readinessSnapshot?.ready === 'boolean'
         && typeof current?.simulator?.admission?.input_ready === 'boolean'
         && readinessSnapshot.ready !== current.simulator.admission.input_ready;
-      if ((includeState || staleAdmission) && !authBlocked) {
+      // A quiet physical observer may receive no animation events for a long
+      // time; refresh captured hardware facts on the existing health tick,
+      // not a new high-rate polling loop. The physical capture floor fences
+      // this HTTP reply against any later live WebSocket observation.
+      const physicalObservationRefresh=statusUpdated&&current?.transport?.hardware?.acceptance==='physical'&&physicalPanelOrder(current);
+      if ((includeState || staleAdmission || physicalObservationRefresh) && !authBlocked) {
         try {
           const path = '/stand/state';
           const state = await (await fetchWithTimeout(path, { signal: controller.signal })).json();
@@ -1149,7 +1177,13 @@ function cardStatusProjection(state) {
 function simulatorSnapshotIsCurrent(nextState, previousState = current) {
   const next = nextState?.simulator;
   const previous = previousState?.simulator;
-  if (!next) return !previous;
+  if (!next) {
+    if(previous)return false;
+    if(!physicalObserver(nextState)&&!physicalObserver(previousState))return true;
+    const a=physicalPanelOrder(nextState),b=physicalPanelOrder(previousState);
+    if(a===false||b===false||b&&!a)return false;
+    return !b||a.instance_id===b.instance_id&&a.revision>=b.revision;
+  }
   if (!Number.isSafeInteger(next.epoch) || next.epoch < 0
     || !Number.isSafeInteger(next.journal_cursor) || next.journal_cursor < 0) return false;
   if (next.snapshot_revision !== undefined
@@ -1168,6 +1202,18 @@ function simulatorSnapshotIsCurrent(nextState, previousState = current) {
       && next.snapshot_revision >= previous.snapshot_revision;
   }
   return true;
+}
+
+function physicalPanelOrder(value) {
+  const p=value?.panel_order;
+  if(p===undefined)return null; // legacy physical server, only before an ordered sample
+  return p && typeof p==='object' && typeof p.instance_id==='string' && /^[a-f0-9]{16}$/.test(p.instance_id)
+    && Number.isSafeInteger(p.revision) && p.revision>=0 ? p : false;
+}
+function physicalObserver(value){return !value?.simulator&&value?.transport?.hardware?.acceptance==='physical';}
+function physicalInstanceChanged(next,previous){
+  const a=physicalPanelOrder(next),b=physicalPanelOrder(previous);
+  return physicalObserver(next)&&physicalObserver(previous)&&a&&b&&a.instance_id!==b.instance_id;
 }
 
 function render(state, { fromWebSocket = false } = {}) {
@@ -1437,6 +1483,8 @@ function renderLightingElements(lighting) {
     }
   }
   if(!known){if($('wave-state'))$('wave-state').textContent='UNKNOWN';return;}
+  const link=current?.physical_observation?.lighting_status;
+  if(['write_fault','checking','unavailable'].includes(link)){if($('wave-state'))$('wave-state').textContent=link==='write_fault'?'TARGETS · WRITE FAULT':link==='checking'?'TARGETS · CHECKING LINK':'TARGETS · LINK UNKNOWN';return;}
   const wave = current?.lighting_wave;
   const lightingEffect = current?.lighting_effects || {};
   const breathing = lightingEffect.effect === 'breathing';
@@ -2273,6 +2321,14 @@ function updateGuide(state, contract = validateButtonContract(state.button_contr
     $('guide-text').textContent = 'Дождись подключения и подсказок.';
     return;
   }
+  if(!state.simulator&&state.transport?.hardware?.acceptance==='physical'&&state.panel_order){
+    const o=state.physical_observation;
+    if(o?.hook_status!=='observed'||o?.lighting_status!=='commanded'||typeof readinessSnapshot!=='undefined'&&readinessSnapshot?.ready!==true){
+      $('guide-title').textContent='Телефон пока недоступен';
+      $('guide-text').textContent='Телефон пока не готов. Проверьте состояние в диагностике.';
+      return; // independent alert above remains visible
+    }
+  }
   const skipHint = 'Выбери нужную кнопку 1–7. Ждать конца подсказки не нужно.';
     const labels = {
     profile_ready: ['Карта принята', 'Поднимите трубку, чтобы начать.'],
@@ -2915,6 +2971,7 @@ window.addEventListener('keyup', event => {
 window.MishkaConsole = Object.freeze({
   snapshot: () => current,
   health: () => (typeof healthSnapshot !== 'undefined' ? healthSnapshot : null),
+  readiness: () => (typeof readinessSnapshot !== 'undefined' ? readinessSnapshot : null),
   acceptSnapshot: simulatorSnapshotIsCurrent,
   post, render, unlockAudio, startMic, clearMic, stopMic, interactionGuide, updateGuide, buttonGuide, currentLightPair, interactionActive, sessionActionIsCurrent,
   cleanup: ({preserveReconnect = false} = {}) => { if (!preserveReconnect) audioReconnectPending = false; suppressPhoneAudio = true; clearMic(); interruptAudioForInput(); },
