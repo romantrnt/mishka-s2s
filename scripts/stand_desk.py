@@ -21,11 +21,11 @@ import urllib.error
 import urllib.request
 try:
     from .desk_host import WindowsHost, win_lines
-    from .desk_terminal import overview, log_detail, Styled, hid_levels, hid_reader, hid_edge, recovery_attention, age_current_observations, identity_view, identity_detail
+    from .desk_terminal import overview, log_detail, Styled, hid_levels, hid_reader, hid_edge, recovery_attention, age_current_observations, rebase_pipeline_ages, identity_view, identity_detail
     from .desk_service_log import ServiceLog
 except ImportError:  # standalone scripts/stand_desk.py
     from desk_host import WindowsHost, win_lines
-    from desk_terminal import overview, log_detail, Styled, hid_levels, hid_reader, hid_edge, recovery_attention, age_current_observations, identity_view, identity_detail
+    from desk_terminal import overview, log_detail, Styled, hid_levels, hid_reader, hid_edge, recovery_attention, age_current_observations, rebase_pipeline_ages, identity_view, identity_detail
     from desk_service_log import ServiceLog
 
 UNKNOWN = "—"
@@ -155,6 +155,16 @@ class HardwareOrder:
                 "usb_host_recovery": {}, "identity": identity_view({})}
 
 
+def merge_desk_sources(base,fast):
+    """Fast head has its own stamp; inherited archive event rows retain theirs."""
+    base=base or {}
+    old,new=base.get('sampled_unix'),fast.get('sampled_unix')
+    offset=new-old if finite(new) and finite(old) and 0<=new-old<=6.5 else None
+    archived=rebase_pipeline_ages(base.get('pipeline'),offset,event_rows_only=True)
+    return {**base,**fast,"identity":identity_view(fast),
+            "pipeline":{**archived,**fast.get("pipeline",{})}}
+
+
 class History:
     def __init__(self):
         self.service_log = None
@@ -170,10 +180,15 @@ class History:
         self.win_id = 0
         self.graphs = {}
 
+    def source_age(self,now):
+        if self.last is None or self.source_age_at is None or self.source_age_mono is None or self.last_ok is None:return None
+        return self.source_age_at+max(0.,now-self.source_age_mono)
+
     def current(self,now):
         if self.last is None:return None
-        if self.source_age_at is None or self.last_ok is None:return self.last
-        return age_current_observations(self.last,self.source_age_at+max(0.,now-self.source_age_mono))
+        elapsed=self.source_age(now)
+        selected=age_current_observations(self.last,elapsed) if elapsed is not None else self.last
+        return {**selected,'pipeline':rebase_pipeline_ages(selected.get('pipeline'),elapsed)}
 
     def add_windows(self, seq, sample):
         if sample is None or seq == self.win_id: return
@@ -541,8 +556,8 @@ def main(argv=None):
                         if changed:
                             d,err,at=slow
                             if fast is not None and (d is None or fast['sampled_unix']>=d.get('sampled_unix',0)):
-                                base=d or {};merged={**base,**fast,"identity":identity_view(fast),"pipeline":{**base.get("pipeline",{}),**fast.get("pipeline",{})}}
-                                h.update(hardware_order.select(merged,fast_receipt),None,time.monotonic())
+                                merged=merge_desk_sources(d,fast)
+                                h.update(hardware_order.select(merged,fast_receipt),None,fast_receipt)
                             else:h.update(hardware_order.select(d,at),err,at)
                     elif changed:
                         d,err,at=slow;h.update(hardware_order.select(d,at),err,at)

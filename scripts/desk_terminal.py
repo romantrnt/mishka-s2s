@@ -270,6 +270,23 @@ def identity_detail(d):
     return (x['provider'] or 'provider unknown')+'  identity '+truth(x['identity_ready'])+'  reader '+truth(x['reader_ready'])+'  ID production '+truth(x['production_ready'])+('  synthetic' if x['synthetic'] is True else '  provenance unknown' if x['synthetic'] is None else '')
 
 
+def rebase_pipeline_ages(original,elapsed,*,event_rows_only=False):
+    """Relative ages belong to the producer sample, never the receipt time."""
+    if not isinstance(original,dict):return {}
+    p=dict(original)
+    def age(v):return v+elapsed if finite(v) and finite(elapsed) else None
+    if not event_rows_only:
+        for k in ('edge_age_s','trace_age_s'):
+            if k in p:p[k]=age(p[k])
+        if isinstance(p.get('boundary_ages_s'),dict):
+            p['boundary_ages_s']={k:age(v) for k,v in p['boundary_ages_s'].items()}
+    for k in ('tail','recent'):
+        if isinstance(p.get(k),list):
+            # An unknown source offset cannot make an old archive event new.
+            p[k]=[type(item)((item[0],age(item[1]))) for item in p[k] if isinstance(item,(list,tuple)) and len(item)==2 and isinstance(item[0],str)]
+    return p
+
+
 def age_current_observations(d,elapsed):
     """Age current evidence at render time; never modify a retained sample."""
     if not finite(elapsed) or d.get('hardwareAwaiting') is True:return d
@@ -530,12 +547,12 @@ def _events(g,x,y,w,h,d,history,now):
     g.marker(x,y,w,'EVENTS',q(p.get('events_window'))+' in window')
     events=[]
     for item in p.get('tail') or ():
-        if isinstance(item,(tuple,list)) and len(item)==2 and finite(item[1]):
+        if isinstance(item,(tuple,list)) and len(item)==2 and isinstance(item[0],str):
             ev,s=item
-            events.append((s,nice(ev), 'strong' if safe(ev) in {'playback_finished','turn_complete'} else 'base'))
+            events.append((s if finite(s) else None,nice(ev), 'strong' if safe(ev) in {'playback_finished','turn_complete'} else 'base'))
     for tick,msg in history.edges:
         events.append((max(0,now-tick),safe(msg),'warn' if 'lost' in msg or 'missing' in msg else 'quiet'))
-    events.sort(key=lambda t:t[0])
+    events.sort(key=lambda t:t[0] if finite(t[0]) else math.inf)
     for i,(s,ev,cl) in enumerate(events[:max(0,h-1-(1 if h>=5 else 0))],1):
         g.put(x+1,y+i,q(s,'s',1),'quiet',7)
         g.put(x+9,y+i,ev,cl,w-10)
@@ -660,7 +677,14 @@ def overview(history,cols,rows,host,now,paused=False):
             badge=identity_badge(d)
             if len(left)+2+len(badge)<=width-18:left+='  '+badge
         g.put(0,1,left,'base' if live else 'warn',width-18)
-        g.put(width-18,1,'Poll age '+q(now-history.last_ok,'s',1) if history.last_ok is not None else 'No snapshot','quiet',18)
+        receipt_age=max(0.,now-history.last_ok) if history.last_ok is not None else None
+        sample_age=history.source_age(now)
+        def stamp(v):
+            return q(v*1000,'ms') if finite(v) and v<1 else q(v,'s',1)
+        # SRC = age of producer's snapshot, RX = local time since receipt.
+        # Neither is device/acoustic latency; no age is invented across clocks.
+        dual=f'SRC {stamp(sample_age)} RX {stamp(receipt_age)}'
+        g.put(width-18,1,dual if len(dual)<=18 else f'SRC {q(sample_age,"s",1)} RX {q(receipt_age,"s",1)}','warn' if live and sample_age is None else 'quiet',18)
     if height>=21 and width>=64:
         # Main four quadrants across the full window. At the smallest normal
         # width each is still tall enough for all critical domains.
