@@ -8,6 +8,7 @@ import contextlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
+import hashlib
 import logging
 import math
 import os
@@ -1148,6 +1149,7 @@ class HardwareIntegrationStand:
             )
             if self._usb:
                 self.playback.defer_usb = self.audio_input.require_frames = True
+                self.audio_input.strict_native_retirement = self.playback.strict_native_retirement = True
                 self.audio_input.endpoint_allowed = lambda: (
                     self._audio_bound and self._guardian_rebind_current(self._guardian_lighting_key)
                     and self._usb.live("audio"))
@@ -2662,6 +2664,28 @@ class HardwareIntegrationStand:
                     and self.audio_input.is_ready() and self._usb.live("audio")
                     and self.playback.readiness().get("ready"))
 
+    def _audio_retirement_receipts(self):
+        # Immutable direction/incident receipt from an actual terminal
+        # strict native close failure. No handle or user data leaves this.
+        c,p,u=(getattr(self,"audio_input",None),getattr(self,"playback",None),getattr(self,"_usb",None))
+        return {name:incident for name,incident in (
+            ("capture",getattr(c,"_retirement_incident",None)),
+            ("playback",getattr(p,"_retirement_incident",None)),
+            ("probe",getattr(u,"_audio_probe_retirement_incident",None)))
+            if isinstance(incident,str) and re.fullmatch(r"[a-f0-9]{32}",incident)}
+
+    def _audio_retirement_terminal(self,*,include_cleanup=True):
+        # Terminal uncertainty is NOT verified release. Retained worker or
+        # native I/O still pending blocks any independent process recovery.
+        if not self._audio_retirement_receipts() or self._audio_bound:
+            return False
+        tasks=(self._headless_audio_task,self._capture_stop_task)
+        if include_cleanup:
+            tasks+=(self._clinical_cleanup_task,)
+        return bool(all(t is None or t.done() for t in tasks)
+            and self.audio_input._stream is None and self.playback._stream is None
+            and self.playback._io_future is None and not self.playback._play_lock.locked())
+
     async def _clinical_audio_loss(self):
         self._guardian_revoke_native_owner()
         self._audio_bound = self.playback.usb_confirmed = False
@@ -2694,6 +2718,8 @@ class HardwareIntegrationStand:
     def _prepare_clinical_audio(self):
         key = getattr(self,"_guardian_lighting_key",None)
         if not self._guardian_rebind_current(key):
+            return False
+        if self._audio_retirement_receipts():
             return False
         if self._audio_bound:
             return True
@@ -2810,10 +2836,15 @@ class HardwareIntegrationStand:
                 tasks = (getattr(self, "_headless_audio_task", None),
                     getattr(self, "_capture_stop_task", None),
                     getattr(self, "_lighting_device_stop_task", None))
-                return (not self._audio_bound and all(task is None or task.done() for task in tasks)
+                def settled(task):
+                    return task is None or (task.done() and not task.cancelled() and task.exception() is None)
+                return (not self._audio_bound and all(settled(task) for task in tasks)
                     and (capture is None or getattr(capture, "_stream", None) is None)
                     and playback._stream is None and playback._io_future is None
-                    and not playback._play_lock.locked())
+                    and not playback._play_lock.locked()
+                    and getattr(capture,"_retirement_unverified",None) is None
+                    and getattr(playback,"_retirement_unverified",None) is None
+                    and getattr(getattr(self,"_usb",None),"_audio_probe_retirement_unverified",None) is None)
             # The optional RFID vendor reader owns its own attachment; this
             # helper cannot confer any identity or visitor authority.
             return role == "rfid"
@@ -2893,7 +2924,7 @@ class HardwareIntegrationStand:
             await self._settle_hid_loss(self._hid_loss_future)
         if self._audio_bound and not self._clinical_audio_live():
             self._audio_cleanup_due = True
-        if self._audio_cleanup_due:
+        if self._audio_cleanup_due and not self._audio_retirement_terminal(include_cleanup=False):
             await self._clinical_audio_loss()
 
     def _record_clinical_cleanup_failure(self, task):
@@ -2917,6 +2948,12 @@ class HardwareIntegrationStand:
         # The five-second monitor may observe other released roles without
         # cancelling it or accumulating additional cleanup/fd owners.
         task = self._clinical_cleanup_task
+        if (self._audio_retirement_terminal() and self._lighting_fault_future is None
+                and self._hid_loss_future is None
+                and (self._lighting_device_stop_task is None or self._lighting_device_stop_task.done())):
+            # PortAudio discarded the pointer after a real failed close.
+            # Do not keep rescheduling that impossible local retirement.
+            return False
         if task is not None and task.done():
             if not task.cancelled() and task.exception() is None:
                 self._clear_clinical_cleanup_receipt()
@@ -6417,6 +6454,40 @@ class HardwareIntegrationStand:
         except Exception:
             return negative
 
+    def audio_recovery_guard_snapshot(self):
+        guard=self.usb_recovery_guard_snapshot()
+        receipts=self._audio_retirement_receipts()
+        if self.hardware_mode!="physical" or self._usb is None:
+            return {"schema":1,"phase":"idle","incident_id":None,"failed_directions":[],
+                "sampled_mono_us":time.monotonic_ns()//1000,"capture_generation":getattr(self,"_capture_generation",0),
+                "terminal_close_uncertain":False,"audio_io_in_flight":True,"audio_cleanup_pending":True,
+                "local_work_pending":True,"known_unprotected":False,"bench_admission_closed":False,
+                **{k:guard[k] for k in ("known","active_visit","urgent","alerts","manual","speech","canonical_handset","canonical_mode","hid_generation","lighting_fault_generation","session_generation","audio_released","pending_writes","in_flight","firmware_acknowledged")}}
+        terminal=self._audio_retirement_terminal()
+        app=self.application
+        pending_audio=bool(self.playback._io_future is not None or self.playback._play_lock.locked()
+            or any(t is not None and not t.done() for t in (self._headless_audio_task,self._capture_stop_task)))
+        cleanup_pending=bool(any(t is not None and not t.done() for t in (self._clinical_cleanup_task,self._lighting_device_stop_task))
+            or self._lighting_fault_future is not None or self._hid_loss_future is not None
+            or (self._audio_cleanup_due and not terminal))
+        queue=self._headless_audio_queue
+        drain=self._headless_dialogue_drain
+        local_work=bool(self._headless_output_owners or app._active_audio
+            or self._headless_dispatching is not None or (queue is not None and not queue.empty())
+            or (drain is not None and not drain[2].done())
+            or app.bounded_s2s.active_tasks or app.bounded_s2s.active_queues or self._physical_pending_count
+            or self._physical_pending or self._handset_down_timer is not None)
+        known_unprotected=(guard["known"] is True and guard["canonical_handset"]=="down"
+            and guard["canonical_mode"] in {"idle","safety_stop"}
+            and all(guard[k] is False for k in ("active_visit","urgent","alerts","manual","speech")))
+        return {"schema":1,"phase":"terminal_close_unverified" if terminal else ("native_retirement_pending" if receipts or self._audio_cleanup_due else "idle"),
+            "incident_id":hashlib.sha256(json.dumps(receipts,sort_keys=True,separators=(",",":")).encode("ascii")).hexdigest()[:32] if receipts else None,
+            "failed_directions":sorted(receipts),"sampled_mono_us":time.monotonic_ns()//1000,
+            "capture_generation":self._capture_generation,"terminal_close_uncertain":terminal,
+            "audio_io_in_flight":pending_audio,"audio_cleanup_pending":cleanup_pending,"local_work_pending":local_work,
+            "known_unprotected":known_unprotected,"bench_admission_closed":bool(self._bench_admission_required and not self._bench_admission_permitted()),
+            **{k:guard[k] for k in ("known","active_visit","urgent","alerts","manual","speech","canonical_handset","canonical_mode","hid_generation","lighting_fault_generation","session_generation","audio_released","pending_writes","in_flight","firmware_acknowledged")}}
+
     def lighting_recovery_guard_snapshot(self):
         """Actual local release/hold receipt, never native detach authority."""
         recovery=self._lighting_role_recovery
@@ -7477,7 +7548,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         if (request.url.path.startswith("/stand/")
                 and request.url.path not in {
                     "/stand/reset", "/stand/state", "/stand/graph",
-                    "/stand/health", "/stand/usb-recovery-guard", "/stand/lighting-recovery-guard",
+                    "/stand/health", "/stand/usb-recovery-guard", "/stand/audio-recovery-guard", "/stand/lighting-recovery-guard",
                     "/stand/lighting-recovery-guard/reserve", "/stand/lighting-recovery-guard/complete",
                     "/stand/diagnostics", "/stand/trace", "/stand/operator", "/stand/telemetry", "/stand/telemetry/events",
                     "/stand/operator/session-journal", "/stand/operator/public-menu-audio", "/stand/operator/settings", "/stand/operator/venue-context",
@@ -7693,6 +7764,12 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         return bool(mutation_policy=="token_required" and access_token and len(tokens)==1
                 and secrets.compare_digest(tokens[0],access_token)
                 and getattr(request.state,"operator_auth_mode",None) in {None,"api"})
+
+    @api.get("/stand/audio-recovery-guard", include_in_schema=False)
+    async def operational_audio_recovery_guard(request: Request):
+        if not lighting_recovery_auth(request):
+            return JSONResponse({"error":{"code":"auth_failure"}},status_code=401,headers={"Cache-Control":"no-store"})
+        return JSONResponse(stand.audio_recovery_guard_snapshot(),headers={"Cache-Control":"no-store"})
 
     @api.get("/stand/lighting-recovery-guard", include_in_schema=False)
     async def operational_lighting_recovery_guard(request: Request):

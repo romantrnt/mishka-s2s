@@ -110,9 +110,9 @@ class Stream:
     def start(self):
         self.active = True
         self.frame()
-    def abort(self):
+    def abort(self,ignore_errors=True):
         self.active = False
-    def close(self):
+    def close(self,ignore_errors=True):
         self.active = False
 
 
@@ -360,7 +360,7 @@ def test_alsa_plug_preflight_requires_exact_stream(rig, fault):
         rate = options["samplerate"]
         return SimpleNamespace(device=0 if fault == "wrong_index" else options["device"],
                                samplerate=48000 if fault == "wrong_rate" else rate,
-                               close=lambda: closed.append(rate))
+                               close=lambda ignore_errors=True: closed.append(rate))
 
     sd.PortAudioError = Reject
     sd.check_input_settings = sd.check_output_settings = reject

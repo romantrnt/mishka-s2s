@@ -6,6 +6,7 @@ import re
 import stat
 import threading
 import time
+import uuid
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,8 @@ class ClinicalUSB:
         self.audio_name = os.getenv("MISHKA_CLINICAL_AUDIO_PRODUCT", "")
         self.status = {}
         self.bound = {}
+        self._audio_probe_retirement_unverified = None
+        self._audio_probe_retirement_incident = None
         # Observer-only latest result from the actual existing inspection.
         # The endpoint stays local and is never exported in diagnostics.
         self.observations = {}
@@ -164,6 +167,8 @@ class ClinicalUSB:
 
     def audio_devices(self, sample_rate, *, sd=None):
         """Called only while playback is idle and capture cleanup has settled."""
+        if self._audio_probe_retirement_unverified is not None:
+            raise RuntimeError("native_audio_probe_retirement_unverified")
         candidate = self.require("audio")
         os.environ["MISHKA_ALSA_CARD"] = candidate.card
         os.environ["ALSA_CONFIG_PATH"] = str(Path(__file__).with_name("clinical-alsa.conf"))
@@ -200,6 +205,12 @@ class ClinicalUSB:
                     if stream.samplerate != rate or stream.device != index:
                         raise RuntimeError("audio_probe_mismatch")
                 finally:
-                    stream.close()
+                    try:
+                        stream.close(ignore_errors=False)
+                    except BaseException:
+                        self._audio_probe_retirement_unverified = stream
+                        if self._audio_probe_retirement_incident is None:
+                            self._audio_probe_retirement_incident = uuid.uuid4().hex
+                        raise
         self.confirm("audio", candidate)
         return index

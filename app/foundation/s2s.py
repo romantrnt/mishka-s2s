@@ -2616,6 +2616,12 @@ class SoundDevicePlaybackController:
         self.trailing_silence_ms = max(0, int(trailing_silence_ms))
         self.active_token = 0
         self._stream = None
+        # Clinical-only. Pa_CloseStream can fail after sounddevice has
+        # discarded its C pointer. Keep the exact uncertain owner sticky;
+        # never infer positive retirement from wrapper.closed/None.
+        self.strict_native_retirement = False
+        self._retirement_unverified = None
+        self._retirement_incident = None
         self._content_write = None
         self._generation = 0
         self._io_future: asyncio.Task[Any] | None = None
@@ -2668,6 +2674,8 @@ class SoundDevicePlaybackController:
     def readiness(self) -> dict[str, Any]:
         stream_stats = ({"last_stream_stats": dict(self.last_stream_stats)}
                         if self.last_stream_stats is not None else {})
+        if self._retirement_unverified is not None:
+            return {"ready":False,"provider":"sounddevice","reason":"native_retirement_unverified",**stream_stats}
         package = importlib.util.find_spec("sounddevice") is not None
         if not package:
             return {"ready": False, "provider": "sounddevice", "package": False,
@@ -2765,7 +2773,9 @@ class SoundDevicePlaybackController:
                     if drain:
                         # A failed drain cannot certify that the final PCM was played.
                         try:
-                            await self._run_io(stream.stop)
+                            await self._run_io(
+                                (lambda: stream.stop(ignore_errors=False))
+                                if self.strict_native_retirement else stream.stop)
                         except BaseException:
                             if self.native_echo is not None:
                                 self.native_echo.reset("output_status")
@@ -2773,7 +2783,10 @@ class SoundDevicePlaybackController:
                     else:
                         def abort():
                             try:
-                                stream.abort()
+                                if self.strict_native_retirement:
+                                    stream.abort(ignore_errors=False)
+                                else:
+                                    stream.abort()
                                 if self.native_echo is not None:
                                     self.native_echo.stop_render(stream.time)
                             except BaseException:
@@ -2783,9 +2796,25 @@ class SoundDevicePlaybackController:
                         with contextlib.suppress(Exception):
                             await self._run_io(abort)
                 finally:
-                    # Retain native I/O ownership through cancellation, then close.
-                    with contextlib.suppress(Exception):
-                        await self._run_io(stream.close)
+                    # Retain native I/O through cancellation. Capture the
+                    # actual native result in the worker: asyncio cancellation
+                    # alone does not mean close failed or succeeded.
+                    if self.strict_native_retirement:
+                        closed_ok = False
+                        def close_verified():
+                            nonlocal closed_ok
+                            stream.close(ignore_errors=False)
+                            closed_ok = True
+                        try:
+                            await self._run_io(close_verified)
+                        finally:
+                            if not closed_ok:
+                                self._retirement_unverified = stream
+                                if self._retirement_incident is None:
+                                    self._retirement_incident = uuid.uuid4().hex
+                    else:
+                        with contextlib.suppress(Exception):
+                            await self._run_io(stream.close)
             except BaseException:
                 self.last_playback_completed = False
                 raise
@@ -2858,6 +2887,8 @@ class SoundDevicePlaybackController:
                     and (self.hardware_current is None or self.hardware_current())
                     and (owner_current is None or owner_current()))
         async with self._play_lock:
+            if self._retirement_unverified is not None:
+                raise RuntimeError("native_playback_retirement_unverified")
             output_volume_percent = self.output_volume_percent
             self.applied_output_volume_percent = output_volume_percent
             # Ordinary queued assets historically sample stop-generation here.
@@ -3015,6 +3046,8 @@ class SoundDevicePlaybackController:
                     and (self.hardware_current is None or self.hardware_current())
                     and (owner_current is None or owner_current()))
         async with self._play_lock:
+            if self._retirement_unverified is not None:
+                raise RuntimeError("native_playback_retirement_unverified")
             output_volume_percent = self.output_volume_percent
             self.applied_output_volume_percent = output_volume_percent
             generation = self._generation
@@ -3213,6 +3246,8 @@ class SoundDevicePlaybackController:
 
     async def stop(self):
         self._generation += 1
+        if self._retirement_unverified is not None:
+            raise RuntimeError("native_playback_retirement_unverified")
         stream = self._stream
         io_future = self._io_future
         while io_future is not None and not io_future.done():
@@ -3237,6 +3272,9 @@ class SoundDeviceCaptureController:
         self.blocksize = max(64, int(blocksize))
         self.gain = max(0.1, min(20.0, float(os.getenv("MISHKA_MIC_GAIN", "1.0"))))
         self._stream = None
+        self.strict_native_retirement = False
+        self._retirement_unverified = None
+        self._retirement_incident = None
         self._loop = None
         self._on_frame = None
         self._frame_context = None
@@ -3262,6 +3300,9 @@ class SoundDeviceCaptureController:
         return value
 
     def readiness(self) -> dict[str, Any]:
+        if self._retirement_unverified is not None:
+            return {"ready":False,"provider":"sounddevice","direction":"input",
+                    "reason":"native_retirement_unverified"}
         if self.endpoint_allowed is not None and not self.endpoint_allowed():
             return {"ready": False, "provider": "sounddevice", "direction": "input",
                     "reason": "usb_identity_unconfirmed"}
@@ -3285,7 +3326,7 @@ class SoundDeviceCaptureController:
     def is_ready(self) -> bool:
         try:
             stream = self._stream
-            return bool(stream is not None and self._last_error is None
+            return bool(stream is not None and self._retirement_unverified is None and self._last_error is None
                         and not getattr(stream, "closed", False)
                         and getattr(stream, "active", not self.require_frames)
                         and (not self.require_frames or
@@ -3294,6 +3335,8 @@ class SoundDeviceCaptureController:
             return False
 
     def start(self, loop: asyncio.AbstractEventLoop, on_frame: Callable[..., None], *, frame_context=None) -> None:
+        if self._retirement_unverified is not None:
+            raise RuntimeError("native_capture_retirement_unverified")
         if self.is_ready():
             return
         import sounddevice as sd
@@ -3319,8 +3362,14 @@ class SoundDeviceCaptureController:
         except Exception as exc:
             stream, self._stream = self._stream, None
             if stream is not None:
-                with contextlib.suppress(Exception):
-                    stream.close()
+                if self.strict_native_retirement:
+                    try:
+                        self._close_native_stream(stream)
+                    except Exception:
+                        pass  # retained uncertainty; caller still gets startup failure
+                else:
+                    with contextlib.suppress(Exception):
+                        stream.close()
             self._last_error = {"exception_type": type(exc).__name__, "detail": str(exc)[:180]}
             raise RuntimeError("local microphone capture unavailable") from exc
 
@@ -3361,9 +3410,22 @@ class SoundDeviceCaptureController:
                 self.native_echo.reset("device_changed")
             self._last_error = {"exception_type": type(exc).__name__, "detail": str(exc)[:180]}
 
+    def _close_native_stream(self, stream):
+        # Pa_CloseStream's result, not the Python pointer, is authority.
+        # An abort error alone is not a close failure if strict close succeeds.
+        try:
+            stream.close(ignore_errors=False)
+        except BaseException:
+            self._retirement_unverified = stream
+            if self._retirement_incident is None:
+                self._retirement_incident = uuid.uuid4().hex
+            raise
+
     def stop(self) -> None:
         self._capture_epoch += 1
         self._heartbeat = None
+        if self._retirement_unverified is not None:
+            raise RuntimeError("native_capture_retirement_unverified")
         if self.native_echo is not None:
             self.native_echo.reset("device_changed")
         stream, self._stream = self._stream, None
@@ -3371,10 +3433,15 @@ class SoundDeviceCaptureController:
         self._frame_context = None
         self._loop = None
         if stream is not None:
-            with contextlib.suppress(Exception):
-                stream.abort()
-            with contextlib.suppress(Exception):
-                stream.close()
+            if self.strict_native_retirement:
+                with contextlib.suppress(Exception):
+                    stream.abort(ignore_errors=False)
+                self._close_native_stream(stream)
+            else:
+                with contextlib.suppress(Exception):
+                    stream.abort()
+                with contextlib.suppress(Exception):
+                    stream.close()
 
     def diagnostics(self) -> dict[str, Any]:
         result = {"ready": self.is_ready(), "provider": "sounddevice",
