@@ -2,6 +2,7 @@
 import json
 import pytest
 from test_opening_subject import setup,hear
+from test_night_starter_feeder_acceptance import approved_fixture_cue
 from test_home_mixed_help_request import start
 from test_opening_subject_boundaries import prepare,drain
 from test_card_doctors_profile import doctor_card
@@ -17,7 +18,7 @@ from test_home_mixed_help_confidence import pcm
 async def test_completed_invitation_one_request(monkeypatch,tmp_path,band,age,words,invite,entry):
  h,requests=await setup(monkeypatch,tmp_path,band if band!='3-5' else '4-5',warmup=False)
  try:
-  monkeypatch.setattr('app.foundation.clinic_content.choice',lambda lines: lines[0])
+  approved_fixture_cue(monkeypatch,invite)
   h.state.age_years=age;h.state.age_band=band
   if entry=='quiet':
    h.app.canonical_runtime.exhibition_mode=True
@@ -52,6 +53,7 @@ async def test_completed_invitation_one_request(monkeypatch,tmp_path,band,age,wo
 @pytest.mark.asyncio
 @pytest.mark.parametrize('kind',['interruption','failure','back'])
 async def test_unfinished_invitation_never_reaches_model(monkeypatch,tmp_path,kind):
+ approved_fixture_cue(monkeypatch,"Как сегодня прошёл твой день?")
  h,requests=await setup(monkeypatch,tmp_path)
  try:
   await h.key(6);lease=dict(h.app._active_audio[h.state.session_id])
@@ -75,6 +77,7 @@ async def test_unfinished_invitation_never_reaches_model(monkeypatch,tmp_path,ki
 
 @pytest.mark.asyncio
 async def test_weak_retry_preserves_only_finished_invitation(monkeypatch,tmp_path):
+ approved_fixture_cue(monkeypatch,"Как сегодня прошёл твой день?")
  h,requests=await setup(monkeypatch,tmp_path)
  try:
   await h.key(6);await h.done();slot=h.state.dialogue_memory.opening_subject
@@ -89,6 +92,7 @@ async def test_weak_retry_preserves_only_finished_invitation(monkeypatch,tmp_pat
 @pytest.mark.asyncio
 @pytest.mark.parametrize('card,boundary',[(card,b) for card in [False,True] for b in ['back','down','end','replace'] if card or b!='replace'])
 async def test_invitation_owner_reset(tmp_path,monkeypatch,card,boundary):
+ approved_fixture_cue(monkeypatch,"Как сегодня прошёл твой день?")
  h,requests=await prepare(tmp_path,monkeypatch,card)
  try:
   await h.key(6);await drain(h)

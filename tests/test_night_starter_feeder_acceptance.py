@@ -19,17 +19,19 @@ ACK='Здорово! Теперь птицам будет где поесть.'
 
 def approved_fixture_cue(monkeypatch, cue):
     from app.foundation import clinic_content as content, owned_speech
-    if cue==DAY:
-        assert DAY not in content.FREE_CHAT_INTROS
-        # Only the test's explicitly reviewed text is added. Every real
-        # dispatcher, validation, owner, PCM and model boundary is unchanged.
-        monkeypatch.setattr(content,'CHAT_OPEN',(*content.CHAT_OPEN,DAY))
-        monkeypatch.setattr(content,'_CHAT_INVITATIONS',content._CHAT_INVITATIONS|{DAY})
-        monkeypatch.setattr(content,'FREE_CHAT_INTROS',content.FREE_CHAT_INTROS|{DAY})
-        monkeypatch.setattr(owned_speech,'_PUBLIC_DIALOGUE_INTROS',owned_speech._PUBLIC_DIALOGUE_INTROS|{DAY})
-    else:
-        assert cue in content.CHAT_OPEN and cue in content.FREE_CHAT_INTROS
-    monkeypatch.setattr(content,'choice',lambda lines:cue if cue in lines else lines[0])
+    from app.foundation.voice_controls import _declared_topic
+    # Deliberately inject a reviewed historical question in this owner/turn
+    # regression fixture; production bare entry never selects that question.
+    for attr in ('CHAT_OPEN','CHAT_YOUNG'):
+        old=getattr(content,attr)
+        if cue not in old:
+            monkeypatch.setattr(content,attr,(*old,cue))
+    monkeypatch.setattr(content,'_CHAT_INVITATIONS',content._CHAT_INVITATIONS|{cue})
+    monkeypatch.setattr(content,'FREE_CHAT_INTROS',content.FREE_CHAT_INTROS|{cue})
+    monkeypatch.setattr(owned_speech,'_PUBLIC_DIALOGUE_INTROS',owned_speech._PUBLIC_DIALOGUE_INTROS|{cue})
+    original=content.ChatInvitations.select
+    monkeypatch.setattr(content.ChatInvitations,'select',
+        lambda self,state,request=None: original(self,state,request) if _declared_topic(request or '') else cue)
 
 
 def responses(monkeypatch, cue, *, repeat):

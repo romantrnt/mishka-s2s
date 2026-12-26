@@ -7,7 +7,7 @@ from test_dialogue_json_lifecycle import install
 from test_name_hint_capture_continuity import name_capture, playback_started
 from test_name_greeting_sentence_boundary import native_turn
 from clinical_menu_guide_helpers import key, complete, decline, sync_sequence
-from test_night_starter_feeder_acceptance import CHILD, ACK, capture_ports
+from test_night_starter_feeder_acceptance import CHILD, ACK, capture_ports, approved_fixture_cue
 from test_panel_session_actions import PanelStand
 from test_handset_menu_refresh import silent_entry
 from test_opening_subject_boundaries import drain
@@ -20,15 +20,17 @@ REPEAT = 'А как прошёл твой день?'
 
 
 def choose_day(monkeypatch, cue=DAY):
-    # No allowlist or authored-text monkeypatch: only control the real bag draw.
-    monkeypatch.setattr('app.foundation.clinic_content.choice',
-                        lambda lines: cue if cue in lines else lines[0])
+    # Explicit historical question fixture, not current ordinary entry.
+    approved_fixture_cue(monkeypatch,cue)
 
 
 @pytest.mark.asyncio
 async def test_real_name_age_menu_starter_and_answer(monkeypatch):
-    choose_day(monkeypatch)
-    answers = iter([REPEAT, ACK])
+    # The actual earlier welcome already greeted this visit; do not address
+    # the same known name again or turn the introduction into a questionnaire.
+    monkeypatch.setattr('app.foundation.clinic_content.choice',lambda lines:lines[0])
+    intro='Давай поболтаем. Я слушаю.'
+    answers = iter([ACK])
     requests = wire(monkeypatch, lambda _: json.dumps({'type':'say','text':next(answers)},ensure_ascii=False))
     async with name_capture(hint=False) as (h, stand, _):
         await complete(h, stand)
@@ -50,10 +52,11 @@ async def test_real_name_age_menu_starter_and_answer(monkeypatch):
         install(h)
         render = h.app.bounded_s2s.tts  # install() replaces the original fixture render port
         typed, generated = capture_ports(h)
+        assert h.state.dialogue_memory.greeting_exchanged
         await key(h, stand, 6)
         receipt = h.state.dialogue_memory.pending_spoken_prompt
         assert h.state.active_audio_id == 'DIALOGUE_INTRO'
-        assert receipt.text == NAMED
+        assert receipt.text == intro
         assert typed and typed[-1][0].response_id == 'DIALOGUE_INTRO' and typed[-1][1].samples
         assert 'Рома' not in json.dumps(h.app.last_canonical_effects, ensure_ascii=False)
         # Continuous native ingress: the child begins just before the owned
@@ -70,17 +73,18 @@ async def test_real_name_age_menu_starter_and_answer(monkeypatch):
         assert not calls
         await complete(h, stand)
         sync_sequence(h,stand)
-        assert h.app.conversation_contexts[h.sid].history == [('', NAMED)]
+        assert h.app.conversation_contexts[h.sid].history == [('', intro)]
         start = len(render.texts)
         await speech(stand,11,.25);await silence(h,stand)
         assert len(calls)==1 and .125 in calls[0] and .25 in calls[0]
-        assert reasons==['dialogue_turn'] and len(requests)==2
+        assert reasons==['dialogue_turn'] and len(requests)==1
         for request in requests:
             assert [m for m in request['messages'] if m['role'] != 'system']==[
-                {'role':'assistant','content':NAMED},{'role':'user','content':CHILD}]
+                {'role':'assistant','content':intro},{'role':'user','content':CHILD}]
         assert ' '.join(render.texts[start:]) == ACK
         assert generated and all(a.samples for a in generated)
-        assert h.app.conversation_contexts[h.sid].history==[('',NAMED),(CHILD,ACK)]
+        assert h.app.conversation_contexts[h.sid].profile.display_name=='Рома'
+        assert h.app.conversation_contexts[h.sid].history==[('',intro),(CHILD,ACK)]
 
 
 @pytest.mark.asyncio
@@ -113,13 +117,12 @@ async def test_real_stand_public_entry_remembers_delivered_day(monkeypatch,tmp_p
     finally:await h.close()
 
 
-def test_first_pool_has_concrete_age_appropriate_alternatives():
-    from app.foundation.clinic_content import CHAT_OPEN,CHAT_YOUNG
-    assert DAY in CHAT_OPEN and YOUNG in CHAT_YOUNG
-    assert len(set(CHAT_OPEN))>=12 and len(set(CHAT_YOUNG))>=8
-    for line in (*CHAT_OPEN,*CHAT_YOUNG):
-        assert len(line.split())<=7 and line.count('?')==1
-    assert not {'О чём поболтаем?','Что тебе интересно?','Что ты любишь?'} & set(CHAT_OPEN)
+def test_first_pool_is_a_small_age_appropriate_invitation_not_a_quiz():
+    from app.foundation.clinic_content import CHAT_OPEN,CHAT_YOUNG,CHAT_REENTER,CHAT_RESUME
+    assert len(set(CHAT_OPEN))>=5 and len(set(CHAT_YOUNG))>=5
+    for line in (*CHAT_OPEN,*CHAT_YOUNG,*CHAT_REENTER,*CHAT_RESUME):
+        assert len(line.split())<=8 and "?" not in line
+    assert DAY not in CHAT_OPEN and YOUNG not in CHAT_YOUNG
 
 
 @pytest.mark.parametrize('reply,blocked',[
@@ -142,8 +145,10 @@ async def test_new_public_greeting_actual_contiguous_native_answer(monkeypatch):
     from dataclasses import replace
     from clinical_menu_guide_helpers import scene,sync_sequence
     from test_open_chat_floor_pcm import recognize,speech,silence
-    choose_day(monkeypatch)
-    answers=iter([REPEAT,ACK])
+    from app.foundation.clinic_content import CHAT_OPEN
+    intro=next(line for line in CHAT_OPEN if not line.startswith("Привет!"))
+    monkeypatch.setattr('app.foundation.clinic_content.choice',lambda lines:lines[0])
+    answers=iter([ACK])
     requests=wire(monkeypatch,lambda _:json.dumps({'type':'say','text':next(answers)},ensure_ascii=False))
     async with scene('home') as (h,stand):
         install(h)
@@ -151,7 +156,7 @@ async def test_new_public_greeting_actual_contiguous_native_answer(monkeypatch):
         await playback_started(h)
         sync_sequence(h,stand)
         old=dict(h.app._active_audio[h.sid])
-        assert h.state.dialogue_memory.pending_spoken_prompt.text==DAY
+        assert h.state.dialogue_memory.pending_spoken_prompt.text==intro
         h.app.s2s_audio.config=replace(h.app.s2s_audio.config,vad_silence_ms=250,min_speech_ms=200,max_speech_ms=12000,max_buffer_seconds=15)
         h.app.s2s_audio.close_capture(h.sid)
         calls,reasons=recognize(h,CHILD)
@@ -160,5 +165,5 @@ async def test_new_public_greeting_actual_contiguous_native_answer(monkeypatch):
         await complete(h,stand);sync_sequence(h,stand)
         await speech(stand,11,.25);await silence(h,stand)
         assert len(calls)==1 and .125 in calls[0] and .25 in calls[0]
-        assert reasons==['dialogue_turn'] and len(requests)==2
-        assert h.app.conversation_contexts[h.sid].history==[('',DAY),(CHILD,ACK)]
+        assert reasons==['dialogue_turn'] and len(requests)==1
+        assert h.app.conversation_contexts[h.sid].history==[('',intro),(CHILD,ACK)]

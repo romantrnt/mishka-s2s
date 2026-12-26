@@ -14,18 +14,18 @@ async def test_exact_spoken_invitation_is_an_assistant_turn(monkeypatch, tmp_pat
         lease = dict(h.app._active_audio[sid])
         assert not requests
         await h.done()
-        assert h.app.conversation_contexts[sid].history == [('', 'Привет! Как сегодня прошёл твой день?')]
+        assert h.app.conversation_contexts[sid].history == [('', 'Привет! Давай поболтаем. Я слушаю.')]
         assert h.app.conversation_contexts[sid].turns == 0
         await h.send('AudioCompleted', {**lease, 'response_id': 'DIALOGUE_INTRO'})
         await hear(h, 'Я люблю динозавров!')
         assert len(requests) == 1
         spoken = [m for m in requests[0]['messages'] if m['role'] != 'system']
-        assert spoken == [{'role':'assistant', 'content':'Привет! Как сегодня прошёл твой день?'}, {'role':'user','content':'Я люблю динозавров!'}]
+        assert spoken == [{'role':'assistant', 'content':'Привет! Давай поболтаем. Я слушаю.'}, {'role':'user','content':'Я люблю динозавров!'}]
         h.clock += 1
         await hear(h, 'Расскажи еще!')
         spoken = [m for m in requests[1]['messages'] if m['role'] != 'system']
-        assert spoken[0] == {'role':'assistant','content':'Привет! Как сегодня прошёл твой день?'}
-        assert sum(m['content']=='Привет! Как сегодня прошёл твой день?' for m in spoken) == 1
+        assert spoken[0] == {'role':'assistant','content':'Привет! Давай поболтаем. Я слушаю.'}
+        assert sum(m['content']=='Привет! Давай поболтаем. Я слушаю.' for m in spoken) == 1
         assert all(m['content'] for m in spoken)
     finally:
         await h.close()
@@ -62,7 +62,7 @@ async def test_verified_name_only_private_delivery(monkeypatch, tmp_path, known)
         monkeypatch.setattr('app.foundation.clinic_content.choice', lambda lines: lines[0])
         h.app._journal_audio_plan = lambda sid, content, text, source, **kw: journals.append((content,text,kw))
         result, _ = await h.key(6)
-        text = 'Привет, Рома! Как сегодня прошёл твой день?' if known else 'Привет! Как сегодня прошёл твой день?'
+        text = 'Привет, Рома! Давай поболтаем. Я слушаю.' if known else 'Привет! Давай поболтаем. Я слушаю.'
         receipt = h.state.dialogue_memory.pending_spoken_prompt
         assert receipt.text == text
         assert 'Рома' not in json.dumps(h.state.snapshot(),ensure_ascii=False)
@@ -105,17 +105,21 @@ async def test_private_starter_native_seam_same_echo_fence(monkeypatch,utterance
     from clinical_menu_guide_helpers import scene,key,complete,playback_started,sync_sequence
     from test_open_chat_floor_pcm import recognize,speech,silence
     async with scene('home') as (h,stand):
+        # Synthetic private first-address fixture for the actual native echo
+        # gate. The silent first-pickup route independently proves eligibility
+        # without an earlier welcome; the ordinary home fixture is greeted.
         h.state.display_name='Лев';h.state.onboarding_name_collected=True
+        h.state.dialogue_memory.greeting_exchanged=False
         monkeypatch.setattr('app.foundation.clinic_content.choice',lambda lines:lines[0])
         await key(h,stand,6)
         await playback_started(h)
         sync_sequence(h,stand)
-        assert h.state.dialogue_memory.pending_spoken_prompt.text == 'Привет, Лев! Как сегодня прошёл твой день?'
+        assert h.state.dialogue_memory.pending_spoken_prompt.text == 'Привет, Лев! Давай поболтаем. Я слушаю.'
         # The real name registry may splice a recorded name onto the TTS tail.
-        assert h.render.texts[-1].endswith('Как сегодня прошёл твой день?')
+        assert h.render.texts[-1].endswith('Давай поболтаем. Я слушаю.')
         h.app.s2s_audio.config=replace(h.app.s2s_audio.config,vad_silence_ms=250,min_speech_ms=200,max_speech_ms=12000,max_buffer_seconds=15)
         h.app.s2s_audio.close_capture(h.sid)
-        calls,reasons=recognize(h,'Привет, Лев! Как сегодня прошёл твой день?' if utterance=='echo' else utterance)
+        calls,reasons=recognize(h,'Привет, Лев! Давай поболтаем. Я слушаю.' if utterance=='echo' else utterance)
         await speech(stand,6)
         assert not calls and h.state.active_audio_id=='DIALOGUE_INTRO'
         await complete(h,stand);sync_sequence(h,stand)

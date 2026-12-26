@@ -317,17 +317,19 @@ async def _render_recorded_slot(
         if len(segments) == 1:
             segments[0] = (replace(recorded, token=post_chunk.token), True)
         segments.append((post_chunk, False))
-    # Exact first-conversation greeting, e.g. «Привет, Саша! Как
-    # прошёл день?». The name recording carries no following punctuation,
-    # and the delegate strips the initial ! from its independent question.
-    # Give this actual sentence edge a short minimum quiet interval,
-    # unlike the 35 ms ordinary within-sentence vocative joins. No change
-    # to the first audio onset, words, other name slots, or native samples.
-    greeting_question = (prefix.strip().casefold() == "привет,"
-                         and suffix.strip().startswith("! ")
-                         and suffix.strip().endswith("?") and suffix.count("?") == 1)
+    # The recorded name carries no following punctuation; the independent
+    # suffix may begin a question OR the reviewed calm entry acknowledgement.
+    # Preserve the actual sentence gap in those exact "Привет, Имя! ..." cases,
+    # never change ordinary within-sentence vocatives or existing native quiet.
+    from .clinic_content import CHAT_OPEN, CHAT_YOUNG
+    following = suffix.strip()
+    greeting_boundary = (prefix.strip().casefold() == "привет,"
+                         and following.startswith("! ")
+                         and ((following.endswith("?") and following.count("?") == 1)
+                              or (("Привет" + following) in (*CHAT_OPEN, *CHAT_YOUNG)
+                                  and "?" not in following)))
     spliced = splice_audio_chunks(segments, target_rate=target_rate or recorded.sample_rate,
-                                 sentence_pause_after_name_ms=140 if greeting_question else 0)
+                                 sentence_pause_after_name_ms=140 if greeting_boundary else 0)
     if spliced is not None:
         return spliced, "recorded_name_spliced"
     return None, "splice_failed"

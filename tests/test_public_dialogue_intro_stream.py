@@ -10,7 +10,7 @@ from test_dialogue_entry_feedback import hardware_lighting
 from test_owned_menu_native_stream import setup, close
 
 
-INTRO = 'Привет! Как сегодня прошёл твой день?'
+INTRO = 'Привет! Давай поболтаем. Я слушаю.'
 
 
 @pytest.fixture(autouse=True)
@@ -412,13 +412,16 @@ async def test_sync_rejected_old_browser_binding_does_not_fail_replacement_intro
 async def test_new_profile_revokes_private_named_intro_before_resistant_pcm(tmp_path):
     from test_panel_session_actions import PanelStand
     from test_card_doctors_profile import doctor_card
-    from test_home_mixed_help_request import start
+    from test_handset_menu_refresh import silent_entry
     h=PanelStand(tmp_path,identity=True)
-    await start(h,True)
+    await silent_entry(h,identity=True)
+    await h.key(6)
+    await h.simulator.action({'action':'handset','state':'up'})
+    assert h.state.active_audio_id=='RINGTONE' and not h.state.dialogue_memory.greeting_exchanged
     h,native,cache,sink=setup(h);native.resist=True
     played=[];h.app.audio.play_pcm_owned=lambda handle,audio:played.append(handle)
     old=h.state;old_name=old.display_name
-    pending=asyncio.create_task(h.key(6))
+    pending=asyncio.create_task(h.done())
     try:
         await asyncio.wait_for(native.entered.wait(),2.)
         assert old_name and not sink.frames and not played

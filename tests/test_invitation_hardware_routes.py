@@ -26,14 +26,16 @@ async def test_completed_invitation_on_real_stand_routes(tmp_path,monkeypatch,ca
    assert h.state.mode in ('root_menu','menu_ready')
    await h.key(6);await drain(h)
   assert h.state.mode=='bear_dialogue' and not calls
-  slot=h.state.dialogue_memory.opening_subject
-  assert slot and slot[1][0]=='invitation' and slot[1][2]
-  invitation=slot[1][3]
+  assert h.state.dialogue_memory.opening_subject is None
+  context=h.app.conversation_contexts['stand']
+  assert context.history and context.history[-1][0]==''
+  invitation=context.history[-1][1]
+  assert '?' not in invitation
   result,_=await pcm(h,'Второе',.99)
   assert result['reason']=='dialogue_turn' and len(calls)==1
   prompt=calls[0]['messages'][0]['content']
-  assert prompt.count('OPENING_TOPIC_DATA=')==1
-  assert 'OPENING_TOPIC_DATA='+json.dumps(invitation,ensure_ascii=False) in prompt
+  assert 'OPENING_TOPIC_DATA=' not in prompt
+  assert {'role':'assistant','content':invitation} in calls[0]['messages']
   assert 'CHAT_OPENING_DATA=' not in prompt
   assert h.state.dialogue_memory.opening_subject is None
   assert not h.stand.operator.snapshot()['alert']

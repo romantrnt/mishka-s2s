@@ -17,45 +17,40 @@ ASK_INTRO = 'Можно спросить «Что будет дальше?» Я 
 DIRECT_TELL_INTRO = 'Я слушаю. Что хочешь мне рассказать?'
 DIRECT_ASK_INTRO = 'Что хочешь у меня спросить?'
 STORY_PAUSE_GUIDE = 'Шесть — продолжить. Чтобы закончить, нажми стрелочку.'
-# Only fixed public speech can enter the native intro stream.
-# First ordinary conversation is a concrete, friendly invitation rather
-# than a generic menu handoff. One question, no assumed activity/feeling,
-# no identity or private fact. Shorter prompts for the youngest listeners.
+# Selecting six is an invitation to talk, not an instruction to answer
+# a random question. A short acknowledgement leaves the floor with the
+# listener; the existing owned playback/capture path supplies the transition.
+# The same small banks vary wording, not topic. An explicit child-selected
+# topic is still handled by declared_topic_intro below.
 CHAT_YOUNG = (
-    'Привет! Во что любишь играть?',
-    'Привет! Какой цвет тебе нравится?',
-    'Какую зверушку ты любишь?',
-    'Что тебе хочется нарисовать?',
-    'Какая игрушка тебе нравится?',
-    'Какую песенку любишь слушать?',
-    'Что хочется построить из кубиков?',
-    'Какую сказку хочешь услышать?',
+    'Привет! Я слушаю.',
+    'Привет! Давай поболтаем.',
+    'Привет! Рассказывай, я слушаю.',
+    'Привет! Я тебя слушаю.',
+    'Привет! Можно не спешить.',
+    'Я тебя слушаю.',
+    'Давай поболтаем. Я слушаю.',
+    'Я тут. Можно не спешить.',
 )
 CHAT_OPEN = (
-    'Привет! Как сегодня прошёл твой день?',
-    'Привет! Что тебе сегодня понравилось?',
-    'Что тебя сегодня удивило?',
-    'Какую игру тебе хочется придумать?',
-    'Какой герой сказки тебе нравится?',
-    'Куда отправимся понарошку?',
-    'Что хочется нарисовать вместе?',
-    'Какое животное тебе интересно?',
-    'Что тебе хочется построить из кубиков?',
-    'Какую сказку любишь слушать?',
-    'Какую смешную историю ты знаешь?',
-    'Какой цвет тебе больше всего нравится?',
+    'Привет! Давай поболтаем. Я слушаю.',
+    'Привет! Я тебя слушаю.',
+    'Привет! Расскажи, что захочешь.',
+    'Привет! Давай поговорим.',
+    'Привет! Можно не торопиться.',
+    'Давай поболтаем. Я слушаю.',
+    'Я тебя слушаю. Рассказывай.',
+    'Я тут. Можно не торопиться.',
 )
 CHAT_REENTER = (
     'Я здесь. Слушаю тебя.', 'Я тут. Можно не торопиться.',
-    'Я на связи. О чём поговорим?', 'Хочешь поговорить? Я тут.',
-    'Давай поболтаем. Я слушаю.', 'О чём теперь поговорим?',
+    'Я на связи. Слушаю.', 'Давай поболтаем. Я слушаю.',
     'Я тебя слушаю. Рассказывай.',
 )
 CHAT_RESUME = (
-    'Я слушаю. Можем продолжить.', 'Продолжим наш разговор?',
-    'Я снова с тобой. Слушаю.', 'Вернулись к разговору.',
-    'Давай продолжим. Я здесь.', 'Я слушаю. Расскажешь дальше?',
-    'Что ещё хочешь рассказать?',
+    'Я слушаю. Можем продолжить.', 'Я снова с тобой. Слушаю.',
+    'Вернулись к разговору.', 'Давай продолжим. Я здесь.',
+    'Можем продолжить разговор.',
 )
 _CHAT_INVITATIONS = frozenset((*CHAT_YOUNG, *CHAT_OPEN, *CHAT_REENTER))
 _CHAT_TOPIC = 'Что хочешь об этом узнать?'
@@ -66,8 +61,12 @@ FREE_CHAT_INTROS = frozenset({*_CHAT_INVITATIONS, *CHAT_RESUME,
 
 
 def opening_cue(intro, request=None):
-    """Only the fixed public invitation; declared topics use voice_controls.opening_subject."""
-    return intro if intro in _CHAT_INVITATIONS else None
+    """A delivered question can be a referent. A neutral welcome is not a topic.
+
+    The exact spoken welcome is separately recorded by the owned PCM terminal.
+    Do not put an acknowledgement into a subject slot or infer an answer to it.
+    """
+    return intro if intro in _CHAT_INVITATIONS and "?" in intro else None
 
 
 def declared_topic_intro(request, *, unknown=_CHAT_CLARIFY_TOPIC, choose_variant=None):
@@ -116,6 +115,11 @@ class ChatInvitations:
             lines = CHAT_YOUNG
         else:
             lines = CHAT_OPEN
+        if lines in (CHAT_YOUNG, CHAT_OPEN):
+            # The genuine welcome/onboarding may already have greeted this
+            # visit. Do not start a second greeting just because six is new.
+            greeted = memory.greeting_exchanged
+            lines = tuple(line for line in lines if line.startswith("Привет!") != greeted) or lines
         recent = self._recent.get(lines, ())
         remaining = [item for item in lines if item not in recent]
         if not remaining:

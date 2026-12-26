@@ -9,15 +9,18 @@ from test_opening_subject_boundaries import drain
 from test_home_mixed_help_confidence import pcm
 from test_opening_subject import setup,hear
 
-DAY='Привет! Как сегодня прошёл твой день?'
-NO_GREETING='Что тебя сегодня удивило?'
+DAY='Привет! Давай поболтаем. Я слушаю.'
+NO_GREETING='Я тебя слушаю. Рассказывай.'
 CHILD='Привет, Мишка. Мы с папой сделали кормушку.'
 GOOD='Теперь птицам будет где поесть.'
 
 
 def select(monkeypatch, cue):
-    monkeypatch.setattr('app.foundation.clinic_content.choice',
-                        lambda lines:cue if cue in lines else lines[0])
+    if cue==NO_GREETING:
+        from test_night_starter_feeder_acceptance import approved_fixture_cue
+        approved_fixture_cue(monkeypatch,cue)
+    else:
+        monkeypatch.setattr('app.foundation.clinic_content.choice', lambda lines:cue if cue in lines else lines[0])
 
 
 @pytest.mark.asyncio
@@ -61,7 +64,7 @@ async def test_exact_owned_greeting_only_natural_terminal_marks_current_visit(mo
         await h.done()
         assert h.state.dialogue_memory.greeting_exchanged
         assert h.app.conversation_contexts[sid].greeting_exchanged
-        assert h.app.conversation_contexts[sid].history==[('', 'Привет, Рома! Как сегодня прошёл твой день?' if known else DAY)]
+        assert h.app.conversation_contexts[sid].history==[('', 'Привет, Рома! Давай поболтаем. Я слушаю.' if known else DAY)]
         # Explicit genuine terminal/reset, not a simulator hook event
         # which may remain unaccepted in this root-menu fixture.
         await h.send('SessionReset')

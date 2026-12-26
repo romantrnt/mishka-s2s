@@ -34,6 +34,18 @@ revoke delayed preparation and playback owners. Cold synthesis latency remains
 a separate performance concern, not a reason to display the static button-1
 frame or pretend the conversation is already ready.
 
+Ordinary six now acknowledges conversation without asking an unsolicited
+question: for example, “Привет! Давай поболтаем. Я слушаю.” (younger: “Привет!
+Я слушаю.”). A visit with a completed greeting uses a non-greeting
+acknowledgement; a same-visit return uses a short listening/continuation cue.
+A real child-selected topic still uses its existing topic-specific opening.
+There is no second ring, artificial waiting period, or delayed question.
+The owned completion commits the exact spoken acknowledgement as assistant
+history, not a topic or a child answer. A real interjection supersedes it
+under the existing capture/playback owner; an uncompleted intro is not history.
+A verified first name may still be spoken privately on the actual first
+greeting, preserving the existing post-name sentence gap.
+
 For the exact authored public `DIALOGUE_INTRO` and the existing native
 ExperimentalTTS/voice-conversion-off path, trusted validation and owned streaming
 now expose the first PCM before synthesis reaches EOF. No MiniLLM hop or cache

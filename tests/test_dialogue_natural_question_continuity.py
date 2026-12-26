@@ -3,7 +3,7 @@ import json
 import pytest
 from test_opening_subject import setup,hear
 from test_dialogue_json_contract import wire
-from test_night_starter_feeder_acceptance import capture_ports
+from test_night_starter_feeder_acceptance import capture_ports, approved_fixture_cue
 from test_conversation_focus import authorized, engine, visitor, semantic, statement
 
 
@@ -46,7 +46,7 @@ async def test_actual_owned_first_question_never_reasked_after_substantive_ack(m
     good='Здорово! Теперь птицам будет где поесть.'
     bad=good+' А как прошёл твой день?'
     requests=wire(monkeypatch,statement(bad))
-    monkeypatch.setattr('app.foundation.clinic_content.choice',lambda lines:DAY if DAY in lines else lines[0])
+    approved_fixture_cue(monkeypatch, DAY)
     try:
         render=h.app.bounded_s2s.tts
         _,generated=capture_ports(h)

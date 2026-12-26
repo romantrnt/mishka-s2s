@@ -477,7 +477,8 @@ class OwnedSpeechMixin:
         state = self.canonical_runtime.sessions.get(session_id)
         if (self._chat_prompt_owner(session_id, state) is None
                 or state.active_audio_id != 'DIALOGUE_INTRO' or not state.playback_lease
-                or state.dialogue_memory.chat_invited or base not in (*CHAT_OPEN, *CHAT_YOUNG)):
+                or state.dialogue_memory.chat_invited or state.dialogue_memory.greeting_exchanged
+                or base not in (*CHAT_OPEN, *CHAT_YOUNG)):
             return None, base
         known = (state.profile_status == 'identified' and self._identity_scope_live(session_id, 'personalize')
                  or state.profile_status == 'anonymous' and state.onboarding_name_collected)

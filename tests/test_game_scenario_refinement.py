@@ -182,6 +182,10 @@ def test_hint_does_not_recommend_a_word_whose_last_letter_cannot_be_followed(mon
 def test_chat_invitation_bag_uses_every_phrase_before_repeating(age,returning,resuming,pool):
     runtime = CanonicalRuntime()
     recent = []
+    # The first visit is not yet greeted; neutral already-greeted lines are
+    # a separate eligible subset, never part of this first-greeting deck.
+    if not returning and not resuming:
+        pool=tuple(line for line in pool if line.startswith("Привет!"))
     for _ in range(3):
         selected = []
         for i in range(len(pool)):
