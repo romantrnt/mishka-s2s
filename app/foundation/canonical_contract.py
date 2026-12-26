@@ -2959,6 +2959,16 @@ class CanonicalRuntime(SceneMenuMixin):
         if state.mode != 'fixed_story_menu' and (current_request_evidence(text, 'play_story') or ('?' not in text and not root_scope)):
             named_story = catalogue_choice(text, 'fixed_story_menu', state.age_band,
                                            stories=self.stories, dialogue_context=root_scope)
+        if ((named_game is not None or named_story is not None)
+                and state.mode == 'game_active' and state.active_game_id in {'quiz', 'odd_one_out'}
+                and state.game_engine_state is not None
+                and current_challenge(state.game_engine_state) is not None
+                and self._match_game_voice_button(state.game_engine_state, text) is not None):
+            # An actually offered answer (even a wrong answer or an early
+            # reply) belongs to its current question, not a coincident story
+            # title. Let the existing prompt/answer owner decide when to score.
+            # Explicit story requests are not question-answer matches.
+            return None
         if named_game is not None and named_story is not None:
             return None
         if named_game is not None:
