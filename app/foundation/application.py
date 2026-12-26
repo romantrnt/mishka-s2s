@@ -6291,6 +6291,7 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             current.node_id = fresh.node_id
             current.profile = fresh.profile
             current.system_prompt = fresh.system_prompt
+            current.phone_facts = fresh.phone_facts
             current.verified_story_ids = fresh.verified_story_ids
             current.authored_story_available = fresh.authored_story_available
             current.greeting_exchanged = fresh.greeting_exchanged
@@ -6375,9 +6376,24 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                         named_interest = detail[1]
                 state_snapshot["dialogue_memory"]["last_game"] = state.dialogue_memory.last_game
                 state_snapshot["dialogue_memory"]["last_story"] = getattr(state.dialogue_memory, "last_story", None)
+        from .phone_dialogue import build_phone_facts
+        if state is None:
+            phone_scope = "unknown"
+        elif state.pending_initiative:
+            phone_scope = "offer_ready" if state.pending_initiative.ready and not state.active_audio_id else "offer_waiting"
+        elif state.activity_notice_target:
+            phone_scope = "notice"
+        elif state.pending_game_offer:
+            phone_scope = "offer_ready" if state.game_offer_ready and not state.active_audio_id else "offer_waiting"
+        else:
+            phone_scope = "ordinary"
+        phone_facts = build_phone_facts(state_snapshot, scope=phone_scope,
+            hardware_mode=getattr(self.settings, "hardware_mode", "unknown"),
+            menu_return_to_dialogue=bool(state and state.activity_return_mode == "bear_dialogue"))
         prompt = build_system_prompt(profile=private_profile or None, state=state_snapshot,
                                      approved_info=self._approved_information_facts(session_id),
-                                     venue_context=getattr(self.settings, "venue_context", "clinical"))
+                                     venue_context=getattr(self.settings, "venue_context", "clinical"),
+                                     phone_facts=phone_facts)
         if named_interest:
             import json
             prompt += ('\nVISIT_INTEREST_DATA=' + json.dumps(named_interest, ensure_ascii=False)
@@ -6402,7 +6418,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         from .age_policy import POLICIES
         turn_limit = POLICIES.get(profile_context.age_band, POLICIES["3-5"]).dialogue_turn_limit
         return ConversationContext(session_id, "canonical_product", node_id, allowed_topics, ("diagnosis", "medicine", "secret", "personal_data"), turn_limit, 120, 2, profile=profile_context, system_prompt=prompt,
-                                   authored_story_available=bool(getattr(self.canonical_runtime, "personal_story_capable", False)))
+                                   authored_story_available=bool(getattr(self.canonical_runtime, "personal_story_capable", False)),
+                                   phone_facts=phone_facts)
 
     @staticmethod
     def _unadmitted_native_chat_hypothesis(result, guard):

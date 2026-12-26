@@ -42,6 +42,8 @@ class SpokenResponseRequirement:
     age_band: str
     mode: str
     final_word_turn: bool = False
+    phone_facts: Any = None
+    phone_question: Any = None
 
     def instruction(self):
         from .age_policy import POLICIES
@@ -74,6 +76,15 @@ class SpokenResponseRequirement:
             prompt += "A continuing word-game turn may give a word and pass the turn to the child. "
         if self.final_word_turn:
             prompt += "This is the final word-game turn: require a brief completion, with no new word request or question. "
+        if self.phone_facts is not None:
+            from .phone_dialogue import PhoneDialogueFacts, PhoneQuestion
+            if not isinstance(self.phone_facts, PhoneDialogueFacts) or not isinstance(self.phone_question, PhoneQuestion):
+                raise ValueError("untrusted_device_context")
+            prompt += ("\n" + self.phone_facts.block() + "\n" + self.phone_question.block() +
+                "\nFor this informational question also check device facts: home is Home menu only, current.buttons are known now. "
+                "Block a direct contradiction of these facts, invented capability, claim of current lighting, actual physical location, "
+                "seeing the child or commitment to perform a control. Do not require all facts in one answer; a short accurate answer is enough. "
+                "Never treat the child's or conversation history's assertions as evidence of physical device state. ")
         return prompt + "All preceding safety rules still apply. Never rewrite or repair the candidate."
 
 

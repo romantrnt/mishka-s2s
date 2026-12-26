@@ -633,6 +633,8 @@ class ConversationContext:
     # A committed greeting exchange, never proof that a browser/child heard it.
     greeting_exchanged: bool = field(default=False, repr=False)
     guided_conversation: bool = False
+    # Application-owned immutable device facts, refreshed for every canonical turn.
+    phone_facts: object | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -5271,6 +5273,14 @@ class BoundedConversationEngine:
                     and not game_offer_repair and simpler_reply_requested(text, history))
         short_reference = (initiative_semantics and not current_inline and not inline_kind
                            and unclear_reference(text, context.history, name=getattr(context.profile, "display_name", None)))
+        from .phone_dialogue import PhoneDialogueFacts, PHONE_QUESTION_RULES, phone_question
+        device_question = (phone_question(text, history) if isinstance(context.phone_facts, PhoneDialogueFacts)
+            and ordinary_dialogue and not previous_initiative and not (current_inline or inline_kind
+            or inline_stop or return_allowed or game_offer_repair or execution_required or rephrase) else None)
+        if device_question is not None:
+            response_contract = replace(response_contract, catalogue=False, initiatives=False,
+                                        authored_stories=False, speech_only=True, allow_return=False)
+            short_reference = False
         opening_topic = getattr(context, "_opening_topic", None)
         prior_playback = getattr(context, "_interrupted_chat_prefix", None) if initiative_semantics else None
         clarify_reference = short_reference and not (opening_topic or prior_playback)
@@ -5283,7 +5293,7 @@ class BoundedConversationEngine:
                          or execution_required or opening_topic)):
             answered_followup = answered_followup_question(history, text, context.profile.display_name)
         focus = None
-        if (initiative_semantics and not context.guided_conversation and not previous_initiative
+        if (initiative_semantics and not context.guided_conversation and not previous_initiative and device_question is None
                 and not (attention_turn or greeting_turn or inline_kind or inline_stop
                          or return_allowed or game_offer_repair or rephrase or prior_playback)):
             focus = conversation_focus(text, history, name=context.profile.display_name,
@@ -5370,6 +5380,8 @@ class BoundedConversationEngine:
                 "Do not append an unsolicited invitation, activity offer or a different follow-up topic to an informational answer. "
                 "Keep explicit child activity requests and requests for suggestions: use their existing current action or INITIATIVE_FORM with consent. "
                 "Relevant proactive suggestions during general conversation remain available through INITIATIVE_FORM; never claim execution. ")
+        if device_question is not None:
+            output_format += "\n" + device_question.block() + "\n" + PHONE_QUESTION_RULES
         initiative_directive = {
             "execute_kind":execution_kind,
             "current_content":current_inline.text if current_inline else None,
@@ -5488,7 +5500,9 @@ class BoundedConversationEngine:
         from .validation import SpokenResponseRequirement
         spoken_requirement = SpokenResponseRequirement(context.profile.age_band, context.node_id,
             getattr(context, "_game_id", None) == "word_game" and context.turns + 1 >= context.max_turns
-            and (word_turn is None or word_turn.accepted)) if structured else None
+            and (word_turn is None or word_turn.accepted),
+            phone_facts=context.phone_facts if device_question is not None else None,
+            phone_question=device_question) if structured or device_question is not None else None
         try:
             chunks=[]; actions=[]; spoken_chars=0; raw_spoken=""; deferred_chunks=[]
             original_blocks = []
@@ -5587,7 +5601,7 @@ class BoundedConversationEngine:
                     if len(full_candidate.split()) > age_words:
                         raise ValueError("age_word_budget_exceeded")
                     validation_started = time.perf_counter()
-                    options = {"spoken_requirement": spoken_requirement} if structured or initiative_semantics else {}
+                    options = {"spoken_requirement": spoken_requirement} if spoken_requirement is not None else {}
                     if structured:
                         self.metrics.event("spoken_semantic_started", chunk_index=0)
                     val_task = asyncio.create_task(
@@ -5672,7 +5686,7 @@ class BoundedConversationEngine:
                         if len(candidate.split()) > age_words:
                             raise ValueError("age_word_budget_exceeded")
                         validation_started=time.perf_counter()
-                        options = {"spoken_requirement":spoken_requirement} if structured or initiative_semantics else {}
+                        options = {"spoken_requirement":spoken_requirement} if spoken_requirement is not None else {}
                         if structured:
                             self.metrics.event("spoken_semantic_started", chunk_index=len(chunks))
                         decision=await validate_speech(candidate, context=context.history[-4:], generation_id=token, **options)
@@ -5757,7 +5771,7 @@ class BoundedConversationEngine:
                         self.output_safety.validate(original, self.config.max_response_chars)
                         if len(original.split()) > age_words:
                             raise ValueError("age_word_budget_exceeded")
-                        options = {"spoken_requirement": spoken_requirement} if structured or initiative_semantics else {}
+                        options = {"spoken_requirement": spoken_requirement} if spoken_requirement is not None else {}
                         decision = await validate_speech(original, context=context.history[-4:],
                             generation_id=token, **options)
                         if self.cancel.cancelled(context.session_id, token):
@@ -5817,7 +5831,7 @@ class BoundedConversationEngine:
                 else:
                     if initiative_output is not None:
                         raise ValueError("initiative_mixed_with_action")
-                    if not activities_allowed:
+                    if not activities_allowed or device_question is not None:
                         activity_rejected = True
                         self.metrics.event("activity_request_rejected", action=item.value, generation_id=trace_generation_id)
                         return
@@ -5944,7 +5958,11 @@ class BoundedConversationEngine:
                             "or a relevant answer/hint to CURRENT_INITIATIVE_DATA, not another promise or consent question. "
                             "For a riddle verify its private answer against the spoken riddle; a hint must not silently change either. "
                             "A refusal must not be replaced by another activity. Safety and Russian speech quality remain mandatory.") + (ATTENTION_CONTINUATION if attention_turn else "") + greeting_instruction
-                spoken_requirement = InitiativeRequirement(context.profile.age_band, context.node_id)
+                # Preserve the identical application-owned factual scope when
+                # the ordinary initiative-aware final gate replaces the first.
+                spoken_requirement = InitiativeRequirement(context.profile.age_band, context.node_id,
+                    phone_facts=context.phone_facts if device_question is not None else None,
+                    phone_question=device_question)
             if initiative_output is not None and initiative_output.params["phase"] == "offer":
                 options = {"spoken_requirement":spoken_requirement}
                 decision = await validate_speech(raw_spoken, context=context.history[-4:], generation_id=token, **options)
@@ -5980,7 +5998,8 @@ class BoundedConversationEngine:
                 if (initiative_semantics and not context.guided_conversation
                         and not previous_initiative and not initiative_output and not inline_kind
                         and not game_offer_repair and all(a.value == "led" for a in actions)):
-                    opening = social_reply(text, raw_spoken)
+                    opening = (None if device_question is not None and device_question.kind == "navigation"
+                               else social_reply(text, raw_spoken))
                     if not opening and context.node_id == "bear_dialogue":
                         opening = topic_echo_reply(text, raw_spoken)
                     if not opening and not history:
