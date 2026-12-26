@@ -64,6 +64,9 @@ class LightingRoleRecovery:
         from .clinical_usb import DEFAULT_LIGHTING_ID
         self.role_id=os.getenv("MISHKA_CLINICAL_LIGHTING_ID",DEFAULT_LIGHTING_ID).lower()
         self.candidate=None;self.failures=0;self.last_failed_owner=None
+        # Unreserved hold can expire and re-hold the very SAME already
+        # retired failed writer. Preserve its incident (not its expired lease).
+        self._retired_failure_identity=None
         self.incident=None;self.digest=None;self.generation=0;self.reservation=None
         self.phase="idle";self.until=0.;self.store_error=False
         try:
@@ -124,17 +127,30 @@ class LightingRoleRecovery:
             return False
         if candidate!=self.candidate:
             self.candidate=candidate;self.failures=0;self.last_failed_owner=None
+            self._retired_failure_identity=None
         if self.last_failed_owner is not owner:
             self.last_failed_owner=owner;self.failures+=1;self.generation=generation
+            self._retired_failure_identity=None
         return self.failures>=3
 
     def hold_released(self,candidate):
         if self.phase!="idle" or candidate!=self.candidate or self.failures<3 or VIDPID.fullmatch(self.role_id) is None:return False
-        self.incident=secrets.token_hex(16);self.digest=incarnation(candidate);self.reservation=None
+        digest=incarnation(candidate)
+        previous=self._retired_failure_identity
+        if (previous is not None and previous[0]==candidate
+                and previous[1] is self.last_failed_owner and previous[2]==self.generation
+                and previous[4]==digest):
+            self.incident=previous[3]
+        else:
+            self.incident=secrets.token_hex(16)
+        self.digest=digest;self.reservation=None
+        self._retired_failure_identity=(candidate,self.last_failed_owner,self.generation,self.incident,digest)
         self.phase="retired_wait_host_detach";self.until=self.clock()+min(300,30*2**min(4,self.failures-3))
         return True
 
     def blocked(self,candidate=None,*,actual_absent=False):
+        if actual_absent or (candidate is not None and candidate != self.candidate):
+            self._retired_failure_identity=None
         if self.phase=="waiting_reattach" and actual_absent:
             try:
                 record=self._read()
@@ -144,13 +160,16 @@ class LightingRoleRecovery:
                 self.phase="reservation_unverified";self.store_error=True;return True
             self.phase="idle";self.incident=self.digest=self.reservation=None
             self.candidate=None;self.failures=0;self.last_failed_owner=None
+            self._retired_failure_identity=None
         elif self.phase=="retired_wait_host_detach" and (self.clock()>=self.until
                 or (candidate is not None and candidate!=self.candidate)):
             self.phase="idle";self.incident=self.digest=self.reservation=None
         return self.phase!="idle"
 
     def recovered(self):
-        if self.phase=="idle":self.candidate=None;self.failures=0;self.last_failed_owner=None
+        if self.phase=="idle":
+            self.candidate=None;self.failures=0;self.last_failed_owner=None
+            self._retired_failure_identity=None
 
     def reserve(self,body):
         if not identity_valid(body) or self.phase!="retired_wait_host_detach" or self.clock()>=self.until:return False
@@ -158,7 +177,9 @@ class LightingRoleRecovery:
         try:self._write({**body,"status":"reserved","role_id":self.role_id})
         except Exception:
             self.phase="reservation_unverified";self.store_error=True;return False
-        self.reservation=body["reservation_id"];self.phase="held_reserved";return True
+        self.reservation=body["reservation_id"];self.phase="held_reserved"
+        self._retired_failure_identity=None
+        return True
 
     def complete(self,body):
         if (self.phase!="held_reserved" or type(body) is not dict or body!={**self.identity(),"outcome":"detached_verified"}
