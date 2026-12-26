@@ -170,10 +170,36 @@ class PosixSerialTransport:
     def __init__(self, path: str, baud: int = 115200):
         self.path=path; self.baud=baud; self.fd: int | None=None
         self.modem_lines_asserted: bool = False
+        # Opt-in only for an enrolled Clinical lighting descriptor. An
+        # ambiguous OS close is never a release certificate, even if fd=None.
+        self.strict_close = False
+        self._native_close_verified = True
+        self._native_close_uncertain = False
+
+    @property
+    def native_close_verified(self):
+        return self.fd is None and self._native_close_verified and not self._native_close_uncertain
+
+    @property
+    def native_close_uncertain(self):
+        return self._native_close_uncertain
+
+    def _close_native_fd(self, fd):
+        try:
+            os.close(fd)
+        except OSError:
+            self._native_close_verified = False
+            self._native_close_uncertain = True
+            raise
+        self._native_close_verified = True
+
     def open(self):
+        if self.strict_close and not self.native_close_verified:
+            raise ConnectionError("serial native close unverified")
         if self.baud not in self.BAUD: raise ValueError("unsupported UART baud")
         self.modem_lines_asserted = False
         self.fd=os.open(self.path,os.O_RDWR|os.O_NOCTTY|os.O_NONBLOCK)
+        self._native_close_verified = False
         check = getattr(self, "verify_fd", None)
         if check is not None:
             try:
@@ -181,7 +207,7 @@ class PosixSerialTransport:
             except Exception:
                 # Never flush or configure a rejected descriptor.
                 fd, self.fd = self.fd, None
-                os.close(fd)
+                self._close_native_fd(fd)
                 raise
         try:
             # The old CDC output may be stalled: setraw's default TCSAFLUSH
@@ -238,7 +264,7 @@ class PosixSerialTransport:
             time.sleep(min(.01, remaining))
         return False
 
-    def read_available(self) -> bytes:
+    def read_available(self, *, max_bytes=None) -> bytes:
         if self.fd is None: raise RuntimeError("serial transport is closed")
         # Raw nonblocking TTY reads can return b"" both when idle and on
         # disconnect. Poll the native descriptor to distinguish a dead peer.
@@ -247,15 +273,20 @@ class PosixSerialTransport:
         if any(flags & (select.POLLHUP | select.POLLERR | select.POLLNVAL)
                for _, flags in poller.poll(0)):
             raise ConnectionError("serial peer disconnected")
-        chunks=[]
-        while True:
+        chunks=[]; received=0
+        while max_bytes is None or received < max_bytes:
             try:
-                value=os.read(self.fd,4096)
+                size=4096 if max_bytes is None else min(4096, max_bytes-received)
+                value=os.read(self.fd,size)
                 if not value: break
-                chunks.append(value)
+                chunks.append(value); received+=len(value)
             except BlockingIOError: break
         return b"".join(chunks)
     def close(self):
+        if self.strict_close and self._native_close_uncertain:
+            # POSIX may have consumed the fd despite an exception. Never
+            # retry closing an ambiguous number or advertise its retirement.
+            raise ConnectionError("serial native close unverified")
         if self.fd is not None:
             fd, self.fd = self.fd, None
             try:
@@ -263,7 +294,7 @@ class PosixSerialTransport:
             except (OSError, termios.error):
                 pass
             finally:
-                os.close(fd)
+                self._close_native_fd(fd)
 
 
 class PTYUARTSimulator:

@@ -1575,12 +1575,57 @@ class SerialLightingAdapter:
         transport.verify_fd = getattr(self, "verify_fd", None)
         return transport
 
+    def strict_native_retirement(self) -> bool:
+        from .hardware import PosixSerialTransport
+        return isinstance(self.transport, PosixSerialTransport) and callable(getattr(self, "verify_fd", None))
+
+    def native_release_verified(self) -> bool:
+        if not self.strict_native_retirement():
+            return False
+        with self._reader_state_lock:
+            return (self._closed and not self._ready
+                    and (self._drain_thread is None or not self._drain_thread.is_alive())
+                    and self.transport.native_close_verified)
+
+    def _retire_native_locked(self) -> None:
+        """Same retained RX owner, then one authoritative actual OS close."""
+        with self._reader_state_lock:
+            self._ready = False
+            self._closed = True
+            self._written_targets.clear()
+            self._wire_targets.clear()
+            self._written_targets_epoch += 1
+            self._drain_stop.set()
+            thread = self._drain_thread
+        if thread is not None:
+            if thread is threading.current_thread():
+                raise RuntimeError("cannot retire current serial RX owner")
+            if thread.is_alive():
+                thread.join(timeout=0.25)
+            if thread.is_alive():
+                # Keep the old exact FD and thread. No detach/reopen while
+                # native RX may still access it. Later ordinary cleanup can
+                # observe actual terminal RX; it never creates another reader.
+                raise TimeoutError("serial RX retirement pending")
+            with self._reader_state_lock:
+                if self._drain_thread is thread:
+                    self._drain_thread = None
+        self.transport.close()
+        if not self.transport.native_close_verified:
+            raise ConnectionError("serial native close unverified")
+
     def open(self) -> None:
         with self._lock:
             if self._ready:
                 return
             if self.transport is None:
                 self.transport = self._make_transport()
+            strict = self.strict_native_retirement()
+            if strict:
+                self.transport.strict_close = True
+                if (not self.transport.native_close_verified or
+                        (self._drain_thread is not None and self._drain_thread.is_alive())):
+                    raise ConnectionError("previous serial native owner not retired")
             self._invalidate_written_targets()
             self.transport.open()
             self._ready = True
@@ -1597,8 +1642,12 @@ class SerialLightingAdapter:
                     self._ready = False
                     self._closed = True
                     self._drain_stop.set()
-                    self._drain_thread = None
-                self.transport.close()
+                    if not strict:
+                        self._drain_thread = None
+                if strict:
+                    self._retire_native_locked()
+                else:
+                    self.transport.close()
                 raise
 
     def _start_reader_locked(self) -> None:
@@ -1634,7 +1683,10 @@ class SerialLightingAdapter:
             try:
                 read_available = getattr(transport, "read_available", None)
                 if callable(read_available):
-                    received = read_available() or b""
+                    # A continuously chatty legacy MCU must not trap this
+                    # retained native reader inside one unbounded drain.
+                    received = (read_available(max_bytes=16384)
+                                if self.strict_native_retirement() else read_available()) or b""
                     if stop.is_set():
                         return
                     self._drained_bytes += len(received)
@@ -1663,6 +1715,9 @@ class SerialLightingAdapter:
 
     def close(self) -> None:
         with self._lock:
+            if self.strict_native_retirement():
+                self._retire_native_locked()
+                return
             with self._reader_state_lock:
                 self._ready = False
                 self._closed = True
@@ -1841,8 +1896,11 @@ class SerialLightingAdapter:
                 # batch once.  This keeps a single transient write failure
                 # from killing the canonical breathing/wave task.
                 try:
-                    self._drain_stop.set()
-                    self.transport.close()
+                    if self.strict_native_retirement():
+                        self._retire_native_locked()
+                    else:
+                        self._drain_stop.set()
+                        self.transport.close()
                     if callable(is_current) and not is_current():
                         return False
                     self.transport.open()
@@ -1898,6 +1956,11 @@ class SerialLightingAdapter:
             "framing_recovery_pending": self._line_boundary_pending,
             "framing_recoveries": self._line_boundary_recoveries,
             "drain_alive": bool(self._drain_thread and self._drain_thread.is_alive()),
+            "native_retirement": ({
+                "rx_terminal": not bool(self._drain_thread and self._drain_thread.is_alive()),
+                "fd_close_verified": self.native_release_verified(),
+                "close_uncertain": bool(self.transport.native_close_uncertain),
+            } if self.strict_native_retirement() else None),
             "dtr_rts_asserted": bool(getattr(self.transport, "modem_lines_asserted", False)),
             "wire_state": wire_state,
             "wire_targets_known": wire_targets_known,
@@ -2331,6 +2394,7 @@ class PhysicalLightingOutput:
                 "state": self.state.snapshot(), "state_kind": "desired_targets",
                 "generation": self._generation, "closed": self._closed,
                 "pending_batches": len(self._pending), "in_flight": self._in_flight,
+                "writer_draining": self._draining,
                 "max_pending_batches": self._max_pending_batches,
                 "submitted_batches": self._submitted_batches,
                 "written_batches": self._written_batches,

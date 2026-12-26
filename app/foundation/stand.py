@@ -2498,6 +2498,26 @@ class HardwareIntegrationStand:
                 and not self._lighting_diagnostics().get("initial_dark_pending")
                 and self._usb.live("lighting"))
 
+    def _observe_lighting_retirement(self, output, serial):
+        # Same captured actual Clinical native owner, separate read-only
+        # evidence from the existing action guard/hold. Never confer release.
+        try:
+            if output is not self.lighting_output or serial is not self.lighting_serial:
+                return
+            strict = getattr(serial, "strict_native_retirement", None)
+            if not callable(strict) or strict() is not True:
+                return
+            fault = self._lighting_fault or {}
+            binding = self._native_fault_light_binding
+            if binding is None or binding[0]() is not serial:
+                return
+            diag = output.diagnostics()
+            native = serial.diagnostics().get("native_retirement")
+            self._native_fault_history.note_lighting_retirement(
+                fault.get("owner_generation"), binding[1], diag, native)
+        except Exception:
+            pass  # diagnostic only
+
     async def _retire_lighting_ports(self, old_output, old_serial) -> bool:
         """Retire only the captured writer/descriptor; never open a replacement."""
         usb = getattr(self, "_usb", None)
@@ -2509,19 +2529,34 @@ class HardwareIntegrationStand:
             # after draining. A failed write alone must not prevent recovery.
             if usb:
                 status = old_output.diagnostics()
-                if not status.get("closed") or status.get("in_flight") or status.get("pending_batches"):
+                if (not status.get("closed") or status.get("in_flight") or status.get("pending_batches")
+                        or status.get("writer_draining")):
+                    self._observe_lighting_retirement(old_output, old_serial)
                     return False
         except Exception:
             # A timed-out writer still owns the serial adapter. Its close
             # can be retried on the next hotplug pass, after it drains.
             if usb:
+                self._observe_lighting_retirement(old_output, old_serial)
                 return False
         try:
             if old_serial is not None and hasattr(old_serial, "close"):
                 await asyncio.to_thread(old_serial.close)
         except Exception:
             if usb:
+                self._observe_lighting_retirement(old_output, old_serial)
                 return False
+        if usb:
+            strict = getattr(old_serial, "strict_native_retirement", None)
+            if callable(strict) and strict() is True:
+                self._observe_lighting_retirement(old_output, old_serial)
+                status = old_output.diagnostics()
+                if (old_serial.native_release_verified() is not True
+                        or status.get("closed") is not True
+                        or status.get("pending_batches") != 0
+                        or status.get("in_flight") is not False
+                        or status.get("writer_draining") is not False):
+                    return False
         return True
 
     async def _recover_lighting_locked(self) -> bool:
@@ -2832,7 +2867,18 @@ class HardwareIntegrationStand:
                 serial = self.lighting_serial
                 diagnostics = getattr(self.lighting_output, "diagnostics", None)
                 status = diagnostics() if callable(diagnostics) else {}
-                if status.get("in_flight") or status.get("pending_batches"):
+                if status.get("in_flight") or status.get("pending_batches") or status.get("writer_draining"):
+                    return False
+                # A nulled fd or detached Python reader thread is not actual
+                # OS close/terminal RX proof on an enrolled Clinical serial.
+                native = serial if serial is not None else getattr(self.lighting_output, "adapter", None)
+                strict = getattr(native, "strict_native_retirement", None)
+                if callable(strict) and strict() is True and (
+                        native.native_release_verified() is not True
+                        or status.get("closed") is not True
+                        or status.get("pending_batches") != 0
+                        or status.get("in_flight") is not False
+                        or status.get("writer_draining") is not False):
                     return False
                 if serial is None:
                     return status.get("backend") != "serial" or status.get("closed") is True

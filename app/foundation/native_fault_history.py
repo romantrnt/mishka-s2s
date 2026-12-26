@@ -38,6 +38,11 @@ def _incarnation(role, endpoint):
     # owner. No current sysfs read or raw device pathname/USB ID is exported.
     if type(endpoint) is not Endpoint:
         return None
+    if role == "lighting":
+        # Exactly the existing reservation identity; future observers may
+        # correlate historical close evidence without exposing native paths.
+        from .lighting_role_recovery import incarnation
+        return incarnation(endpoint)
     wire = json.dumps([role, str(endpoint.parent), endpoint.generation,
                        str(endpoint.node)], separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(wire.encode("ascii")).hexdigest()
@@ -75,6 +80,47 @@ class NativeFaultHistory:
             self._latest[role] = owner_generation
             self._rows.append(row)
 
+    def note_lighting_retirement(self, owner_generation, endpoint, diag, native):
+        """Supplement the immutable first fault, never mint a recovery lease."""
+        identity = _incarnation("lighting", endpoint)
+        if identity is None or type(diag) is not dict or type(native) is not dict:
+            return
+        terminal = diag.get("dark_recovery") or {}
+        if type(terminal) is not dict:
+            terminal = {}
+        def flag(value):
+            return value if type(value) is bool else None
+        row = {
+            "observed_monotonic": time.monotonic(),
+            "native_rx_terminal": flag(native.get("rx_terminal")),
+            "native_fd_close_verified": flag(native.get("fd_close_verified")),
+            "native_close_uncertain": flag(native.get("close_uncertain")),
+            "output_closed": flag(diag.get("closed")),
+            "writer_draining": flag(diag.get("writer_draining")),
+            "pending_batches": _number(diag.get("pending_batches")),
+            "in_flight": flag(diag.get("in_flight")),
+            "terminal_dark_status": _enum(terminal.get("status"), {
+                "pending", "failed", "host_dark_written", "superseded_or_timed_out"}),
+            "host_dark_written": (terminal.get("status") == "host_dark_written"
+                                  and terminal.get("host_write_completed") is True),
+            "firmware_acknowledged": False,
+        }
+        def verified(item):
+            return (item.get("native_rx_terminal") is True and item.get("native_fd_close_verified") is True
+                    and item.get("native_close_uncertain") is False and item.get("output_closed") is True
+                    and item.get("writer_draining") is False and item.get("pending_batches") == 0
+                    and item.get("in_flight") is False)
+        with self._lock:
+            for fault in reversed(self._rows):
+                if (fault["role"] == "lighting" and fault["owner_generation"] == owner_generation
+                        and fault["instance_sha256"] == identity):
+                    # Preserve a terminal positive sample; repeated observation
+                    # of an already closed old object cannot mint freshness.
+                    if not verified(fault.get("retirement") or {}):
+                        fault["retirement"] = row
+                    return
+
     def snapshot(self):
         with self._lock:
-            return [dict(row) for row in self._rows]
+            return [{**row, **({"retirement": dict(row["retirement"])} if "retirement" in row else {})}
+                    for row in self._rows]
