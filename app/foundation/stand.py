@@ -6,7 +6,7 @@ import asyncio
 import anyio
 import contextlib
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import json
 import hashlib
 import logging
@@ -68,6 +68,16 @@ HEADLESS_OUTPUT_TAIL_S = 0.550
 _PHYSICAL_LIFT_RECEIPT = object()
 _PHYSICAL_RELEASE_RECEIPT = object()
 _SETTLED_DOWN_RECEIPT = object()
+
+@dataclass(frozen=True)
+class _RawStandbyArm:
+    owner: tuple
+    baseline: object
+    edge_serial: int
+    model_generation: int
+    dark_generation: int
+    armed_at: float
+
 MAX_AUDIO_WAV_BYTES = 6 * 1024 * 1024
 HEADLESS_AUDIO_NODES = frozenset({
     "root_menu", "menu_ready", "personal_story_playing",
@@ -1042,6 +1052,15 @@ class HardwareIntegrationStand:
         self._bench_admission_revision = 0
         self._bench_hook_task = self._bench_hook_scope = None
         self._bench_hook_stamp = None
+        self._raw_standby_arm = None
+        self._raw_hid_required = os.getenv("MISHKA_CLINICAL_HID_RAW_REQUIRED") == "1"
+        self._raw_hid_reader = None
+        self._raw_hid_confirmed_reader = None
+        self._raw_control_attempts = set()
+        self._raw_control_attempt_lock = threading.Lock()
+        self._raw_hid_close_task = None
+        self._raw_hid_closing_reader = None
+        self._model_admission_generation = None
         from .lighting_role_recovery import LightingRoleRecovery
         self._lighting_role_recovery = LightingRoleRecovery(self._bench_admission_required)
         self.lighting_serial = None
@@ -2302,6 +2321,10 @@ class HardwareIntegrationStand:
                 self._bench_admission_owner = self._bench_dark_owner = None
                 self._bench_dark_receipt_generation = None
                 self._bench_hook_stamp = None
+                self._raw_standby_arm = None
+            raw = self._raw_hid_owner()
+            if raw is not None:
+                raw.revoke_admission()
         if gate is not None and key is not None and gate.owner_key()==key:
             gate.revoke_local()
 
@@ -2356,7 +2379,7 @@ class HardwareIntegrationStand:
                 and not diag.get("owner_fault_latched") and diag.get("pending_batches") == 0
                 and diag.get("in_flight") is False)
 
-    def _bench_clean_before_open(self):
+    def _bench_clean_context(self):
         # Do not clear/consume an existing alert or unresolved visit. This
         # gate is not a prior-protected-state receipt for an unreachable guest.
         app = self.application
@@ -2372,14 +2395,12 @@ class HardwareIntegrationStand:
             and not app._active_audio and not self._headless_output_owners
             and not app.bounded_s2s.active_tasks and not app.bounded_s2s.active_queues
             and not self._physical_pending_count and not self._physical_pending
-            and self._handset_down_timer is None and self._physical_endpoints_ready())
+            and self._handset_down_timer is None)
 
-    async def _bench_reconsider_admission(self):
-        if self._bench_admission_permitted():
-            return True
-        if not self._bench_hook_released() or not self._bench_clean_before_open():
-            return False
-        key = self._bench_owner_key()
+    def _bench_clean_before_open(self):
+        return self._bench_clean_context() and self._physical_endpoints_ready()
+
+    async def _bench_prepare_dark(self,key,current):
         if (self._bench_dark_owner != key or not self._bench_dark_current()
                 or self._bench_dark_receipt_generation != self._bench_current_dark_drain_generation()):
             output = self.lighting_output
@@ -2393,7 +2414,7 @@ class HardwareIntegrationStand:
                 self.application.led.reset_to_standby(now=self.application.monotonic_now())
                 if not await self._settle_clinical_lighting(output):
                     return False
-            if (key != self._bench_owner_key() or not self._bench_clean_before_open()
+            if (key != self._bench_owner_key() or not current()
                     or not self._bench_dark_current()):
                 return False
             generation = self._bench_current_dark_drain_generation()
@@ -2403,6 +2424,211 @@ class HardwareIntegrationStand:
                 self._bench_dark_owner = key
                 self._bench_dark_receipt_generation = generation
                 self._bench_last_dark_light_output = output
+        return True
+
+    def _raw_hid_owner(self):
+        reader = getattr(self,"_raw_hid_reader",None)
+        return reader if reader is not None and reader is self.input_adapter else None
+
+    def _raw_hid_current(self):
+        reader = self._raw_hid_owner()
+        return bool(reader is not None and not self._closed and self._usb is not None
+            and self._bench_admission_required and self._guardian is None
+            and self._capture_hid_fault is None and self._raw_hid_close_task is None
+            and self._raw_hid_confirmed_reader is reader
+            and self._usb.live("hid") and reader.transport_current())
+
+    def _raw_hid_start_pending(self):
+        reader = self._raw_hid_owner()
+        return bool(reader is not None and not self._closed and self._capture_hid_fault is None
+            and self._raw_hid_close_task is None and self._usb is not None
+            and self._usb.inspect("hid") == reader.native_owner.expected
+            and not reader.startup_terminal())
+
+    def _confirm_raw_hid_startup(self):
+        reader = self._raw_hid_owner()
+        if (reader is None or self._capture_hid_fault is not None
+                or self._raw_hid_close_task is not None or not reader.startup_terminal()
+                or not reader.transport_current()):
+            return False
+        try:
+            if self._raw_hid_confirmed_reader is not reader:
+                self._usb.confirm("hid",reader.native_owner.expected)
+                self._raw_hid_confirmed_reader = reader
+            return self._raw_hid_current()
+        except (OSError,ValueError,RuntimeError):
+            return False
+
+    def _raw_standby_dependencies(self):
+        # Raw transport is NEVER a substitute for public HID readiness.
+        # This private pre-arm guard only checks the other exact prerequisites.
+        if (not self._raw_hid_current() or not self._bench_clean_context()
+                or self._recoverable_hardware_stop()
+                or self._physical_output_faulted() or self._clinical_cleanup_task is not None
+                or self._lighting_role_recovery.phase != "idle" or not self._bench_hook_released()):
+            return False
+        try:
+            light = self._lighting_diagnostics()
+            return bool(self._usb.live("lighting") and self._clinical_audio_live()
+                and self._lighting_status.get("state") == "available"
+                and self.lighting_serial is not None and light.get("ready")
+                and light.get("output_ready", True) and not light.get("initial_dark_pending")
+                and self._headless_audio_status.get("state") == "active")
+        except Exception:
+            return False
+
+    def _raw_model_generation(self):
+        current = self._model_admission_generation
+        return current() if current is not None else None
+
+    async def _bench_reconsider_raw(self):
+        reader = self._raw_hid_owner()
+        if reader is None:
+            return False
+        if self._bench_admission_permitted():
+            return True
+        key = self._bench_owner_key()
+        generation = self._raw_model_generation()
+        if generation is None or not self._raw_standby_dependencies():
+            self._raw_standby_arm = None
+            return False
+        if not await self._bench_prepare_dark(key,self._raw_standby_dependencies):
+            self._raw_standby_arm = None
+            return False
+        if (generation != self._raw_model_generation() or key != self._bench_owner_key()
+                or not self._raw_standby_dependencies() or not self._bench_dark_current()):
+            self._raw_standby_arm = None
+            return False
+        from .lenovo_raw_owner import ControlBaseline
+        # The adapter's tracker rejects any retrospective control arm after
+        # a raw packet/candidate. No new GET_REPORT is made here.
+        baseline = reader.arm_snapshot()
+        if type(baseline) is ControlBaseline:
+            with self._physical_ingress_lock,self._bench_admission_lock:
+                if (key != self._bench_owner_key() or self._bench_dark_owner != key
+                        or self._physical_pending_count or self._physical_pending):
+                    return False
+                arm = self._raw_standby_arm
+                if (arm is None or arm.owner != key or arm.baseline is not baseline
+                        or arm.edge_serial != self._handset_physical_edge_serial
+                        or arm.model_generation != generation
+                        or arm.dark_generation != self._bench_dark_receipt_generation):
+                    self._raw_standby_arm = _RawStandbyArm(key,baseline,
+                        self._handset_physical_edge_serial,generation,
+                        self._bench_dark_receipt_generation,time.monotonic())
+            return False
+        # A previous real raw onhook report can qualify transport without
+        # replaying an old lift, provided the same tracker reads current
+        # clean onhook state and issues a new nonsemantic ticket.
+        candidate = reader.raw_onhook_snapshot()
+        if candidate is not None:
+            self._commit_raw_candidate(reader,self._hid_generation,candidate)
+        return self._bench_admission_permitted()
+
+    def _on_raw_candidate(self,reader,generation,candidate):
+        # Reader callback carries a private report ticket, not a Linux key.
+        loop = self._physical_loop
+        if loop is not None and not loop.is_closed():
+            try:loop.call_soon_threadsafe(self._commit_raw_candidate,reader,generation,candidate)
+            except RuntimeError:pass
+
+    def _commit_raw_candidate(self,reader,generation,candidate):
+        from .lenovo_raw_owner import Candidate,Edge
+        if (reader is not self._raw_hid_owner() or generation != self._hid_generation
+                or type(candidate) is not Candidate):
+            return
+        def deny():
+            reader.consume_candidate(candidate,runtime_guard=False,armed_baseline=None,armed_at=None)
+        model = self._raw_model_generation()
+        key = self._bench_owner_key()
+        arm = self._raw_standby_arm
+        first = candidate.kind == "actual_first_lift"
+        if (candidate.kind not in {"actual_first_lift","raw_onhook_ready"}
+                or model is None or self._bench_admission_permitted() or reader.admitted_raw_current()
+                or not self._raw_standby_dependencies() or not self._bench_dark_current()
+                or self._bench_dark_owner != key or self._bench_dark_receipt_generation is None
+                or self._bench_dark_receipt_generation != self._bench_current_dark_drain_generation()
+                or (first and (arm is None or arm.owner != key or arm.baseline is not candidate.baseline
+                    or arm.model_generation != model or arm.dark_generation != self._bench_dark_receipt_generation
+                    or arm.edge_serial != self._handset_physical_edge_serial
+                    or arm.armed_at > candidate.observed_mono))):
+            deny()
+            return
+        payload = None
+        # Same lock order as evdev bench admission. No await/callback or
+        # fake down event between rightful consume and admission publication.
+        with self._physical_ingress_lock,self._bench_admission_lock:
+            if (self._closed or reader is not self.input_adapter or key != self._bench_owner_key()
+                    or model != self._raw_model_generation() or self._bench_dark_owner != key
+                    or self._capture_hid_fault is not None or reader.admitted_raw_current() or self._physical_pending_count
+                    or self._physical_pending or self._handset_down_timer is not None
+                    or (first and (arm is not self._raw_standby_arm
+                        or arm.edge_serial != self._handset_physical_edge_serial))):
+                deny()
+                return
+            edges = reader.consume_candidate(candidate,runtime_guard=True,
+                armed_baseline=arm.baseline if first else None,
+                armed_at=arm.armed_at if first else None)
+            expected = (Edge("SpaceReleased",None,candidate.observed_mono,candidate.sequence),) if first else ()
+            diag = _hid_diagnostics(reader)
+            if (edges != expected or not reader.admitted_raw_current()
+                    or not reader.physical_ready() or not reader.semantic_input_accepted() or diag.get("physical_ready") is not True or diag.get("semantic_input_accepted") is not True):
+                return # spent proof never replays
+            self._hid_status = {"state":"active","generation":generation,
+                "initial_level_sync":diag.get("initial_level_sync"),
+                "semantic_input_accepted":True,"physical_ready":True}
+            if first:
+                self._handset_physical_edge_serial += 1
+                self._handset_physical_down_generation = None
+                self._physical_sequence += 1
+                self._physical_pending_count += 1
+                payload = {"type":"SpaceReleased","_source":"physical_hid",
+                    "_hid_generation":generation,"_sequence":self._physical_sequence,
+                    "_physical_lift_receipt":(_PHYSICAL_LIFT_RECEIPT,self._handset_physical_edge_serial,False)}
+            self._bench_hook_stamp = arm.baseline.observed_mono if first else candidate.observed_mono
+            self._bench_admission_owner = key
+            self._raw_standby_arm = None
+            self._startup_state = "ready"
+        if payload is not None:
+            self._dispatch_physical_payload(self._physical_loop,generation,payload,False)
+
+    async def _retire_raw_hid(self,reader):
+        if reader is not self._raw_hid_owner():
+            return False
+        if self._raw_hid_closing_reader is not reader:
+            self._guardian_revoke_native_owner()
+            self._capture_hid_fault = self._hid_generation
+            self._cancel_pending_physical_inputs()
+            self._raw_hid_closing_reader = reader
+            self._raw_hid_close_task = asyncio.create_task(asyncio.to_thread(reader.close),
+                name="clinical-raw-hid-retirement")
+        task = self._raw_hid_close_task
+        if task is not None and not task.done():
+            await asyncio.wait((task,),timeout=.45)
+        # One retained worker/reader, never a new fd behind uncertainty.
+        if task is None or not task.done() or task.cancelled():
+            return False
+        task.exception()  # retrieve terminal worker outcome; native receipt is authoritative
+        return reader.native_release_verified() is True
+
+    def _forget_released_raw_hid(self,reader):
+        if reader is not self._raw_hid_owner() or not reader.native_release_verified():
+            return False
+        self.input_adapter = self._raw_hid_reader = None
+        self._raw_hid_confirmed_reader = None
+        self._raw_hid_close_task = self._raw_hid_closing_reader = None
+        return True
+
+    async def _bench_reconsider_admission(self):
+        if self._raw_hid_owner() is not None:
+            return await self._bench_reconsider_raw()
+        if self._bench_admission_permitted():
+            return True
+        if not self._bench_hook_released() or not self._bench_clean_before_open():
+            return False
+        key = self._bench_owner_key()
+        if not await self._bench_prepare_dark(key,self._bench_clean_before_open):
+            return False
         observe = getattr(self.input_adapter,"observe_admission_on_hook",None)
         if not callable(observe):
             return False
@@ -2819,6 +3045,10 @@ class HardwareIntegrationStand:
                 if not self._guardian_probe_released():
                     return False
                 reader = self.input_adapter
+                if reader is not None and reader is getattr(self,"_raw_hid_reader",None):
+                    task = self._raw_hid_close_task
+                    return bool((task is None or (task.done() and not task.cancelled()))
+                        and reader.native_release_verified())
                 return reader is None or (not reader.is_ready()
                     and getattr(reader, "_fd", None) is None
                     and not _hid_diagnostics(reader).get("reader_alive"))
@@ -2876,7 +3106,9 @@ class HardwareIntegrationStand:
         if ("hid" in missing and self._bench_hook_released() and not self._clinical_host_role_released("hid")
                 and self._capture_hid_fault == self._hid_generation):
             reader = self.input_adapter
-            if reader is not None:
+            if reader is not None and reader is getattr(self,"_raw_hid_reader",None):
+                await self._retire_raw_hid(reader)
+            elif reader is not None:
                 try:
                     await asyncio.to_thread(reader.close)
                 except Exception:
@@ -3152,9 +3384,13 @@ class HardwareIntegrationStand:
                   and hid_diag.get("semantic_input_accepted") is True
                   and self._hid_status.get("state") == "active"
                   and self._capture_hid_fault is None and usb.live("hid"))
+        raw_maintained = self._confirm_raw_hid_startup() or self._raw_hid_start_pending()
+        if raw_maintained:
+            hid_ok = True
         if self.lighting_serial is not None and not usb.live("lighting"):
             self._on_lighting_fault(self.lighting_output, {})
-        if not hid_ok and self._hid_status.get("state") == "active":
+        if not hid_ok and (self._hid_status.get("state") == "active"
+                or (self._raw_hid_owner() is not None and self._raw_hid_close_task is None)):
             self._on_hid_error({"kind": "device_disconnected"}, self._hid_generation)
         if self._audio_bound and not self._clinical_audio_live():
             self._guardian_revoke_native_owner()
@@ -3204,8 +3440,14 @@ class HardwareIntegrationStand:
             return
         if not hid_ok:
             await self._start_hardware_locked()
-        elif not self._audio_bound:
+        elif not self._audio_bound and (not raw_maintained or self._raw_hid_current()):
             self._start_headless_audio_capture()
+        if self._raw_hid_owner() is not None and not self._physical_endpoints_ready():
+            if lighting_ok and await self._bench_reconsider_raw():
+                self._startup_state = "ready"
+            else:
+                self._startup_state = "degraded"
+            return
         if not lighting_ok or not self._physical_endpoints_ready():
             self._startup_state = "degraded"
             return
@@ -3413,6 +3655,37 @@ class HardwareIntegrationStand:
             raise RuntimeError("audio capture cleanup is still pending")
         usb = getattr(self, "_usb", None)
         hid_diag = _hid_diagnostics(self.input_adapter)
+        raw = self._raw_hid_owner()
+        if self._raw_hid_required:
+            # Explicit required mode never silently falls back to evdev.
+            if not self._bench_admission_required or usb is None or gate is not None:
+                self._startup_state = "degraded"
+                return
+            if raw is not None:
+                if self._raw_hid_start_pending():
+                    self._startup_state = "degraded"
+                    return
+                if self._confirm_raw_hid_startup():
+                    if not self._audio_bound:
+                        self._start_headless_audio_capture()
+                    return
+                if not await self._retire_raw_hid(raw) or not self._forget_released_raw_hid(raw):
+                    self._startup_state = "degraded"
+                    return
+            elif self.input_adapter is not None:
+                # A legacy reader cannot prove strict raw conversion in this
+                # process. Raw opt-in is selected before any evdev owner opens.
+                self._startup_state = "degraded"
+                return
+            raw_endpoint = usb.inspect("hid")
+            if raw_endpoint is None:
+                self._startup_state = "degraded"
+                return
+            raw_incarnation = (raw_endpoint.parent,raw_endpoint.generation[:3])
+            with self._raw_control_attempt_lock:
+                if raw_incarnation in self._raw_control_attempts or len(self._raw_control_attempts) >= 128:
+                    self._startup_state = "degraded"
+                    return
         # A successfully opened evdev fd can still have no verified level
         # baseline. An already-running audio capture cannot certify the HID
         # reader or suppress its retry on the next hardware monitor pass.
@@ -3446,13 +3719,45 @@ class HardwareIntegrationStand:
         self._hid_status = {"state": "starting", "generation": generation}
         if old_adapter is not None:
             old_adapter.close()
-        self.input_adapter = KeyboardHIDInputAdapter(
-            self.settings.hid_device,
-            lambda event, reader_generation=generation: self._on_physical_input(event, reader_generation),
-        )
-        setattr(self.input_adapter, "on_error", lambda diagnostic, reader_generation=generation: self._on_hid_error(diagnostic, reader_generation))
+        if not self._raw_hid_required:
+            self.input_adapter = KeyboardHIDInputAdapter(
+                self.settings.hid_device,
+                lambda event, reader_generation=generation: self._on_physical_input(event, reader_generation),
+            )
+            setattr(self.input_adapter, "on_error", lambda diagnostic, reader_generation=generation: self._on_hid_error(diagnostic, reader_generation))
         try:
             hid = usb.require("hid") if usb else None
+            if self._raw_hid_required:
+                from .clinical_hidraw import RawHIDOwner
+                from .clinical_raw_input import RawHIDInputAdapter
+                if hid != raw_endpoint:
+                    raise RuntimeError("raw HID incarnation changed before open")
+                epoch = object()
+                def current_guard():
+                    return (not self._closed and self.input_adapter is adapter
+                        and self._raw_hid_reader is adapter and self._hid_generation == generation
+                        and self._capture_hid_fault is None)
+                def claim_control_attempt():
+                    with self._raw_control_attempt_lock:
+                        if (not current_guard() or raw_incarnation in self._raw_control_attempts
+                                or len(self._raw_control_attempts) >= 128):
+                            return False
+                        self._raw_control_attempts.add(raw_incarnation)
+                        return True
+                native = RawHIDOwner(usb,hid,current_guard)
+                adapter = RawHIDInputAdapter(native,epoch,
+                    lambda event: self._on_physical_input(event,generation),
+                    lambda candidate: self._on_raw_candidate(adapter,generation,candidate),
+                    lambda: current_guard() and self._bench_clean_context(),
+                    lambda diagnostic: self._on_hid_error(diagnostic,generation),
+                    claim_control_attempt=claim_control_attempt)
+                self.input_adapter = self._raw_hid_reader = adapter
+                self._hook_at_open = self._handset_physical_edge_serial
+                adapter.open() # one worker; control transfer never blocks owner loop
+                if self._confirm_raw_hid_startup():
+                    self._start_headless_audio_capture()
+                self._startup_state = "degraded"
+                return
             if usb:
                 self.input_adapter.verify_fd = lambda fd: self._guardian_check_fd("hid",hid,fd,guardian_key)
                 self._hook_at_open = self._handset_physical_edge_serial
@@ -3468,6 +3773,9 @@ class HardwareIntegrationStand:
                     self.input_adapter.close()
                     raise
         except Exception as exc:
+            raw = self._raw_hid_owner()
+            if raw is not None:
+                await self._retire_raw_hid(raw)
             self._input_start_error = {"exception_type": type(exc).__name__, "detail": "HID device open failed"}
             self._hid_status = {"state": "device_unavailable", "generation": generation, "error_code": "hid_unavailable", **self._input_start_error}
             self.errors.append({"at": time.time(), "stage": "hid_start", "generation": generation, **self._input_start_error})
@@ -3559,10 +3867,17 @@ class HardwareIntegrationStand:
             self._cancel_shutdown_lighting_effects(led)
         except BaseException as exc:
             failures.append(exc)
+        raw = self._raw_hid_owner()
+        if raw is not None:
+            try:
+                if not await self._retire_raw_hid(raw) or not self._forget_released_raw_hid(raw):
+                    raise RuntimeError("raw HID native retirement unverified")
+            except BaseException as exc:
+                failures.append(exc)
         self._hid_generation = getattr(self, "_hid_generation", 0) + 1
         stopped_generation = self._hid_generation
         self._cancel_pending_handset_down()
-        if self.input_adapter is not None:
+        if self.input_adapter is not None and raw is None:
             try:
                 await asyncio.to_thread(self.input_adapter.close)
                 self.input_adapter = None
@@ -6388,10 +6703,43 @@ class HardwareIntegrationStand:
                 if type(at) in (int, float) and 0 <= at <= 10 ** 15:
                     safe["at_monotonic"] = at
                 result["last_raw_key"] = safe
+        raw = value.get("raw_transport")
+        raw_fields = {"state","owner_current","control_onhook_verified","interrupt_verified",
+                      "standby_armed","report_count","semantic_event_count","last_report_age_s"}
+        if isinstance(raw,dict) and set(raw)==raw_fields:
+            states = {"control_onhook_waiting_raw_interrupt","raw_onhook_ready","actual_first_lift",
+                      "admitted_raw_owner","waiting_raw_onhook","waiting_control","fenced"}
+            booleans = ("owner_current","control_onhook_verified","interrupt_verified")
+            age_s = raw.get("last_report_age_s")
+            if (raw.get("state") in states and all(type(raw.get(k)) is bool for k in booleans)
+                    and (raw["standby_armed"] is None or type(raw["standby_armed"]) is bool)
+                    and all(type(raw.get(k)) is int and 0<=raw[k]<2**63 for k in ("report_count","semantic_event_count"))
+                    and (age_s is None or (type(age_s) in (int,float) and math.isfinite(age_s) and 0<=age_s<=86400))):
+                result["raw_transport"] = dict(raw)
         return result
 
+    def _project_input_diagnostics(self,value):
+        safe = self._safe_input_diagnostics(value)
+        raw = safe.get("raw_transport")
+        if raw is not None:
+            arm = self._raw_standby_arm
+            key = self._bench_owner_key()
+            raw["standby_armed"] = bool(arm is not None and arm.owner == key
+                and self._raw_hid_owner() is not None and raw["owner_current"]
+                and raw["state"] == "control_onhook_waiting_raw_interrupt"
+                and self._capture_hid_fault is None and self._bench_dark_owner == key
+                and arm.dark_generation == self._bench_dark_receipt_generation
+                and arm.dark_generation == self._bench_current_dark_drain_generation()
+                and arm.model_generation == self._raw_model_generation()
+                and arm.edge_serial == self._handset_physical_edge_serial and self._bench_clean_context())
+            qualified = bool(raw["owner_current"] and raw["interrupt_verified"]
+                and raw["state"] == "admitted_raw_owner" and self._hid_status.get("state") == "active")
+            safe["physical_ready"] = qualified
+            safe["semantic_input_accepted"] = qualified and self._bench_admission_permitted()
+        return safe
+
     def _input_diagnostics(self) -> dict[str, Any]:
-        return self._safe_input_diagnostics(_hid_diagnostics(self.input_adapter))
+        return self._project_input_diagnostics(_hid_diagnostics(self.input_adapter))
 
     def _lighting_diagnostics(self) -> dict[str, Any]:
         runtime = (self.lighting_serial.diagnostics() if self.lighting_serial is not None
@@ -6430,6 +6778,9 @@ class HardwareIntegrationStand:
                     and self._capture_hid_fault is None and self.input_adapter.is_ready()):
                 return False
             hid = _hid_diagnostics(self.input_adapter)
+            raw = self._raw_hid_owner()
+            if raw is not None and not raw.admitted_raw_current():
+                return False
             return bool(
                 self._hid_status.get("state") == "active"
                 and hid.get("physical_ready")
@@ -6631,6 +6982,12 @@ class HardwareIntegrationStand:
             live_hid = _hid_diagnostics(self.input_adapter) if self.hardware_mode == "physical" else {}
         except Exception:
             live_hid = {}
+        raw_status = None
+        if self._raw_hid_owner() is not None:
+            projected = self._project_input_diagnostics(live_hid)
+            raw_status = projected.get("raw_transport")
+            live_hid = {**live_hid,"physical_ready":projected.get("physical_ready") is True}
+            hid_status["semantic_input_accepted"] = projected.get("semantic_input_accepted") is True
         if self.hardware_mode != "physical":
             hid_state = "simulated"
         lighting_state = str(getattr(self, "_lighting_status", {}).get("state") or "unavailable")
@@ -6714,7 +7071,7 @@ class HardwareIntegrationStand:
                     and usb.audio_output_probe_current(self.playback.device)),
                 "audio_fault": self._headless_audio_status.get("error_code")} if usb else {}),
             "audio": {"status": audio_state, "provider": audio.get("provider")},
-            "hid": {"status": hid_state, "generation": int(hid_status.get("generation") or 0), "semantic_input_accepted": bool(hid_status.get("semantic_input_accepted", self.hardware_mode != "physical" or hid_state == "active")), "initial_level_sync": hid_status.get("initial_level_sync", {"status": "simulated" if self.hardware_mode != "physical" else "not_attempted"}), "physical_ready": bool(self.hardware_mode == "physical" and hid_state == "active" and live_hid.get("physical_ready", False)), "restart_allowed": bool(self.hardware_mode == "physical" and hid_state in {"device_unavailable", "initial_level_unavailable", "device_disconnected", "input_desynchronized", "reader_exception", "dispatch_failure", "stopped"})},
+            "hid": {"status": hid_state, "generation": int(hid_status.get("generation") or 0), "semantic_input_accepted": bool(hid_status.get("semantic_input_accepted", self.hardware_mode != "physical" or hid_state == "active")), "initial_level_sync": hid_status.get("initial_level_sync", {"status": "simulated" if self.hardware_mode != "physical" else "not_attempted"}), "physical_ready": bool(self.hardware_mode == "physical" and hid_state == "active" and live_hid.get("physical_ready", False)), "restart_allowed": bool(self.hardware_mode == "physical" and hid_state in {"device_unavailable", "initial_level_unavailable", "device_disconnected", "input_desynchronized", "reader_exception", "dispatch_failure", "stopped"}), **({"raw_transport":raw_status} if raw_status is not None else {})},
             "lighting": {"status": lighting_state, **({"check": light_check} if light_check else {})},
             "content": {
                 "status": content_status,
@@ -7373,6 +7730,13 @@ class HardwareIntegrationStand:
                 await remote.aclose()
             except BaseException as exc:
                 failures.append(exc)
+        raw = self._raw_hid_owner()
+        if raw is not None:
+            try:
+                if not await self._retire_raw_hid(raw) or not self._forget_released_raw_hid(raw):
+                    raise RuntimeError("raw HID native retirement unverified")
+            except BaseException as exc:
+                failures.append(exc)
         self._hid_generation = getattr(self, "_hid_generation", 0) + 1
         self._physical_loop = None
         physical_tasks = self._cancel_pending_physical_inputs(include_cleanup=True)
@@ -7457,7 +7821,16 @@ class HardwareIntegrationStand:
         if (not hardware_stopped and getattr(self, "audio_input", None) is not None
                 and getattr(self, "_capture_stop_task", None) is None):
             attempt("capture", self.audio_input.stop)
-        if self.input_adapter is not None:
+        raw = self._raw_hid_owner()
+        if raw is not None:
+            if self._raw_hid_closing_reader is not raw:
+                self._raw_hid_closing_reader = raw
+                attempt("hid", raw.close)
+            if raw.native_release_verified():
+                self._forget_released_raw_hid(raw)
+            else:
+                failures.append(RuntimeError("raw HID native retirement unverified"))
+        elif self.input_adapter is not None:
             attempt("hid", self.input_adapter.close)
         if not hardware_stopped:
             close_lighting = getattr(getattr(self, "lighting_output", None), "close", None)
@@ -7540,6 +7913,7 @@ def create_stand_app(settings: Settings | None = None, *, phone_client=None, sim
         raise ValueError("phone_client_requires_max_json_mode")
     stand=HardwareIntegrationStand(settings); api=create_app(stand.application, admission_guard=stand.admission_dependencies_ready); api.add_middleware(StandAuthQueryRedactionMiddleware, allow_query_token=stand.settings.allow_query_token); api.state.stand=stand
     stand._admits_physical_users = api.state.lifecycle.admits_users
+    stand._model_admission_generation = api.state.lifecycle.model_admission_generation
     from .runtime_settings_control import install_runtime_settings
     install_runtime_settings(api, stand)
     from .manual_control import install_manual

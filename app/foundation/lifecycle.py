@@ -128,6 +128,18 @@ class StartupLifecycle:
         with self._admission_observation_lock:
             return self._observed_denial_epoch
 
+    def model_admission_generation(self) -> int | None:
+        """Current loop-owned warmup proof, independent of physical admission.
+
+        Only the exact raw standby arm consumes this without opening ingress.
+        Every semantic event still requires the ordinary admits_users().
+        """
+        if (self._stopping or self._state is not RuntimeState.READY
+                or self._maintenance_token is not None
+                or (self._warmup is not None and not self._warmup.done())):
+            return None
+        return self._generation
+
     def admits_users(self) -> bool:
         ready_state = not self._stopping and self._state is RuntimeState.READY
         admitted = False
