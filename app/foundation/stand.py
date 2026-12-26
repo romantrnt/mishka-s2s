@@ -2491,14 +2491,13 @@ class HardwareIntegrationStand:
         model = self._raw_model_generation()
         if (reader is None or model is None or self._lost_hook is not None
                 or not self._recoverable_hardware_stop() or not self._raw_standby_common()
-                or not self._bench_dark_current() or self._bench_admission_permitted()):
+                or self._bench_admission_permitted()):
             return False
         baseline = reader.arm_snapshot()
         if type(baseline) is not ControlBaseline:
             return False
         key = self._bench_owner_key()
         edge = self._handset_physical_edge_serial
-        dark = self._bench_current_dark_drain_generation()
 
         def scope_current():
             return (reader is self._raw_hid_owner() and key == self._bench_owner_key()
@@ -2506,14 +2505,40 @@ class HardwareIntegrationStand:
                 and model == self._raw_model_generation() and self._raw_standby_common()
                 and reader.arm_snapshot() is baseline and not self._bench_admission_permitted())
 
+        def down_stop_current():
+            return scope_current() and self._recoverable_hardware_stop()
+
+        # A replacement raw owner can invalidate the former owner's dark
+        # receipt. Renew it through the ordinary full18 host-drain path,
+        # without requiring interrupt readiness or using that receipt to admit.
+        if (not down_stop_current()
+                or not await self._bench_prepare_dark(key,down_stop_current)
+                or not down_stop_current() or not self._bench_dark_current()):
+            return False
+        dark = self._bench_current_dark_drain_generation()
+
         def initial_guard():
-            return (scope_current() and self._bench_dark_current()
+            return (down_stop_current() and self._bench_dark_current()
                 and self._bench_current_dark_drain_generation() == dark)
 
         if not await self._settle_interrupted_visit(missing=False,raw_initial_guard=initial_guard):
             return False
-        # SessionReset writes the real dark frame; verify the new owner drain
-        # and clean new state before proceeding with the ordinary raw arm.
+        # SessionReset writes the real dark frame; bind only the actual
+        # resulting drain on the same owner, not the pre-reset generation.
+        if (not scope_current() or self._recoverable_hardware_stop()
+                or not self._bench_dark_current()):
+            return False
+        output = self.lighting_output
+        settled_dark = self._bench_current_dark_drain_generation()
+        if settled_dark is None:
+            return False
+        with self._bench_admission_lock:
+            if (key != self._bench_owner_key() or self.lighting_output is not output
+                    or self._bench_dark_owner != key or not self._bench_dark_current()
+                    or self._bench_current_dark_drain_generation() != settled_dark):
+                return False
+            self._bench_dark_receipt_generation = settled_dark
+            self._bench_last_dark_light_output = output
         return (scope_current() and not self._recoverable_hardware_stop()
             and self._bench_dark_current())
 
