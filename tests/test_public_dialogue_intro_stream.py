@@ -10,7 +10,7 @@ from test_dialogue_entry_feedback import hardware_lighting
 from test_owned_menu_native_stream import setup, close
 
 
-INTRO = 'О чём поболтаем?'
+INTRO = 'Привет! Как сегодня прошёл твой день?'
 
 
 @pytest.fixture(autouse=True)

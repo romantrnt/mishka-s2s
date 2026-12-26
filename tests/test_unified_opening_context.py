@@ -9,10 +9,10 @@ from test_home_mixed_help_confidence import pcm
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('band,age,words,invite',[
- ('1-3',2,'Да','Что тебе нравится?'),
- ('4-5',5,'Первое','О чём поболтаем?'),
- ('6-7',7,'Второе','О чём поболтаем?'),
- ('3-5',None,'Да','О чём поболтаем?')])
+ ('1-3',2,'Да','Привет! Во что любишь играть?'),
+ ('4-5',5,'Первое','Привет! Как сегодня прошёл твой день?'),
+ ('6-7',7,'Второе','Привет! Как сегодня прошёл твой день?'),
+ ('3-5',None,'Да','Привет! Как сегодня прошёл твой день?')])
 @pytest.mark.parametrize('entry',['button','quiet'])
 async def test_completed_invitation_one_request(monkeypatch,tmp_path,band,age,words,invite,entry):
  h,requests=await setup(monkeypatch,tmp_path,band if band!='3-5' else '4-5',warmup=False)

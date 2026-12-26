@@ -484,7 +484,12 @@ class OwnedSpeechMixin:
         name = state.display_name if known and valid_name(state.display_name) else None
         if not name:
             return None, base
-        text = f'{name}, {base[0].lower()}{base[1:]}'
+        # The greeting's vocative belongs inside the exclamation. Do not
+        # prefix «Рома, привет! ...» or alter the question's punctuation.
+        if base.startswith('Привет! '):
+            text = f'Привет, {name}! {base[len("Привет! "):]}'
+        else:
+            text = f'{name}, {base[0].lower()}{base[1:]}'
         limit = POLICIES.get(state.age_band, POLICIES['3-5']).max_words
         if len(text.split()) > limit:
             return None, base

@@ -792,6 +792,14 @@ ANSWERED_FOLLOWUP_CONTINUATION = (
 def _dialogue_question_text(value, name=None):
     """Discard only a known current vocative or a closed neutral filler."""
     value = value.strip()
+    # The owned first invitation may lead with a single greeting. Strip
+    # only that closed greeting (and the current verified vocative), never
+    # another substantive sentence. This also handles a model repeating
+    # the question without the greeting after hearing the child's reply.
+    greeting = r'^привет'
+    if name:
+        greeting += r'(?:,\s*' + re.escape(name) + r')?'
+    value = re.sub(greeting + r'[!]\s+', '', value, count=1, flags=re.I)
     if name:
         value = re.sub(r'^' + re.escape(name) + r'[, ]+','',value,flags=re.I)
     value = re.sub(r'^(?:здорово|хорошо|да|ага|интересно|отлично|класс|'
@@ -921,6 +929,10 @@ def repeated_spoken_starter(starter, request, response, name=None):
         r'(?:а )?(?:о чем (?:поболтаем|поговорим|будем говорить|хочешь поговорить)|'
         r'что тебе (?:интересно|хочется узнать)|про что тебе рассказать|что хочешь узнать)',
         r'(?:а )?(?:расскажешь мне что нибудь|хочешь мне что нибудь рассказать|расскажешь что нибудь)',
+        # A day question can move/drop «сегодня» or «твой» without
+        # becoming a new follow-up. Keep this narrowly a whole question.
+        r'(?:а )?как (?:(?:сегодня )?прошел (?:твой )?день(?: сегодня)?|'
+        r'(?:сегодня )?(?:твой )?день прошел(?: сегодня)?)',
     )
     return any(re.fullmatch(family, a) and re.fullmatch(family, b) for family in families)
 
