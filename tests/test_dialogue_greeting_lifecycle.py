@@ -143,7 +143,11 @@ async def test_early_greeting_candidate_still_needs_independent_authority(struct
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("boundary", ["window", "game_return", "root_reentry"])
-async def test_actual_conversation_retains_greeting_across_renewal_or_same_visit_activity(boundary):
+async def test_actual_conversation_retains_greeting_across_renewal_or_same_visit_activity(boundary,monkeypatch):
+    # This fixture is about the FIRST model greeting; select an ordinary
+    # non-greeting authored question rather than randomly pre-greeting.
+    monkeypatch.setattr('app.foundation.clinic_content.choice',
+        lambda lines:'Что тебя сегодня удивило?' if 'Что тебя сегодня удивило?' in lines else lines[0])
     greeting = "Привет, рад тебя слышать!"
     h = await entered(f"<say>{greeting}</say>", f"<say>{greeting}</say>", f"<say>{REPEAT}</say>")
     try:
@@ -202,7 +206,9 @@ async def test_actual_welcome_queued_stale_or_failed_is_not_a_completed_greeting
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("boundary", ["reset", "replacement"])
-async def test_cancelled_or_replaced_greeting_cannot_commit_the_visit_flag(boundary):
+async def test_cancelled_or_replaced_greeting_cannot_commit_the_visit_flag(boundary,monkeypatch):
+    monkeypatch.setattr('app.foundation.clinic_content.choice',
+        lambda lines:'Что тебя сегодня удивило?' if 'Что тебя сегодня удивило?' in lines else lines[0])
     h = await entered("<say>Привет, рад тебя слышать!</say>", f"<say>{ANSWER}</say>")
     spoken_intro = h.render.texts[-1]
     ready, release = asyncio.Event(), asyncio.Event()

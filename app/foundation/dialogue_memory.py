@@ -164,6 +164,16 @@ class DialogueMemoryMixin:
                     context._starter_only_context = True
                 context.history = self.bounded_s2s._bound_history(context.history + [('', spoken)], protect_last=True)
             memory.chat_invited = True
+            # A genuinely completed authored introduction can now greet the
+            # listener (including silent selection -> pickup, where the
+            # ordinary welcome was not played). Use the same visit greeting
+            # fact as a completed welcome, never a planned/faulted prompt.
+            # Otherwise a child's returned greeting is misread as the first
+            # greeting and the next generated sentence greets them again.
+            from .system_prompt import greeting_response_kind
+            if content_id == 'DIALOGUE_INTRO' and greeting_response_kind(spoken, state.display_name):
+                memory.greeting_exchanged = True
+                context.greeting_exchanged = True
         elif state.playback_lease != lease or event_type == 'AudioFailed':
             memory.pending_spoken_prompt = None
 
