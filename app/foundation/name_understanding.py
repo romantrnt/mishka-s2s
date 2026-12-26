@@ -13,10 +13,20 @@ NAME_ANSWER_MODES = frozenset({"root_menu", "menu_ready", "bear_dialogue", "exhi
 # ASR often puts a sentence boundary after a greeting or an explicit
 # address. A closed greeting prefix may precede an existing self-name cue;
 # do not erase arbitrary prior speech, question marks, or a bare name.
+# Share only the existing exact uncertain ASR cue vocabulary with the
+# short-slot parser. A greeting boundary cannot license approximate new
+# cue words, and a known distorted cue still requires confirmation.
+GARBLED_NAME_CUE_TOKENS = frozenset({
+    "мизут", "мезут", "мязут", "мзут",
+    "мизовут", "мезовут", "мязовут", "мнязовут", "минязовут", "миназовут",
+    "менязову", "менязут", "минязут", "менязвт", "меназовут",
+})
+_KNOWN_GARBLED_CUE = "|".join(sorted(GARBLED_NAME_CUE_TOKENS, key=lambda x: (-len(x), x)))
 _SELF_GREETING = rf"(?:привет(?:ик)?|здравствуй(?:те)?|хай|алло|добр(?:ое|ый)\s+(?:утро|день|вечер)|{_ADDRESS})"
 _PUNCTUATED_SELF_GREETING = re.compile(
     rf"^(?:{_SELF_GREETING}(?:[\s,;:.!…—–-]+)){{1,4}}"
-    r"(?=(?:меня\s*зовут|мо[её]\s+имя|зови\s+меня|это\s+я|я)\b)", re.I)
+    rf"(?=(?:(?:меня\s*зовут|мо[её]\s+имя|зови\s+меня|это\s+я|я)\b|"
+    rf"(?:{_KNOWN_GARBLED_CUE})\b[\s,.;:…—–-]+[А-Яа-яЁёA-Za-z]))", re.I)
 
 
 def punctuated_self_name_reply(value: str) -> str | None:

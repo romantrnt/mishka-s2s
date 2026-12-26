@@ -30,7 +30,7 @@ from .lighting import BUTTON_FILL_ELEMENTS, BUTTON_WAVE_ELEMENTS
 from .visit_profile import VisitProfile, infer_grammatical_gender, normalize_interests
 from .voice_catalog import load_phrase_catalog
 from .name_understanding import (
-    NAME_ANSWER_MODES, focused_name_reply, guest_names_caller, guest_names_someone_else,
+    NAME_ANSWER_MODES, GARBLED_NAME_CUE_TOKENS, focused_name_reply, guest_names_caller, guest_names_someone_else,
     name_question, reversed_name_declaration, punctuated_self_name_reply, reported_name_reply, first_person_activity_fallback,
 )
 from .identity import can_adopt_profile_in_visit
@@ -1169,11 +1169,6 @@ def _incidental_guest_detail(head: str) -> bool:
         r"хотел[а]?|заболел[а]?|рисовал[а]?|можешь", head))
 
 
-_GARBLED_NAME_CUE_TOKENS = frozenset({
-    "мизут", "мезут", "мязут", "мзут",
-    "мизовут", "мезовут", "мязовут", "мнязовут", "минязовут", "миназовут",
-    "менязову", "менязут", "минязут", "менязвт", "меназовут",
-})
 _UNFRAMED_PREPOSITIONS = frozenset({
     "про", "о", "об", "обо", "в", "во", "на", "с", "со", "к", "ко",
     "от", "из", "для", "за", "по", "без", "под", "над", "перед",
@@ -1195,7 +1190,7 @@ def _edit_distance(a: str, b: str) -> int:
 
 def _looks_like_garbled_name_cue(token: str) -> bool:
     norm = token.casefold().replace("ё", "е")
-    if norm in _GARBLED_NAME_CUE_TOKENS:
+    if norm in GARBLED_NAME_CUE_TOKENS:
         return True
     if not (4 <= len(norm) <= 12 and norm.startswith("м") and "з" in norm
             and norm.endswith(("ут", "уть", "ову", "овут", "ать"))):
