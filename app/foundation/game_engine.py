@@ -109,6 +109,10 @@ class GameState:
     seven_exit_step: int = 0
     seven_gesture_generation: int = 0
     seven_overlap_paint_at: float | None = None
+    # A legitimate next target seven can arrive before the preceding correct
+    # key releases. This is a short-answer receipt, never a Back gesture.
+    seven_overlap_answer: tuple[int, int, float] | None = None
+    last_progress_button: int | None = None
     # Legacy serialized field; no active game may use short Back.
     short_back_to_menu: bool = False
     waiting_quiet_first_frame: bool = False
@@ -407,6 +411,7 @@ def hold_exit_policy(state: GameState) -> bool:
 def cancel_exit_gesture(state: GameState) -> GameState:
     return replace(state, seven_exit_down_at=None, seven_answer_generation=None,
         seven_exit_phase='idle', seven_exit_step=0, seven_overlap_paint_at=None,
+        seven_overlap_answer=None,
         seven_gesture_generation=state.seven_gesture_generation + 1,
         timer_generation=state.timer_generation + 1)
 
@@ -460,7 +465,8 @@ def _apply_game_button(state: GameState, button: int, now: float,
                                        and button == state.previous_target
                                        and (now if contact_at is None else contact_at) <= state.previous_until):
         return GameTransition(replace(state, hop_at=None), desired_buttons(state), 'retry')
-    return _progress(state)
+    return _progress(replace(state, last_progress_button=button)
+                     if state.quiet_start and state.game_id == 'catch_light' else state)
 
 
 def answer_by_voice(state: GameState, *, button: int, sequence: int, now: float) -> GameTransition:
@@ -491,8 +497,22 @@ def _extra_chord_release(state: GameState, button: int, *, was_held: bool,
     return None
 
 
+def _short_seven_successor(state: GameState, held: set[int]) -> bool:
+    # Not a mixed sweep, an inherited chooser key, or a wrong seven.
+    if not state.quiet_start or len(held) != 1 or 7 not in game_answer_buttons(state):
+        return False
+    if state.game_id == 'repeat_pattern':
+        i = state.answer_index
+        return (0 < i < len(state.pattern) and state.pattern[i] == 7
+                and held == {state.pattern[i - 1]})
+    return (state.game_id == 'catch_light' and state.target == 7
+            and state.round > 0 and state.last_progress_button is not None
+            and held == {state.last_progress_button})
+
+
 def advance(state: GameState, *, edge: str, button: int, sequence: int, now: float, paused: bool = False,
-            cancelled: bool = False, allow_release_overlap: bool = False) -> GameTransition:
+            cancelled: bool = False, allow_release_overlap: bool = False,
+            allow_short_seven_overlap: bool = False) -> GameTransition:
     if (not math.isfinite(now) or now < state.last_time or sequence <= state.last_sequence
             or edge not in {'ButtonPressed', 'ButtonReleased', 'ButtonHeld', 'ButtonLongHeld'}):
         return GameTransition(state, desired_buttons(state), 'stale')
@@ -502,6 +522,9 @@ def advance(state: GameState, *, edge: str, button: int, sequence: int, now: flo
         return GameTransition(state, desired_buttons(state), 'ignored')
     paused = paused or (state.phase != 'playing' and state.game_id != 'free_lights')
     held, down = set(state.held), dict(state.down_times)
+    if state.seven_overlap_answer is not None and (paused or cancelled or
+            (edge == 'ButtonPressed' and button != 7)):
+        state = replace(state, seven_overlap_answer=None)
     if state.seven_exit_phase in {'pending', 'progress', 'ready'} and button != 7 and edge == 'ButtonPressed':
         # Any overlap permanently invalidates this particular seven gesture.
         # Keep seven physically held (cannot re-arm on duplicate presses), but
@@ -521,9 +544,13 @@ def advance(state: GameState, *, edge: str, button: int, sequence: int, now: flo
             if held:
                 # Seven was never solo. Releasing another key early does not
                 # retroactively start an exit, nor may a held repeat re-arm it.
+                short_answer = ((state.round_generation, state.answer_index, now)
+                    if allow_short_seven_overlap and not paused and not cancelled
+                    and _short_seven_successor(state, held) else None)
                 held.add(button)
                 state = replace(state, held=tuple(sorted(held)), down_times=tuple(sorted(down.items())),
-                    seven_overlap_paint_at=now if state.game_id == 'free_lights' and not paused else None)
+                    seven_overlap_paint_at=now if state.game_id == 'free_lights' and not paused else None,
+                    seven_overlap_answer=short_answer)
                 if pair_game:
                     return _apply_game_button(state, 7, now, held, down)
                 return GameTransition(state, desired_buttons(state), 'held')
@@ -540,9 +567,23 @@ def advance(state: GameState, *, edge: str, button: int, sequence: int, now: flo
         was_held = button in held
         held.discard(button); actual_press = down.pop(button, None)
         paint_at = state.seven_overlap_paint_at
+        short_answer = state.seven_overlap_answer
         state = replace(state, held=tuple(sorted(held)), down_times=tuple(sorted(down.items())),
-                        seven_overlap_paint_at=None)
+                        seven_overlap_paint_at=None, seven_overlap_answer=None,
+                        last_progress_button=None if state.last_progress_button == button else state.last_progress_button)
         if started is None:
+            # Only a current, accepted sub-recognition contact. Seven did
+            # not start solo, so no length of this hold can navigate Back.
+            if (allow_short_seven_overlap and was_held and short_answer is not None
+                    and not paused and not cancelled and state.seven_exit_phase == 'idle'
+                    and short_answer[:2] == (state.round_generation, state.answer_index)
+                    and now < short_answer[2] + _exit_recognition_s(state)
+                    and (state.game_id == 'repeat_pattern' and 0 <= state.answer_index < len(state.pattern)
+                         and state.pattern[state.answer_index] == 7
+                         or state.game_id == 'catch_light' and
+                         (state.target == 7 or state.previous_target == 7
+                          and short_answer[2] <= state.previous_until))):
+                return _apply_game_button(state, 7, now, held, down, contact_at=short_answer[2])
             chord = _extra_chord_release(state, button, was_held=was_held, held=held,
                                          down=down, paused=paused, cancelled=cancelled,
                                          accepted_owner=allow_release_overlap)
@@ -575,7 +616,8 @@ def advance(state: GameState, *, edge: str, button: int, sequence: int, now: flo
         was_held = button in held
         started = down.pop(button, None)
         held.discard(button)
-        state = replace(state, held=tuple(sorted(held)), down_times=tuple(sorted(down.items())))
+        state = replace(state, held=tuple(sorted(held)), down_times=tuple(sorted(down.items())),
+                        last_progress_button=None if state.last_progress_button == button else state.last_progress_button)
         if cancelled:
             return GameTransition(state, desired_buttons(state), 'released_cancelled')
         chord = _extra_chord_release(state, button, was_held=was_held, held=held,
@@ -611,7 +653,7 @@ def advance(state: GameState, *, edge: str, button: int, sequence: int, now: flo
 def pause(state: GameState) -> GameState:
     """Invalidate timing evidence while preserving actual down-edge guards."""
     return replace(state, down_times=(), hold_ready=False, response_deadline=None, hint_deadline=None, demonstration_deadline=None,
-                   seven_overlap_paint_at=None,
+                   seven_overlap_paint_at=None, seven_overlap_answer=None, last_progress_button=None,
                    hop_at=None, previous_target=None, previous_until=0.,
                    timer_generation=state.timer_generation + 1)
 

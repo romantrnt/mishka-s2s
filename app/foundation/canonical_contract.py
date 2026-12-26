@@ -2111,6 +2111,7 @@ class CanonicalRuntime(SceneMenuMixin):
             engine = replace(engine,
                 held=tuple(key for key in engine.held if key != button),
                 down_times=tuple(pair for pair in engine.down_times if pair[0] != button),
+                seven_overlap_answer=None, last_progress_button=None,
                 hold_ready=False if engine.game_id == 'hold_light' and engine.target == button else engine.hold_ready)
             if button == 7:
                 if engine.seven_exit_phase != 'idle' or engine.seven_exit_down_at is not None:
@@ -3518,6 +3519,19 @@ class CanonicalRuntime(SceneMenuMixin):
             release_overlap = bool(ingress and len(pair) == 2 and button_id not in pair
                 and set(state.accepted_buttons_down) == pair
                 and all(owners.get(b, (None,))[0] == ingress[0] for b in pair))
+        # A non-solo seven may finish only a genuine current quiet visual
+        # successor tap. The gesture tracker already owns its press/release;
+        # never merge another HID/browser owner or admit recovery cleanup.
+        short_seven_overlap = False
+        if (not voice_answer and not staged and not sweep and button_id == 7
+                and event.event_type in {'ButtonPressed', 'ButtonReleased'}
+                and event.payload.get('cancelled') is not True
+                and engine.quiet_start and engine.game_id in {'catch_light', 'repeat_pattern'}
+                and engine.phase == 'playing' and state.safety_severity == 'none'):
+            ingress = self._button_ingress.get()
+            owners = getattr(state, '_button_gesture_owners', {})
+            short_seven_overlap = bool(ingress and
+                all(owners.get(b, (None,))[0] == ingress[0] for b in state.accepted_buttons_down))
         if voice_answer:
             from .game_engine import answer_by_voice
             outcome = answer_by_voice(engine, button=button_id, sequence=engine.last_sequence + 1, now=now)
@@ -3525,7 +3539,8 @@ class CanonicalRuntime(SceneMenuMixin):
             outcome = advance_game(engine, edge=event.event_type, button=button_id,
                                    sequence=engine.last_sequence + 1, now=now, paused=staged or sweep,
                                    cancelled=event.payload.get('cancelled') is True,
-                                   allow_release_overlap=release_overlap)
+                                   allow_release_overlap=release_overlap,
+                                   allow_short_seven_overlap=short_seven_overlap)
         # A successful chord release acknowledges the latest actual correct
         # down edge, not the extraneous key just removed from the chord.
         success_origin = button_id
