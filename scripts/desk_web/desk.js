@@ -230,13 +230,14 @@ updateSpans(p);
 $('#vitals').innerHTML=[['CPU','cpu',w.cpu,100,'%'],['GPU 3D','gpu',g.g3d,100,'%'],['GPU busy','busy',src?.gpu_busy,100,'%'],['Compute','compute',g.compute,100,'%'],['Copy','copy',g.copy,100,'%'],['VRAM','vram',n(g.dedicated_mib)?g.dedicated_mib/1024:null,n(g.capacity_mib)?g.capacity_mib/1024:Math.max(1,...history.vram.filter(n)),' GiB'],['RAM','ram',n(w.used_mib)?w.used_mib/1024:null,n(w.total_mib)?w.total_mib/1024:Math.max(1,...history.ram.filter(n)),' GiB']].map(([l,k,v,max,u])=>line(l,spark(history[k]||[],max,tone(k,C.cold),true),num(v,u,1))).join('');
 const totals=p.counts||{},faults=d.http_failures_since_boot&&typeof d.http_failures_since_boot==='object'?Object.entries(d.http_failures_since_boot).filter(([k,v])=>n(v)&&v>0&&typeof k==='string'&&/^[a-z_]{1,40}$/.test(k)).slice(0,12):[];
  const counts=Object.entries(totals).filter(([k,v])=>n(v)&&v>=0).sort((a,b)=>b[1]-a[1]).slice(0,24),peak=Math.max(1,...counts.map(x=>x[1]));$('#counts').innerHTML=counts.map(([k,v])=>'<div class="count-meter" title="'+esc(k)+'"><span>'+esc(k.replaceAll('_',' '))+'</span><i style="width:'+(v===0?0:Math.max(1,Math.min(100,v/peak*100)))+'%"></i><b>'+esc(num(v))+'</b></div>').concat(faults.map(([k,v])=>'<div class="count-meter fault" title="HTTP failures since boot: '+esc(k)+'"><span>'+esc('HTTP '+k)+'</span><i></i><b>'+esc(num(v))+'</b></div>')).join('')||'<span class="missing">No retained events</span>';
- lower(d,w,g);instruments(d,p,w,g);if(window.refreshServiceLog)window.refreshServiceLog(src?.service_log);if(window.refreshTopology)window.refreshTopology();$('#source').textContent=src?.fixture?'Synthetic playback':src?.replay?'Observed stand samples':'Local · read only';$('#healthfoot').textContent=valid?(n(src?.seq)?'Sample '+src.seq:''):'Waiting for local server';stat()}
+ lower(d,w,g);instruments(d,p,w,g);if(window.refreshServiceLog)window.refreshServiceLog(src?.service_log);if(window.refreshTopology)window.refreshTopology();$('#source').textContent=src?.fixture?'Synthetic playback':src?.replay?'Observed stand samples':'Local · read only';$('#healthfoot').textContent=valid?(n(src?.seq)?'Sample '+src.seq:''):hf||n(src?.gpu_busy)?'Windows sample · guest unavailable':'Waiting for local server';stat()}
 function feedLabel(s){return !s?.data?(s?.error||deskStatus):s.fixture?'Fixture feed':s.replay?'Sample replay':'Feed live'}
 function stat(){let sample=held?latest:src,status=feedLabel(sample),missing=!sample?.data;
  const fastFresh=!!fastLatest&&Date.now()-fastSeen<FAST_STALE;
  // Keep independent sources distinguishable. A working realtime link cannot
  // restore missing historical/host samples, and vice versa.
  if(missing&&fastFresh&&status!=='Sign-in expired')status='Archive unavailable';
+ if(missing&&!held&&(sample?.host||n(sample?.gpu_busy)))status+=' · Windows sample';
  $('#clock').textContent=new Date(n(src?.now)&&(src.fixture||src.replay)?src.now*1000:Date.now()).toLocaleString('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
  $('#state').textContent=held?'Display held · '+status:status;
  const fe=$('#fastState');if(fe){const waiting=!held&&data().hardwareAwaiting===true,good=fastFresh&&!waiting;const age=good?Date.now()-fastLatest.sampled_unix*1000:null;fe.textContent=src?.fixture||src?.replay?'':waiting?'Awaiting current hardware':good?(held?'Live feed · held':n(age)&&age>=-8&&age<1500?'Live '+Math.max(0,Math.round(age))+' ms':'Live stream'):missing?'Unavailable':'Slow fallback';fe.dataset.live=good?'true':'false';fe.title=waiting?'The available sample is older than the last hardware observation or its clock/age cannot be trusted. Current key, hook and light states are unknown until a current sample.':good?'Newest server snapshot age at display (same machine wall clock; not acoustic or physical latency)':missing?'Neither realtime nor archive sample is currently available.':'Realtime stream unavailable; full engineering samples continue independently.'}
@@ -256,20 +257,33 @@ if(render){updatePanels();redraw(true)}}
 // current request and explicitly retire stale requests after page suspension;
 // an abandoned promise or late reply cannot block/overwrite the next frame.
 const POLL_TIMEOUT=2400, STALE_MS=6500, HIDDEN_INTERVAL=4000;
-let polling=false, pollOwner=null, nextPollAt=0, latest=null, lastSampleKey=null, lastSampleAt=0, lastReceiptAt=0;
+let polling=false, pollOwner=null, nextPollAt=0, latest=null, lastSampleKey=null, lastSampleAt=0, lastReceiptAt=0,lastSampleMono=null,lastReceiptMono=null,lastSnapshotAgeMs=0;
 function publishSample(sample){latest=sample;if(!held)ingest(sample);else stat()}
-function loseFeed(reason){if(latest?.data||latest?.error!==reason)publishSample({now:Date.now()/1000,error:reason,data:null,host:null});else stat()}
+// Distinguish the independently collected Windows counters / sanitized service
+// log from stale guest state. Never preserve host across an expired broker or
+// transport/auth failure; a current response with host:null is authoritative.
+function brokerHasObservation(s){return !!(s?.data||s?.host||n(s?.gpu_busy)||s?.service_log)}
+function loseFeed(reason){if(brokerHasObservation(latest)||latest?.error!==reason)publishSample({now:Date.now()/1000,error:reason,data:null,host:null});else stat()}
+function staleGuest(sample){publishSample({...sample,data:null,error:'Feed stale'})}
+const elapsedSince=(wall,mono)=>Math.max(0,Date.now()-wall,mono===null?Infinity:performance.now()-mono);
 function checkFreshness(){
- if(latest?.data&&!latest.fixture&&!latest.replay&&(Date.now()-lastSampleAt>STALE_MS||Date.now()-lastReceiptAt>STALE_MS))loseFeed('Feed stale');
- else stat();
+ if(latest&&!latest.fixture&&!latest.replay){
+  if(brokerHasObservation(latest)&&elapsedSince(lastReceiptAt,lastReceiptMono)+lastSnapshotAgeMs>STALE_MS){loseFeed('Feed stale');return}
+  if(latest.data&&elapsedSince(lastSampleAt,lastSampleMono)>STALE_MS){staleGuest(latest);return}
+ }
+ stat();
 }
 function acceptSample(s){
  if(!s||typeof s!=='object'||Array.isArray(s)||(s.data!=null&&(typeof s.data!=='object'||Array.isArray(s.data))))throw Error('Feed unavailable');
- lastReceiptAt=Date.now();
- if(s.data&&!s.fixture&&!s.replay){
-  const key=n(s.data.sampled_unix)?'source:'+s.data.sampled_unix:n(s.seq)?'broker:'+s.seq:null;
-  if(key===null||key!==lastSampleKey){lastSampleKey=key;lastSampleAt=lastReceiptAt}
-  if((n(s.snapshot_age_s)&&s.snapshot_age_s*1000>STALE_MS)||(n(s.data_age_s)&&s.data_age_s*1000>STALE_MS)||lastReceiptAt-lastSampleAt>STALE_MS){loseFeed('Feed stale');return}
+ lastReceiptAt=Date.now();lastReceiptMono=performance.now();lastSnapshotAgeMs=validAge(s.snapshot_age_s)?s.snapshot_age_s*1000:0;
+ if(!s.fixture&&!s.replay){
+  // Broker freshness applies to every lane, including a host-only response.
+  if((s.snapshot_age_s!=null&&!validAge(s.snapshot_age_s))||lastSnapshotAgeMs>STALE_MS){loseFeed('Feed stale');return}
+  if(s.data){
+   const key=n(s.data.sampled_unix)?'source:'+s.data.sampled_unix:n(s.seq)?'broker:'+s.seq:null;
+   if(key===null||key!==lastSampleKey){lastSampleKey=key;lastSampleAt=lastReceiptAt;lastSampleMono=lastReceiptMono}
+   if((n(s.data_age_s)&&s.data_age_s*1000>STALE_MS)||elapsedSince(lastSampleAt,lastSampleMono)>STALE_MS){staleGuest(s);return}
+  }
  }
  publishSample(s);
 }
