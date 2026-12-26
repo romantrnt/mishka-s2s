@@ -3229,6 +3229,37 @@ class HardwareIntegrationStand:
             return
         self._startup_state = "ready"
 
+    def _observe_audio_terminal_restart(self) -> bool:
+        """Existing hardware monitor owns both samples; never act on HID silence."""
+        restart = getattr(self, "_audio_terminal_restart", None)
+        if restart is None or self._closed:
+            return False
+        try:
+            g = self.audio_recovery_guard_snapshot()
+            usb = self._usb
+            attach = self._usb_attach_task
+            terminal_scope = bool(
+                self._bench_admission_required and usb is not None
+                and getattr(self, "_guardian", None) is None
+                and usb.live("hid") and usb.live("lighting")
+                and not self._physical_output_faulted()
+                and (attach is None or (attach.done() and not attach.cancelled() and attach.exception() is None))
+                and self._lighting_role_recovery.phase == "idle"
+            )
+            healthy = bool(g["phase"] == "idle" and self._physical_endpoints_ready()
+                and self._bench_admission_permitted() and self._admits_physical_users
+                and self._admits_physical_users()
+                and usb.audio_output_probe_current(self.playback.device))
+            result = restart.observe(g, healthy=healthy, terminal_scope=terminal_scope)
+            if result == "requested":
+                logging.getLogger("mishka").warning("Audio native retirement unverified; one graceful process exit reserved")
+                return True
+        except Exception:
+            # Unavailable evidence cannot license a stop. Never retry a spent
+            # callback or modify the separate existing native role dispatcher.
+            return False
+        return False
+
     async def _hardware_hotplug_loop(self) -> None:
         from .runtime_env import attach_wsl_usb
         while not self._closed and self.hardware_mode == "physical":
@@ -3239,6 +3270,8 @@ class HardwareIntegrationStand:
                 if getattr(self, "_usb", None):
                     async with self._hardware_lifecycle_lock():
                         await self._clinical_hardware_once()
+                        if self._observe_audio_terminal_restart():
+                            return
                     continue
                 if getattr(self, "_guardian", None) is not None:
                     # Opt-in requires the verified Clinical USB role path.

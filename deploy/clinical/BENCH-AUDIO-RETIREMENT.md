@@ -43,3 +43,7 @@ incarnation mismatch, audio loss or shutdown. Capture requires its
 actual current frame heartbeat independently. The whole physical
 endpoint readiness and audio output status require the actual receipt;
 a terminal-restart rearm must use this fresh-owner readiness.
+
+### Terminal audio retirement: one graceful process exit
+
+Only the existing exact physical Bench launcher arms this controller. The existing hardware monitor samples the authenticated guard internally twice, at least 2 seconds apart; no other HID or lighting fault/attach may coexist. No visit, urgent/speech/manual work, outstanding local owner, lighting writes or admission is permitted. Durable create-only owner-private runtime chain before setting Uvicorn `should_exit`; no signal, forced stop, direct scheduled-task action or restart while the original owner lives. Actual cleanup completes or independently raises a failure. One intentional terminal process exit75 is propagated through the existing `execve` launcher and ordinary Windows Boot failure retry (observed configured 3 retries / 1 minute; no parallel scheduler). A spent intent persists across all guest/host restarts; only a genuinely new current owner with 30 seconds healthy verified same generation may close it, with at least 10 minutes between deliberate requests. An uncertain native callback or corrupt journal cannot authorize another request. Ordinary non-bench and normal successful exits retain existing behavior. Native stream open/close is not acoustic output proof; HID silence is not a restart trigger.

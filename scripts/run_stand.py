@@ -118,6 +118,26 @@ if __name__ == "__main__":
     }
     try:
         gateway = build_browser_gateway(application, settings, port=port)
+        stand = application.state.stand
+        # Only the existing exact launcher plus explicit bench physical policy.
+        # No new native control task or WSL client. Existing Boot retries failures.
+        if (getattr(stand, "_bench_admission_required", False)
+                and getattr(stand, "_usb", None) is not None
+                and getattr(stand, "_guardian", None) is None
+                and os.getenv("MISHKA_ENV_FILE") == str(PROJECT_ROOT / ".env")
+                and Path.cwd().resolve() == PROJECT_ROOT):
+            from app.foundation.audio_terminal_restart import AudioTerminalRestart, Journal, run_server
+            server = uvicorn.Server(uvicorn.Config(
+                gateway, host=host, port=port,
+                log_level=os.getenv("MISHKA_LOG_LEVEL", "info"), log_config=log_config,
+            ))
+            def request_audio_exit():
+                server.should_exit = True
+                return True
+            stand._audio_terminal_restart = AudioTerminalRestart(
+                Journal(PROJECT_ROOT / "runtime"), request_audio_exit,
+            )
+            raise SystemExit(run_server(server, stand, stand._audio_terminal_restart))
         uvicorn.run(
             gateway,
             host=host,
