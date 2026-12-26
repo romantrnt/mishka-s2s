@@ -151,10 +151,73 @@ def test_failed_native_duplex_open_probe_retirement_stops_rebind(rig):
         def close(ignore_errors=True):
             calls.append(("close",ignore_errors))
             if not ignore_errors:raise DriverError("probe close failed")
-        return SimpleNamespace(device=kwargs["device"],samplerate=kwargs["samplerate"],close=close)
+        return SimpleNamespace(device=kwargs["device"],samplerate=kwargs["samplerate"],
+                               channels=kwargs["channels"],dtype=kwargs["dtype"],close=close)
     sd.PortAudioError=Reject;sd.check_input_settings=reject;sd.InputStream=create
     with pytest.raises(DriverError):rig.usb.audio_devices(16000,sd=sd)
     assert rig.usb._audio_probe_retirement_unverified is not None
     with pytest.raises(RuntimeError,match="probe_retirement_unverified"):rig.usb.audio_devices(16000,sd=sd)
     assert calls==["open",("close",False)]
     x=pair();x._usb=rig.usb;assert not released(x)
+
+
+def test_output_probe_ordinary_metadata_success_requires_real_open_and_close(rig):
+    from test_clinical_usb import SD
+    rig.audio();sd=SD();calls=[]
+    def create(**kw):
+        calls.append(("open",kw))
+        return SimpleNamespace(device=kw["device"],samplerate=kw["samplerate"],
+            channels=kw["channels"],dtype=kw["dtype"],
+            close=lambda ignore_errors=True:calls.append(("close",ignore_errors)))
+    sd.OutputStream=create
+    assert rig.usb.audio_devices(16000,sd=sd)==1
+    assert calls==[("open",dict(device=1,channels=1,dtype="float32",samplerate=24000)),("close",False)]
+    assert rig.usb.audio_output_probe_current(1)
+    (rig.parents["audio"]/"devnum").write_text("30")
+    assert not rig.usb.audio_output_probe_current(1)
+    (rig.parents["audio"]/"devnum").write_text("3")
+    assert not rig.usb.audio_output_probe_current(1) # once observed replaced, no stale receipt
+    assert rig.usb.audio_devices(16000,sd=sd)==1 and len(calls)==4
+    assert rig.usb.audio_output_probe_current(1)
+
+
+def test_connected_output_probe_strict_close_error_blocks_every_new_owner(rig):
+    from test_clinical_usb import SD
+    rig.audio();sd=SD();calls=[]
+    def create(**kw):
+        calls.append("open")
+        def close(ignore_errors=True):
+            calls.append(("close",ignore_errors))
+            if not ignore_errors:raise DriverError("native output close")
+        return SimpleNamespace(device=kw["device"],samplerate=kw["samplerate"],
+            channels=kw["channels"],dtype=kw["dtype"],close=close)
+    sd.OutputStream=create
+    with pytest.raises(DriverError):rig.usb.audio_devices(16000,sd=sd)
+    assert not rig.usb.audio_output_probe_current(1)
+    with pytest.raises(RuntimeError,match="probe_retirement_unverified"):rig.usb.audio_devices(16000,sd=sd)
+    assert calls==["open",("close",False)] and not rig.usb.live("audio")
+    x=pair();x._usb=rig.usb;assert not released(x)
+
+
+@pytest.mark.asyncio
+async def test_present_output_unopenable_denies_actual_ready_then_current_bind_recovery(rig,ports,monkeypatch):
+    calls=[];fail=True
+    def output(**kw):
+        calls.append("open")
+        if fail:raise DriverError("present output native open failed")
+        return SimpleNamespace(device=kw["device"],samplerate=kw["samplerate"],
+            channels=kw["channels"],dtype=kw["dtype"],
+            close=lambda ignore_errors=True:calls.append(("close",ignore_errors)))
+    ports.OutputStream=output
+    async with physical(rig,monkeypatch) as (api,owner,tty):
+        await owner._clinical_hardware_once()
+        assert owner._usb.inspect("audio") is not None
+        assert calls and not owner.physical_hardware_ready() and not api.state.lifecycle.admits_users()
+        assert not owner.health_snapshot()["audio_output_ready"] and not ports.opens
+        fail=False
+        await owner._clinical_hardware_once()
+        await eventually(owner.physical_hardware_ready)
+        assert owner.health_snapshot()["audio_output_ready"] and owner._usb.audio_output_probe_current(1)
+        n=len(calls)
+        for _ in range(3):await owner._clinical_hardware_once()
+        assert len(calls)==n # no periodic or extra probe while bound

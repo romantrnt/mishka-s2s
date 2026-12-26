@@ -1152,7 +1152,7 @@ class HardwareIntegrationStand:
                 self.audio_input.strict_native_retirement = self.playback.strict_native_retirement = True
                 self.audio_input.endpoint_allowed = lambda: (
                     self._audio_bound and self._guardian_rebind_current(self._guardian_lighting_key)
-                    and self._usb.live("audio"))
+                    and self._usb.audio_output_probe_current(self.playback.device))
                 self.playback.endpoint_allowed = self.audio_input.endpoint_allowed
                 self.playback.hardware_current = lambda: (
                     self._audio_bound and self.audio_input.is_ready() and not self.playback.output_failed
@@ -2661,7 +2661,7 @@ class HardwareIntegrationStand:
         worker = self._headless_audio_task
         return bool(self._audio_bound and not self.playback.output_failed
                     and worker is not None and not worker.done()
-                    and self.audio_input.is_ready() and self._usb.live("audio")
+                    and self.audio_input.is_ready() and self._usb.audio_output_probe_current(self.playback.device)
                     and self.playback.readiness().get("ready"))
 
     def _audio_retirement_receipts(self):
@@ -2689,6 +2689,7 @@ class HardwareIntegrationStand:
     async def _clinical_audio_loss(self):
         self._guardian_revoke_native_owner()
         self._audio_bound = self.playback.usb_confirmed = False
+        self._usb.invalidate_audio_output_probe()
         self._startup_state = "degraded"
         self._cancel_pending_physical_inputs()
         self._cancel_response_audio()
@@ -2732,13 +2733,14 @@ class HardwareIntegrationStand:
             index = self._usb.audio_devices(self.settings.audio_sample_rate)
             if self._usb.roles["audio"] == "0d8c:0014":
                 _calibrate_usb_audio_mixer()
-            if not self._usb.live("audio") or not self._guardian_rebind_current(key):
+            if not self._usb.audio_output_probe_current(index) or not self._guardian_rebind_current(key):
                 raise RuntimeError("audio_replaced")
             self.audio_input.device = self.playback.device = index
             self.playback.output_failed = False
             self._audio_bound = self.playback.usb_confirmed = True
             return True
         except Exception as exc:
+            self._usb.invalidate_audio_output_probe()
             self._headless_audio_status = {"state": "unavailable", "error_code": "audio_bind_failed",
                                            "exception_type": type(exc).__name__}
             self._startup_state = "degraded"
@@ -3458,6 +3460,7 @@ class HardwareIntegrationStand:
         failures = []
         if getattr(self, "_usb", None):
             self._audio_bound = self.playback.usb_confirmed = False
+            self._usb.invalidate_audio_output_probe()
             self._startup_state = "degraded"
         pending_loss = getattr(self, "_hid_loss_future", None)
         if pending_loss is not None:
@@ -6626,7 +6629,8 @@ class HardwareIntegrationStand:
             "handset": handset,
             **({"usb_roles": dict(usb.status), "usb_host_recovery": self._usb_host.snapshot(),
                 "audio_input_ready": bool(self._audio_bound and capture_running and self.audio_input.is_ready() and usb.live("audio")),
-                "audio_output_ready": bool(self._audio_bound and audio.get("ready") and usb.live("audio")),
+                "audio_output_ready": bool(self._audio_bound and audio.get("ready") and not self.playback.output_failed
+                    and usb.audio_output_probe_current(self.playback.device)),
                 "audio_fault": self._headless_audio_status.get("error_code")} if usb else {}),
             "audio": {"status": audio_state, "provider": audio.get("provider")},
             "hid": {"status": hid_state, "generation": int(hid_status.get("generation") or 0), "semantic_input_accepted": bool(hid_status.get("semantic_input_accepted", self.hardware_mode != "physical" or hid_state == "active")), "initial_level_sync": hid_status.get("initial_level_sync", {"status": "simulated" if self.hardware_mode != "physical" else "not_attempted"}), "physical_ready": bool(self.hardware_mode == "physical" and hid_state == "active" and live_hid.get("physical_ready", False)), "restart_allowed": bool(self.hardware_mode == "physical" and hid_state in {"device_unavailable", "initial_level_unavailable", "device_disconnected", "input_desynchronized", "reader_exception", "dispatch_failure", "stopped"})},

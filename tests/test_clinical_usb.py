@@ -133,6 +133,10 @@ class SD:
         stream = Stream(**kw)
         self.opens.append(stream)
         return stream
+    def OutputStream(self,**kw):
+        return SimpleNamespace(device=kw["device"],samplerate=kw["samplerate"],
+                               channels=kw["channels"],dtype=kw["dtype"],
+                               close=lambda ignore_errors=True:None)
     def _terminate(self):
         assert not any(s.active for s in self.opens)
     def _initialize(self):
@@ -360,6 +364,7 @@ def test_alsa_plug_preflight_requires_exact_stream(rig, fault):
         rate = options["samplerate"]
         return SimpleNamespace(device=0 if fault == "wrong_index" else options["device"],
                                samplerate=48000 if fault == "wrong_rate" else rate,
+                               channels=options["channels"],dtype=options["dtype"],
                                close=lambda ignore_errors=True: closed.append(rate))
 
     sd.PortAudioError = Reject

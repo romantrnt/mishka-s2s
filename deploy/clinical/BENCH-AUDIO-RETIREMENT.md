@@ -32,3 +32,14 @@ terminal process receipt; observe actual exit before exactly one normal
 existing Boot. No force, no USB operation, no standby acoustic proof,
 no independent physical hook/output assurance, no clinical unattended
 recovery certification.
+
+Fresh successful audio bind also requires one native output stream
+open and strict close at the exact current ALSA alias/index, mono
+float32/24 kHz. No stream start, PCM generation or write occurs.
+This is the same probe path for the ALSA plug format-check exception
+and ordinary metadata success; it is not periodic and is not proof of
+audible output. The receipt is invalidated on a new bind, observed
+incarnation mismatch, audio loss or shutdown. Capture requires its
+actual current frame heartbeat independently. The whole physical
+endpoint readiness and audio output status require the actual receipt;
+a terminal-restart rearm must use this fresh-owner readiness.

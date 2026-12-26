@@ -40,6 +40,7 @@ class ClinicalUSB:
         self.audio_name = os.getenv("MISHKA_CLINICAL_AUDIO_PRODUCT", "")
         self.status = {}
         self.bound = {}
+        self._audio_output_probe = None
         self._audio_probe_retirement_unverified = None
         self._audio_probe_retirement_incident = None
         # Observer-only latest result from the actual existing inspection.
@@ -165,8 +166,25 @@ class ClinicalUSB:
         current = self.inspect(role)
         return current is not None and self.bound.get(role) == current
 
+    def invalidate_audio_output_probe(self):
+        self._audio_output_probe = None
+
+    def audio_output_probe_current(self, index):
+        """Actual no-start PCM open/strict close for this bound incarnation."""
+        proof = self._audio_output_probe
+        if proof is None or self._audio_probe_retirement_unverified is not None:
+            return False
+        candidate, device = proof
+        if (device != index or self.bound.get("audio") != candidate
+                or self.inspect("audio") != candidate):
+            self.invalidate_audio_output_probe()
+            return False
+        return True
+
     def audio_devices(self, sample_rate, *, sd=None):
         """Called only while playback is idle and capture cleanup has settled."""
+        self.invalidate_audio_output_probe()
+        self.bound.pop("audio", None)
         if self._audio_probe_retirement_unverified is not None:
             raise RuntimeError("native_audio_probe_retirement_unverified")
         candidate = self.require("audio")
@@ -189,28 +207,36 @@ class ClinicalUSB:
         index = indices[0]
         for direction, rate in (("input", sample_rate), ("output", 24000)):
             options = dict(device=index, channels=1, dtype="float32", samplerate=rate)
+            # Output is otherwise lazy: metadata success is not a native
+            # open. Verify it once per genuine bind, even when format
+            # support succeeds. The existing ALSA plug workaround uses
+            # this same probe, never a second output stream.
+            open_probe = direction == "output"
             try:
                 getattr(sd, f"check_{direction}_settings")(**options)
             except Exception as exc:
-                # ALSA plug converts the 48 kHz USB card. PortAudio can return
-                # paBadIODeviceCombination in IsFormatSupported while the
-                # exact requested stream opens successfully. Prove that
-                # without starting it or using a different device or rate.
                 if not (isinstance(exc, getattr(sd, "PortAudioError", ())) and -9993 in exc.args):
                     raise
-                if self.require("audio") != candidate:
-                    raise RuntimeError("audio_changed") from exc
-                stream = getattr(sd, direction.title() + "Stream")(**options)
+                open_probe = True
+            if not open_probe:
+                continue
+            if self.require("audio") != candidate:
+                raise RuntimeError("audio_changed")
+            stream = getattr(sd, direction.title() + "Stream")(**options)
+            try:
+                if (stream.samplerate != rate or stream.device != index
+                        or stream.channels != 1 or str(stream.dtype) != "float32"):
+                    raise RuntimeError("audio_probe_mismatch")
+            finally:
                 try:
-                    if stream.samplerate != rate or stream.device != index:
-                        raise RuntimeError("audio_probe_mismatch")
-                finally:
-                    try:
-                        stream.close(ignore_errors=False)
-                    except BaseException:
-                        self._audio_probe_retirement_unverified = stream
-                        if self._audio_probe_retirement_incident is None:
-                            self._audio_probe_retirement_incident = uuid.uuid4().hex
-                        raise
+                    stream.close(ignore_errors=False)
+                except BaseException:
+                    self._audio_probe_retirement_unverified = stream
+                    if self._audio_probe_retirement_incident is None:
+                        self._audio_probe_retirement_incident = uuid.uuid4().hex
+                    raise
+            if self.require("audio") != candidate:
+                raise RuntimeError("audio_changed")
         self.confirm("audio", candidate)
+        self._audio_output_probe = (candidate, index)
         return index
