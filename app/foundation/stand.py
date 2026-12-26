@@ -1053,6 +1053,9 @@ class HardwareIntegrationStand:
             self._lighting_owner_loop = None
         self._lighting_fault = None
         self._lighting_fault_generation = 0
+        from .native_fault_history import NativeFaultHistory
+        self._native_fault_history = NativeFaultHistory()
+        self._native_fault_light_binding = self._native_fault_hid_binding = None
         self._lighting_fault_future = None
         self._lighting_fault_cleanup_scope = None
         self._lighting_fault_cleanup_state = None
@@ -1180,6 +1183,7 @@ class HardwareIntegrationStand:
                     except Exception:
                         self.lighting_serial.close()
                         raise
+                self._observe_native_light_binding(self.lighting_serial, light)
                 self.lighting_output = PhysicalLightingOutput(
                     self.lighting_serial, auto_dark_recovery=True, on_fault=self._on_lighting_fault,
                     require_initial_dark=bool(self._usb) and (uses_dark_standby() or self._guardian is not None
@@ -2610,6 +2614,7 @@ class HardwareIntegrationStand:
                 except Exception:
                     serial_adapter.close()
                     raise
+            self._observe_native_light_binding(serial_adapter, light)
             new_output = PhysicalLightingOutput(
                 serial_adapter, auto_dark_recovery=True, on_fault=self._on_lighting_fault,
                 require_initial_dark=bool(usb) and (uses_dark_standby() or gate is not None
@@ -2647,7 +2652,8 @@ class HardwareIntegrationStand:
                 # A writer may have accepted work already. Let the usual
                 # owner-fault path cancel and drain it; keep both references
                 # for the next recovery tick, never close its live fd here.
-                self._on_lighting_fault(new_output, {})
+                from .lighting import _lighting_failure_evidence
+                self._on_lighting_fault(new_output, _lighting_failure_evidence(exc, stage="lighting_rebind_failed"))
             elif self.lighting_serial is not None:
                 try:
                     await asyncio.to_thread(self.lighting_serial.close)
@@ -3153,12 +3159,14 @@ class HardwareIntegrationStand:
                   and self._hid_status.get("state") == "active"
                   and self._capture_hid_fault is None and usb.live("hid"))
         if self.lighting_serial is not None and not usb.live("lighting"):
-            self._on_lighting_fault(self.lighting_output, {})
+            self._on_lighting_fault(self.lighting_output, {"stage": "clinical_role_changed_or_missing"})
         if not hid_ok and self._hid_status.get("state") == "active":
-            self._on_hid_error({"kind": "device_disconnected"}, self._hid_generation)
+            self._on_hid_error({"kind": "device_disconnected", "fault_stage": "clinical_role_or_reader_unready"}, self._hid_generation)
         if self._audio_bound and not self._clinical_audio_live():
             self._guardian_revoke_native_owner()
             self._audio_cleanup_due = True
+            self._observe_native_owner_fault("audio", getattr(self, "_capture_generation", 0),
+                {"stage": "audio_role_or_owner_unready"}, endpoint=getattr(usb, "bound", {}).get("audio"))
         # The independent host attach request is deliberately ahead of old
         # cleanup waits, but only for demonstrably retired role owners.
         self._observe_clinical_host_attach(missing)
@@ -3462,6 +3470,7 @@ class HardwareIntegrationStand:
             if usb:
                 try:
                     usb.confirm("hid", hid)
+                    self._native_fault_hid_binding = (generation, hid)
                     if not self._guardian_rebind_current(guardian_key):
                         raise RuntimeError("guardian owner revoked")
                 except Exception:
@@ -4744,6 +4753,21 @@ class HardwareIntegrationStand:
         except Exception:
             return True
 
+    def _observe_native_light_binding(self, serial, endpoint):
+        try:
+            self._native_fault_light_binding = (weakref.ref(serial), endpoint)
+        except TypeError:
+            self._native_fault_light_binding = None
+
+    def _observe_native_owner_fault(self, role, generation, evidence, *, endpoint=None):
+        # Observation only, never let diagnostics interfere with fencing.
+        history = getattr(self, "_native_fault_history", None)
+        if history is not None:
+            try:
+                history.record(role, generation, evidence, endpoint=endpoint)
+            except Exception:
+                pass
+
     def _on_lighting_fault(self, output, diagnostic) -> None:
         # Called on the sole serial writer. The latch revokes already-issued
         # capture/playback guards before scheduling any asynchronous teardown.
@@ -4763,6 +4787,9 @@ class HardwareIntegrationStand:
                  "errno": diag.get("errno"),
                  "at_monotonic": time.monotonic()}
         self._lighting_fault = fault
+        binding = getattr(self, "_native_fault_light_binding", None)
+        endpoint = binding[1] if binding and binding[0]() is getattr(self, "lighting_serial", None) else None
+        self._observe_native_owner_fault("lighting", fault["owner_generation"], diag, endpoint=endpoint)
         loop = getattr(self, "_physical_loop", None) or getattr(self, "_lighting_owner_loop", None)
         if loop is None or loop.is_closed():
             return
@@ -4874,6 +4901,9 @@ class HardwareIntegrationStand:
         self._capture_hid_fault = generation
         self._guardian_revoke_native_owner()
         self._cancel_pending_physical_inputs()
+        binding = getattr(self, "_native_fault_hid_binding", None)
+        endpoint = binding[1] if binding and binding[0] == generation else None
+        self._observe_native_owner_fault("hid", generation, diagnostic, endpoint=endpoint)
         loop = getattr(self, "_physical_loop", None)
         if loop is not None and not loop.is_closed():
             self._hid_loss_future = asyncio.run_coroutine_threadsafe(
@@ -6763,6 +6793,7 @@ class HardwareIntegrationStand:
             "diagnostics": diagnostic_items,
             "lighting_hardware": self._lighting_diagnostics(),
             "input_hardware": self._input_diagnostics(),
+            "native_owner_faults": self._native_fault_history.snapshot() if hasattr(self, "_native_fault_history") else [],
             # Bounded and redacted, but lossless for every physical lighting ID.
             "physical_lighting": dict(self.lighting_output.snapshot()),
         }

@@ -342,6 +342,9 @@ class KeyboardHIDInputAdapter:
         self._errors += 1
         self._status = kind
         self._last_error = {"kind": kind, "exception_type": type(exc).__name__} if exc else {"kind": kind}
+        number = getattr(exc, "errno", None)
+        if type(number) is int and 0 <= number <= 4095:
+            self._last_error["errno"] = number
         callback = self.on_error
         if callback is not None:
             try:
