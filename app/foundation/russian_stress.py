@@ -883,6 +883,21 @@ def apply_stress(
             particle = re.match(r",\s*что\s+ли\b", text[matches[idx].end():], re.I)
             resolved[idx] = tok if particle else _match_case(tok, "всё")
             continue
+        # A legacy phrase alias «Все у тебя» -> «Всё у тебя» is only
+        # valid when the continuation actually selects the singular.
+        # «Все у тебя дома сидят?» has a plural subject. Never let the
+        # imported prefix force ё in plural or unresolved contexts.
+        if key == "все" and words[idx + 1:idx + 3] == ["у", "тебя"] and all(
+                re.fullmatch(r"[\s,]+", text[matches[k].end():matches[k + 1].start()])
+                for k in range(idx, idx + 2)):
+            end = clause_bounds[idx][1]
+            singular = idx + 3 < end and (
+                words[idx + 3] in {"получилось", "получается", "получится", "готово",
+                    "было", "будет", "осталось", "исправилось", "сработало", "сошлось",
+                    "вышло", "закончено", "сделано", "собрано"}
+                or (idx + 4 == end and words[idx + 3] in {"хорошо", "отлично", "нормально"}))
+            resolved[idx] = _match_case(tok, "всё") if singular else tok
+            continue
         # The dictionary's capitalized Поля means fields. Restrict the name
         # reading to a direct greeting, preserving both fields and manual marks.
         if tok == "Поля" and (
