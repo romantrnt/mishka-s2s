@@ -6477,6 +6477,7 @@ class HardwareIntegrationStand:
             app = self.application
             states = tuple(app.canonical_runtime.sessions.values())
             cur = app.canonical_runtime.sessions.get(self.active_session_id)
+            session_generation, generation_known = app._recovery_visit_generation.readback(app.canonical_runtime.sessions)
             active = any(s.interaction_open or s.handset != "down" for s in states)
             urgent = any(s.safety_severity != "none" or s.support_alert_kind
                          or s.non_critical_alert_kind for s in states)
@@ -6525,13 +6526,13 @@ class HardwareIntegrationStand:
             if mode not in {"idle", "safety_stop"}:mode = "other"
             if handset not in {"up", "down"}:handset = "unknown"
             return {
-                **negative, "known": True, "active_visit": bool(active), "urgent": bool(urgent),
+                **negative, "known": generation_known, "active_visit": bool(active or not generation_known), "urgent": bool(urgent),
                 "alerts": bool(alerts), "manual": manual, "speech": speech,
                 "cleanup_complete": cleanup, "hid_released": released["hid"],
                 "lighting_released": released["lighting"], "audio_released": released["audio"],
                 "pending_writes": pending, "in_flight": inflight,
                 "physical_admission_closed": ingress_closed, "canonical_handset": handset,
-                "canonical_mode": mode, "session_generation": int(cur.state_version) if cur is not None else 0,
+                "canonical_mode": mode, "session_generation": session_generation,
                 "hid_generation": int(self._hid_generation),
                 "lighting_fault_generation": int(self._lighting_fault_generation),
             }

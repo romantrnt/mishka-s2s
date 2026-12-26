@@ -233,6 +233,8 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         self.state_update_hook: Any = None
         self.technical_state_observer: Any = None
         self.technical_reset_observer: Any = None
+        from .recovery_visit_generation import RecoveryVisitGeneration
+        self._recovery_visit_generation = RecoveryVisitGeneration()
         self.runtime_manager: Any = None
         self.metrics: Any = None
         self.watchdog_interval_seconds = float(getattr(settings, "watchdog_interval_s", 5.0))
@@ -3738,6 +3740,21 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                                    game_play=game_play, voice_activity=verified_voice_activity,
                                    voice_text=transient_text if verified_voice_activity else None)
 
+        # Actual accepted canonical ownership, not a mutable state_version or
+        # a guard polling side effect. Only specific real terminal routes can
+        # reserve a completion; application cleanup below must still succeed.
+        terminal_candidate = self._recovery_visit_generation.committed(
+            self.canonical_runtime.sessions, event.session_id, previous_state,
+            accepted=takes_ownership, terminal_authorized=bool(
+                snapshot.get('handset') == 'down' and snapshot.get('mode') in {'idle', 'session_closed', 'soft_end'}
+                and ((event_type == 'HandsetPlaced' and (
+                        (event.source == 'physical_hid' and callable(_settled_handset_down))
+                        or (event.source == 'physical_hotplug' and _action_guard is not None)))
+                     or (event_type == 'InteractionIdleExpired' and interaction_idle_authorized and interaction_stopped)
+                     or (event_type == 'SessionCancel' and session_action_authorized)
+                     or (event_type == 'SessionReset' and event.source == 'physical_hotplug'
+                         and _action_guard is not None and decision['reason'] == 'local_safety_closed'))))
+
         # A local safety signal must be visible before old audio cleanup awaits.
         if callable(self.technical_state_observer):
             try:
@@ -5989,6 +6006,14 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
         })
         if not exhibition_reset:
             self.sessions.save(record)
+        if terminal_candidate is not None:
+            from .recovery_visit_generation import completed_cleanup
+            terminal_current = bool(self._session_revisions.get(event.session_id) == revision
+                and self._session_epochs.get(event.session_id, 0) == epoch
+                and (event.session_id not in self.canonical_runtime.sessions if exhibition_reset else still_current()))
+            self._recovery_visit_generation.completed(terminal_candidate, self.canonical_runtime.sessions,
+                terminal_verified=terminal_current and completed_cleanup(reset_cleanup, reset_sync_results,
+                    effects, exhibition_reset=exhibition_reset))
         published_event = event
         if not exhibition_reset and not still_current():
             return stale_result()
