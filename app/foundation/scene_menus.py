@@ -633,6 +633,11 @@ class SceneMenuMixin:
         if verified and intent == 'menu_back':
             return self._activity_back(state, 'scene_menu_back_by_voice')
         if verified and intent == 'menu_repeat':
+            if state.mode == 'personal_story_theme' and state.substate == 'individual_story_topic':
+                # Replaying the actual chooser is a new choice opportunity,
+                # not an answer to the previous own-story topic question.
+                state.substate = None
+                state.voice_retry_count = 0
             state.scene_menu_answers[state.mode] = 'yes'
             state.scene_menu_phase = 'narrating'
             state.state_version += 1
