@@ -13,7 +13,8 @@ function keyObservation(hid={}){
  hid=hid||{};
  const clean=v=>Array.isArray(v)&&v.length<=7&&v.every(k=>Number.isInteger(k)&&k>=1&&k<=7)?[...new Set(v)]:null;
  const level=['observed','fault_cached','reader_stale','unavailable'].includes(hid.level_status)?hid.level_status:'legacy';
- const active=level==='observed'&&hid.reader_alive===true&&typeof hid.read_attempt_age_s==='number'&&hid.read_attempt_age_s>=0&&hid.read_attempt_age_s<=1?clean(hid.pressed):null, history=active===null?clean(level==='legacy'?hid.pressed:hid.cached_pressed):null;
+ const raw=typeof rawHidReadout==='function'?rawHidReadout(hid):null;
+ const active=(!raw||raw.approved)&&level==='observed'&&hid.reader_alive===true&&typeof hid.read_attempt_age_s==='number'&&hid.read_attempt_age_s>=0&&hid.read_attempt_age_s<=1?clean(hid.pressed):null, history=active===null?clean(level==='legacy'?hid.pressed:hid.cached_pressed):null;
  const status=active!==null?'observed':level==='fault_cached'?'fault_cached':level==='reader_stale'?'reader_stale':'unavailable';
  const list=v=>v===null?'?':v.join(' ')||'none';
  const line=status==='observed'?'HID obs · '+list(active):({fault_cached:'HID FAULT',reader_stale:'HID STALLED',unavailable:'HID unknown'}[status]+' · '+(history===null?'key ?':'last '+list(history)));
@@ -23,6 +24,7 @@ function keyObservation(hid={}){
  const control=edge.control==='handset'?'hook':edge.control==='button'&&Number.isInteger(edge.button_id)&&edge.button_id>=1&&edge.button_id<=7?'key '+edge.button_id:null;
  const recent=kind&&control?'last '+control+' '+kind+' '+age(edge.age_s):'last raw ?';
  const detail='reader '+reader+' · read '+age(hid.read_attempt_age_s),title=line+'; '+detail+'; '+recent+'; last observed HID, not physical level polling';
+ if(raw)return {active:active||[],history:history||[],status:raw.color==='fault'?'fault_cached':raw.color==='normal'&&active!==null?'observed':'unavailable',line:raw.line,detail:raw.detail,recent:raw.recent,title:raw.title+'; '+line};
  return {active:active||[],history:history||[],status,line,detail,recent,title};
 }
 function observationMarkup(v){return '<div class="hid-observation" data-status="'+v.status+'" title="'+v.title+'"><span>'+v.line+'</span><small class="hid-reader">'+v.detail+'</small><small class="hid-edge">'+v.recent+'</small></div>'}

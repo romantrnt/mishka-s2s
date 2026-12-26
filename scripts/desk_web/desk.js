@@ -28,7 +28,47 @@ let hardwareFloor=null,hardwareClock=null,hardwareRecoveryAt=null;
 const USB_OBSERVATION_MAX=12,HID_READER_MAX=1,AUDIO_BEAT_MAX=2;
 const validAge=v=>n(v)&&v>=0;
 const aged=(v,elapsed)=>validAge(v)?v+elapsed:null;
+// Actual raw-owner diagnostics are separate from legacy evdev observation.
+// A one-shot control baseline is not an interrupt or current canonical hook.
+const RAW_HID_STATES=['waiting_control','control_onhook_waiting_raw_interrupt','waiting_raw_onhook','raw_onhook_ready','actual_first_lift','admitted_raw_owner','fenced'];
+const RAW_OWNER_OBSERVATION_MAX=.25; // actual RawOwner poll-gap bound, not packet liveness
+function rawHidView(hid,elapsed=0,stale=false){
+ const x=hid?.raw_transport;if(!x||typeof x!=='object'||Array.isArray(x))return null;
+ const state=RAW_HID_STATES.includes(x.state)?x.state:null;
+ const fact=k=>typeof x[k]==='boolean'?x[k]:null,count=k=>Number.isSafeInteger(x[k])&&x[k]>=0?x[k]:null;
+ const out={state,owner_current:fact('owner_current'),control_onhook_verified:fact('control_onhook_verified'),interrupt_verified:fact('interrupt_verified'),standby_armed:fact('standby_armed'),report_count:count('report_count'),semantic_event_count:count('semantic_event_count'),last_report_age_s:validAge(x.last_report_age_s)&&x.last_report_age_s<=1e15?x.last_report_age_s+Math.max(0,elapsed):null};
+ out.stale=stale||x.stale===true||elapsed>RAW_OWNER_OBSERVATION_MAX;
+ if(out.report_count===0)out.last_report_age_s=null;
+ if(state===null||out.stale){out.owner_current=out.control_onhook_verified=out.interrupt_verified=out.standby_armed=null}
+ if(out.owner_current!==true||state==='fenced')for(const k of ['control_onhook_verified','interrupt_verified','standby_armed'])if(out[k]===true)out[k]=null;
+ if(out.report_count===0||['waiting_control','control_onhook_waiting_raw_interrupt'].includes(state))if(out.interrupt_verified===true)out.interrupt_verified=null;
+ return out;
+}
+function rawHidCurrent(raw){return !raw||(raw.state==='admitted_raw_owner'&&raw.owner_current===true&&raw.interrupt_verified===true&&!raw.stale)}
+function rawHidReadout(hid){
+ const x=rawHidView(hid);if(!x)return null;
+ let line,color='warn';
+ if(x.stale)line=x.state==='fenced'?'RAW last fenced · stale':'RAW sample stale';
+ else if(x.state==='fenced'){line='RAW fenced';color='fault'}
+ else if(hid?.level_status==='fault_cached'){line='RAW input fault';color='fault'}
+ else if(x.owner_current!==true)line='RAW owner unverified';
+ else if(x.state==='control_onhook_waiting_raw_interrupt'&&x.control_onhook_verified===true)line=x.standby_armed===true?'RAW armed · IRQ wait':'RAW ctrl baseline · IRQ wait';
+ else if(x.state==='admitted_raw_owner'&&x.interrupt_verified===true){line='RAW IRQ verified · admitted';color='normal'}
+ else if(x.state==='raw_onhook_ready'&&x.interrupt_verified===true)line='RAW onhook rpt · pending';
+ else if(x.state==='actual_first_lift'&&x.interrupt_verified===true)line='RAW lift rpt · pending';
+ else if(x.state==='waiting_raw_onhook')line=x.interrupt_verified===true?'RAW IRQ · wait onhook':'RAW wait onhook';
+ else if(x.state==='waiting_control')line='RAW wait control';
+ else line='RAW observation unknown';
+ const owner=x.owner_current===true?'owner current':x.owner_current===false?'owner not current':'owner ?';
+ const ctrl=x.control_onhook_verified===true?'ctrl baseline ↓': 'ctrl unverified';
+ const detail=owner+' · '+ctrl;
+ const recent=(x.stale?'last ':'')+'rpt '+num(x.report_count)+' · sem '+num(x.semantic_event_count)+' · '+num(x.last_report_age_s,'s',1);
+ const title=line+'; '+detail+'; '+recent+'; last valid interrupt report age (not polling latency); one-shot control baseline is historical, not current hook; raw admission is not whole /ready.';
+ return {line,detail,recent,title,color,state:x.state,owner_current:x.owner_current,stale:x.stale,approved:rawHidCurrent(x)};
+}
+
 function currentHidKeys(hid){
+ if(!rawHidCurrent(rawHidView(hid)))return null;
  const keys=hid?.pressed;
  return hid?.level_status==='observed'&&hid.reader_alive===true&&validAge(hid.read_attempt_age_s)&&hid.read_attempt_age_s<=HID_READER_MAX&&Array.isArray(keys)&&keys.length<=7&&keys.every(k=>Number.isInteger(k)&&k>=1&&k<=7)?[...new Set(keys)]:null;
 }
@@ -51,6 +91,7 @@ function ageHardware(candidate,elapsed){
   return [role,{...x,age_s:age,fresh,bound:fresh?x.bound:null}];
  }));
  const old=candidate.hid||{},hid={...old,read_attempt_age_s:aged(old.read_attempt_age_s,elapsed),last_raw_edge:old.last_raw_edge?{...old.last_raw_edge,age_s:aged(old.last_raw_edge.age_s,elapsed)}:null};
+ const raw=rawHidView(old,elapsed);if(raw)hid.raw_transport=raw;
  if(hid.level_status==='observed'&&(currentHidKeys(hid)===null||candidate.runtime==='physical'&&usb.hid?.bound!==true)){
   hid.level_status=hid.reader_alive===true&&validAge(hid.read_attempt_age_s)&&hid.read_attempt_age_s>HID_READER_MAX?'reader_stale':'unavailable';
   hid.pressed=null;
@@ -79,7 +120,8 @@ function orderedHardware(candidate,stamp,receipt,wall=Date.now(),mono=performanc
   hardwareFloor=stamp;hardwareRecoveryAt=null;return ageHardware(candidate,Math.max(0,age/1000));
  }
  const usb=Object.fromEntries(Object.entries(candidate.usb||{}).map(([role,observation])=>[role,{...(observation||{}),fresh:false,bound:null}]));
- return {...candidate,hardwareAwaiting:true,boot:null,mode:null,handset:null,identity:identityView({}),usb_host_recovery:{},hid:{pressed:null,status:null,level_source:null,level_status:'unavailable',cached_pressed:null,reader_alive:null,read_attempt_age_s:null,last_raw_edge:null},led:null,writer:{ready:null},capture:null,usb};
+ const raw=rawHidView(candidate.hid,Math.max(0,n(age)?age/1000:0),true);
+ return {...candidate,hardwareAwaiting:true,boot:null,mode:null,handset:null,identity:identityView({}),usb_host_recovery:{},hid:{pressed:null,status:null,level_source:null,level_status:'unavailable',cached_pressed:null,reader_alive:null,read_attempt_age_s:null,last_raw_edge:null,...(raw?{raw_transport:raw}:{})},led:null,writer:{ready:null},capture:null,usb};
 }
 function data(){
  const base=src?.data||{},fast=fastDisplay;
@@ -166,17 +208,21 @@ function rolePresentation(d,r){
  alert=hostAttention(d.usb_host_recovery,r);
  const guest=stale?'stale · '+num(x.age_s,'s'):up?'bound':unbound?'present · unbound':x.fresh===false?'unknown':missing?pretty(x.observed):'—';
  // Never replace a fresh guest binding or unknown/stale observation by a host outcome.
- const label=alert&&!up&&!stale&&(missing||unbound)?alert.short:guest;
- const color=up?'up':stale?'warn':missing&&(r!=='rfid'||rfidPolicy(d)==='required')?'down':unbound||alert||missing?'warn':'';
+ const raw=r==='hid'?rawHidReadout(d.hid):null;
+ const rawIssue=raw?(raw.color==='fault'?'fenced':raw.stale||raw.owner_current!==true?'unknown':'pending'):null;
+ const label=alert&&!up&&!stale&&(missing||unbound)?alert.short:up&&raw&&!raw.approved?'bound · input '+rawIssue:guest;
+ const color=up?(raw&&!raw.approved?(raw.color==='fault'?'down':'warn'):'up'):stale?'warn':missing&&(r!=='rfid'||rfidPolicy(d)==='required')?'down':unbound||alert||missing?'warn':'';
  const outcome=d.usb_host_recovery?.roles?.[r];const hostResult=['waiting','attached','already_attached','missing','ambiguous','not_shared','host_error'].includes(outcome)?'; Last host attach result: '+pretty(outcome):'';
- const title=(stale?'Historical observation: '+pretty(x.observed)+'; ':'')+'Guest '+guest+'; '+(validAge(x.age_s)?num(x.age_s,'s',1)+' ago':'observation age unavailable')+hostResult+(alert?'; '+alert.detail:'')+(r==='rfid'?'; identity policy '+rfidPolicy(d)+'; guest binding is separate from identity reader readiness':'');
+ const title=(stale?'Historical observation: '+pretty(x.observed)+'; ':'')+'Guest '+guest+'; '+(validAge(x.age_s)?num(x.age_s,'s',1)+' ago':'observation age unavailable')+hostResult+(alert?'; '+alert.detail:'') +(r==='rfid'?'; identity policy '+rfidPolicy(d)+'; guest binding is separate from identity reader readiness':'')+(raw?'; '+raw.title:'');
  return {r,guest,label,color,title,alert,policy:r==='rfid'?rfidPolicy(d):null};
 }
 function updateHardware(d){
  $('#runtime').textContent=pretty(d.runtime);if(window.refreshDevice)window.refreshDevice(d);
  const identity=identityReadout(d);
  setHTML($('#devstate'),'<dt>Hook</dt><dd>'+esc(pretty(d.handset))+'</dd><dt title="Identity, reader, ID production boundary">Identity</dt><dd id="identityFacts" class="identity-'+identity.color+'" title="'+esc(identity.title)+'">'+esc(identity.text)+'</dd><dt>Held keys</dt><dd>'+esc(heldKeysLabel(d))+'</dd><dt>Light command</dt><dd>'+esc(lightCommandCount(d.led))+'</dd>');
- $('#hdrMode').textContent=pretty(d.mode);$('#hdrHook').textContent=d.handset==='up'?'HANDSET ↑':d.handset==='down'?'HANDSET ↓':'HANDSET —';$('#hdrBoot').textContent='WSL '+pretty(d.boot);
+ $('#hdrMode').textContent=pretty(d.mode);$('#hdrHook').textContent=d.handset==='up'?'HANDSET ↑':d.handset==='down'?'HANDSET ↓':'HANDSET —';
+ const rawInput=rawHidView(d.hid),bootReadout=$('#hdrBoot');bootReadout.textContent=(rawInput?'CORE boot ':'WSL ')+pretty(d.boot);
+ if(rawInput)bootReadout.title='Guest boot state, not whole clinical /ready. Raw interrupt qualification is shown separately.';else bootReadout.removeAttribute('title');
  const uptime=d.uptime_s;$('#uptime').textContent=n(uptime)?'UP '+Math.floor(uptime/3600)+'h '+Math.floor(uptime%3600/60)+'m':'UP —';
  const recovery=d.usb_host_recovery||{},rows=ROLES.map(r=>rolePresentation(d,r));
  setHTML($('#usb'),rows.map(({r,guest,label,color,title,alert,policy})=>'<div class="row" data-role="'+r+'" data-guest="'+esc(guest)+'" data-policy="'+(policy||'core')+'" title="'+esc(title)+'"><i class="'+color+'"></i><b>'+r.toUpperCase()+(r==='rfid'?(policy==='required'?' req':policy==='optional'?' opt':' ?'):'')+'</b><span'+(alert?' class="role-attention"':'')+'>'+esc(label)+'</span></div>').join(''));
@@ -329,7 +375,7 @@ function startFast(force=false){
 let observationTrust=null;
 function refreshObservationTrust(){
  if(held||document.hidden||src?.fixture||src?.replay)return;
- const d=data(),hid=d.hid||{},trust=[d.hardwareAwaiting===true,!!d.handset,hid.level_status,
+ const d=data(),hid=d.hid||{},raw=rawHidView(hid),trust=[d.hardwareAwaiting===true,!!d.handset,hid.level_status,raw?.state,raw?.owner_current,raw?.interrupt_verified,raw?.standby_armed,raw?.stale,
   ...ROLES.map(r=>[d.usb?.[r]?.fresh,d.usb?.[r]?.bound].join(':')),
   d.writer?.ready,d.capture?.rms==null].join(':');
  if(trust!==observationTrust){observationTrust=trust;updateHardware(d);updateLights(d);updateCapture(d.capture||{});if(window.refreshTopology)window.refreshTopology()}

@@ -21,11 +21,11 @@ import urllib.error
 import urllib.request
 try:
     from .desk_host import WindowsHost, win_lines
-    from .desk_terminal import overview, log_detail, Styled, hid_levels, hid_reader, hid_edge, recovery_attention, age_current_observations, rebase_pipeline_ages, identity_view, identity_detail
+    from .desk_terminal import overview, log_detail, Styled, hid_levels, hid_reader, hid_edge, recovery_attention, age_current_observations, rebase_pipeline_ages, raw_transport_view, raw_transport_readout, identity_view, identity_detail
     from .desk_service_log import ServiceLog
 except ImportError:  # standalone scripts/stand_desk.py
     from desk_host import WindowsHost, win_lines
-    from desk_terminal import overview, log_detail, Styled, hid_levels, hid_reader, hid_edge, recovery_attention, age_current_observations, rebase_pipeline_ages, identity_view, identity_detail
+    from desk_terminal import overview, log_detail, Styled, hid_levels, hid_reader, hid_edge, recovery_attention, age_current_observations, rebase_pipeline_ages, raw_transport_view, raw_transport_readout, identity_view, identity_detail
     from desk_service_log import ServiceLog
 
 UNKNOWN = "—"
@@ -147,10 +147,11 @@ class HardwareOrder:
         # Archive remains available, but must never reassert old current levels.
         usb = {r: {**v, "fresh": False, "bound": None}
                for r,v in sample.get("usb",{}).items() if isinstance(v,dict)}
+        raw=raw_transport_view(sample.get('hid'),None,stale=True)
         return {**sample, "hardwareAwaiting": True, "boot": None, "mode": None, "handset": None,
                 "hid": {"status": None, "level_source": None, "level_status": "unavailable",
                         "pressed": None, "cached_pressed": None, "reader_alive": None,
-                        "read_attempt_age_s": None, "last_raw_edge": None},
+                        "read_attempt_age_s": None, "last_raw_edge": None,**({'raw_transport':raw} if raw else {})},
                 "led": None, "writer": {"ready": None}, "capture": {}, "usb": usb,
                 "usb_host_recovery": {}, "identity": identity_view({})}
 
@@ -188,6 +189,9 @@ class History:
         if self.last is None:return None
         elapsed=self.source_age(now)
         selected=age_current_observations(self.last,elapsed) if elapsed is not None else self.last
+        if elapsed is None:
+            raw=raw_transport_view(selected.get('hid'),None,stale=True)
+            if raw:selected={**selected,'handset':None,'hid':{**(selected.get('hid') or {}),'raw_transport':raw,'level_status':'unavailable','pressed':None}}
         return {**selected,'pipeline':rebase_pipeline_ages(selected.get('pipeline'),elapsed)}
 
     def add_windows(self, seq, sample):
@@ -368,8 +372,11 @@ def view(h, page, cols, rows, host="", now=None, scroll=0, paused=False):
             keys,level_status,_=hid_levels(inp)
             body += [("rule","HANDSET & KEYPAD"),line("Hook",text(d.get("handset"))),line("HID",level_status),
                      ("body","  "+keys),("dim","  "+hid_reader(inp)),("dim","  "+hid_edge(inp)),
-                     ("dim",f"  Press {qty(inp.get('raw_presses'))}   Release {qty(inp.get('raw_releases'))}   Errors {qty(inp.get('errors'))}"),
-                     ("rule","LIGHTING   desired channel values, not measured light")]
+                     ("dim",f"  Press {qty(inp.get('raw_presses'))}   Release {qty(inp.get('raw_releases'))}   Errors {qty(inp.get('errors'))}")]
+            raw=raw_transport_readout(inp)
+            if raw:
+                body+= [("rule","RAW transport · actual source observation, not whole readiness"),("body","  "+raw[0]+"  "+raw[2]),("dim","  "+raw[3])]
+            body.append(("rule","LIGHTING   desired channel values, not measured light"))
             cells=d.get("led") or []
             for row in range(0,18,6 if width>=100 else 4):
                 step=6 if width>=100 else 4

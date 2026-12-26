@@ -165,6 +165,26 @@ def _hid_observation_age(stamp, now):
     return round(max(0., now-stamp), 3) if stamp is not None and stamp <= now + .1 else None
 
 
+RAW_STATES=('waiting_control','control_onhook_waiting_raw_interrupt','waiting_raw_onhook','raw_onhook_ready','actual_first_lift','admitted_raw_owner','fenced')
+def raw_transport_projection(value):
+    # Optional closed producer contract. No private identity, report, key
+    # bytes, or reader probe. Missing raw object preserves legacy bytes.
+    if not isinstance(value,dict):return None
+    state=enum(value.get('state'),RAW_STATES)
+    out={'state':state,**{k:value[k] if type(value.get(k)) is bool else None for k in ('owner_current','control_onhook_verified','interrupt_verified','standby_armed')}}
+    for k in ('report_count','semantic_event_count'):
+        v=value.get(k);out[k]=v if type(v) is int and 0<=v<2**53 else None
+    v=value.get('last_report_age_s');out['last_report_age_s']=v if type(v) in (int,float) and 0<=v<=10**15 and math.isfinite(v) else None
+    if out['report_count']==0:out['last_report_age_s']=None
+    if state is None:
+        for k in ('owner_current','control_onhook_verified','interrupt_verified','standby_armed'):out[k]=None
+    if out['owner_current'] is not True or state=='fenced':
+        for k in ('control_onhook_verified','interrupt_verified','standby_armed'):
+            if out[k] is True:out[k]=None
+    if out['report_count']==0 or state in ('waiting_control','control_onhook_waiting_raw_interrupt'):
+        if out['interrupt_verified'] is True:out['interrupt_verified']=None
+    return out
+
 def _hid_observation(stand, inp, hid_live, now):
     levels = inp.get("pressed_buttons")
     cached = (sorted(set(levels)) if isinstance(levels, (list, tuple)) and len(levels) <= 7
@@ -172,13 +192,15 @@ def _hid_observation(stand, inp, hid_live, now):
     alive = inp.get("reader_alive") if type(inp.get("reader_alive")) is bool else None
     read_age = _hid_observation_age(inp.get("last_read_attempt_monotonic"), now)
     owner = getattr(stand, "_hid_status", {}) or {}
+    transport = raw_transport_projection(inp.get("raw_transport"))
     fault_states = {"device_unavailable", "device_disconnected", "reader_exception",
                     "dispatch_failure", "input_desynchronized"}
     fault = (getattr(stand, "_capture_hid_fault", None) is not None
              or enum(owner.get("state"), fault_states) is not None
              or enum(inp.get("status"), fault_states) is not None
              or inp.get("input_desynchronized") is True
-             or (inp.get("physical_ready") is True and alive is False))
+             or (inp.get("physical_ready") is True and alive is False)
+             or (transport is not None and transport["state"] == "fenced"))
     if fault:
         status = "fault_cached"
     elif (not hid_live or alive is not True or read_age is None or cached is None
@@ -188,6 +210,12 @@ def _hid_observation(stand, inp, hid_live, now):
         status = "reader_stale"
     else:
         status = "observed"
+    if transport is not None:
+        # Legacy held levels are not actual raw interrupt/admission proof.
+        if fault:
+            transport={**transport,"control_onhook_verified":None,"interrupt_verified":None,"standby_armed":None}
+        if status=="observed" and not (transport["state"]=="admitted_raw_owner" and transport["owner_current"] is True and transport["interrupt_verified"] is True):
+            status="unavailable"
     edge = inp.get("last_raw_key")
     last_edge = None
     if isinstance(edge, dict):
@@ -199,13 +227,15 @@ def _hid_observation(stand, inp, hid_live, now):
                          "age_s": _hid_observation_age(edge.get("at_monotonic"), now)}
             if control == "button":
                 last_edge["button_id"] = button
-    return {"status": enum(inp.get("status"), fault_states | {"active", "stopped"}),
+    result = {"status": enum(inp.get("status"), fault_states | {"active", "stopped"}),
             "level_source": "last_observed_hid" if inp else None,
             "level_status": status, "pressed": cached if status == "observed" else None,
             "cached_pressed": cached, "reader_alive": alive, "read_attempt_age_s": read_age,
             "last_raw_edge": last_edge,
             **subset(inp, ("events", "raw_presses", "raw_releases", "errors", "suppressed_duplicates",
                            "read_batches", "read_attempts"))}
+    if transport is not None:result["raw_transport"]=transport
+    return result
 
 
 def identity_projection(app):

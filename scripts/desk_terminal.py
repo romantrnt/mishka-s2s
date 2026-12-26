@@ -233,6 +233,52 @@ def _compact_host(g,x,y,w,h,history,host,now):
                 g.put(px+6,y+11+i,series(history.graphs.get((safe(current.get('id')),k),()),pw-6,100),'gpu',pw-6)
 
 
+RAW_HID_STATES=('waiting_control','control_onhook_waiting_raw_interrupt','waiting_raw_onhook','raw_onhook_ready','actual_first_lift','admitted_raw_owner','fenced')
+RAW_OWNER_OBSERVATION_MAX=.25  # actual raw-owner poll-gap bound, not packet liveness
+
+def raw_transport_view(hid,elapsed=0.,*,stale=False):
+    x=hid.get('raw_transport') if isinstance(hid,dict) else None
+    if not isinstance(x,dict):return None
+    state=x.get('state') if x.get('state') in RAW_HID_STATES else None
+    raw={'state':state,**{k:x[k] if type(x.get(k)) is bool else None for k in ('owner_current','control_onhook_verified','interrupt_verified','standby_armed')}}
+    for k in ('report_count','semantic_event_count'):
+        v=x.get(k);raw[k]=v if type(v) is int and 0<=v<2**53 else None
+    raw['last_report_age_s']=x['last_report_age_s']+(elapsed if finite(elapsed) else 0) if type(x.get('last_report_age_s')) in (int,float) and 0<=x['last_report_age_s']<=10**15 and finite(x['last_report_age_s']) else None
+    raw['stale']=bool(stale or x.get('stale') is True or not finite(elapsed) or elapsed>RAW_OWNER_OBSERVATION_MAX)
+    if raw['report_count']==0:raw['last_report_age_s']=None
+    if state is None or raw['stale']:
+        for k in ('owner_current','control_onhook_verified','interrupt_verified','standby_armed'):raw[k]=None
+    if raw['owner_current'] is not True or state=='fenced':
+        for k in ('control_onhook_verified','interrupt_verified','standby_armed'):
+            if raw[k] is True:raw[k]=None
+    if raw['report_count']==0 or state in ('waiting_control','control_onhook_waiting_raw_interrupt'):
+        if raw['interrupt_verified'] is True:raw['interrupt_verified']=None
+    return raw
+
+def raw_transport_current(raw):
+    return not raw or (raw['state']=='admitted_raw_owner' and raw['owner_current'] is True and raw['interrupt_verified'] is True and not raw['stale'])
+
+def raw_transport_readout(hid):
+    x=raw_transport_view(hid)
+    if x is None:return None
+    color='warn';s=x['state']
+    if x['stale']:label='RAW last fenced stale' if s=='fenced' else 'RAW sample stale'
+    elif s=='fenced':label='RAW fenced';color='alert'
+    elif hid.get('level_status')=='fault_cached':label='RAW input fault';color='alert'
+    elif x['owner_current'] is not True:label='RAW owner unverified'
+    elif s=='control_onhook_waiting_raw_interrupt' and x['control_onhook_verified'] is True:
+        label='RAW ARMED IRQ wait' if x['standby_armed'] is True else 'RAW CTRL IRQ wait'
+    elif s=='admitted_raw_owner' and x['interrupt_verified'] is True:label='RAW IRQ verified';color='quiet'
+    elif s=='raw_onhook_ready' and x['interrupt_verified'] is True:label='RAW onhook rpt pending'
+    elif s=='actual_first_lift' and x['interrupt_verified'] is True:label='RAW lift rpt pending'
+    elif s=='waiting_raw_onhook':label='RAW IRQ wait onhook' if x['interrupt_verified'] is True else 'RAW wait onhook'
+    elif s=='waiting_control':label='RAW wait control'
+    else:label='RAW observation unknown'
+    def truth(v):return 'yes' if v is True else 'no' if v is False else UNKNOWN
+    summary=('last ' if x['stale'] else '')+'rpt '+q(x['report_count'])+' sem '+q(x['semantic_event_count'])+' '+q(x['last_report_age_s'],'s',1)
+    detail='owner '+truth(x['owner_current'])+'  ctrl onhook baseline '+truth(x['control_onhook_verified'])+'  IRQ '+truth(x['interrupt_verified'])+'  standby armed '+truth(x['standby_armed'])
+    return label,color,summary,detail
+
 def hid_levels(hid):
     def keys(values):
         if not isinstance(values,list) or len(values)>7 or any(type(v) is not int or not 1<=v<=7 for v in values):return UNKNOWN
@@ -240,13 +286,15 @@ def hid_levels(hid):
     status=hid.get('level_status')
     # Legacy samples have no reader-age evidence; show the list as history.
     old=status is None
-    if (status=='observed' and hid.get('reader_alive') is True
+    if (raw_transport_current(raw_transport_view(hid)) and status=='observed' and hid.get('reader_alive') is True
             and finite(hid.get('read_attempt_age_s')) and hid['read_attempt_age_s']<=1.
             and keys(hid.get('pressed'))!=UNKNOWN):
-        return 'KEY '+keys(hid['pressed'])+' (obs)', 'HID observed', 'quiet'
+        raw=raw_transport_readout(hid)
+        return 'KEY '+keys(hid['pressed'])+' (obs)', raw[0] if raw else 'HID observed', raw[1] if raw else 'quiet'
     cache=keys(hid.get('pressed') if old else hid.get('cached_pressed'))
     label={'fault_cached':'HID FAULT','reader_stale':'HID STALLED','unavailable':'HID unknown'}.get(status,'HID unverified')
-    return 'KEY ?'+(' last '+cache if cache!=UNKNOWN else ''),label,'alert' if status=='fault_cached' else 'warn'
+    raw=raw_transport_readout(hid)
+    return 'KEY ?'+(' last '+cache if cache!=UNKNOWN else ''),raw[0] if raw else label,raw[1] if raw else 'alert' if status=='fault_cached' else 'warn'
 
 
 def identity_view(d):
@@ -292,9 +340,10 @@ def age_current_observations(d,elapsed):
     if not finite(elapsed) or d.get('hardwareAwaiting') is True:return d
     def age(v):return v+elapsed if finite(v) else None
     if elapsed>6.5:
+        raw=raw_transport_view(d.get('hid'),elapsed,stale=True)
         return {**d,'hardwareAwaiting':True,'boot':None,'mode':None,'handset':None,
                 'usb':{r:{**v,'fresh':False,'bound':None,'age_s':age(v.get('age_s'))} for r,v in (d.get('usb') or {}).items() if isinstance(v,dict)},
-                'hid':{'level_status':'unavailable','pressed':None,'cached_pressed':None,'reader_alive':None},
+                'hid':{'level_status':'unavailable','pressed':None,'cached_pressed':None,'reader_alive':None,**({'raw_transport':raw} if raw else {})},
                 'writer':{'ready':None},'capture':{},'led':None,'usb_host_recovery':{},'identity':identity_view({})}
     usb={}
     for role,original in (d.get('usb') or {}).items():
@@ -304,6 +353,8 @@ def age_current_observations(d,elapsed):
         if not row['fresh']:row['bound']=None
         usb[role]=row
     hid=dict(d.get('hid') or {});hid['read_attempt_age_s']=age(hid.get('read_attempt_age_s'))
+    raw=raw_transport_view(hid,elapsed)
+    if raw:hid['raw_transport']=raw
     if isinstance(hid.get('last_raw_edge'),dict):
         edge=dict(hid['last_raw_edge']);edge['age_s']=age(edge.get('age_s'));hid['last_raw_edge']=edge
     keys,_,_=hid_levels(hid)
@@ -378,12 +429,17 @@ def _device(g,x,y,w,h,d):
     # At wider scales the layout mirrors the physical dial while preserving
     # independent command channels and their transport status.
     identity=identity_view(d);provider=identity['provider'];rfid_required=provider=='max_json'
-    paw = h>=13 and rw>=42 and not attention and hid.get('level_status')=='observed' and provider=='guest_only'
+    raw=raw_transport_readout(hid);raw_view=raw_transport_view(hid)
+    paw = h>=13 and rw>=42 and not attention and hid.get('level_status')=='observed' and provider=='guest_only' and raw is None
     rolew=rw-21 if paw else rw
     for i,r in enumerate(ROLE_NAMES):
         rd=roles.get(r) or {}; detected=rd.get('observed'); bind=rd.get('bound')
         if rd.get('fresh') is False: status,cl=('△ stale '+q(rd.get('age_s'),'s',0),'warn') if finite(rd.get('age_s')) else ('? unknown','dim')
-        elif detected=='present' and bind is True: status,cl='● bound','good'
+        elif detected=='present' and bind is True:
+            if r=='hid' and raw and not raw_transport_current(raw_view):
+                status='● bound · input '+('fenced' if raw_view['state']=='fenced' and not raw_view['stale'] else 'unknown' if raw_view['owner_current'] is not True else 'pending')
+                cl='alert' if raw_view['state']=='fenced' and not raw_view['stale'] else 'warn'
+            else:status,cl='● bound','good'
         elif detected in ('missing_or_unapproved','missing'): status,cl='× unavailable','warn' if r=='rfid' and not rfid_required else 'alert'
         elif detected=='present' and bind is False: status,cl='△ unbound','warn'
         elif detected is None: status,cl='? unknown','dim'
@@ -403,7 +459,9 @@ def _device(g,x,y,w,h,d):
     keyline,hid_status,hid_style=hid_levels(hid)
     hook={'up':'↑ UP','down':'↓ DOWN'}.get(d.get('handset'),UNKNOWN)
     g.put(a,y+5,keyline+'  HOOK '+hook,hid_style,rolew)
-    if recovery.get('state') in ('retry','checking') and hid.get('level_status')=='observed':
+    if raw:
+        g.put(a,y+6,raw[0]+' '+raw[2],raw[1],rolew)
+    elif recovery.get('state') in ('retry','checking') and hid.get('level_status')=='observed':
         g.put(a,y+6,f'USB {safe(recovery.get("state"))} {q(recovery.get("attempt"))}  {q(recovery.get("retry_in_s"),"s",1)}','warn',rw)
     else:
         g.put(a,y+6,hid_status+'  '+hid_reader(hid),hid_style,rolew)
