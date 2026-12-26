@@ -65,4 +65,5 @@ def test_graceful_server_exit_code_only_after_return_cleanup():
     trace.clear();assert run_server(Server(),Stand(),SimpleNamespace(requested=False))==0 and trace==['run','cleanup']
     class Failed(Stand):
         async def aclose(self):trace.append('cleanup_failed');raise RuntimeError('native_close_error')
-    with pytest.raises(RuntimeError,match='native_close_error'):run_server(Server(),Failed(),SimpleNamespace(requested=True))
+    assert run_server(Server(),Failed(),SimpleNamespace(requested=True))==FAILURE_EXIT
+    with pytest.raises(RuntimeError,match='native_close_error'):run_server(Server(),Failed(),SimpleNamespace(requested=False))

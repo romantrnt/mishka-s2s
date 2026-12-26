@@ -116,16 +116,18 @@ if __name__ == "__main__":
         "level": os.getenv("MISHKA_LOG_LEVEL", "INFO").upper(),
         "propagate": False,
     }
+    owned_bench_runner = False
     try:
         gateway = build_browser_gateway(application, settings, port=port)
         stand = application.state.stand
         # Only the existing exact launcher plus explicit bench physical policy.
-        # No new native control task or WSL client. Existing Boot retries failures.
+        # No new native control task or WSL client. Same verified parent waits for explicit terminal child.
+        from app.foundation.audio_boot_supervisor import parent_qualified
         if (getattr(stand, "_bench_admission_required", False)
                 and getattr(stand, "_usb", None) is not None
                 and getattr(stand, "_guardian", None) is None
                 and os.getenv("MISHKA_ENV_FILE") == str(PROJECT_ROOT / ".env")
-                and Path.cwd().resolve() == PROJECT_ROOT):
+                and Path.cwd().resolve() == PROJECT_ROOT and parent_qualified(PROJECT_ROOT)):
             from app.foundation.audio_terminal_restart import AudioTerminalRestart, Journal, run_server
             server = uvicorn.Server(uvicorn.Config(
                 gateway, host=host, port=port,
@@ -137,6 +139,7 @@ if __name__ == "__main__":
             stand._audio_terminal_restart = AudioTerminalRestart(
                 Journal(PROJECT_ROOT / "runtime"), request_audio_exit,
             )
+            owned_bench_runner = True
             raise SystemExit(run_server(server, stand, stand._audio_terminal_restart))
         uvicorn.run(
             gateway,
@@ -146,5 +149,5 @@ if __name__ == "__main__":
             log_config=log_config,
         )
     finally:
-        if not application.state.stand._closed:
+        if not owned_bench_runner and not application.state.stand._closed:
             asyncio.run(application.state.stand.aclose())

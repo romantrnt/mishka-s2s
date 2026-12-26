@@ -70,5 +70,15 @@ if os.isatty(1) and os.environ.get("WSL_INTEROP"):
         open_for_local_start(root)
     except (ImportError, OSError):
         pass
+# Only the explicit exact physical Bench profile uses a local parent. The
+# installed Windows failure-retry policy is not relied on; actual return15
+# did not schedule a retry after the configured interval. No other launch
+# changes. The same lock is retained even across a positively terminal child.
+# Never inherit a stale marker from an interactive environment.
+os.environ.pop("MISHKA_AUDIO_SUPERVISOR_OWNER", None);os.environ.pop("MISHKA_AUDIO_SUPERVISOR_LOCK_FD", None)
+if os.getenv("MISHKA_BENCH_RESTART_ADMISSION_REQUIRED") == "1" and os.getenv("MISHKA_HARDWARE_MODE", "").strip().lower() == "physical":
+    from app.foundation.audio_boot_supervisor import can_supervise, supervise
+    if can_supervise(root, fd, os.environ):
+        raise SystemExit(supervise(root, python, fd, os.environ, host, port))
 os.execve(python, [python, "-u", str(root / "scripts/run_stand.py")], os.environ)
 PY

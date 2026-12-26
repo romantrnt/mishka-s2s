@@ -1,11 +1,10 @@
 """Garage-only, one deliberate graceful process exit after terminal audio close uncertainty.
 
-No USB/WSL/task action and no output/input fabrication. Existing exact Windows
-Boot task has bounded failure retry. A completed native close error is not an
+No USB/WSL/task action and no output/input fabrication. Existing exact Boot keeps one bounded local parent; no reliance on Windows Task Scheduler application-return retries. A completed native close error is not an
 owner-release proof; process retirement is the only recovery attempted here.
 """
 from __future__ import annotations
-import asyncio,hashlib,json,os,re,stat,time
+import asyncio,hashlib,json,logging,os,re,stat,time
 from pathlib import Path
 
 FRESH_US=1_000_000
@@ -32,12 +31,16 @@ def digest(x):return hashlib.sha256(x).hexdigest()
 def is_int(x):return type(x) is int
 
 
-def owner_identity():
+def owner_identity(pid=None):
     """Current process instance, not a random token or a user identity."""
     boot=Path('/proc/sys/kernel/random/boot_id').read_text('ascii').strip()
     if not re.fullmatch(r'[0-9a-f-]{36}',boot):raise ValueError('audio_restart_boot_identity')
-    stat_text=Path('/proc/self/stat').read_text('ascii')
-    birth=int(stat_text.rsplit(')',1)[1].split()[19]);pid=os.getpid()
+    pid=os.getpid() if pid is None else pid
+    if type(pid) is not int or pid<=1:raise ValueError('audio_restart_owner_identity')
+    proc=Path('/proc')/str(pid)
+    if proc.stat().st_uid!=os.geteuid():raise ValueError('audio_restart_owner_identity')
+    stat_text=(proc/'stat').read_text('ascii')
+    birth=int(stat_text.rsplit(')',1)[1].split()[19])
     if pid<=1 or birth<=0:raise ValueError('audio_restart_owner_identity')
     return digest(canonical({'os_boot':boot,'pid':pid,'birth':birth}))
 
@@ -186,20 +189,28 @@ class AudioTerminalRestart:
 
 
 def exit_code(requested,started):
-    """No failure exit on ordinary clean shutdown; task retries only failure."""
+    """No deliberate recovery exit on ordinary clean shutdown."""
     if requested is True:return FAILURE_EXIT
     return 0 if started is True else 3
 
 
 def run_server(server,stand,controller):
-    """Ordinary Uvicorn graceful shutdown; Windows Boot failure retry owns restart.
+    """Ordinary Uvicorn shutdown; explicit failure exit only after reserved intent.
 
-    A real cleanup exception still propagates as native process failure.
-    No force or direct Windows task start, no exit while server still runs.
+    An intentional terminal native close error may make teardown raise. An
+    actual owner-bound reserved exit is still a failure, never healthy. The
+    same parent may replace only after this child is OS-terminal. Other
+    failures propagate unchanged, and keyboard/system exceptions are not caught.
     """
     try:
         server.run()
+    except Exception:
+        if not controller.requested:raise
+        logging.getLogger("mishka").error("Reserved audio recovery server teardown failed; exiting terminal child")
     finally:
         if not stand._closed:
-            asyncio.run(stand.aclose())
+            try:asyncio.run(stand.aclose())
+            except Exception:
+                if not controller.requested:raise
+                logging.getLogger("mishka").error("Reserved audio recovery cleanup failed; exiting terminal child")
     return exit_code(controller.requested,server.started)
