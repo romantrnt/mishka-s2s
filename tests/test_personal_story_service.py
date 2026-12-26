@@ -217,16 +217,17 @@ async def test_aggregate_pcm_ceiling_stops_synthesis_before_joining_oversize_sto
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('block_stage', [None, 'original', 'revised'])
-async def test_generated_story_interjection_is_rewritten_only_after_original_and_revised_semantics(block_stage):
+@pytest.mark.parametrize('word', ['Ого','О-го'])
+async def test_generated_story_interjection_is_rewritten_only_after_original_and_revised_semantics(block_stage,word):
     from app.foundation.spoken_wording import GENERATED_STORY_WORDING_INSTRUCTION, uses_disallowed_interjection
 
-    raw_text=TEXT.replace('Зайчик нашёл семечко.', 'Ого, Зайчик нашёл семечко.', 1)
+    raw_text=TEXT.replace('Зайчик нашёл семечко.', f'{word}, Зайчик нашёл семечко.', 1)
     e=engine(text=raw_text)
     original=e.llm.stream_story
     validated=[]; delivered=[]; spoken=[]; saved=[]
     async def titled(*args):
         async for raw in original(*args):
-            candidate=json.loads(raw); candidate['title']='Ого, Цветок'
+            candidate=json.loads(raw); candidate['title']=f'{word}, Цветок'
             yield json.dumps(candidate,ensure_ascii=False)
     async def validate(text):
         stage='original' if uses_disallowed_interjection(text) else 'revised'
@@ -246,7 +247,7 @@ async def test_generated_story_interjection_is_rewritten_only_after_original_and
     else:
         assert result is not None and delivered and spoken and saved
         original_text, revised_text=(row[1] for row in validated)
-        assert 'Ого, Зайчик' in original_text and not uses_disallowed_interjection(revised_text)
+        assert f'{word}, Зайчик' in original_text and not uses_disallowed_interjection(revised_text)
         assert 'Зайчик нашёл семечко.' in revised_text
         assert 'старого пенька' in revised_text
         assert all(not uses_disallowed_interjection(part) for part in e.tts.calls+spoken)

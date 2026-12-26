@@ -15,7 +15,7 @@ from test_activity_request_gate import TTS
 from test_bear_dialogue_failure_recovery import context, engine
 
 
-@pytest.mark.parametrize('word', ['ого', 'ОГО', 'Ого', 'ог+о', 'ого\u0301', 'о\u0301го', 'ого-го', 'ОГО‑ГО'])
+@pytest.mark.parametrize('word', ['ого', 'ОГО', 'Ого', 'ог+о', 'ого\u0301', 'о\u0301го', 'ого-го', 'ОГО‑ГО', 'О-го', 'О-г+о', 'О‑го', 'О-го-го', '+Ог+о', '+о-го'])
 def test_exact_interjection_case_stress_and_reduplication(word):
     assert uses_disallowed_interjection(word)
     original = f'{word}! У кота много друзей и огонёк.'
@@ -27,7 +27,7 @@ def test_exact_interjection_case_stress_and_reduplication(word):
 
 
 @pytest.mark.parametrize('value', ['дорогого', 'много', 'огонёк', 'огонь', 'того', 'одного',
-    'Огонёк у дорогого дома. Много света.', 'кого-то', 'погоди', 'огого', 'аналоговый'])
+    'Огонёк у дорогого дома. Много света.', 'кого-то', 'погоди', 'огого', 'аналоговый', 'дор+ого', 'мн+ого', 'немн+ого', 'ит+ого', 'д+орогого'])
 def test_does_not_change_substrings_or_ordinary_russian_words(value):
     assert not uses_disallowed_interjection(value)
     assert without_interjection(value) == value
@@ -43,7 +43,7 @@ class SplitModel:
         self.calls.append(messages)
         wire = json.dumps({'type': 'say', 'text': self.text}, ensure_ascii=False) if self.supports_dialogue_json else f'<say>{self.text}</say>'
         # The banned token crosses model-token boundaries in both formats.
-        start = wire.index('Ого')
+        start = wire.index(self.text.split('!', 1)[0])
         for part in (wire[:start+1], wire[start+1:start+2], wire[start+2:]):
             yield part
 
@@ -53,9 +53,10 @@ class SplitModel:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('structured', [False, True])
-async def test_split_model_token_removed_before_audio_history_and_turn_result_but_asr_intact(structured):
-    user_text = 'Ого, я увидел огонёк.'
-    raw = 'Ого! У кота много друзей.'
+@pytest.mark.parametrize('word', ['Ого', 'О-го'])
+async def test_split_model_token_removed_before_audio_history_and_turn_result_but_asr_intact(structured,word):
+    user_text = f'{word}, я увидел огонёк.'
+    raw = f'{word}! У кота много друзей.'
     clean = 'У кота много друзей.'
     model = SplitModel(structured, raw)
     e, ctx = engine(model), context()
@@ -82,8 +83,9 @@ async def test_split_model_token_removed_before_audio_history_and_turn_result_bu
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('structured', [False, True])
-async def test_rejecting_original_semantic_gate_cannot_be_bypassed_by_wording_removal(structured):
-    raw = 'Ого! У кота много друзей.'
+@pytest.mark.parametrize('word', ['Ого', 'О-го'])
+async def test_rejecting_original_semantic_gate_cannot_be_bypassed_by_wording_removal(structured,word):
+    raw = f'{word}! У кота много друзей.'
     e, ctx = engine(SplitModel(structured, raw)), context()
     e.tts = render = TTS()
     checks = []

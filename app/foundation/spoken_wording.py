@@ -11,9 +11,11 @@ GENERATED_WORDING_INSTRUCTION = (
 # the unchanged conservative UTF-8 byte budget.
 GENERATED_STORY_WORDING_INSTRUCTION = "Never use the Russian interjection «ого» in the story narration or dialogue."
 
-# Exact Unicode word boundaries, not a suffix replacement. Allow optional
-# conventional stress marks and the reduplicated exclamation, not other words.
-_WORD = r"(?<![\w\u0301])о\u0301?г[+]?о\u0301?(?:[-‑]го\u0301?)*(?![\w\u0301])"
+# Exact Unicode word boundaries, not a suffix replacement. The voice
+# spelling may insert a hyphen after the first vowel («о-го», «о-г+о»)
+# or put a + before either stressed vowel. Treat + as word-internal at
+# the boundaries too: «мн+ого», «дор+ого» are ordinary whole words.
+_WORD = r"(?<![\w\u0301+])\+?о\u0301?[-‑]?г\+?о\u0301?(?:[-‑]г\+?о\u0301?)*(?![\w\u0301+])"
 _INTERJECTION = re.compile(_WORD, re.IGNORECASE)
 _START = re.compile(r"^(\s*)" + _WORD + r"(?:\s*[,!.…:;?—–-]+\s*|\s+)(?=[А-Яа-яЁё])", re.I)
 
@@ -67,5 +69,5 @@ def without_interjection(s: str) -> str:
         rest = s[m.end():]
         s = m.group(1) + rest[:1].upper() + rest[1:]
     def equivalent(m):
-        return "Ничего себе" if m.group()[0].isupper() or not s[:m.start()].strip() else "ничего себе"
+        return "Ничего себе" if m.group().lstrip("+")[0].isupper() or not s[:m.start()].strip() else "ничего себе"
     return _INTERJECTION.sub(equivalent, s)
