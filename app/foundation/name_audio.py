@@ -229,12 +229,25 @@ def _apply_fade(samples: list[float], fade_samples: int) -> None:
         samples[-1 - i] *= gain
 
 
+def _quiet_edge(samples, limit, *, trailing=False):
+    """Count bounded near-digital quiet already present on a splice edge."""
+    from itertools import islice
+    values = reversed(samples) if trailing else iter(samples)
+    count = 0
+    for value in islice(values, limit):
+        if abs(value) > .001:
+            break
+        count += 1
+    return count
+
+
 def splice_audio_chunks(
     segments: list[tuple[AudioChunk, bool]],
     *,
     target_rate: int | None = None,
     pause_ms: int = 35,
     fade_ms: int = 12,
+    sentence_pause_after_name_ms: int = 0,
 ) -> AudioChunk | None:
     """Splice (AudioChunk, is_recorded_name) segments smoothly without volume jumps."""
     if not segments:
@@ -243,8 +256,10 @@ def splice_audio_chunks(
     tts_rms_values = [_rms(resample_samples(chunk.samples, chunk.sample_rate, rate)) for chunk, is_rec in segments if not is_rec]
     ref_rms = sum(tts_rms_values) / len(tts_rms_values) if tts_rms_values else 0.0
     fade_samples = int(rate * fade_ms / 1000)
-    pause_samples = (0.0,) * int(rate * pause_ms / 1000)
+    pause_samples = int(rate * pause_ms / 1000)
+    sentence_pause = int(rate * sentence_pause_after_name_ms / 1000)
     out: list[float] = []
+    prior_recorded = None
     for idx, (chunk, is_rec) in enumerate(segments):
         resampled = list(resample_samples(chunk.samples, chunk.sample_rate, rate))
         if is_rec and ref_rms > 1e-4:
@@ -253,9 +268,19 @@ def splice_audio_chunks(
                 gain = max(0.4, min(2.2, ref_rms / rec_rms))
                 resampled = [max(-0.98, min(0.98, s * gain)) for s in resampled]
         _apply_fade(resampled, fade_samples)
-        if idx > 0 and pause_samples:
-            out.extend(pause_samples)
+        if idx > 0:
+            gap = pause_samples
+            if sentence_pause and prior_recorded is not None and not is_rec:
+                # The punctuation itself was omitted from the suffix TTS
+                # text. Preserve a bounded sentence break, not a second
+                # pause when the recording/provider already supplied one.
+                existing = (_quiet_edge(prior_recorded, sentence_pause, trailing=True)
+                            + _quiet_edge(resampled, sentence_pause))
+                gap = max(gap, sentence_pause - existing)
+            if gap:
+                out.extend((0.0,) * gap)
         out.extend(resampled)
+        prior_recorded = resampled if is_rec else None
     result = AudioChunk(samples=tuple(out), sample_rate=rate, token=segments[0][0].token)
     return result if valid_pcm(result) else None
 
@@ -292,7 +317,17 @@ async def _render_recorded_slot(
         if len(segments) == 1:
             segments[0] = (replace(recorded, token=post_chunk.token), True)
         segments.append((post_chunk, False))
-    spliced = splice_audio_chunks(segments, target_rate=target_rate or recorded.sample_rate)
+    # Exact first-conversation greeting, e.g. «Привет, Саша! Как
+    # прошёл день?». The name recording carries no following punctuation,
+    # and the delegate strips the initial ! from its independent question.
+    # Give this actual sentence edge a short minimum quiet interval,
+    # unlike the 35 ms ordinary within-sentence vocative joins. No change
+    # to the first audio onset, words, other name slots, or native samples.
+    greeting_question = (prefix.strip().casefold() == "привет,"
+                         and suffix.strip().startswith("! ")
+                         and suffix.strip().endswith("?") and suffix.count("?") == 1)
+    spliced = splice_audio_chunks(segments, target_rate=target_rate or recorded.sample_rate,
+                                 sentence_pause_after_name_ms=140 if greeting_question else 0)
     if spliced is not None:
         return spliced, "recorded_name_spliced"
     return None, "splice_failed"
