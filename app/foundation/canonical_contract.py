@@ -5363,10 +5363,20 @@ class CanonicalRuntime(SceneMenuMixin):
                 return self._decision(state, [{'type': 'lighting_preset', 'preset': 'ROOT_MENU'},
                                               {'type': 'capture_open'}],
                     'root_menu_audio_finished' if event.event_type == 'AudioCompleted' else 'root_menu_audio_failed', clear_audio=True)
+            fixed_story_resume_failure = (event.event_type == 'AudioFailed'
+                and event.payload.get('error_code') == 'story_resume_failed'
+                and state.mode == 'fixed_story_playing'
+                and response_id == state.active_story_id == state.active_audio_id
+                and state.playback_lease
+                and event.payload.get('playback_lease') == state.playback_lease)
             owner = getattr(state, '_story_memory_owner', None)
+            # A confirmed, retryable resume failure retires this playback
+            # lease, not the selected story episode. Its eventual real
+            # completion, cancellation or terminal failure owns memory.
             if (owner is not None and response_id == state.active_story_id == state.active_audio_id
                     and state.playback_lease and event.payload.get('playback_lease') == state.playback_lease
-                    and owner.get('playback_lease') == state.playback_lease):
+                    and owner.get('playback_lease') == state.playback_lease
+                    and not (fixed_story_resume_failure and self._confirmed_story_checkpoint(state))):
                 self._finish_story_memory(state,
                     'completed' if event.event_type == 'AudioCompleted' else 'failed',
                     completed=event.event_type == 'AudioCompleted')
@@ -6106,11 +6116,7 @@ class CanonicalRuntime(SceneMenuMixin):
                  "completion_event": "StoryChoiceWaveComplete", "stage_ms": 420},
             ], "fixed_story_finished", clear_audio=True)
         if event.event_type == "AudioFailed":
-            if (event.payload.get("error_code") == "story_resume_failed"
-                    and state.mode == "fixed_story_playing"
-                    and response_id == state.active_story_id == state.active_audio_id
-                    and state.playback_lease
-                    and event.payload.get("playback_lease") == state.playback_lease):
+            if fixed_story_resume_failure:
                 state.mode = "story_paused"
                 state.audio_status, state.audio_failure_code = "failed", "story_resume_failed"
                 state.expected_inputs = (["button_6"] if self._confirmed_story_checkpoint(state) else []) + ["button_7", "handset_down"]
