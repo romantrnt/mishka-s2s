@@ -4023,6 +4023,16 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
             and getattr(getattr(self.led, "exhibition_effects", None), "_dark_standby", False)
         )
         pickup_lights = getattr(self.led, "exhibition_effects", None)
+        # The quiet chooser owns this visual landing, not the retired game.
+        # Its existing descriptor and input authority are already current.
+        quiet_back_landing = (
+            decision["reason"] == "game_exited_by_long_button"
+            and state_owner is not None and state_owner.mode == "game_menu"
+            and state_owner.handset == "down" and not voice_open
+            and state_owner.safety_severity == "none"
+            and callable(getattr(pickup_lights, "start_quiet_back_landing", None))
+            and any(item.get("type") == "scene_menu_page" for item in effects)
+        )
         if (getattr(pickup_lights, "pickup_active", False) and
                 (state_owner is None or state_owner.handset != "up" or state_owner.safety_severity != "none"
                  or (event.event_type in {"ButtonPressed", "ButtonHeld", "ButtonLongHeld", "SessionCancel",
@@ -4617,7 +4627,11 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 frame = tuple(LightingCommand(element, int(element in lit),
                     int(effect.get('transition_ms', default_fade)) if element != BUTTON_DIGIT_ELEMENTS[7][1] else 0)
                     for element in LIGHTING_ELEMENT_IDS)
-                if after_wave:
+                if quiet_back_landing:
+                    effect["lighting_effect"] = pickup_lights.start_quiet_back_landing(
+                        frame, now=self.monotonic_now())
+                    effect["resolution"] = "quiet_back_landing_started"
+                elif after_wave:
                     story_frame(frame, effect)
                 else:
                     self.led.set_elements(frame)
@@ -4947,6 +4961,11 @@ class ScenarioApplication(SessionJournalMixin, EngagementIdleMixin, PrivateWelco
                 effect["resolution"] = "game_presentation_released"
             elif kind == "lighting_preset":
                 preset = str(effect.get("preset", ""))
+                if quiet_back_landing and preset == "GAME_EXIT_HOLD" and effect.get("step") == 7:
+                    # Do not submit a frame that the immediately following
+                    # chooser generation would invalidate before serial write.
+                    effect["resolution"] = "quiet_back_landing_composed_with_menu"
+                    continue
                 if local_safety_batch and preset == "SAFE_STOP":
                     effect["cleanup"] = dict(reset_sync_results["lighting"])
                     effect["resolution"] = "local_safety_frame_committed"

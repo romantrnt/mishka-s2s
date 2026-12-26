@@ -845,6 +845,23 @@ class ExhibitionLightingEngine:
         self._schedule(generation)
         return self.snapshot()
 
+    def start_quiet_back_landing(self, next_commands: Sequence[LightingCommand], *,
+                                 now: float | None = None) -> dict[str, object]:
+        """Reveal the final held fill without delaying the new menu's inputs.
+
+        The seventh fill and its immediate replacement used to be queued in
+        separate generations at the same clock instant; the former never
+        reached the writer. Compose the real chooser and final fill into one
+        owned frame, then hand off to the exact chooser after a single beat.
+        No numeral for a non-choice and no stale timer from the old game.
+        """
+        final = tuple(next_commands)
+        anchors = tuple(c.element_id for c in final if c.state)
+        return self.start_wave(now=now, groups=(EXHIBITION_FILL_ELEMENTS,),
+            base_elements=anchors, hold_on_complete=False, stage_duration_ms=180,
+            follow_fill=False, _phase="quiet_back_landing", _final_commands=final,
+            _fade_ms=140, _base_transition_ms=160)
+
     def start_game_ripple(self, origin_button: int, *, now: float | None = None,
                           stage_duration_ms: int = 140, next_commands: tuple[LightingCommand, ...] = ()) -> dict[str, object]:
         """A bounded two-front ripple in logical button order, never PWM."""
